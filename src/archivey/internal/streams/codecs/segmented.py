@@ -49,7 +49,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 from archivey.internal.streams.verification import MAX_WRAPPER_DEPTH
 
-__all__ = ["SEGMENT_SPAN", "SegmentedStream", "max_segments"]
+__all__ = ["SEGMENT_SPAN", "SegmentedStream", "engine_of", "max_segments"]
 
 # The offsets each segment has: 256 TiB of decoded bytes. Far more than one segment
 # decodes to, and few enough that 2**15 segments fit below 2**63, the first offset
@@ -65,7 +65,7 @@ def max_segments() -> int:
     return _OFFSET_CEILING // SEGMENT_SPAN
 
 
-def _engine(stream: object) -> DecompressorStream | None:
+def engine_of(stream: object) -> DecompressorStream | None:
     """The :class:`DecompressorStream` under ``stream``, following ``_inner``."""
     for _ in range(MAX_WRAPPER_DEPTH):
         if stream is None:
@@ -79,7 +79,7 @@ def _engine(stream: object) -> DecompressorStream | None:
 def _keep_failed_units(stream: object) -> None:
     """Have the :class:`DecompressorStream` under ``stream`` keep the unit that failed
     across a decoder swap, which :meth:`SegmentedStream.failed_bit` asks for."""
-    engine = _engine(stream)
+    engine = engine_of(stream)
     if engine is not None:
         engine.keep_failed_units()
 
@@ -266,7 +266,7 @@ class SegmentedStream(ReadOnlyIOStream):
         return self._failed_decoded.get(number)
 
     def _unit_decoded(self, number: int) -> int | None:
-        engine = _engine(self._streams[number - 1])
+        engine = engine_of(self._streams[number - 1])
         if engine is None:
             return None
         offset = engine.damaged_unit_offset()
@@ -279,7 +279,7 @@ class SegmentedStream(ReadOnlyIOStream):
         return None if start is None else start + offset
 
     def _unit_bit(self, number: int) -> int | None:
-        engine = _engine(self._streams[number - 1])
+        engine = engine_of(self._streams[number - 1])
         if engine is None:
             return None
         bit = engine.damaged_unit_bit()
@@ -330,7 +330,7 @@ class SegmentedStream(ReadOnlyIOStream):
                 if number > 1:
                     # Its decoder is spent: nothing feeds it again, and a read that
                     # comes back restarts from a seek point (module docstring).
-                    engine = _engine(stream)
+                    engine = engine_of(stream)
                     if engine is not None:
                         engine.release_failed_decoder()
             raise

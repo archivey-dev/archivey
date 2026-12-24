@@ -1775,6 +1775,18 @@ class DecompressorStream(ReadOnlyIOStream):
         kept = self._failed_unit
         return None if kept is None else kept[1]
 
+    def clean_end(self) -> int | None:
+        """The decoded size, once a decode reached the end without an error; ``None``
+        otherwise. A seek to a size the index gives sets an end no decoder reached. For
+        a stream read forward only: a seek may have passed over damage."""
+        if not self._eof or self._spent is not None:
+            return None
+        decoder = self._decoder
+        ended = decoder.finished or decoder.trailing_bytes is not None
+        if not ended or self._end_error() is not None:
+            return None
+        return self._decoder_pos
+
     def _frames_unchecked_now(self) -> bool:
         """Whether a frame seen so far carries no check (``find_frame_watch``)."""
         if self._frame_checks.unchecked:

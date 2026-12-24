@@ -2,9 +2,9 @@
 # tests/test_api_surface.py fails when this file is stale. Do not edit it by hand.
 module archivey
 class archivey.ArchiveFormat()
-init archivey.ArchiveFormat(container: ContainerFormat | PluginContainer | ContainerFormatStr, stream: StreamFormat | PluginStream | StreamFormatStr) -> None
-field archivey.ArchiveFormat.container: ContainerFormat | PluginContainer
-field archivey.ArchiveFormat.stream: StreamFormat | PluginStream
+init archivey.ArchiveFormat(container: ContainerFormat | str, stream: StreamFormat | str = StreamFormat.UNCOMPRESSED) -> None
+field archivey.ArchiveFormat.container: ContainerFormat
+field archivey.ArchiveFormat.stream: StreamFormat = StreamFormat.UNCOMPRESSED
 attribute archivey.ArchiveFormat.AR = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ARJ = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.BASE64 = ArchiveFormat(...)
@@ -175,8 +175,8 @@ init archivey.ArchiveyError(message: str, *, source_format: ArchiveFormat | None
 field archivey.ArchiveyError.report: ExtractionReport | None
 class archivey.ArchiveyUsageError(Exception)
 init archivey.ArchiveyUsageError(message: str, *, refused_member_type: MemberType | None = None) -> None
-class archivey.ContainerFormat(StrEnum)
-enum archivey.ContainerFormat
+class archivey.ContainerFormat(OpenName)
+open-name archivey.ContainerFormat
 value archivey.ContainerFormat.ZIP = 'zip'
 value archivey.ContainerFormat.TAR = 'tar'
 value archivey.ContainerFormat.RAR = 'rar'
@@ -197,6 +197,8 @@ value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+property archivey.ContainerFormat.name: str
+property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
 init archivey.CorruptionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.CorruptionError.report: ExtractionReport | None
@@ -282,10 +284,10 @@ class archivey.FormatDetectionError(OpenError)
 init archivey.FormatDetectionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.FormatDetectionError.report: ExtractionReport | None
 class archivey.FormatPolicy()
-init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | PluginContainer | StreamFormat | PluginStream] | None = None, exclude: Iterable[ContainerFormat | PluginContainer | StreamFormat | PluginStream | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (), only_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] | None = None) -> None
-field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | PluginContainer | StreamFormat | PluginStream | CompressionAlgorithm]
+init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (), only_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] | None = None) -> None
+field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
 field archivey.FormatPolicy.exclude_libraries: frozenset[OptionalLibrary]
-field archivey.FormatPolicy.only: frozenset[ContainerFormat | PluginContainer | StreamFormat | PluginStream] | None
+field archivey.FormatPolicy.only: frozenset[ContainerFormat | StreamFormat] | None
 field archivey.FormatPolicy.only_libraries: frozenset[OptionalLibrary] | None
 field archivey.FormatPolicy.plugins: bool
 field archivey.FormatPolicy.replace: Mapping[ContainerFormat, type[IndexedFormatHandler]]
@@ -326,8 +328,8 @@ field archivey.PackageNotInstalledError.report: ExtractionReport | None
 class archivey.ResourceLimitError(ArchiveyError)
 init archivey.ResourceLimitError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.ResourceLimitError.report: ExtractionReport | None
-class archivey.StreamFormat(StrEnum)
-enum archivey.StreamFormat
+class archivey.StreamFormat(OpenName)
+open-name archivey.StreamFormat
 value archivey.StreamFormat.UNCOMPRESSED = 'uncompressed'
 value archivey.StreamFormat.GZIP = 'gz'
 value archivey.StreamFormat.BZIP2 = 'bz2'
@@ -346,6 +348,8 @@ value archivey.StreamFormat.SNAPPY = 'sz'
 value archivey.StreamFormat.PBZX = 'pbzx'
 value archivey.StreamFormat.UU = 'uu'
 value archivey.StreamFormat.BASE64 = 'b64'
+property archivey.StreamFormat.name: str
+property archivey.StreamFormat.value: str
 class archivey.TruncatedError(CorruptionError)
 init archivey.TruncatedError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.TruncatedError.report: ExtractionReport | None
@@ -355,7 +359,7 @@ field archivey.UnsupportedFeatureError.report: ExtractionReport | None
 function archivey.detect_format(source: SourceItem, *, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, follow_stub_volumes: bool = True) -> FormatInfo
 function archivey.format_availability(fmt: ArchiveFormat | str, *, check_programs: bool = True, config: ArchiveyConfig | None = None) -> FormatAvailability
 function archivey.open_archive(source: OpenSourceInput, *, format: ArchiveFormat | str | None = None, streaming: bool = False, pipe: bool = False, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, encoding: str | None = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None) -> ForwardArchiveReader
-function archivey.open_stream(source: SourceItem, *, format: StreamFormat | PluginStream | ArchiveFormat | str | None = None, seekable: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ArchiveStream
+function archivey.open_stream(source: SourceItem, *, format: StreamFormat | ArchiveFormat | str | None = None, seekable: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ArchiveStream
 module archivey.core
 reexport archivey.core.detect_format = archivey.detect_format
 reexport archivey.core.format_availability = archivey.format_availability
@@ -376,10 +380,16 @@ enum archivey.types.AbortOn
 value archivey.types.AbortOn.BLOCKED_MEMBER = 'blocked_member'
 value archivey.types.AbortOn.NAME_COLLISION = 'name_collision'
 value archivey.types.AbortOn.NAME_SANITIZED = 'name_sanitized'
+class archivey.types.ArExtra()
+field archivey.types.ArExtra.DIALECT: Final
+field archivey.types.ArExtra.SYMBOL_TABLE: Final
 reexport archivey.types.ArchiveFormat = archivey.ArchiveFormat
 reexport archivey.types.ArchiveInfo = archivey.ArchiveInfo
-class archivey.types.ArchiveInfoExtra(dict)
+class archivey.types.ArchiveInfoExtra(_ExtraBag)
 reexport archivey.types.ArchiveMember = archivey.ArchiveMember
+class archivey.types.ArjExtra()
+field archivey.types.ArjExtra.FILE_TYPE: Final
+field archivey.types.ArjExtra.METHOD: Final
 alias archivey.types.BackendKindStr = Literal['reader', 'codec', 'library', 'program']
 class archivey.types.BackendUse()
 init archivey.types.BackendUse(kind: BackendKindStr, name: str, used_for: str, path: str | None = None) -> None
@@ -426,6 +436,8 @@ field archivey.types.CompressionMethod.algo: CompressionAlgorithm
 field archivey.types.CompressionMethod.level: int | None = None
 field archivey.types.CompressionMethod.properties: bytes | None = None
 reexport archivey.types.ContainerFormat = archivey.ContainerFormat
+class archivey.types.CpioExtra()
+field archivey.types.CpioExtra.VARIANT: Final
 class archivey.types.CreateSystem(Enum)
 enum archivey.types.CreateSystem
 value archivey.types.CreateSystem.FAT = 0
@@ -449,6 +461,29 @@ value archivey.types.CreateSystem.TANDEM = 17
 value archivey.types.CreateSystem.OS_400 = 18
 value archivey.types.CreateSystem.OS_X_DARWIN = 19
 value archivey.types.CreateSystem.UNKNOWN = 255
+class archivey.types.DebExtra()
+field archivey.types.DebExtra.ARCHITECTURE: Final
+field archivey.types.DebExtra.PACKAGE: Final
+field archivey.types.DebExtra.VERSION: Final
+class archivey.types.DmgExtra()
+field archivey.types.DmgExtra.APFS_VOLUMES: Final
+field archivey.types.DmgExtra.CODE_SIGNATURE: Final
+field archivey.types.DmgExtra.ENCRYPTION: Final
+field archivey.types.DmgExtra.FILESYSTEM: Final
+field archivey.types.DmgExtra.PARTITION_SCHEME: Final
+field archivey.types.DmgExtra.RESOURCE_FORK_SIZE: Final
+field archivey.types.DmgExtra.RUN_CODECS: Final
+field archivey.types.DmgExtra.VOLUMES: Final
+field archivey.types.DmgExtra.VOLUME_NAME: Final
+field archivey.types.DmgExtra.XATTRS: Final
+constant archivey.types.EXTRA_ALTERNATE_RAW_NAME = 'alternate_raw_name'
+constant archivey.types.EXTRA_IS_FILE_COPY = 'is_file_copy'
+constant archivey.types.EXTRA_IS_JUNCTION = 'is_junction'
+constant archivey.types.EXTRA_IS_REPARSE_POINT = 'is_reparse_point'
+constant archivey.types.EXTRA_RAR_EXTRACT_VERSION = 'rar.extract_version'
+constant archivey.types.EXTRA_SIZE_MOD_2_32 = 'size_mod_2_32'
+constant archivey.types.EXTRA_SPECIAL_FILE_TYPE = 'special_file_type'
+class archivey.types.ExtraKey(str, Generic[_V])
 reexport archivey.types.ExtractionPolicy = archivey.ExtractionPolicy
 class archivey.types.ExtractionProgress()
 init archivey.types.ExtractionProgress(member: ArchiveMember, bytes_written: int, total_bytes_estimated: int | None, members_done: int, members_total: int | None, member_bytes_written: int, members_extracted: int, members_blocked: int) -> None
@@ -494,6 +529,9 @@ enum archivey.types.FormatSupport
 value archivey.types.FormatSupport.FULL = 'full'
 value archivey.types.FormatSupport.PARTIAL = 'partial'
 value archivey.types.FormatSupport.NONE = 'none'
+class archivey.types.GzipExtra()
+field archivey.types.GzipExtra.ISIZE: Final
+field archivey.types.GzipExtra.ORIGINAL_FILENAME: Final
 class archivey.types.HashAlgorithm(StrEnum)
 enum archivey.types.HashAlgorithm
 value archivey.types.HashAlgorithm.CRC32 = 'crc32'
@@ -504,7 +542,26 @@ value archivey.types.HashAlgorithm.SHA224 = 'sha224'
 value archivey.types.HashAlgorithm.SHA256 = 'sha256'
 value archivey.types.HashAlgorithm.SHA384 = 'sha384'
 value archivey.types.HashAlgorithm.SHA512 = 'sha512'
-class archivey.types.MemberExtra(dict)
+class archivey.types.IsoExtra()
+field archivey.types.IsoExtra.NAMESPACE: Final
+field archivey.types.IsoExtra.VERSION: Final
+class archivey.types.LhaExtra()
+field archivey.types.LhaExtra.HEADER_LEVEL: Final
+field archivey.types.LhaExtra.MAC_CREATOR: Final
+field archivey.types.LhaExtra.MAC_TYPE: Final
+field archivey.types.LhaExtra.METHOD: Final
+field archivey.types.LhaExtra.OS_ID: Final
+class archivey.types.LzopExtra()
+field archivey.types.LzopExtra.ORIGINAL_FILENAME: Final
+class archivey.types.MakeselfExtra()
+field archivey.types.MakeselfExtra.COMPRESSION: Final
+field archivey.types.MakeselfExtra.ENCRYPTION: Final
+field archivey.types.MakeselfExtra.LABEL: Final
+field archivey.types.MakeselfExtra.PAYLOADS: Final
+field archivey.types.MakeselfExtra.SCRIPT: Final
+field archivey.types.MakeselfExtra.SIGNED: Final
+field archivey.types.MakeselfExtra.TARGET_DIR: Final
+class archivey.types.MemberExtra(_ExtraBag)
 alias archivey.types.MemberFilter = Callable[[ArchiveMember], ArchiveMember | None]
 reexport archivey.types.MemberType = archivey.MemberType
 class archivey.types.MissingComponent()
@@ -552,10 +609,23 @@ value archivey.types.OverwritePolicy.ERROR = 'error'
 value archivey.types.OverwritePolicy.SKIP = 'skip'
 value archivey.types.OverwritePolicy.REPLACE = 'replace'
 value archivey.types.OverwritePolicy.RENAME = 'rename'
-class archivey.types.PluginContainer(StrEnum)
-enum archivey.types.PluginContainer
-class archivey.types.PluginStream(StrEnum)
-enum archivey.types.PluginStream
+class archivey.types.RarExtra()
+field archivey.types.RarExtra.EXTRACT_VERSION: Final
+field archivey.types.RarExtra.FILE_VERSION: Final
+field archivey.types.RarExtra.TWEAKED_BLAKE2SP: Final
+field archivey.types.RarExtra.TWEAKED_CRC32: Final
+field archivey.types.RarExtra.VOLUME_COUNT: Final
+class archivey.types.RpmExtra()
+field archivey.types.RpmExtra.ARCH: Final
+field archivey.types.RpmExtra.EPOCH: Final
+field archivey.types.RpmExtra.NAME: Final
+field archivey.types.RpmExtra.PAYLOAD_COMPRESSOR: Final
+field archivey.types.RpmExtra.RELEASE: Final
+field archivey.types.RpmExtra.SIGNED: Final
+field archivey.types.RpmExtra.SOURCE: Final
+field archivey.types.RpmExtra.VERSION: Final
+class archivey.types.SevenZExtra()
+field archivey.types.SevenZExtra.VOLUME_COUNT: Final
 class archivey.types.SourceProgress()
 init archivey.types.SourceProgress(name: str | None, size: int | None, bytes_read: int, position: int, requests: int | None = None, request_start: int | None = None, request_end: int | None = None, request_received: int | None = None, request_done: bool | None = None, read_start: int | None = None, nest_level: int = 0) -> None
 field archivey.types.SourceProgress.bytes_read: int
@@ -569,13 +639,30 @@ field archivey.types.SourceProgress.request_received: int | None = None
 field archivey.types.SourceProgress.request_start: int | None = None
 field archivey.types.SourceProgress.requests: int | None = None
 field archivey.types.SourceProgress.size: int | None
+class archivey.types.SquashfsExtra()
+field archivey.types.SquashfsExtra.BLOCK_SIZE: Final
+field archivey.types.SquashfsExtra.COMPRESSOR: Final
 reexport archivey.types.StreamFormat = archivey.StreamFormat
+class archivey.types.TarExtra()
+field archivey.types.TarExtra.DEVMAJOR: Final
+field archivey.types.TarExtra.DEVMINOR: Final
+field archivey.types.TarExtra.PAX_HEADERS: Final
+field archivey.types.TarExtra.TYPE: Final
+class archivey.types.UuExtra()
+field archivey.types.UuExtra.ORIGINAL_FILENAME: Final
 class archivey.types.Verification(IntEnum)
 enum archivey.types.Verification
 value archivey.types.Verification.NONE = 0
 value archivey.types.Verification.UNLOCKED = 1
 value archivey.types.Verification.LENGTH = 2
 value archivey.types.Verification.CHECKSUM = 3
+class archivey.types.ZipExtra()
+field archivey.types.ZipExtra.AES_ACTUAL_METHOD: Final
+field archivey.types.ZipExtra.AES_STRENGTH: Final
+field archivey.types.ZipExtra.AES_VENDOR_VERSION: Final
+field archivey.types.ZipExtra.COMPRESS_TYPE: Final
+field archivey.types.ZipExtra.EXTRA_FIELDS: Final
+field archivey.types.ZipExtra.VOLUME_COUNT: Final
 module archivey.detection
 class archivey.detection.DetectionConfidence(Enum)
 enum archivey.detection.DetectionConfidence
@@ -1343,6 +1430,7 @@ attribute archivey.formats.CodecHandler.checks_content = False
 attribute archivey.formats.CodecHandler.concatenated = True
 method archivey.formats.CodecHandler.decompressor(self, call: CodecCall) -> Decompressor
 attribute archivey.formats.CodecHandler.extension_aliases = ()
+attribute archivey.formats.CodecHandler.extra_keys = ()
 attribute archivey.formats.CodecHandler.frame_check = None
 attribute archivey.formats.CodecHandler.further_stream_magic = None
 method archivey.formats.CodecHandler.further_stream_restarts(self, head: bytes) -> bool
@@ -1369,6 +1457,7 @@ property archivey.formats.Decompressor.needs_input: bool
 property archivey.formats.Decompressor.unused_data: bytes
 class archivey.formats.FormatHandler(ABC)
 attribute archivey.formats.FormatHandler.extensions = ()
+attribute archivey.formats.FormatHandler.extra_keys = ()
 attribute archivey.formats.FormatHandler.install_hint = None
 attribute archivey.formats.FormatHandler.magic = ()
 attribute archivey.formats.FormatHandler.probe = None
@@ -1381,8 +1470,8 @@ method archivey.formats.FormatReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.FormatReader.close(self) -> None
 method archivey.formats.FormatReader.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.ForwardStream()
-init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable[[int, int], None], decompress: Callable[[int, StreamFormat | PluginStream], ForwardStream] | None = None) -> None
-method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat | PluginStream) -> ForwardStream
+init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable[[int, int], None], decompress: Callable[[int, StreamFormat], ForwardStream] | None = None) -> None
+method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat) -> ForwardStream
 property archivey.formats.ForwardStream.offset: int
 method archivey.formats.ForwardStream.read(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
@@ -1399,6 +1488,7 @@ method archivey.formats.Hasher.digest(self) -> bytes
 method archivey.formats.Hasher.update(self, data: bytes, /) -> None
 class archivey.formats.IndexedFormatHandler(FormatHandler)
 attribute archivey.formats.IndexedFormatHandler.extensions = ()
+attribute archivey.formats.IndexedFormatHandler.extra_keys = ()
 attribute archivey.formats.IndexedFormatHandler.install_hint = None
 attribute archivey.formats.IndexedFormatHandler.magic = ()
 attribute archivey.formats.IndexedFormatHandler.non_seekable_reason = None
@@ -1454,10 +1544,6 @@ enum archivey.formats.PasswordConfirmVerdict
 value archivey.formats.PasswordConfirmVerdict.REJECTED = 'rejected'
 value archivey.formats.PasswordConfirmVerdict.CONFIRMED = 'confirmed'
 value archivey.formats.PasswordConfirmVerdict.INCONCLUSIVE = 'inconclusive'
-class archivey.formats.PluginContainer(StrEnum)
-enum archivey.formats.PluginContainer
-class archivey.formats.PluginStream(StrEnum)
-enum archivey.formats.PluginStream
 class archivey.formats.ProbeContext(Protocol)
 init archivey.formats.ProbeContext(*args, **kwargs)
 method archivey.formats.ProbeContext.decodes(self, end: int | None = None) -> bool | None
@@ -1485,8 +1571,8 @@ method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, 
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
-method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat | PluginStream, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
-method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat | PluginStream, *, max_size: int, one_stream: bool = False) -> bytes
+method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
+method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, max_size: int, one_stream: bool = False) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
@@ -1525,6 +1611,7 @@ property archivey.formats.RestartableDecompressor.needs_input: bool
 property archivey.formats.RestartableDecompressor.unused_data: bytes
 class archivey.formats.SequentialFormatHandler(FormatHandler)
 attribute archivey.formats.SequentialFormatHandler.extensions = ()
+attribute archivey.formats.SequentialFormatHandler.extra_keys = ()
 attribute archivey.formats.SequentialFormatHandler.install_hint = None
 attribute archivey.formats.SequentialFormatHandler.magic = ()
 method archivey.formats.SequentialFormatHandler.open_sequential(self, context: ReaderContext) -> SequentialReader

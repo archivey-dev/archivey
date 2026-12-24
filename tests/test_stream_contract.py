@@ -945,11 +945,29 @@ class _RoomyBudget:
     def _read_cap(self, n: int) -> int:
         return n
 
+    def _step(self) -> int:
+        return 1 << 16
+
 
 def _budget_draws(inner: BinaryIO) -> io.IOBase:
     from archivey.internal.streams.counting import BudgetDrawStream
 
     return BudgetDrawStream(inner, cast("NestDraws", _RoomyBudget()))
+
+
+class _SteppedBudget(_RoomyBudget):
+    """One whose reads go in short steps."""
+
+    def _step(self) -> int:
+        return 64
+
+
+def _budget_draws_unsized(inner: BinaryIO) -> io.IOBase:
+    """Over a stream whose end is not known, so a forward seek reads the gap."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    unsized = cast("BinaryIO", _Unsized(inner))
+    return BudgetDrawStream(unsized, cast("NestDraws", _SteppedBudget()))
 
 
 def _decoded_window(inner: BinaryIO) -> io.IOBase:
@@ -1009,6 +1027,7 @@ _RETRY_ONLY: dict[str, Factory] = {
     "ArchiveSource-drain": _draining_source,
     "ArchiveSource-seekable-drain": _draining_seekable_source,
     "BudgetDrawStream": _budget_draws,
+    "BudgetDrawStream-unsized": _budget_draws_unsized,
     "ReadAheadStream-walk": _walk_buffer,
     "ReadAheadStream-pipe-walk": _pipe_walk_buffer,
     "_DecodedWindow": _decoded_window,

@@ -67,11 +67,13 @@ from archivey.formats import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     CompressionAlgorithm,
     MemberType,
+    SquashfsExtra,
     StreamFormat,
 )
 
@@ -463,6 +465,12 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             )
         if self._sb.fragment_table == _NO_TABLE:
             raise CorruptionError("the SquashFS image has fragments but no table")
+        # Checked here, not with the other tables at the open: an image whose files
+        # have no tails never reads this one.
+        if self._sb.fragment_table >= self._sb.bytes_used:
+            raise CorruptionError(
+                "the SquashFS fragment table starts past the image end"
+            )
         block, within = divmod(index * _FRAGMENT_ENTRY.size, _METADATA_SIZE)
         (pointer,) = self._read_struct(
             self._sb.fragment_table + 8 * block, "<Q", "the fragment table index"
@@ -1026,7 +1034,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                 member.link_target = self._context.decode_name(target)
             else:
                 member.type = MemberType.OTHER
-                member.extra["special_file_type"] = _SPECIAL[entry.kind]
+                member.extra[EXTRA_SPECIAL_FILE_TYPE] = _SPECIAL[entry.kind]
         return MemberRecord(member, location)
 
     @override
@@ -1065,8 +1073,8 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             format_version="4.0",
             extra=ArchiveInfoExtra(
                 {
-                    "squashfs.compressor": self._compressor,
-                    "squashfs.block_size": self._sb.block_size,
+                    SquashfsExtra.COMPRESSOR: self._compressor,
+                    SquashfsExtra.BLOCK_SIZE: self._sb.block_size,
                 }
             ),
         )
@@ -1116,6 +1124,10 @@ class SquashfsHandler(IndexedFormatHandler):
     """SquashFS 4.0 images: ``.squashfs``, ``.sqfs`` and snap packages."""
 
     format = ArchiveFormat.SQUASHFS
+    extra_keys = (
+        SquashfsExtra.COMPRESSOR,
+        SquashfsExtra.BLOCK_SIZE,
+    )
     extensions = (".squashfs", ".sqfs", ".snap")
     # The tables are at offsets the superblock gives, past the data blocks.
     non_seekable_reason = "its directory and inode tables come after the file data"
