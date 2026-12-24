@@ -103,7 +103,6 @@ from archivey.types import (
     CompressionMethod,
     MemberStreams,
     MemberType,
-    PluginStream,
     StreamFormat,
 )
 
@@ -190,13 +189,13 @@ class _IndexReportRecorder(DiagnosticCollector):
 
 
 def _stream_compression(
-    stream: StreamFormat | PluginStream,
+    stream: StreamFormat,
 ) -> tuple[CompressionMethod, ...]:
     """The one member's ``compression``: the method a ZIP or 7z member compressed the
     same way lists. Empty for a stream no ``CompressionAlgorithm`` member names
     (uu, base64, a plugin codec): ``UNKNOWN`` means a method archivey
     cannot decode, and these decode."""
-    method = stream_methods().get(stream) if isinstance(stream, StreamFormat) else None
+    method = stream_methods().get(stream)
     return () if method is None else (CompressionMethod(method),)
 
 

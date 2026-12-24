@@ -1,8 +1,7 @@
 """The shared structures archivey reads formats with, open to formats from outside.
 
 **Experimental.** This interface, and the names that exist only for it
-(:class:`~archivey.types.PluginContainer`, :class:`~archivey.types.PluginStream`,
-``FormatPolicy.replace`` and ``FormatInfo.from_plugin``), is outside the stability
+(``FormatPolicy.replace`` and ``FormatInfo.from_plugin``), is outside the stability
 policy: any release may change or remove it, a patch release included, with no
 deprecation warning first. Pin the exact archivey version a plugin is tested with.
 
@@ -130,8 +129,6 @@ from archivey.types import (
     ExtraKey,
     MemberType,
     PasswordConfirmVerdict,
-    PluginContainer,
-    PluginStream,
     SpecialFileType,
     StreamFormat,
 )
@@ -157,8 +154,6 @@ __all__ = [
     "NativeError",
     "NeedsPassword",
     "PasswordConfirmVerdict",
-    "PluginContainer",
-    "PluginStream",
     "ProbeContext",
     "ReadProgress",
     "ReaderArchiveInfo",
@@ -761,8 +756,7 @@ class ForwardStream:
         self,
         read: Callable[[int], bytes],
         skip: Callable[[int, int], None],
-        decompress: Callable[[int, StreamFormat | PluginStream], ForwardStream]
-        | None = None,
+        decompress: Callable[[int, StreamFormat], ForwardStream] | None = None,
     ) -> None:
         self._read_fn = read
         self._skip_fn = skip
@@ -880,10 +874,10 @@ class ForwardStream:
             self._skip_fn(self._offset, left)
             self._offset += left
 
-    def decompress(self, stream_format: StreamFormat | PluginStream) -> ForwardStream:
+    def decompress(self, stream_format: StreamFormat) -> ForwardStream:
         """The rest of the archive, from :attr:`offset` on, decoded as a
         ``stream_format`` compression stream (``StreamFormat.GZIP``, ``XZ``, ``ZSTD``,
-        …, or the :class:`~archivey.types.PluginStream` of a codec added with
+        …, or the stream format of a codec added with
         :func:`register_codec`): the payload of an RPM after its headers, say.
 
         Read the archive from the returned stream after this call: this one refuses
@@ -901,7 +895,7 @@ class ForwardStream:
         :attr:`SequentialReader.data_on_demand`) is right from the open.
 
         The caller's ``FormatPolicy`` holds here as for a member: under
-        ``plugins=False`` a ``PluginStream`` raises ``UnsupportedFeatureError``, and a
+        ``plugins=False`` a plugin's stream raises ``UnsupportedFeatureError``, and a
         package the policy turns off (``exclude_libraries`` or ``only_libraries``)
         reads as missing. ``only`` and the
         format entries of ``exclude`` do not apply, since they check only the file the
@@ -1271,7 +1265,7 @@ class ReaderContext:
     # What :meth:`decompress_block` calls. Internal, set by the adapter.
     _decompress_block: (
         Callable[
-            [bytes, CompressionAlgorithm | StreamFormat | PluginStream, int, bool],
+            [bytes, CompressionAlgorithm | StreamFormat, int, bool],
             bytes,
         ]
         | None
@@ -1320,7 +1314,7 @@ class ReaderContext:
         decompress: Callable[
             [
                 BinaryIO,
-                CompressionAlgorithm | StreamFormat | PluginStream,
+                CompressionAlgorithm | StreamFormat,
                 int | None,
                 bytes | None,
                 bool,
@@ -2061,7 +2055,7 @@ class ReaderContext:
     def decompress(
         self,
         data: BinaryIO,
-        method: CompressionAlgorithm | StreamFormat | PluginStream,
+        method: CompressionAlgorithm | StreamFormat,
         *,
         size: int | None = None,
         properties: bytes | None = None,
@@ -2086,12 +2080,11 @@ class ReaderContext:
         with its own framing, decoded as a file of that format is: ``ZLIB`` (deflate
         with the zlib header and Adler-32), ``GZIP``, ``XZ``, ``LZMA_ALONE``, ``LZIP``
         and the others ``StreamFormat`` names, or a registered codec's
-        :class:`~archivey.types.PluginStream` member. Any other method raises
-        ``UnsupportedFeatureError``, and one whose optional package is missing raises
-        ``PackageNotInstalledError``.
+        own name. Any other method raises ``UnsupportedFeatureError``, and one whose
+        optional package is missing raises ``PackageNotInstalledError``.
 
         The caller's ``FormatPolicy`` holds for each member: under ``plugins=False`` a
-        ``PluginStream`` raises ``UnsupportedFeatureError`` before the codec runs, and
+        plugin's stream raises ``UnsupportedFeatureError`` before the codec runs, and
         a package the policy turns off (``exclude_libraries`` or ``only_libraries``)
         raises ``PackageNotInstalledError``.
         ``only`` and the format entries of ``exclude`` do not apply: they check only the
@@ -2156,7 +2149,7 @@ class ReaderContext:
     def decompress_block(
         self,
         data: bytes,
-        method: CompressionAlgorithm | StreamFormat | PluginStream,
+        method: CompressionAlgorithm | StreamFormat,
         *,
         max_size: int,
         one_stream: bool = False,
@@ -2348,11 +2341,11 @@ class FormatHandler(ABC):
     instantiated by a caller; archivey makes the instance it opens with."""
 
     format: ClassVar[ArchiveFormat]
-    """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin builds it from a
-    :class:`~archivey.types.PluginContainer` member; a built-in format keeps its
-    :class:`~archivey.ContainerFormat` member. A handler that replaces a built-in reader
-    through ``FormatPolicy(replace=)`` uses the built-in format, such as
-    ``ArchiveFormat.ZIP``, and is not registered."""
+    """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin gives it a name no
+    other container or compression has: ``ArchiveFormat("zoo")``. Another case, or
+    ``-`` for ``_``, does not make a name free: registration refuses it. A handler that
+    replaces a built-in reader through ``FormatPolicy(replace=)`` uses the built-in
+    format, such as ``ArchiveFormat.ZIP``, and is not registered."""
 
     extensions: ClassVar[tuple[str, ...]] = ()
     """File extensions with the dot (``".zoo"``). An extension a built-in format uses
@@ -2900,9 +2893,9 @@ class CodecHandler(ABC):
     file of the format reports it as ``ARCHIVE_TRAILING_DATA``.
     """
 
-    stream_format: ClassVar[PluginStream]
-    """The format, a member of a :class:`~archivey.types.PluginStream` subclass. Its value
-    is the file extension, without the dot."""
+    stream_format: ClassVar[StreamFormat]
+    """The format's name, which no other container or compression has, in any case:
+    ``StreamFormat("lzham")``. It is also the file extension, without the dot."""
 
     extension_aliases: ClassVar[tuple[str, ...]] = ()
     """Other file extensions, with the dot, besides ``"." + stream_format.value``.

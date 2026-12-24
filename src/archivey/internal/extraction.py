@@ -13,8 +13,8 @@ Hardlinks (TAR ordering guarantees the source precedes its links) are resolved b
 selected link's source is not on disk (excluded by a filter or selector, or not
 written), a re-readable (seekable) source gets an empty placeholder file at the link's
 place in archive order, which a single second pass fills; a forward-only source is
-unrecoverable and fails per ``OnError``. See ``safe-extraction`` / ``format-tar`` for
-the normative spec.
+unrecoverable and fails per ``OnError``. See the ``safe-extraction`` spec and
+the Guarantees in ``dev-docs/formats/tar.md``.
 
 The optional *planned single pass* optimization (staging an excluded source during the
 first pass when a free member list exists) is deliberately not implemented here — it is an

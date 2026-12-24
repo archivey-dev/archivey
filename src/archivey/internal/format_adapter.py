@@ -110,6 +110,7 @@ from archivey.internal.format_table import HandlerEntry, load, replaceable_conta
 from archivey.internal.logs import detection as detection_logger
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
 from archivey.internal.nesting import MAX_NESTED_DEPTH, reading_inside
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates, unverified_data_error
@@ -137,7 +138,6 @@ from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWa
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
-    AnyStreamFormat,
     Codec,
     CodecId,
     CodecParams,
@@ -197,8 +197,6 @@ from archivey.types import (
     MagicSignature,
     MemberStreams,
     MemberType,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
     Verification,
 )
@@ -635,7 +633,7 @@ class _PluginAdapter(BaseArchiveReader):
 
     def _refuse_codec_off_by_policy(self, method: object) -> None:
         """Refuse a codec ``config.formats`` turns off, before its code runs."""
-        if not isinstance(method, (StreamFormat, PluginStream, CompressionAlgorithm)):
+        if not isinstance(method, (StreamFormat, CompressionAlgorithm)):
             return
         refusal = self._config.formats._codec_refusal(method)
         if refusal is not None:
@@ -646,7 +644,7 @@ class _PluginAdapter(BaseArchiveReader):
     def _decompress(
         self,
         data: BinaryIO,
-        method: CompressionAlgorithm | AnyStreamFormat,
+        method: CompressionAlgorithm | StreamFormat,
         size: int | None,
         properties: bytes | None,
         one_stream: bool = False,
@@ -664,7 +662,7 @@ class _PluginAdapter(BaseArchiveReader):
         whole_file = not one_stream
         call = "decompress_block" if block else "decompress"
         self._refuse_codec_off_by_policy(method)
-        is_stream = isinstance(method, (StreamFormat, PluginStream))
+        is_stream = isinstance(method, StreamFormat)
         if one_stream and is_stream and method not in _ONE_STREAM_FORMATS:
             raise UnsupportedFeatureError(
                 f"ReaderContext.{call}(one_stream=True) does not decode "
@@ -748,7 +746,7 @@ class _PluginAdapter(BaseArchiveReader):
     def _decompress_block(
         self,
         data: bytes,
-        method: CompressionAlgorithm | AnyStreamFormat,
+        method: CompressionAlgorithm | StreamFormat,
         size: int,
         one_stream: bool,
     ) -> bytes:
@@ -796,7 +794,7 @@ class _PluginAdapter(BaseArchiveReader):
     def _codec_params(
         self,
         codec: CodecId,
-        method: CompressionAlgorithm | AnyStreamFormat,
+        method: CompressionAlgorithm | StreamFormat,
         size: int | None,
         properties: bytes | None,
         *,
@@ -817,7 +815,7 @@ class _PluginAdapter(BaseArchiveReader):
         params = CodecParams(
             single_stream=not is_stream and codec in (Codec.BZIP2, Codec.LZMA_ALONE)
         )
-        if isinstance(method, PluginStream):
+        if is_plugin_name(method):
             # A registered codec parses its own properties (``CodecCall``).
             params = CodecParams(unpack_size=size, properties=properties)
         if codec is Codec.LZMA or codec is Codec.LZMA2:
@@ -2849,9 +2847,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         # access keeps each layer's codec and views by where it starts, so a walk
         # started over reads through the ones it opened before.
         self._layer_streams: list[BinaryIO] = []
-        self._layer_sources: dict[
-            tuple[int, int, StreamFormat | PluginStream], SharedSource
-        ] = {}
+        self._layer_sources: dict[tuple[int, int, StreamFormat], SharedSource] = {}
         # What the walk decodes on the reader's behalf, held to
         # ``decoder_limits.max_ratio`` while listing too (``_ratio_guarded``): the
         # layers' decoded bytes, each layer by its number, and the members' decoded
@@ -3273,7 +3269,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         walk: _Walk,
         parent: _Layer,
         offset: int,
-        stream_format: StreamFormat | PluginStream,
+        stream_format: StreamFormat,
     ) -> ForwardStream:
         """``ForwardStream.decompress``: a layer over the decoded bytes of the
         compression stream that starts at ``offset`` of ``parent``, which becomes the
@@ -3372,11 +3368,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 shared,
                 compressed=True,
-                layer_name=(
-                    stream_format.name.lower()
-                    if isinstance(stream_format, StreamFormat)
-                    else str(stream_format)
-                ),
+                layer_name=stream_format.name.lower(),
             )
         walk.layer = layer
         return layer.forward
@@ -4761,7 +4753,7 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
     """Refuse a handler ``register_format`` cannot take, before anything is
     registered; return its format.
 
-    The handler must be one of the two shapes, with a new :class:`PluginContainer`
+    The handler must be one of the two shapes, with a new container name
     and an ``UNCOMPRESSED`` stream. Its ``format=`` spellings and extensions (with a
     sequential format's compressed pairs) must be new, so registering it never
     changes what an existing spelling or extension means.
@@ -4779,11 +4771,6 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
         raise ArchiveyUsageError(
             f"{plugin.__name__}.format must be an ArchiveFormat, got {fmt!r}"
         )
-    if not isinstance(fmt.container, PluginContainer):
-        raise ArchiveyUsageError(
-            f"{plugin.__name__}.format must use a PluginContainer member as its "
-            f"container, got {fmt.container!r}"
-        )
     sequential = issubclass(plugin, SequentialFormatHandler)
     if fmt.stream != StreamFormat.UNCOMPRESSED:
         raise ArchiveyUsageError(
@@ -4795,28 +4782,14 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
             )
         )
     registry = get_registry()
-    if registry.registered_reader(fmt) is not None:
-        raise ArchiveyUsageError(f"Format {fmt.display_name} is already registered")
-    value = fmt.container.value
-    if value in {c.value for c in ContainerFormat}:
-        raise ArchiveyUsageError(
-            f"{plugin.__name__}: container value {value!r} is a built-in format's"
-        )
-    for other in registry.list_known_formats():
-        if isinstance(other.container, PluginContainer) and (
-            other.container.value == value
-        ):
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: container value {value!r} is already used by "
-                f"{other.display_name}"
-            )
+    registry.check_new_name(plugin.__name__, fmt.container)
     for each in (fmt, *(compressed_formats(fmt) if sequential else ())):
         clash = plugin_spelling_clash(each)
         if clash is not None:
             spelling, owner = clash
             raise ArchiveyUsageError(
                 f"{plugin.__name__}: format= spelling {spelling!r} already names "
-                f"{owner.display_name}; choose a container value and member name no "
+                f"{owner.display_name}; choose a container name no "
                 "format uses"
             )
     for ext in plugin.extensions:
