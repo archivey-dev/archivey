@@ -176,6 +176,7 @@ often they turn out to be the right place:
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
 | Something went red or broke (a scheduled job, a dependency, a new CPython), or a security report or issue arrived: what is the smallest next step? | `dev-docs/maintenance.md` |
 | How does the TAR reader do on crafted archives, next to GNU tar and tar-codec? | [`tar-minefield-results.md`](tar-minefield-results.md): 81 cases, per policy, with a reason per difference |
+| How does the ZIP reader do on crafted, ambiguous archives, next to other tools? | [`2026-12-zipdiff.md`](investigations/2026-12-zipdiff.md): the first run on ZipDiff's 5,927 ZIPs, with a reason per difference; `tests/test_zipdiff_corpus.py` pins the current results |
 | Is this a known defect / upstream bug? | `dev-docs/known-issues.md`, `dev-docs/investigations/` |
 | Where does listing time go, and how do I measure it? | [`investigations/listing-speed.md`](investigations/listing-speed.md), [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md) (end-to-end workloads); `benchmarks/zip_listing_baseline.py`, `benchmarks/tar_listing_baseline.py`, `benchmarks/archive_workloads.py` |
 | What went wrong for apps built on the public API (archive-inventory apps, #2066/#2069), and where each finding went | [`investigations/archive-inventory-apps-2026-12.md`](investigations/archive-inventory-apps-2026-12.md) |
