@@ -245,9 +245,10 @@ class SegmentCodec(Protocol):
         config: StreamConfig,
         *,
         repeat_verdict: bool = True,
+        stamp: Callable[[ArchiveyError], None] | None = None,
     ) -> BinaryIO:
         """The decoded bytes of ``segment``, from its first byte, read from the
-        seekable codec input ``source``. ``repeat_verdict`` as for
+        seekable codec input ``source``. ``repeat_verdict`` and ``stamp`` as for
         ``open_codec_stream``."""
         ...
 
@@ -292,6 +293,12 @@ class StructuredCodec(SegmentCodec, Protocol):
         self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
     ) -> tuple[bool, bool]:
         """``(every_unit_checked, sizes_stored)`` for the segment starting there."""
+        ...
+
+    def stream_sizes_stored(
+        self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+    ) -> bool:
+        """Whether the stream gives the decoded size of each unit that passes."""
         ...
 
 
@@ -470,14 +477,18 @@ def open_segment(
     config: StreamConfig,
     *,
     repeat_verdict: bool = True,
+    stamp: Callable[[ArchiveyError], None] | None = None,
 ) -> BinaryIO:
     """Read ``segment`` of the seekable codec input ``source``: a stream whose offsets
     count from the segment's first byte, whose seek points are its unit starts, and
     whose read raises where the codec raises (design §1). ``repeat_verdict=False``, as
     for ``open_codec_stream``, raises each error as the decoder raises it: a container
     walk reads the segment only through views, and a repeated verdict would drop the
-    prefix of a read that reaches the damage."""
-    return codec.open(source, segment, config, repeat_verdict=repeat_verdict)
+    prefix of a read that reaches the damage. ``stamp`` is called with each error the
+    stream raises, as there."""
+    return codec.open(
+        source, segment, config, repeat_verdict=repeat_verdict, stamp=stamp
+    )
 
 
 class _Bzip2Segments:
@@ -564,6 +575,7 @@ class _Bzip2Segments:
         config: StreamConfig,
         *,
         repeat_verdict: bool = True,
+        stamp: Callable[[ArchiveyError], None] | None = None,
     ) -> BinaryIO:
         from archivey.internal.streams.codecs import Codec
         from archivey.internal.streams.codecs.registry import stream_codec
@@ -623,6 +635,7 @@ class _Bzip2Segments:
         return ArchiveStreamImpl(
             engine,
             translate=codec.translate,
+            stamp=stamp,
             lazy=False,
             seekable=True,
             rewind_warning=None,
@@ -1036,6 +1049,12 @@ class _XzSegments:
         checked = check != lzma.CHECK_NONE and lzma.is_check_supported(check)
         return checked, sizes
 
+    def stream_sizes_stored(
+        self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+    ) -> bool:
+        """When the index parses: a block's own header may store no size."""
+        return bool(_xz_index(read_at, memo))
+
     def open(
         self,
         source: BinaryIO,
@@ -1043,6 +1062,7 @@ class _XzSegments:
         config: StreamConfig,
         *,
         repeat_verdict: bool = True,
+        stamp: Callable[[ArchiveyError], None] | None = None,
     ) -> BinaryIO:
         from archivey.internal.streams.codecs import Codec
         from archivey.internal.streams.codecs.registry import stream_codec
@@ -1085,6 +1105,7 @@ class _XzSegments:
         return ArchiveStreamImpl(
             engine,
             translate=codec.translate,
+            stamp=stamp,
             lazy=False,
             seekable=True,
             rewind_warning=None,

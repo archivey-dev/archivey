@@ -28,6 +28,7 @@ from archivey.exceptions import (
 from archivey.internal.backends.rar.crypto import (
     RarKdfCache,
     _HeaderDecryptStream,
+    aes_cbc_decrypt,
 )
 from archivey.internal.backends.rar.headers import (
     _MAX_DAMAGED_HEADER_CHAIN,
@@ -49,6 +50,7 @@ from archivey.internal.backends.rar.headers import (
     _append_damaged_service_header,
     _archive_offset,
     _charge_metadata,
+    _comment_digest_matches,
     _crc32,
     _crc_damaged_service_header,
     _damaged_header,
@@ -68,21 +70,23 @@ from archivey.internal.backends.rar.headers import (
     _Rar3Comment,
     _RarHeaderCrcError,
     _RarHeaderCutError,
+    _RarHeaderSizeError,
     _RarSalvage,
     _read_comment,
     _Readable,
     _require_exact,
-    _restarts_solid,
     _salvaged_damage,
     _scan_after_end_block,
     _seek_after_packed,
     _seek_to,
     _set_uow_owner,
     _settle_damaged_split_after,
+    _settle_unknown_stored_size,
     _solid_damage_after,
     _span_in_file,
     comment_metadata_bytes,
 )
+from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.listing_limits import text_bytes
 from archivey.internal.password import wrong_password_error
@@ -192,6 +196,9 @@ def _rar3_fallback_codec(
 
 
 _RAR3_FILE_SALT = 0x0400
+# The extract version from which a RAR3/4 member's data is AES-128 encrypted (RAR 2.9).
+# Earlier versions used RAR 2.0's own cipher, which archivey does not decrypt.
+RAR3_AES_EXTRACT_VERSION = 29
 
 
 _RAR3_FILE_VERSION = 0x0800
@@ -676,7 +683,8 @@ def _read_rar3_block(
 
     Nothing is checked but the framing: the CRC16 covers type-specific bytes, so the
     caller checks it. A header the file holds only part of raises
-    :class:`_RarHeaderCutError`; an invalid size raises :class:`CorruptionError`.
+    :class:`_RarHeaderCutError`; an invalid size raises :class:`_RarHeaderSizeError`,
+    or a plain ``CorruptionError`` when the header's CRC16 matches.
     """
     header_offset = _archive_offset(header_fd)
     buf = read_exact(header_fd, _S_BLK_HDR.size)
@@ -687,7 +695,7 @@ def _read_rar3_block(
 
     header_crc, block_type, flags, header_size = _S_BLK_HDR.unpack_from(buf)
     if header_size < _S_BLK_HDR.size:
-        raise CorruptionError(f"Invalid RAR3 header size: {header_size}")
+        raise _RarHeaderSizeError(f"Invalid RAR3 header size: {header_size}")
     if header_size > _S_BLK_HDR.size:
         rest = read_exact(header_fd, header_size - _S_BLK_HDR.size)
         if len(rest) != header_size - _S_BLK_HDR.size:
@@ -699,6 +707,15 @@ def _read_rar3_block(
 
     pos = _S_BLK_HDR.size
     if flags & _RAR3_LONG_BLOCK:
+        if header_size < pos + 4:
+            # The size is too small, but the CRC16 it frames can still be checked. One
+            # that matches means the header was written this way, not damaged: it
+            # refuses the archive, as any other invalid field under a good CRC does.
+            written = header_crc == _crc32(hdata[2:]) & 0xFFFF
+            raise (CorruptionError if written else _RarHeaderSizeError)(
+                f"Invalid RAR3 header size: {header_size}, too small for the packed "
+                "size its flags declare"
+            )
         add_size, pos = _load_le32(hdata, pos)
     else:
         add_size = 0
@@ -739,7 +756,8 @@ class _Rar3Walk:
     RAR5 walk; otherwise it stops the walk (``RarArchive.damaged``), and so does a
     damaged end block with only zeros after it. In an encrypted header, either
     failure is a wrong password until the password is proven
-    (:func:`_header_failure`), and a damaged one is not followed. Any other invalid
+    (:func:`_header_failure`), and a damaged one is not followed. A header size that
+    cannot be one is damage too, with nothing to follow. Any other invalid
     header raises.
 
     In salvage mode (``salvage``), a plain walk that stops on damage searches on
@@ -1084,9 +1102,13 @@ class _Rar3Walk:
             try:
                 block = self._read_block()
             except CorruptionError as exc:
-                # An invalid header size: by default it refuses the archive at
-                # open. Salvage searches on past it.
-                if not self._can_salvage() or isinstance(exc, EncryptionError):
+                # An invalid header size is a damaged header: after MAIN it ends the
+                # walk with the members before it listed. Salvage searches on past
+                # it, and past any other error here.
+                if isinstance(exc, EncryptionError) or not (
+                    self._can_salvage()
+                    or (isinstance(exc, _RarHeaderSizeError) and self._main_passed)
+                ):
                     raise
                 if self._main_passed:
                     self.damaged = _add_damage(
@@ -1200,9 +1222,8 @@ class _Rar3Walk:
                     _no_header(source, header_start, encrypted_cut=bool(salt))
                 )
                 return None
-            header_fd = _rar3_decrypt_header(
-                source, salt, password, self.kdf_cache, excluded=self.excluded
-            )
+            key, iv = self._header_key(password, salt)
+            header_fd = _HeaderDecryptStream(source, key, iv, excluded=self.excluded)
 
         try:
             block = _read_rar3_block(header_fd, header_start, block_encrypted)
@@ -1226,6 +1247,34 @@ class _Rar3Walk:
                 self._set_truncated(cut)
                 self.damage_stop = self._can_salvage()
         return block
+
+    def _header_key(self, password: str | bytes, salt: bytes) -> tuple[bytes, bytes]:
+        """The key and IV of the encrypted header the source is at.
+
+        Until a header proves the password, the form of it that decrypts this one to a
+        header whose CRC16 passes is found (:meth:`RarKdfCache.rar3_for`); the headers
+        after it, in this volume and the next, use that form.
+        """
+        if self.password_proven:
+            return self.kdf_cache.rar3(password, salt)
+        source = self.source
+        start = source.tell()
+
+        def reads(key: bytes, iv: bytes) -> bool:
+            stream = _HeaderDecryptStream(source, key, iv, excluded=self.excluded)
+            try:
+                block = _read_rar3_block(stream, start, True)
+            except CorruptionError:
+                return False
+            finally:
+                source.seek(start)
+            return (
+                block is not None
+                and block.header_crc
+                == _crc32(block.hdata[2 : block.header_size]) & 0xFFFF
+            )
+
+        return self.kdf_cache.rar3_for(password, salt, reads, proof=True)
 
     def _on_main(self, block: _Rar3Block) -> None:
         """Read the archive flags, and the old-style comment, from ``MAIN``."""
@@ -1348,12 +1397,12 @@ class _Rar3Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SUB`` is reported as a damaged
         service header and nothing in it is read, as ``unrar`` skips it.
         """
-        restarts = block.block_type == _RAR3_FILE and _restarts_solid(
-            member, damaged=damaged
-        )
+        starts = restarts = False
+        if block.block_type == _RAR3_FILE:
+            starts, restarts = walk_solid_start(member, damaged=damaged)
         if restarts:
             self.solid_damage = None
-        member.after_damaged_header = self.solid_damage
+        member.after_damaged_header = None if starts else self.solid_damage
         self.resume_from = block.data_offset
         if damaged:
             member.damaged_header = (self.volume_index, block.start)
@@ -1659,12 +1708,22 @@ class _Rar3Walk:
     ) -> bool:
         """Whether a service header is a ``CMT`` comment the walk can read now.
 
-        That is a plain, unsplit, non-empty one, stored or small enough for a
-        compressed comment, whose data the file holds in full.
+        That is an unsplit, non-empty one, stored or small enough for a compressed
+        comment, whose data the file holds in full. An encrypted one is read under the
+        header password only: with plain headers nothing has proven a password, and a
+        comment is not worth asking for one.
         """
         return (
             member.filename == "CMT"
-            and not member.is_encrypted
+            and (
+                not member.is_encrypted
+                or (
+                    self.has_header_encryption
+                    and member.rar3_salt is not None
+                    and (member.extract_version or 0) >= RAR3_AES_EXTRACT_VERSION
+                    and packed_size % 16 == 0
+                )
+            )
             and not member.split_before
             and not member.split_after
             and packed_size > 0
@@ -1681,7 +1740,10 @@ class _Rar3Walk:
     def _read_comment_service(
         self, member: RarMemberInfo, data_offset: int, packed_size: int
     ) -> None:
-        """Read a ``CMT`` service header's data as the archive or solid file comment."""
+        """Read a ``CMT`` service header's data as the archive or solid file comment.
+
+        A stored comment whose CRC32 does not match is left out, as ``unrar`` shows
+        none and as a compressed one is (``RarReader._resolve_rar3_comment``)."""
         source = self.source
         # The span the walk skips below, so no byte is read both as
         # comment data and as a later header, which let a stack of small
@@ -1693,8 +1755,16 @@ class _Rar3Walk:
         utf16 = bool(
             member.mode is not None and member.mode & _RAR3_SUBHEAD_CMT_UNICODE
         )
+        if member.is_encrypted:
+            assert self.password is not None and member.rar3_salt is not None
+            key, iv = self.kdf_cache.rar3(self.password, member.rar3_salt)
+            raw = aes_cbc_decrypt(raw, key, iv, self.excluded)
+            if member.is_stored:
+                raw = raw[: member.file_size]
         cmt: str | _Rar3Comment
         if member.is_stored:
+            if not _comment_digest_matches(member, raw):
+                return
             cmt = decode_rar3_cmt_text(raw, utf16=utf16, encoding=self.name_encoding)
         else:
             # Compressed: ``unrar`` decodes it in the reader layer, as it
@@ -1707,7 +1777,8 @@ class _Rar3Walk:
                 unpacked_size=member.file_size,
                 extract_version=member.extract_version or 0,
                 compress_type=member.compress_type,
-                flags=member.flags,
+                # ``raw`` is plaintext now.
+                flags=member.flags & ~(_RAR3_FILE_PASSWORD | _RAR3_FILE_SALT),
                 crc16=member.crc32 & 0xFFFF,
                 crc32=member.crc32,
                 utf16=utf16,
@@ -1759,18 +1830,6 @@ class _Rar3Walk:
             default_stop=self.default_stop,
             default_needs_next=self.default_needs_next,
         )
-
-
-def _rar3_decrypt_header(
-    source: BinaryIO,
-    salt: bytes,
-    password: str | bytes,
-    kdf_cache: RarKdfCache,
-    *,
-    excluded: frozenset[OptionalLibrary],
-) -> _HeaderDecryptStream:
-    key, iv = kdf_cache.rar3(password, salt)
-    return _HeaderDecryptStream(source, key, iv, excluded=excluded)
 
 
 class _Rar3Name(NamedTuple):
@@ -1855,11 +1914,15 @@ def _parse_rar3_file_header(
 
     mtime: datetime | None = dos_to_datetime(dos_stamp)
 
+    # ``rar a -v -si`` writes all ones on every part but the last: it does not know the
+    # size yet. ``unrar`` reads the field the same way (``ReadHeader15``).
+    size_unknown = file_size == 0xFFFFFFFF
     if flags & _RAR3_FILE_LARGE:
         h1, pos = _load_le32(hdata, pos)
         h2, pos = _load_le32(hdata, pos)
         compress_size |= h1 << 32
         file_size |= h2 << 32
+        size_unknown = file_size == 0xFFFFFFFF_FFFFFFFF
 
     name, pos = _load_bytes(hdata, name_size, pos)
     name_end = pos
@@ -1952,7 +2015,9 @@ def _parse_rar3_file_header(
         if is_directory
         else _RAR3_DICT_BASE << ((flags & _RAR3_DICT_MASK) >> _RAR3_DICT_SHIFT),
         rar3_salt=rar3_salt,
+        size_unknown=size_unknown,
     )
+    _settle_unknown_stored_size(member)
     if is_service and filename == RAR3_UOW_NAME:
         # A service header's own data sits between the name and the salt: ``unrar``'s
         # ``ReadHeader15`` reads it right after the name, as the header's remaining

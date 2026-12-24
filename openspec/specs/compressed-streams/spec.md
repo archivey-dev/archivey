@@ -760,7 +760,9 @@ PPMd child MUST NOT be reused after a member that did not decode to its declared
 whose check value did not match, or that was refused, nor after the decoder sent the
 one-symbol decode that stops a worker waiting on input, since pyppmd can corrupt its
 memory there without crashing at once. A child SHALL serve at most a fixed number of
-decoders (64) before it is ended.
+decoders (64) before it is ended. The decoders of one stream (the members of a gzip
+file, the frames of a zstd file) SHALL count as one, so a file cut into many tiny units
+does not start a process for every 64 of them.
 
 A crash or an error in a child that served earlier decoders MUST NOT be charged to the
 decoder at once, since an earlier member may have left damage that surfaces only now:

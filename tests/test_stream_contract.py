@@ -954,6 +954,9 @@ class _RoomyBudget:
     def _read_cap(self, n: int) -> int:
         return n
 
+    def _step(self) -> int:
+        return 1 << 16
+
 
 def _budget_draws(inner: BinaryIO) -> io.IOBase:
     from archivey.internal.streams.counting import BudgetDrawStream

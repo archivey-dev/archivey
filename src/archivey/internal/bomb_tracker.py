@@ -36,6 +36,7 @@ from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
 )
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
@@ -468,6 +469,9 @@ class _RatioCheck:
         # ``read``): the next read returns them first. ``_pos`` is past them, the
         # caller is not.
         self._unread = b""
+        # The limit a seek went over. Until the next seek every read raises it again:
+        # the decoder may stand past its data, where a read would find another error.
+        self._refused: KeptError | None = None
         # The decoded length when known, so a read to the end inside the room stays
         # one read; a subclass sets it.
         self._size: int | None = None
@@ -511,6 +515,8 @@ class _RatioCheck:
         self._decoded = position
 
     def _raise_held(self) -> None:
+        if self._refused is not None:
+            self._refused.raise_again()
         if self._held is not None:
             err, self._held = self._held, None
             raise err
@@ -600,17 +606,22 @@ class _RatioCheck:
         # A seek drops the held error, as ReadAheadStream's does: it describes the
         # position the caller is leaving, and a rewind re-decodes from a resume point.
         # Unlike there, a refused seek drops it too; a decoder that has raised
-        # raises again on the next read.
+        # raises again on the next read, and a limit the seek went over is kept here
+        # (``_refused``).
         self._held = None
+        self._refused = None
         before, unread = self._pos, self._unread
         if unread and whence == io.SEEK_CUR:
             # The decoder is past the kept bytes, the caller is not.
             offset, whence = max(0, before - len(unread) + offset), io.SEEK_SET
         try:
             position = self._seek_steps(offset, whence)
-        except BaseException:
+        except BaseException as e:
+            if isinstance(e, ResourceLimitError):
+                self._refused = KeptError.of(e)
             # A seek that moved the decoder before it raised leaves the kept bytes
-            # behind it; one refused before moving leaves them for the next read.
+            # behind it; one refused before moving leaves them for the next read,
+            # except at a limit: reads raise ``_refused`` until the next seek.
             if self._pos != before:
                 self._unread = b""
             raise
