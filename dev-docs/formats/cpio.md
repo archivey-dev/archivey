@@ -148,7 +148,8 @@ odc they also share mode, owner, group, link count and modification time.
 1. **binary and odc** store the data with every name. The first name of each data size
    in the group is a `FILE`. A later name of the same size is a `HARDLINK` to it, and
    its own copy of the data is skipped. In odc, a later name with no data is a
-   `HARDLINK` to the group's latest `FILE`, unless the group's first name had none.
+   `HARDLINK` to the group's first name when that one had no data either, and otherwise
+   to the group's latest `FILE`.
 2. **newc and crc** store the data with one name, normally the last. The empty names
    before it are held back, the name with the data is listed as the `FILE`, and the held
    names follow it as `HARDLINK` members to it.

@@ -314,9 +314,11 @@ class CabReader(IndexedReader[_Location]):
         if self._past_the_file(end):
             end = self._data_end()
         found = self._first_after(end, signature)
-        if found is not None and end == self._size and self._data_end() > end:
-            end = self._data_end()
-            found = self._first_after(end, signature)
+        if found is not None and end == self._size:
+            data_end = self._data_end()
+            if data_end > end:
+                end = data_end
+                found = self._first_after(end, signature)
         if found is None:
             return
         self._context.report(
