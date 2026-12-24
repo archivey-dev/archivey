@@ -15,6 +15,12 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
+  lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
+  the members its index leaves out, such as those of an archive another one was appended
+  to. The members an undamaged index leaves out carry the new
+  `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
+  carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
 - Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
   part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
   `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
@@ -58,6 +64,10 @@ line. How to write the entry: see
 - ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
   them, as one archive, with the files split across volumes joined. One volume of a set
   opened without the others now raises `TruncatedError` once its files are listed.
+- A Microsoft cabinet split over several files opens from any one of them, or from a
+  list of them, as one archive, where it raised `UnsupportedFeatureError`. archivey
+  finds the others by the names in the cabinets' headers. With one missing, the files
+  present are listed and `TruncatedError` names it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -263,6 +273,12 @@ line. How to write the entry: see
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- With archivey-speedups installed, PPMd members of 7z and ZIP archives decode with its
+  Rust decoder instead of pyppmd, in the caller's process rather than a child: an
+  archive of many small members reads in about half the time, and PPMd no longer needs
+  pyppmd. `backends_used` then names `archivey_speedups`, and
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
+  that.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does

@@ -15,12 +15,15 @@ states the behaviour and links the row.
 | Access cost | `DIRECT` |
 | Stream capability | `SEEKABLE`; `FORWARD_ONLY` from a pipe |
 | Core dependencies | None — ZIP reads on a zero-dependency install |
-| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
+| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`; archivey-speedups first when installed), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
 | Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+
+How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
+[`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
 
 ## Guarantees
 
@@ -665,8 +668,8 @@ passed by the same scan on its stored bytes. The scan starts at the bytes the wa
 of what the decode read (`_CODEC_RETAIN`, 4 MiB) and counts the ones before them into
 the size it matches, so the descriptor is found unless the decode read more than that
 past the data's end; then the scan runs to the end of the stream and the pass ends with
-its error. A bit-3 PPMd member is fed to pyppmd in pieces, in a child process unless
-`process_isolation` is `NONE`. Several
+its error. Where pyppmd decodes, a bit-3 PPMd member is fed to it in pieces, in a child
+process unless `process_isolation` is `NONE`. Several
 password candidates are confirmed on the first 1 MiB, kept and replayed (§2.3).
 
 **What the pass yields, and what changes at the end.** Each member is yielded with what
@@ -1130,6 +1133,32 @@ streaming write via data descriptors and no longer does — the requirement went
 than edited around. The format-level fact it rested on survives in §1: a ZIP records late
 sizes in a DD, which is why bit 3 exists at all.
 
+### 2.6 Salvage mode
+
+With `ArchiveyConfig(salvage=SalvageLimits())` the reader works out which bytes the
+listed members, the directory and the end records take, and searches the rest for local
+headers (`zip/salvage.py`; the claims are `ZipReader._entry_claim` and
+`_walked_claims`). The default already lists what the directory holds, and with no
+usable directory what a walk over the local headers reaches (§2.2), so the search adds
+only:
+
+- members past the place where that walk stops: a destroyed local header, a last member
+  whose damaged size stepped over others, a start lost further than the walk scans;
+- members the directory of an intact archive leaves out: an archive with another one
+  appended, an entry deleted from the directory alone, members after the end record.
+
+The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`. An archive
+with an entry whose local header cannot be read counts as damaged. Bytes searched with
+no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact archive too, so
+an APK's signing block gives one.
+
+A local header has no checksum. What follows the data confirms it: a ZIP record, the end
+of the searched bytes, or for stored data its CRC-32. Only stored data is worth a CRC
+pass: an inner ZIP's headers are visible in it, and would be listed as members. A bit-3
+member's end is found by its descriptor, whose compressed size must be the distance from
+the data's start with a ZIP record after it. So a member whose descriptor or next header
+is destroyed is listed with no size and does not read.
+
 ## 3. In the wild
 
 **ZIP is the container other formats are built on.** JARs, wheels, APKs, zipapps, OOXML
@@ -1498,7 +1527,7 @@ move.
 ./scripts/test.sh tests/test_zip.py tests/test_zip_aes.py \
     tests/test_zip_native_codecs.py tests/test_zip_multipassword.py \
     tests/test_volumes.py tests/test_volume_missing_part.py \
-    tests/test_zip_extra_fields.py
+    tests/test_zip_extra_fields.py tests/test_zip_salvage.py
 ```
 
 | Claim |
@@ -1515,6 +1544,7 @@ move.
 | Spanned set with a part missing names it; its last part alone, an explicit list of the wrong length or out of order (the archive starting inside the join, or the end record not in the last part), and an unjoinable segment are `TruncatedError`; the message for parts out of order says so |
 | A numbered part that is not on disk is `FileNotFoundError`, not an incomplete set |
 | Split checks do not fire on single-volume archives |
+| Salvage: intact archives read the same, hidden and past-damage members are listed and read, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
 | `7z -v` set joined, read across a part boundary, opened from any part |
 | Numbered-part discovery, ordering and gap rejection, `.zNN` left alone |
 | Joiner caches a few Path handles, cursor on sequential read |

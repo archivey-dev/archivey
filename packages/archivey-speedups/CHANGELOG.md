@@ -15,6 +15,9 @@ archivey-speedups has its own version and its own releases, tagged `speedups-vX.
   `end_input`, `eof`, `unused_data` and `needs_input`. Implode also takes the
   flags 0x8000 (the shortest match of PKZIP 1.01 and 1.02) and 0x4000 (refuse a last
   match past the size). Kernel revision `zip_legacy` 2.
+- `ppmd.Decompressor(variant, order, mem_size, restore_method=0, size=None)`: 7z's PPMd7
+  and ZIP's PPMd8, with the same interface as `zip_legacy.Decompressor`. It wraps
+  `ppmd-rust`, a port of 7-Zip's decoder. Kernel revision `ppmd` 1.
 
 ## 0.1.0 - 2026-12-10
 

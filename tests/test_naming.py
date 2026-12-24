@@ -1,4 +1,4 @@
-"""Tests for member-name normalization rules (archive-data-model spec).
+"""Tests for member-name normalization rules (topics/member-model.md §1).
 
 Normalization is meaning-preserving: a leading ``/`` and any ``..`` are retained faithfully
 (rejected at extraction time, not silently re-rooted here); ``\\``→``/`` conversion is
