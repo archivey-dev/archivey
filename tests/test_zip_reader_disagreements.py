@@ -358,6 +358,34 @@ def test_a_directory_inside_a_stub_is_reported(format: str | None) -> None:
     assert _open_reports(data, format=format, pipe=True) == []
 
 
+def test_a_directory_inside_a_member_is_reported_from_a_file() -> None:
+    entry = _Entry(b"a", _Entry(b"hidden", b"3").directory_bytes(0))
+    # The stub gives the member's own offset room to move with the directory's.
+    body, at = _STUB + entry.local_bytes(), len(_STUB) + 31
+    directory = entry.directory_bytes(len(_STUB) + at - len(body))
+    data = body + directory + _end(1, len(directory), at)
+    assert [_structure(r) for r in _read(data)[1]] == [("directory", at)]
+    # A pipe has passed the member's data when the end record names it.
+    assert _read(data, pipe=True) == ({"a": entry.data}, [])
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+@pytest.mark.parametrize("entries_over", [1, 2])
+def test_an_offset_too_large_by_whole_entries_is_silent(
+    entries_over: int, pipe: bool
+) -> None:
+    # What cutting the stub off a `zip -A` self-extractor leaves.
+    entries = [_Entry(b"file%d" % n, b"1") for n in range(4)]
+    size = len(entries[0].directory_bytes(0))
+    over, body, directory = size * entries_over, b"", b""
+    for entry in entries:
+        directory += entry.directory_bytes(len(body) + over)
+        body += entry.local_bytes()
+    data = body + directory + _end(4, len(directory), len(body) + over)
+    found, reports = _read(data, pipe=pipe)
+    assert (len(found), reports) == (4, [])
+
+
 # -- ZIP64 records --------------------------------------------------------------------
 
 

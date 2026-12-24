@@ -660,8 +660,10 @@ lost bytes) and a central header is there too, the file has a second directory, 
 (`structure="directory"`), so `STRICT` refuses. The check reads 4 bytes at the stored
 offset, counted from the start of the file as such a tool counts it, also when detection
 found a stub and the rest of the reader sees the archive alone. An archive whose offset
-matches costs no read. A pipe has passed the stub when it reads the end record, so it
-does not report a directory inside a stub (§2.2.2).
+matches costs no read. An offset that points inside the directory used is not reported:
+an archive that lost its first bytes has an offset too large by as many. A pipe has
+passed the stub and the members when it reads the end record, so it does not report a
+directory that starts before the members end (§2.2.2).
 
 **ZIP64 records win, and a contradiction is reported.** The ZIP64 end record's values
 are used whenever it is there. The classic record defers to it with all ones in a field,
@@ -837,9 +839,9 @@ puts on the data it keeps for link targets, which an ordinary archive can reach:
   where the file read refuses it (DR-3). The walk searches at least 64 KiB
   (`_DESCRIPTOR_SEARCH_PAST`) past the bytes the codec was handed for the descriptor,
   whatever the member's size; with more junk than that the pass can end there.
-- A second directory inside the stub before the archive is reported by a file read only:
-  the pass learns the offset that names it at the end, and keeps no stub. Both read the
-  same members.
+- A second directory inside the stub before the archive, or inside a member's data, is
+  reported by a file read only: the pass learns the offset that names it at the end, and
+  does not keep those bytes. Both read the same members.
 - The first of several inconclusive password candidates wins (§6).
 - A local header without bit 3 whose size field holds all ones that no ZIP64 field
   holds is refused (`CorruptionError`); the file read takes the sizes from the directory

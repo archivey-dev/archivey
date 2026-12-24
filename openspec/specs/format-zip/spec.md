@@ -823,9 +823,9 @@ reader SHALL use one, the same from a file and from a pipe, and SHALL report the
   `MEMBER_LOCAL_HEADER_DIFFERS` with `field="size"` on the first open of a file or link;
   a pipe fails the member with `CorruptionError`;
 - a central header at the offset the end record stores, counted from the start of the
-  file, when the directory used is elsewhere (from a pipe, not one inside a stub):
-  `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="directory"` and
-  `offset` that position;
+  file, when that is outside the directory used (from a pipe, only one after the
+  members, not one inside a stub or a member's data): `ARCHIVE_STRUCTURE_INCONSISTENT`
+  with `format="zip"`, `structure="directory"` and `offset` that position;
 - a disk number, entry count, directory size or directory offset in the end record that
   is not all ones and differs from the ZIP64 end record's: the ZIP64 values are used,
   and `ARCHIVE_STRUCTURE_INCONSISTENT` has `structure="zip64_end_record"` and `offset`
@@ -850,6 +850,8 @@ found where the stated size ends passes (`dev-docs/formats/zip.md` §2.2.2).
 | A deflated member, descriptor and directory both giving 0 bytes stored | `CorruptionError` from a file and a pipe |
 | Two directories, the end record's offset naming the first | The second's members; `structure="directory"` |
 | A stub that holds a directory at the stored offset, before an archive | File, with or without `format=ZIP`: the archive's members; `structure="directory"`. Pipe: no diagnostic |
+| The same directory inside a member's data | The same |
+| An archive that lost its first bytes, so that the stored offset names a later entry of its directory | No such report |
 | An ordinary archive behind a stub, its offsets counted from its own start or from the file's | No diagnostic |
 | End record gives 1 entry, ZIP64 record gives 2 | Two members; `structure="zip64_end_record"` |
 | End record and ZIP64 record with equal values, or all ones in the end record | No diagnostic |

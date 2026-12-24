@@ -1398,10 +1398,18 @@ class ZipReader(BaseArchiveReader):
         ``read_file_at`` reads at an offset in the file, a stub included: that is where
         a tool that trusts the stored offset looks. A stub or lost bytes move the
         directory, so the stored offset no longer points at it. A central header there
-        anyway was put there on purpose, or belongs to another archive in the stub."""
+        anyway was put there on purpose, or belongs to another archive in the stub.
+
+        Not one inside the directory used: an archive that lost its first bytes has an
+        offset too large by as many, which can meet the start of a later entry. A tool
+        that starts there meets fewer entries than the end record declares."""
         end = self._end
         used, other = self._at(end.cd_start), end.cd_offset
-        if used != other and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE:
+        if (
+            other != used
+            and not used < other < used + end.cd_size
+            and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE
+        ):
             self._emit_structure(
                 "directory",
                 other,
