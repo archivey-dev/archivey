@@ -195,7 +195,7 @@ def _with_lying_local_size() -> bytes:
         pytest.param(
             lambda: _bit3_with_bad_second_header(last_descriptor=False),
             ["m0.txt", "m1.txt", "m2.txt"],
-            UnsupportedFeatureError,
+            CorruptionError,
             id="no-descriptor",
         ),
         pytest.param(
@@ -223,6 +223,26 @@ def test_a_walk_stopped_past_a_damaged_directory_fails_only_its_member(
         with pytest.raises(cut_error) as raised:
             reader.read(cut)
         assert not isinstance(raised.value, TruncatedError)
+
+
+@pytest.mark.parametrize("lost", [1, 20, 60])
+def test_the_last_member_reads_when_the_directory_lost_its_first_bytes(
+    lost: int,
+) -> None:
+    """The directory is sought its stated size before the end record, so bytes lost at
+    its start put it that far back, over the last member, or before its local header.
+    The walk over the local headers found where the members really end."""
+    data = _zip()
+    directory = data.index(b"PK\x01\x02")
+    with open_archive(
+        io.BytesIO(data[:directory] + data[directory + lost :]),
+        format=ArchiveFormat.ZIP,
+    ) as reader:
+        report = reader.members_report()
+        assert [m.name for m in report.members] == list(_NAMES)
+        assert type(report.error) is CorruptionError
+        for member in report.members:
+            assert reader.read(member) == member.name.encode() * 3
 
 
 def test_a_local_header_past_the_end_lists_nothing_more_past_a_damaged_directory() -> (
@@ -930,6 +950,28 @@ def test_a_bit3_member_s_read_is_checked_against_its_descriptor_crc() -> None:
         first = reader.members_report().members[0]
         with raises_corruption_not_truncation(match="crc32"):
             reader.read(first)
+
+
+def test_a_damaged_descriptor_keeps_the_members_when_the_end_record_is_unusable() -> (
+    None
+):
+    """The walk cannot tell where the middle member's data ends, and the end record's
+    signature is still in the file. A listing keeps its members past damage only, so
+    this has to be damage."""
+    data = bytearray(_bit3_zip(zipfile.ZIP_STORED))
+    middle = data.index(b"PK\x07\x08", data.index(b"PK\x07\x08") + 1)
+    data[middle : middle + 16] = bytes(16)
+    end = data.rindex(b"PK\x05\x06")
+    struct.pack_into("<I", data, end + 12, 0x7FFFFFFF)  # the directory's size
+    with open_archive(io.BytesIO(bytes(data)), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+        assert [m.name for m in report.members] == ["a.txt", "b.txt"]
+        assert type(report.error) is CorruptionError
+        assert "none matches its data" in str(report.error)
+        assert "seekable" not in str(report.error)
+        assert reader.read(report.members[0]) == b"a.txt" * 3
+        with raises_corruption_not_truncation(match="none matches its data"):
+            reader.read(report.members[1])
 
 
 def test_a_zip_with_no_member_before_the_cut_fails_at_open() -> None:

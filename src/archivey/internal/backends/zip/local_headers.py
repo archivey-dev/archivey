@@ -193,6 +193,11 @@ class _DataBounds:
         above = bisect_right(ordered, offset)
         return ordered[above] if above < len(ordered) else self._cd_start
 
+    @property
+    def members_end(self) -> int:
+        """Where the last member's data must end: every local header is before it."""
+        return self._cd_start
+
 
 class _WalkedMembers:
     """What the walk over the local headers found (``ZipReader._walk_past_members``).
