@@ -52,14 +52,14 @@ this page describes how it works today and may change.
 | --- | --- |
 | It takes a function, or any iterable of names and members. A name selects every member that has it, and a member selects itself only | Two copies of a name can both matter to an audit |
 | An entry that matched nothing is reported once as `MEMBER_SELECTOR_UNMATCHED`. It is not reported by a pass that the caller left early or that ended on damage | A misspelt name would look like an empty archive. A member further on might have matched |
-| A member that was not selected is not opened, not decoded and asks for no password. Two exceptions: in a solid block it is decoded on the way to a later one, and link targets that are stored as data are read by default ([below](#link-targets-stored-as-data)) | The caller pays for what they chose |
+| A member that was not selected is not opened, not decoded and asks for no password. Two exceptions: in a solid block it is decoded on the way to a later one, and link targets that are stored as data are read by default ([below](#1-link-targets-stored-as-data)) | The caller pays for what they chose |
 
 **Reading data**
 
 | Guarantee | Why |
 | --- | --- |
 | `stream_members()` gives each member with its stream, in the archive's order, and keeps no decoded member. A member without data comes with `None`. Of the members that are no links, exactly those that `open()` reads have a stream, except for a ZIP folder with a data descriptor on a pipe | A solid archive of any size is read once, in fixed memory |
-| **Damage in one member's data raises from that member's stream.** The pass goes on, and gives the members after it. In a solid block they fail too, each from its own read, and the next block reads. Only damage to the archive's structure ends a pass | One bad sector should cost one file. The caller learns which |
+| **Damage that the format can detect in one member's data raises from that member**: from its stream, or from `open()` in a solid block. The pass goes on, and gives the members after it.  In a solid block they fail too, each from its own read, and the next block reads. Only damage to the archive's structure ends a pass. A format with no checksum on member data (TAR, ISO, ar) hands out damaged bytes without an error | One bad sector should cost one file. The caller learns which |
 | A stream from `stream_members()` lives until the pass moves on, and cannot seek, on any format | It would work on some formats only |
 | With `seekable_members=True` every stream from `open()` can seek, back too. It may decode again to do so | `reader.cost` tells the price, and code tested on one format works on all |
 | `read()` returns all of a member or raises. It has no limit of its own on the size beyond the [ratio](limits.md) | It is for members the caller trusts to fit in memory |
@@ -93,7 +93,10 @@ ZIP, 7z and RAR 1.5 to 4 keep a symlink's target as the member's data.
 
 - **`True`, the default:** a listing, and a pass that reaches its end, read every such
   target, selected or not. That can decode data nobody asked for and ask for a password.
-  The answer is then the same in every format and mode.
+  The answer is then the same in every mode. One limit: in RAR 1.5 to 4 archivey reads
+  only a target that is stored uncompressed, that it can decrypt itself, and whose
+  volumes were all found. The others are reported as `target_data_compressed`,
+  `target_data_encrypted` and `target_data_split_across_volumes`.
 - **`False`:** archivey reads none by itself, and reports nothing. `open()` on a link
   reads the target it follows. `extract_all()` calls `filter` and `members` first, with
   `link_target` still `None`, reads the target only for a link that both accept, and

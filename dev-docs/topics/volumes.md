@@ -47,9 +47,12 @@ one spelled like the name that was opened, as `unrar` and 7-Zip choose. It never
 on the order in which the folder lists them.
 
 **A list is checked by names only.** All parts that have a number must be in one scheme
-and have the same base, whatever the case. A name with no number passes, and switches
-the check for gaps off. A list with a stream in it is not checked. `x.part1.rar` can be
-a new name or the first volume of an old set, and the other names in the list decide.
+and have the same base, whatever the case. `x.rar`, `x.exe` and `x.sfx` are the first
+volume of a set that goes on with `x.r00`, and are refused beside any other parts. One
+exception: an `.exe` or `.sfx` passes beside a numbered set, as the stub 7-Zip writes.
+Any other name with no number passes, and switches the check for gaps off. A list with a
+stream in it is not checked. `x.part1.rar` can be a new name or the first volume of an
+old set, and the other names in the list decide.
 
 **A part read alone.** With discovery on, a later part is refused by its name, unless
 `format=` says how to read it: any format for a split part, one other than ZIP and 7z

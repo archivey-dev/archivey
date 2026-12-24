@@ -64,7 +64,8 @@ whatever the codec, and the first that matches is taken. With nothing to check, 
 first is taken. A single survivor runs the full check only when there is a function that
 could still be asked, because it may be the password of another member. The function's
 answers are tested one at a time. So a large member is read twice only when two
-passwords both look right.
+passwords both look right, or when the test could not rule one out and a function gave
+it or could still be asked.
 
 **A member from a pipe** can be read once. The test runs on a kept start of it, there is
 no full check, and among several survivors the first is taken. Its own check at the end
