@@ -459,6 +459,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         codecs,
         counting,
         crypto,
+        decode_ahead,
         decompressor_stream,
         kept_ranges,
         readahead,
@@ -617,6 +618,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A 7z pass's member stream, forward-only like the folder decode under it:
         # nothing seeks it, so nothing asks it for a resume offset.
         sevenzip_reader._ReadAheadStream,
+        # A pass's data decoded on other threads, forward-only.
+        decode_ahead.AheadStream,
     }
 
     found = _readonly_stream_subclasses()
