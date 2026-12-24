@@ -135,7 +135,7 @@ def test_lzip_surfaces_crc32_without_declaring_seekable_members(
 ) -> None:
     """F1 (fixed): a dedupe caller doing a plain ``open_archive`` gets the CRC-32.
 
-    ``format-single-file-compressors`` promises the lzip CRC-32 from the index on a
+    ``dev-docs/formats/single-file.md`` promises the lzip CRC-32 from the index on a
     seekable source; the gate used to be the caller's ``seekable_members`` flag, so the
     founding dedupe use case (`VISION.md` "hashes without decompression") missed it on
     the default open.
