@@ -2474,9 +2474,9 @@ class ExtractionStatus(StrEnum):
     """Written, then replaced by a later member under ``OverwritePolicy.REPLACE``. The
     result changes to this when the later member arrives, so two members never both
     report ``EXTRACTED`` at one path, as when two names differ only in case. Under
-    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, two names that the
-    disk holds as one file (``README`` and ``readme`` on a case-insensitive disk) both
-    stay ``EXTRACTED``."""
+    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, that is so only
+    where the disk holds the two names as one file (``README`` and ``readme`` on a
+    case-insensitive disk)."""
     BLOCKED = "blocked"
     """Refused by a safety check or by the policy."""
     FAILED = "failed"
@@ -2629,7 +2629,9 @@ class ExtractionResult:
     path: Path | None
     """Where the member was written, or ``None`` if it was not. On a ``FAILED``
     result it is ``None``, except under ``on_problem="keep_partial"``, where it names
-    the partial file kept for the member."""
+    the partial file kept for the member. Where the disk makes two spellings of a name
+    one entry, it has the spelling this run used first: ``docs/b`` after ``Docs/a`` is
+    at ``Docs/b`` on a case-insensitive disk."""
 
     status: ExtractionStatus
     """What happened to the member."""
@@ -2642,7 +2644,8 @@ class ExtractionResult:
     requested_path: Path | None = None
     """Where the member was to be written before ``overwrite`` settled a collision.
 
-    Usually the same as ``path``. Under ``OverwritePolicy.RENAME`` the two differ when the
+    Usually the same as ``path``, also when the member landed under an earlier spelling
+    of its name. Under ``OverwritePolicy.RENAME`` the two differ when the
     member, or a directory it is in, was renamed (``dd/f`` written at ``dd (1)/f``).
     After a collision settled by ``SKIP`` or ``ERROR``, this is set and ``path`` is
     ``None``. On an ``OVERWRITTEN`` result it keeps the path this member wrote to, which
