@@ -53,6 +53,10 @@ Topics:
 
 - [`detection.md`](../topics/detection.md) — how a source's format is decided, in what
   order, and at what cost.
+- [`format-support.md`](../topics/format-support.md) — what an install can read, what
+  `format=` takes, and what a `FormatPolicy` decides.
+- [`plugin-packages.md`](../topics/plugin-packages.md) — how formats and plugin packages
+  are found, and whose code runs.
 - [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
   at byte 0.
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its

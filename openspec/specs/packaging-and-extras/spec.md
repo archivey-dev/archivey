@@ -4,14 +4,14 @@
 
 Install-time contract for Archivey: zero-dependency core, named optional extras,
 supported runtimes, version exposure, and package layout. Runtime behavior when an
-optional backend or system tool is absent belongs to `backend-registry` and the
-format specs.
+optional backend or system tool is absent belongs to `dev-docs/topics/format-support.md`
+and the format specs.
 
 ## Related specs
 
 | Spec | Relationship |
 | --- | --- |
-| `backend-registry` | Runtime registration, graceful degradation, install hints |
+| `dev-docs/topics/format-support.md` | Runtime registration, graceful degradation, install hints |
 | `format-7z` | Native 7z reading, optional codecs, AES |
 | `format-rar` | Native RAR metadata, `unrar` data path, crypto/checksum extras |
 | `archive-reading` | Reader API exposed by core installs |
@@ -517,7 +517,7 @@ another call in the same process, on any thread, SHALL see the package as it is.
 
 `format_availability(fmt, config=...)` SHALL count an excluded package as absent,
 listing it in `missing` with the policy as its `reason`; `list_supported_formats` follows
-it (`backend-registry`, *Format support is tri-state and compositional*).
+it (`dev-docs/topics/format-support.md`, "How the answer is computed").
 
 The `PackageNotInstalledError` for an excluded package SHALL list it in `missing` (see
 `error-handling`, *PackageNotInstalledError carries its missing components*), with the
