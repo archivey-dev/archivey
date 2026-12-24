@@ -221,8 +221,8 @@ promise.
    and more than 99 tracks raise `CorruptionError`. Both come before any file is opened.
 6. The files are looked for on local disk only. A sheet with no local path (a file
    object, `fsspec`, `file://` too) raises `UnsupportedFeatureError`, unless it holds
-   `CD001` or `BEA01` at offset 32 769 and so is an image. Its data track file, opened
-   by itself, still reads as a raw image without a sheet.
+   `CD001` or `BEA01` at offset 32 769 and so is an image. Its data track file, given
+   the same way (a file object or `fsspec`), reads as a raw image without a sheet.
 7. When a later data track's sector addresses jump by a session gap that the sheet does
    not have, and a volume there passes Raw sector rule 5, `ARCHIVE_UNREAD_SESSION` names
    the address of its descriptor. The listing follows the sheet. With no such volume
