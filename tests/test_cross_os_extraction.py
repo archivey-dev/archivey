@@ -2354,17 +2354,18 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
 # --- A hard link onto its source's name under another spelling ----------------------
 
 
-@pytest.mark.skipif(os.name != "nt", reason="NTFS takes the spelling a replace gives")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("policy", list(ExtractionPolicy))
-def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
+def test_a_hard_link_onto_its_source_in_another_case_keeps_the_first_spelling(
     tmp_path: Path, policy: ExtractionPolicy, streaming: bool
 ) -> None:
-    """``hard A -> a`` lands on ``a``'s own entry. A Windows path finds ``a`` as
-    ``A``, so the link was taken as already there: the disk kept ``a`` while the
-    result named ``A``, and a run that wrote ``A`` fresh left ``A`` (Windows report,
-    finding 7)."""
+    """``hard A -> a`` lands on ``a``'s own entry where the disk makes the two one, so
+    the result names ``a``, as the disk does, under every policy. On Windows the disk
+    kept ``a`` while the result named ``A`` (Windows report, finding 7)."""
     dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
     report = open_and_extract(
         io.BytesIO(_tar([("file", "a", b"x"), ("hard", "A", "a")])),
         dest,
@@ -2375,12 +2376,9 @@ def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
     link = report.results[1]
     assert link.status is ExtractionStatus.EXTRACTED
     assert link.path is not None
-    # TRUSTED takes each name as spelled; the others land a case variant on the
-    # spelling claimed first (the collision key folds case).
-    name = "A" if policy is ExtractionPolicy.TRUSTED else "a"
-    assert link.path.name == name
-    assert os.listdir(dest) == [name]
-    assert (dest / name).read_bytes() == b"x"
+    assert link.path.name == "a"
+    assert os.listdir(dest) == ["a"]
+    assert (dest / "a").read_bytes() == b"x"
 
 
 def test_a_directory_link_replacing_a_file_lands_by_rename(
