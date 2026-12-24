@@ -1828,6 +1828,19 @@ def test_a_seek_after_an_interrupted_read_seeks_once(
     assert source.read(10) == data[target : target + 10]
 
 
+def test_a_pipe_walk_buffer_gives_back_the_short_reads_before_a_failure() -> None:
+    """A sized read of the walk's buffer may take several arrived pieces from a pipe.
+    When a later one raises, the read raises at once and the retry returns them all."""
+    inner = _ShortFailsOnceMidway(DATA, at=300)
+    inner.error = None
+    stream = _pipe_walk_buffer(inner)
+    assert stream.read(10) == DATA[:10]
+    with pytest.raises(OSError, match="returned no data"):
+        stream.read(500)
+    assert stream.read(500) == DATA[10:510]
+    assert stream.read() == DATA[510:]
+
+
 def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
     """The error a sized read holds in place of raising pins nothing it returned:
     once the caller drops the bytes they are freed, with no cyclic GC, while the
@@ -1883,16 +1896,3 @@ def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
         source.read(4096)
     assert source.seek(-5000, io.SEEK_CUR) == 0
     assert source.read(10) == data[:10]
-
-
-def test_a_pipe_walk_buffer_gives_back_the_short_reads_before_a_failure() -> None:
-    """A sized read of the walk's buffer may take several arrived pieces from a pipe.
-    When a later one raises, the read raises at once and the retry returns them all."""
-    inner = _ShortFailsOnceMidway(DATA, at=300)
-    inner.error = None
-    stream = _pipe_walk_buffer(inner)
-    assert stream.read(10) == DATA[:10]
-    with pytest.raises(OSError, match="returned no data"):
-        stream.read(500)
-    assert stream.read(500) == DATA[10:510]
-    assert stream.read() == DATA[510:]
