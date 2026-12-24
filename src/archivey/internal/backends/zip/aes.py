@@ -25,7 +25,10 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.zip.extras import iter_extra_fields
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.overrides import override
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.crypto import (
@@ -47,7 +50,6 @@ from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
 )
 from archivey.internal.streams.verification import VerificationProofs
-from archivey.types import OptionalLibrary
 
 # The wrong-password message of every ZIP decrypt path (ZipCrypto and WinZip AES), so
 # the paths cannot drift apart.
@@ -200,7 +202,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         enc_key: bytes,
         auth_key: bytes,
         cipher_len: int,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> None:
         super().__init__()
         # First: close() reads it, and IOBase.__del__ runs close() on a refused instance.
@@ -514,7 +516,7 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         header_len: int,
         hold_back: int | None,
         read_ahead: bytes = b"",
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> None:
         # First: close() reads it, and IOBase.__del__ runs close() on a refused instance.
         self._source = source
@@ -698,7 +700,7 @@ def open_winzip_aes_forward(
     aes: WinZipAesInfo,
     password: bytes,
     hold_back: int | None,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> WinZipAesForwardStream:
     """Like :func:`open_winzip_aes_member`, for data whose size is not known up front
     (see :class:`WinZipAesForwardStream` for ``hold_back``).
@@ -744,7 +746,7 @@ def open_winzip_aes_member(
     aes: WinZipAesInfo,
     password: bytes,
     compress_size: int,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> BinaryIO:
     """Peel salt/pw_verify from ``raw``, verify the password, return a decrypt stream.
 

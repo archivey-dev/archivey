@@ -312,7 +312,6 @@ from archivey.types import (
     OptionalLibrary,
     OverwritePolicy,
     OverwritePolicyStr,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
     Verification,
@@ -839,6 +838,11 @@ class ReadBackend(ABC):
     # Human-readable install hint surfaced when the dependency is absent
     # (e.g. "pip install archivey[recommended]").
     INSTALL_HINT: str | None = None
+    # The distribution that has the reader, when this class only stands in for it: the
+    # format is recognised and not read (``format_table.HINTED_FORMATS``).
+    READS_FOR: str | None = None
+    # The installed package whose manifest the backend comes from, or None.
+    PROVIDER: ClassVar[str | None] = None
 
     @classmethod
     def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:
@@ -1974,8 +1978,8 @@ class BaseArchiveReader(ArchiveReader):
             else f"{quoted(member.name)} copies {quoted(decoded.name)}, which is"
         )
         them = "it" if len({entry for _, entry in excluded}) == 1 else "them"
-        if all(method is entry for method, entry in excluded):
-            names = ", ".join(f"CompressionAlgorithm.{m.name}" for m, _ in excluded)
+        if all(method == entry for method, entry in excluded):
+            names = ", ".join(repr(m) for m, _ in excluded)
             message = (
                 f"{subject} compressed with {names}, which ArchiveyConfig.formats "
                 f"turns off: exclude= lists {them}."
@@ -1984,12 +1988,7 @@ class BaseArchiveReader(ArchiveReader):
             # The member's method is not the entry: name both, so the message
             # matches the member's ``compression``.
             names = "; and ".join(
-                f"CompressionAlgorithm.{m.name}"
-                if m is entry
-                else (
-                    f"CompressionAlgorithm.{m.name}, which decodes with "
-                    f"CompressionAlgorithm.{entry.name}"
-                )
+                f"{m!r}" if m == entry else f"{m!r}, which decodes with {entry!r}"
                 for m, entry in excluded
             )
             message = f"{subject} compressed with {names}; exclude= lists {them}."
@@ -4958,7 +4957,7 @@ class BaseArchiveReader(ArchiveReader):
     def _open_outer_codec_stream(
         self,
         source: ArchiveSource,
-        stream_format: StreamFormat | PluginStream,
+        stream_format: StreamFormat,
         streaming: bool,
         *,
         member_streams: MemberStreams,
