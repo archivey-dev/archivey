@@ -1390,8 +1390,9 @@ class CentralDirectoryWalk:
         follower = _ChainFollower(read_at, end)
         sig = CENTRAL_HEADER_SIGNATURE
         # The directory's size may count a digital signature record after the last
-        # entry.
-        at_signature_record = False
+        # entry, which in an archive with no entries is all of the directory.
+        ensure(0, CENTRAL_HEADER_SIZE)
+        at_signature_record = _is_signature_record(data, 0, cd_size)
         while pos < cd_size and not at_signature_record:
             ensure(pos, pos + CENTRAL_HEADER_SIZE)
             off = pos - data_start

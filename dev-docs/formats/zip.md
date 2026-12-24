@@ -644,8 +644,9 @@ comment are then checked, and a comment that holds more is reported.
 **A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
 length and the data) between the directory's headers and the end records. The
 directory's size may count it or not: the walk stops at a record that ends exactly where
-the directory does, and a record the size leaves out is found from the end records when
-no central header is where the directory would start. The signature is not checked.
+the directory does (in an archive with no members, that record is the whole directory),
+and a record the size leaves out is found from the end records when no central header is
+where the directory would start. The signature is not checked.
 
 #### 2.2.2 From a pipe: the forward pass
 

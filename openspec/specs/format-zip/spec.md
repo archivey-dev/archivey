@@ -687,6 +687,7 @@ records it is passed over only when that size counts it.
 | Those records in the member, and a comment that holds none | The archive's members; no diagnostic |
 | A comment that holds `PK\x05\x06` in a text | The members; no diagnostic |
 | A digital signature record before the end record | The members; no diagnostic |
+| The same in an archive with no members | An empty archive |
 | 4096 zero bytes after the end record | No diagnostic; `STRICT` opens it |
 | 0, 100 or 60 000 zero bytes then `JUNK` after the end record or its comment | One `ARCHIVE_TRAILING_DATA`, `observed_bytes` 0, 100 or 60 000; members list and read |
 | A 1000-byte stub before the archive, 7 zero bytes and `JUNK` after it | `observed_bytes` 7 |

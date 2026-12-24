@@ -642,6 +642,37 @@ def test_a_counted_signature_record_before_zip64_records_is_passed_over(
     assert (names, reports) == (["a.txt", "b.txt", "c.txt"], [])
 
 
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("stub", [0, 100], ids=["", "stub"])
+@pytest.mark.parametrize(
+    ("counted", "zip64"),
+    [(False, False), (True, False), (True, True)],
+    ids=["not-counted", "counted", "counted-zip64"],
+)
+def test_a_signature_record_in_an_archive_with_no_members_is_passed_over(
+    counted: bool, zip64: bool, stub: int, pipe: bool
+) -> None:
+    """The record is then all that the directory's size counts."""
+    signature = b"PK\x05\x05" + struct.pack("<H", 3) + b"sig"
+    cd_size = len(signature) if counted else 0
+    data = bytes(stub) + signature
+    if zip64:
+        at = len(data)
+        data += b"PK\x06\x06" + struct.pack(
+            "<QHHLLQQQQ", 44, 45, 45, 0, 0, 0, 0, cd_size, stub
+        )
+        data += b"PK\x06\x07" + struct.pack("<LQL", 0, at, 1)
+        data += _EOCD + struct.pack("<4H2LH", 0, 0, *[0xFFFF] * 2, *[0xFFFFFFFF] * 2, 0)
+    else:
+        data += _EOCD + struct.pack("<4H2LH", 0, 0, 0, 0, cd_size, stub, 0)
+    with open_archive(
+        io.BytesIO(data), format=ArchiveFormat.ZIP, streaming=pipe, pipe=pipe
+    ) as reader:
+        assert [m.name for m in reader] == []
+        codes = {d.code for d in reader.diagnostics.retained}
+    assert codes == {DiagnosticCode.EMPTY_ARCHIVE}
+
+
 def test_a_signature_record_with_a_wrong_length_is_damage() -> None:
     data = _zip()
     eocd = data.rindex(_EOCD)
