@@ -290,7 +290,12 @@ walk has already listed, so no member is listed twice. A walk over the local hea
 that meets a listing limit raises the limit instead. One that cannot get past a member's
 data lists that member, whose read fails, never as `TruncatedError` (the end record
 follows it), and the listing still raises the damage; the pass meets that error first
-and raises it.
+and raises it. That holds too for a bit-3 member with no descriptor that fits its data:
+where a pipe reports `UnsupportedFeatureError`, as a file could be read by its
+directory, here no directory the reader can use gives the size either, so it is
+`CorruptionError`. The last member the walk added may end where the walk saw the members
+end, past the start the end record gives a directory that lost its first bytes. An entry
+of the directory never may, as it can point inside another member's data.
 
 A damaged name, extra or comment length can swallow the entries after it: the entry
 then ends at a later entry, or past the directory's end. Stdlib cuts the field at the
