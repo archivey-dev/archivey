@@ -1346,14 +1346,15 @@ unsupported is more likely damaged.)
 The **lost** decoded size before a later segment SHALL be the failed unit's decoded size
 minus the prefix it handed out. A later segment's decoded offset SHALL be known only
 when every lost size comes from a field a check covers: the xz index (CRC-32), or an xz
-block header that passes its CRC-32 and whose compressed size lands on the next block.
-A size field no check covers (a BGZF or mgzip ISIZE, an lzip trailer's data size, a zstd
+block header that passes its CRC-32 and whose compressed size lands on the next block. A
+size field no check covers (a BGZF or mgzip ISIZE, an lzip trailer's data size, a zstd
 seek-table entry or `Frame_Content_Size`, an LZ4 content size) SHALL be a hint: the
 container walk SHALL try the header it predicts first, and the offset SHALL become known
-only when that header passes and is confirmed. A zstd seek-table entry that equals the
-failed frame's `Frame_Content_Size` from a header that passes SHALL count as known.
-Otherwise, and for every segment after a segment with an unknown offset, the offset
-SHALL be unknown, and no unchecked size SHALL be reported as an offset.
+only when that header passes and is confirmed, and a search at every byte finds no
+header before it in the segment. A zstd seek-table entry that equals the failed frame's
+`Frame_Content_Size` from a header that passes SHALL count as known. Otherwise, and for
+every segment after a segment with an unknown offset, the offset SHALL be unknown, and
+no unchecked size SHALL be reported as an offset.
 
 #### Scenario: decoded offsets
 
@@ -1363,6 +1364,7 @@ SHALL be unknown, and no unchecked size SHALL be reported as an offset.
 | `.tar.bz2`, one block damaged | Unknown |
 | BGZF, a 4 KiB zeroed region inside one member | Hinted; known once the TAR header at the predicted offset passes and is confirmed |
 | BGZF, the failed member's ISIZE damaged | The header at the predicted offset fails; the walk searches from the segment's start; the offset stays unknown |
+| BGZF, the ISIZE of the failed member too small by whole archive members | Another member's header is at the predicted offset; the search finds the ones before it, and lists them; unknown |
 | BGZF, an odd-length gap across a member header | Unknown |
 | Concatenated `.gz`, one member damaged | Unknown |
 | `.gz` damaged in its last 64 KiB, zlib handed out a prefix | The prefix stays in segment 1; the lost size excludes it |

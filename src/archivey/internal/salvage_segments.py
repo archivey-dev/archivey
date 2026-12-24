@@ -25,9 +25,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, BinaryIO
 
+from archivey.config import SalvageLimits
 from archivey.exceptions import CorruptionError
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
-from archivey.internal.salvage import ARCHIVE_LAYER
+from archivey.internal.salvage import (
+    ARCHIVE_LAYER,
+    QuietSalvageState,
+    search_forward,
+)
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.segmented import (
     SEGMENT_SPAN,
@@ -342,7 +347,9 @@ class SalvageSegments:
         (design §4): the header the walk expected at ``expected`` when codec damage
         ended the segment before passes ``search``'s check where the hint puts it, and
         so does the one after its data, or the archive's end mark. A header at the
-        hinted place alone may lie inside a member's data.
+        hinted place alone may lie inside a member's data. And no header passes before
+        it in the segment: a hint too far by whole members stands at a header too, and
+        going on there would skip the members before it (:meth:`_header_before`).
 
         The look decodes ahead to the second header. The walk then comes back for both,
         so they stay in memory (:meth:`SegmentedStream.remember`), with what follows
@@ -377,6 +384,8 @@ class SalvageSegments:
         position = stream.tell()
         stream.seek(origin)
         try:
+            if self._header_before(origin, at, search):
+                return
             header = self._read_on(origin + at, search.max_header_size)
             if search.find_header(header, 0, 1) != 0:
                 return
@@ -403,6 +412,40 @@ class SalvageSegments:
         if search.find_header(after, 0, 1) == 0 or after == search.end_mark:
             stream.set_decoded_start(number, segment.decoded_hint)
             stream.remember([(origin + at, header), (second, ahead)])
+
+    def _header_before(self, origin: int, at: int, search: HeaderSearch) -> bool:
+        """Whether the search the walk would run from ``origin``, at every byte, finds
+        a header that ends before ``origin + at``. The header there then is not the
+        first one after the lost bytes, or it follows an archive stored in a member's
+        data, which the search lists too. It charges and records nothing: the caller
+        charges what the look decodes."""
+        reader = self._reader
+        stream = self.stream
+        quiet = QuietSalvageState(
+            requested=True,
+            enabled=True,
+            limits=SalvageLimits(),
+            collector=reader._diagnostics_collector,
+            archive_name=None,
+            format_name="",
+        )
+        # Offsets that put the hinted header at a multiple of the step: a search at
+        # every byte may look for some headers only there (``find_header_at``).
+        shift = -at % search.step
+
+        def read(offset: int, size: int) -> bytes:
+            stream.seek(origin + offset - shift)
+            return read_view_at(stream, size)
+
+        found = search_forward(
+            quiet,
+            read,
+            search.unaligned or search,
+            start=shift,
+            end=shift + at,
+            base=shift,
+        ).found
+        return found is not None
 
     def _read_on(self, offset: int, size: int) -> bytes:
         """``size`` bytes of the segments' stream at ``offset``, decoding up to it when

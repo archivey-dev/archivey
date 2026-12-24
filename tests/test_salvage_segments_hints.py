@@ -333,6 +333,62 @@ def test_the_look_at_a_hint_counts_toward_the_search_cap(
         assert _found(seen)[0].decoded_offset_known is known
 
 
+@pytest.mark.parametrize("container", list(_CONTAINERS))
+@pytest.mark.parametrize("ahead", [1, 3])
+def test_a_wrong_hint_at_a_later_member_skips_none(
+    container: ContainerFormat, ahead: int
+) -> None:
+    """A size too small by whole members puts the hint at a later member, where two
+    headers in a row pass: the members before it are intact, and listed."""
+    rng = random.Random(8)
+    files = [("head.bin", rng.randbytes(5001)), ("big.bin", rng.randbytes(230_401))]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2048)) for i in range(20)]
+    raw = _CONTAINERS[container](files)
+    units = _units(raw, make_bgzf_block)
+    _damage(units[2])
+    distance = raw.index(b"tail01.bin") - raw.index(b"tail00.bin")
+    _isize(units[2], -ahead * distance)
+    names, scan = _list(b"".join(units), container, StreamFormat.GZIP)
+    tail = [f"tail{i:02d}.bin" for i in range(20)]
+    assert [n for n in names if n.startswith("tail")] == tail
+    assert not any(scan[name].decoded_offset_known for name in tail)
+
+
+def test_a_wrong_hint_at_a_later_v7_header_stays_a_hint() -> None:
+    """A v7 header has no magic, so the search finds it only at its block's phase."""
+    rng = random.Random(8)
+    files = [("big.bin", rng.randbytes(230_401))]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2048)) for i in range(4)]
+    raw = bytearray()
+    for name, data in files:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        block = bytearray(info.tobuf(format=tarfile.USTAR_FORMAT))
+        block[257:512] = bytes(255)
+        block[148:156] = b" " * 8
+        block[148:156] = b"%06o\0 " % sum(block)
+        raw += block + data + bytes(-len(data) % 512)
+    units = _units(bytes(raw) + bytes(1024), make_bgzf_block)
+    _damage(units[2])
+    _isize(units[2], -2560)
+    _, scan = _list(b"".join(units), ContainerFormat.TAR, StreamFormat.GZIP)
+    assert not any(context.decoded_offset_known for context in scan.values())
+
+
+def test_an_archive_in_the_lost_members_data_leaves_a_right_hint_unused() -> None:
+    """The stored archive's headers cannot be told from the outer one's, so the search
+    runs: it lists the outer members after the gap, as without a hint."""
+    rng = random.Random(8)
+    inner = _tar([(f"in{i}.bin", rng.randbytes(30_000)) for i in range(8)])
+    outer = [("inner.tar", inner)]
+    outer += [(f"tail{i:02d}.bin", rng.randbytes(3001)) for i in range(4)]
+    units = _units(_tar(outer), make_bgzf_block)
+    _damage(units[2])
+    names, scan = _list(b"".join(units), ContainerFormat.TAR, StreamFormat.GZIP)
+    assert [n for n in names if n.startswith("tail")] == [n for n, _ in outer[1:]]
+    assert not any(context.decoded_offset_known for context in scan.values())
+
+
 def test_remembered_bytes_come_before_the_damage_after_them() -> None:
     """A read that starts in what the look kept and runs into damage gives the kept
     bytes; the next read raises."""

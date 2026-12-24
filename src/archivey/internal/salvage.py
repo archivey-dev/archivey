@@ -159,11 +159,12 @@ class HeaderSearch:
     header that straddles a window's end is found once, in the window where it fits.
 
     ``unaligned``, for a step above 1, is the same search at every byte: what a walk
-    over a later segment of a damaged compressed stream runs where the step's phase
-    is not proven, since the bytes lost before the segment have no known size
-    (``internal.salvage_segments``). ``None`` means the format has no such search,
-    and such a segment is searched at the step from its first byte. A layer whose
-    codec can hand out a wrong count of bytes before its check fails runs it too
+    over a later segment of a damaged compressed stream runs where the step's phase is
+    not proven, since the bytes lost before the segment have no known size
+    (``internal.salvage_segments``), and what a look at a hinted offset runs over the
+    bytes before it. ``None`` means the format has no such search, and such a segment is
+    searched at the step from its first byte. A layer whose codec can hand out a wrong
+    count of bytes before its check fails runs it too
     (``salvage_segments.counts_exactly``).
 
     ``find_header_at``, when given, is called in place of ``find_header``, with the

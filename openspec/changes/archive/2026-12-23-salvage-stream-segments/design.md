@@ -261,22 +261,26 @@ proves where the member ends, not what its ISIZE says.
 
 A hint becomes a known offset when the walk confirms the header it predicts: the TAR,
 CPIO or ar header at the predicted offset passes, and the block after its data confirms
-it as step 3 confirms a found member. The walk looks there once, when it moves to the
-segment (`SalvageSegments.confirm_hint`), and before it searches: from then on the
-segment is a known or an unknown one, and a header that passes with nothing to confirm
-it is left for the search to list. The look decodes the first member's data once, and
-the walk does not decode it again: the segments' stream keeps both headers, so the walk
-reads them from memory (`SegmentedStream.remember`). After a wrong hint, the walk
-decodes again what the look decoded, once: from the segment's first byte to the hinted
-place, and past it at most the size that the header there declares. The archive's own
-sizes say how far the look goes, so what it decodes counts against `max_search_bytes`,
-and a look that would take more than is left is not made: the hint stays a hint. After a
-wrong hint, the search examines those bytes again and counts them again, so a wrong size
-can use up to half of what is left. Counting the look only when it succeeds would let a
-hostile file make one free look after each damaged unit. Several lost units in a row
-give a hint too, when the sizes of each lead to the next and the last lands on the
-segment. Once a segment's offset is unknown, every later segment's offset is unknown
-too: an offset counts from the start of the stream.
+it as step 3 confirms a found member. Nothing the search would find comes before it in
+the segment: a size too small by whole members points at a later member's header, and
+going on there would skip the intact ones before it. So a hint never lists less than the
+search does. An archive stored in the lost member's data has headers there too; the
+search then runs, and lists them, as it does without a hint. The walk looks there once,
+when it moves to the segment (`SalvageSegments.confirm_hint`), and before it searches:
+from then on the segment is a known or an unknown one, and a header that passes with
+nothing to confirm it is left for the search to list. The look decodes the first
+member's data once, and the walk does not decode it again: the segments' stream keeps
+both headers, so the walk reads them from memory (`SegmentedStream.remember`). After a
+wrong hint, the walk decodes again what the look decoded, once: from the segment's first
+byte to the hinted place, and past it at most the size that the header there declares.
+The archive's own sizes say how far the look goes, so what it decodes counts against
+`max_search_bytes`, and a look that would take more than is left is not made: the hint
+stays a hint. After a wrong hint, the search examines those bytes again and counts them
+again, so a wrong size can use up to half of what is left. Counting the look only when
+it succeeds would let a hostile file make one free look after each damaged unit. Several
+lost units in a row give a hint too, when the sizes of each lead to the next and the
+last lands on the segment. Once a segment's offset is unknown, every later segment's
+offset is unknown too: an offset counts from the start of the stream.
 
 ### 5. Container walks over segments
 

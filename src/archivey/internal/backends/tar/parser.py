@@ -3975,6 +3975,9 @@ def tar_header_search() -> HeaderSearch:
         find_header,
         step=BLOCKSIZE,
         max_header_size=BLOCKSIZE,
+        # What a look at a hinted offset runs over the bytes before it, v7 headers
+        # included (``SalvageSegments.confirm_hint``); the walk picks its own.
+        unaligned=tar_shifted_header_search(),
         next_header=_block_after_data,
         end_mark=bytes(BLOCKSIZE),
     )
