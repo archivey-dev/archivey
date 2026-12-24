@@ -418,7 +418,7 @@ promise.
 #### Member type rules
 
 These rules are part of the guarantee about a member's type: each numbered rule is a
-promise.
+promise. They hold in both modes.
 
 1. `5` is a directory, and so is GNU's `D`, whose list of contents is skipped with no
    `size` and no report. `2` is a symlink and `1` a hard link. `0`, NUL, `7` and the old
@@ -458,15 +458,17 @@ listing.
 4. When it is not, and the header is a link: the declared blocks are skipped, so a zero
    block among them does not end the listing. The link lists with no `size`,
    `MEMBER_DATA_IGNORED` is reported, and extraction creates the link and writes the
-   bytes nowhere. Blocks that the archive cuts short raise `TruncatedError` after the
-   link is listed.
+   bytes nowhere. The declared span is read at most once, to its end and no further.
+   Blocks that the archive cuts short raise `TruncatedError` after the link is listed.
 5. One case of rule 4 is different: all the declared bytes that the archive holds are
    zeros, and no header comes after them. Then the first of these blocks ends the walk,
    and the end of the archive is judged from there. So a link that declares 600 bytes in
    front of an ordinary trailer gives the report about the link alone.
 6. A link whose size comes from a PAX record, its own or a global one, has its blocks
    skipped whatever comes after the header, and `MEMBER_DATA_IGNORED` is reported. Rules
-   2 and 5 do not apply to it.
+   2 and 5 do not apply to it: blocks that the archive cuts short raise
+   `TruncatedError`, and an archive that ends where the span does reports
+   `ARCHIVE_EOF_MARKER_MISSING`.
 
 #### PAX rules
 
@@ -484,8 +486,9 @@ is a promise.
    `linkpath` has no target: `SYMLINK_TARGET_UNAVAILABLE` at listing, and at extraction
    `LINK_TARGET_UNAVAILABLE`, after which the run goes on. An empty `size` raises
    `CorruptionError`. An empty `path`, `mtime`, `atime`, `ctime`, `uid`, `gid` or
-   `hdrcharset` is skipped, so the global record or the header's field stays in force.
-   Any other empty value is kept in `extra["tar.pax_headers"]`.
+   `hdrcharset` is skipped, so the earlier record of the same header, the global record
+   or the header's field stays in force. Any other empty value is kept in
+   `extra["tar.pax_headers"]`.
 5. A `path`, `GNU.sparse.name`, `linkpath`, `uname` or `gname` ends at its first NUL.
    The cut comes before rule 4.
 
@@ -496,15 +499,19 @@ These rules are part of the guarantee about names: each numbered rule is a promi
 
 1. The fields of a ustar, v7 or GNU header, long names included, declare no encoding.
    When their bytes are not UTF-8, they are decoded with `fallback_encoding`, and
-   without one as UTF-8 with `surrogateescape`.
+   without one as UTF-8. Both use `surrogateescape`, so a byte that the codec leaves
+   undefined stays as a lone surrogate. Under `"auto"` a name and a link's target take
+   the guessed codec when it decodes them, and `uname` and `gname` are decoded as with
+   no `fallback_encoding`.
 2. A PAX record is UTF-8. When its bytes are not, rule 1 applies to it. Under
    `hdrcharset=BINARY`, in its own header or in the global header in force, it declares
    no encoding, and rule 1 applies from the start.
 3. A member whose name went through a fallback reports `MEMBER_NAME_FALLBACK_ENCODING`
    with the codec: the caller's, or `"surrogateescape"`.
-4. A codec that cannot decode a field's bytes fails neither the open nor the listing:
-   the field is decoded as with no `fallback_encoding`. A codec that would read ASCII as
-   something else, such as `cp037`, never sees an ASCII field.
+4. A codec that raises even with `surrogateescape`, such as `idna`, or `utf-16` over an
+   odd number of bytes, fails neither the open nor the listing: the field is decoded as
+   with no `fallback_encoding`. A codec that would read ASCII as something else, such as
+   `cp037`, never sees an ASCII field.
 5. The values in `extra["tar.pax_headers"]` are decoded as the names are.
 
 #### Header fields and member metadata
@@ -630,8 +637,9 @@ difference would frame or name a member differently from GNU tar (DR-6):
 
 #### Ambiguous header shapes
 
-This list is part of the guarantee about header shapes that no known writer makes. Which
-header makes each shape is a promise. What other programs do with it is background.
+The list of `MEMBER_HEADER_AMBIGUOUS` shapes below is part of the guarantee about header
+shapes that no known writer makes. Which header makes each shape is a promise. What
+other programs do with it is background.
 
 Where a difference that the PAX rules settle, or a shape like it, comes from no known
 writer, the member is reported with `MEMBER_HEADER_AMBIGUOUS` (`HeaderAmbiguityContext`,
@@ -652,8 +660,9 @@ with every case's result under each policy.
   keeps the last, `tarfile` the first), a PAX key twice in one `x` or `g` header, or two `x` headers for one member (field `x`: GNU tar drops
   all but the last, `tarfile` merges them). The sparse 0.0 map's `GNU.sparse.offset` and
   `GNU.sparse.numbytes` repeat by design and are not reported.
-- `nul_in_value`: a NUL inside one of the string values above; `tarfile` keeps the bytes after it.
-  Or a NUL in any PAX keyword: archivey uses the whole keyword, and a reader that cuts it
+- `nul_in_value`: a NUL inside a `path`, `GNU.sparse.name`, `linkpath`, `uname` or
+  `gname` value (PAX rule 5); `tarfile` keeps the bytes after it. Or a NUL in any PAX
+  keyword: archivey uses the whole keyword, and a reader that cuts it
   at the NUL reads another key (`path\0junk=evil` as `path=evil`).
 - `both_families`: a GNU `L` (or `K`) header whose name a PAX record overrode, as
   `_resolve` decided it (`name_source`/`linkname_source` is `PAX`): the member's own or a
@@ -726,7 +735,9 @@ is already `CorruptionError`. A ustar or GNU header field that differs from the 
 overriding it is not reported either: writers put a cut name or a capped size there on
 purpose.
 
-**Shapes that real writers produce**, which other readers make another tree of, are read
+#### Shapes that readers disagree on
+
+Shapes that real writers produce, and that other readers make another tree of, are read
 as GNU tar reads them and reported with `MEMBER_READERS_DISAGREE`
 (`ReaderDisagreementContext`, attached to the member; advisory, out of
 `ARCHIVE_INTEGRITY_CODES` and logged at INFO: maintainer request 2026-10-31, so a caller
@@ -1184,7 +1195,7 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
   (old GNU, PAX 0.0, 0.1 and 1.0)
 - Python [`tarfile`](https://docs.python.org/3/library/tarfile.html), the fixture writer
   and the differential test's second reader
-- Specs:   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
+- Specs: [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
 - Registers: [`threat-model.md`](../threat-model.md) O1, O15 ·
   [ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)
