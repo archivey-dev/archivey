@@ -1238,6 +1238,10 @@ class _CallersRaw(io.RawIOBase):
         return getattr(self._inner, "name")  # noqa: B009 - RawIOBase declares none
 
     @property
+    def mode(self) -> Any:
+        return getattr(self._inner, "mode")  # noqa: B009 - RawIOBase declares none
+
+    @property
     @override
     def closed(self) -> bool:
         return self._inner.closed
@@ -1311,10 +1315,11 @@ class _NonClosingBufferedReader(io.BufferedReader):
 
 
 def _readinto_is_sound(cls: type[io.RawIOBase]) -> bool:
-    """Whether ``cls.readinto`` is known to work: ``io.FileIO``'s, or a class of
-    archivey's or of one of its packages."""
+    """Whether ``cls.readinto`` is known to work: ``io.FileIO``'s, or a class this
+    package ships. A plugin package's (``archivey_zoo``) is not known: trusting one
+    wrongly breaks the read, and adapting one needlessly costs a call per buffer fill."""
     return getattr(cls, "readinto", None) is io.FileIO.readinto or (
-        cls.__module__.partition(".")[0].startswith("archivey")
+        cls.__module__.partition(".")[0] == "archivey"
     )
 
 
