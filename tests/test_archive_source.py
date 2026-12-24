@@ -17,6 +17,7 @@ import io
 import lzma
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -29,7 +30,7 @@ from typing import TYPE_CHECKING, BinaryIO, cast
 import pytest
 
 from archivey import detect_format, open_archive
-from archivey.internal import source as source_module
+from archivey.internal import source as source_module, volumes as volumes_module
 from archivey.internal.detection_workspace import DETECTION_LIMIT
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
@@ -42,6 +43,7 @@ from archivey.internal.streams.streamtools import (
     source_name,
 )
 from archivey.internal.volumes import ConcatenatedFile
+from tests.conftest import requires_binary
 from tests.streams_util import (
     FactSizedReadRecorder,
     NonSeekableBytesIO,
@@ -1728,3 +1730,64 @@ def test_open_archive_pipe_borrows_an_archive_source_it_is_given() -> None:
         names = [member.name for member, _ in archive.stream_members()]
     assert names == ["a.txt"]
     assert not src.closed
+
+
+def _gz_source(folder: Path) -> str:
+    (folder / "a.gz").write_bytes(gzip.compress(folder.name.encode(), mtime=0))
+    return "a.gz"
+
+
+def _zip_parts(folder: Path) -> list[str]:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("a", folder.name)
+    data = out.getvalue()
+    names = ["a.zip.001", "a.zip.002"]
+    for name, part in zip(names, (data[:40], data[40:]), strict=True):
+        (folder / name).write_bytes(part)
+    return names
+
+
+def _found_zip_parts(folder: Path) -> str:
+    return _zip_parts(folder)[0]
+
+
+@pytest.mark.parametrize("make", [_gz_source, _zip_parts, _found_zip_parts])
+@pytest.mark.parametrize("reported", [False, True])
+def test_a_relative_path_is_the_file_opened_after_a_chdir(
+    make: Callable[[Path], str | list[str]],
+    reported: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The readers open a path again for a read (a set keeps few handles open); in
+    # another working directory the same relative path is another file.
+    monkeypatch.setattr(volumes_module, "_PATH_HANDLE_CACHE_SIZE", 1)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        source = make(tmp_path / name)
+    monkeypatch.chdir(tmp_path / "one")
+    on_source_read = (lambda _progress: None) if reported else None
+    with open_archive(source, on_source_read=on_source_read) as reader:
+        monkeypatch.chdir(tmp_path / "two")
+        [member] = reader.members()
+        assert reader.read(member) == b"one"
+
+
+@requires_binary("unrar")
+def test_a_relative_rar_set_is_the_one_opened_after_a_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``unrar`` is given the path at each read, and finds the later volumes beside it.
+    fixtures = Path(__file__).parent / "fixtures" / "rar"
+    (tmp_path / "one").mkdir()
+    (tmp_path / "two").mkdir()
+    for part in fixtures.glob("stdin_vol_m3.part*.rar"):
+        shutil.copy(part, tmp_path / "one")
+    with open_archive(fixtures / "stdin_vol_m3.part1.rar") as reader:
+        expected = {m.name: reader.read(m) for m in reader.members() if m.is_file}
+    monkeypatch.chdir(tmp_path / "one")
+    with open_archive("stdin_vol_m3.part1.rar") as reader:
+        monkeypatch.chdir(tmp_path / "two")
+        found = {m.name: reader.read(m) for m in reader.members() if m.is_file}
+    assert found == expected

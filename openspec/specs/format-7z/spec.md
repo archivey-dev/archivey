@@ -12,10 +12,10 @@ The native-first strategy preserves true pull-based streaming and avoids
 background thread/queue or per-folder spooling behavior from push-based library
 readers. It follows the `archivey-dev` `sevenzip-native-reader` exploration.
 
-This spec covers the limits on the header's counts, folder coder chains, passwords, and
-how often a folder is decoded, for a pass and for link targets. The open change
-`salvage-7z` adds a start header left as zeros, and salvage mode. Opening and listing,
-volumes, names, member metadata, and the BCJ and BCJ2 filters have their contract on the
+This spec covers the limits on the header's counts, folder coder chains, and how often a
+folder is decoded, for a pass and for link targets. The open change `salvage-7z` adds a
+start header left as zeros, and salvage mode. Opening and listing, volumes, names,
+member metadata, encryption, and the BCJ and BCJ2 filters have their contract on the
 handbook page (`dev-docs/formats/7z.md`, Guarantees).
 
 ## Related specs
@@ -71,6 +71,7 @@ parser limit, separate from this budget.
 | `NumUnpackStreams` (or the sum across folders) greater than the header buffer size | `CorruptionError` at parse; no giant `* count` allocation |
 | Pack-stream, folder, unpack-stream, or file count greater than the header buffer size | `CorruptionError` at parse |
 | Legitimate archive whose header is large enough for its file count | Parse succeeds; listing still subject to `ListingLimits` |
+| A header section that holds more than 4096 properties | `CorruptionError` at parse |
 | Folder, unpack-stream, or file count over `listing_limits.max_members` | `ResourceLimitError` at parse (`open_archive`), including `stream_members()` |
 | `listing_limits.max_members is None` (`UNLIMITED`) | Header-size bound only; a large honest archive opens |
 | Plain, encoded or encrypted header, under `max_members`, whose names weigh more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at `open_archive`, including `stream_members()` |
@@ -238,125 +239,46 @@ where a further stream starts, so the verdict is the standard library's.
 | Two Deflate streams under `use_rapidgzip=ON`, the unpack size covering the first only, or the last index point in the first | `CorruptionError`, as with the accelerator off |
 | Two Deflate streams under `use_rapidgzip=ON`, the last index point in the second, the unpack size covering both | Decodes both streams |
 
-### Requirement: Decrypt AES-encrypted 7z with archive-reading passwords
-
-The system SHALL read AES-256-encrypted 7z folders and header-encrypted archives
-when a valid password and crypto backend are available. Header encryption SHALL
-decrypt the end header before listing; without a password the system raises
-`EncryptionError`, and with no crypto backend it raises `PackageNotInstalledError`.
-Any archive or folder encryption SHALL set `ArchiveInfo.is_encrypted` to `True`.
-
-Passwords SHALL use the `archive-reading` candidate model: known-good successes
-for this reader, remaining static candidates, then provider requests. Header
-requests use `member is None`; folder/member requests identify the member being
-decrypted where possible. Members in different encrypted folders MAY use different
-passwords in one open or one `stream_members()` pass. Key derivation SHALL use the
-7z SHA-256 scheme (UTF-16LE password, salt, `1 << NumCyclesPower` rounds with the
-documented `0x3F` no-hash sentinel) via a 7z-local helper that feeds `AesParams` into
-the shared crypto stage — not a generic crypto-surface KDF. `NumCyclesPower` values
-other than `0x3F` SHALL be accepted only when `≤ 24`; values 25–62 SHALL raise
-`UnsupportedFeatureError` (matching 7-Zip’s decoder clamp), not
-`EncryptionError`.
-
-Because 7z AES carries no password check value in the format, wrong-password detection
-relies on a derived cheap key check, integrity anchors and codec rejection, applied as
-the `archive-reading` confirmation ladder. The reader SHALL cache derived keys by
-`(password, salt, cycles)` and try known-good passwords first.
-
-**Cheap key check (tail padding).** Where the AES coder decrypts the folder's only pack
-stream, that stream is CBC over a plaintext padded to a 16-byte boundary, and the
-coder's declared output length gives the unpadded length, so `pack_size - unpack_size`
-tail bytes are padding. 7-Zip and py7zr pad with zeros. Where the pack stream is a whole
-number of blocks and the padding is **4 to 15 bytes**, the reader SHALL decrypt the
-final CBC block from the last two ciphertext blocks (the coder's IV and the only block,
-for a one-block stream), without decoding the folder, and treat an all-zero padding
-tail as `CONFIRMED`. A wrong key passes it at most once in 2³², so it proves the key as
-an anchor does: the folder's members are not watched for an unconfirmed password, and
-their verification level starts at `UNLOCKED`. A non-zero tail SHALL NOT reject the
-candidate: the padding value is a writer convention, not a format guarantee, so the
-ladder goes on to the anchor. Below 4 bytes the check SHALL NOT run, in either
-direction. An AES coder that declares more output than its pack stream holds SHALL
-raise `CorruptionError` before any candidate is tried: AES-CBC never outputs more than
-it reads, and the short decrypt would otherwise read as a wrong password under the
-correct one.
-
-**Integrity anchor.** Confirmation SHALL stop at the earliest sufficient anchor rather
-than decoding the folder: per-member CRCs are consulted in substream order, and the plan
-terminates once CRC-verified bytes reach 4. A folder digest SHALL be used only when it is
-the earliest such anchor — a folder carrying both a digest and per-member CRCs SHALL
-anchor on the members. If that anchor sits past `PASSWORD_CONFIRM_PREFIX_BYTES` and the chain
-has a rejecting codec, the plan SHALL NOT walk it (codec rejection settles a wrong
-key). If the chain has no rejecting codec, the plan SHALL walk it anyway.
-
-**Codec rejection.** A chain rejects iff a decompressor measured to fail on random AES
-output decodes the AES output, directly or through other coders. A decompressor that
-decodes before the AES coder sees the same bytes whatever the key and does not count. Measured as rejecting: LZMA1, LZMA2, BZip2, Deflate, Deflate64,
-Zstandard and LZ4. Measured as non-rejecting: Brotli (about one random input in twenty
-decodes a full 64 KiB prefix) and PPMd. Filters (Delta, BCJ) never reject —
-`MethodKind.LZMA_FAMILY` includes Delta and is the wrong predicate. A codec not measured
-is non-rejecting. A rejecting chain with no reachable anchor decodes a bounded plaintext prefix
-and treats a survivor as `INCONCLUSIVE`. A non-rejecting chain follows the
-`archive-reading` rule: walk a late CRC; with no CRC at all, do not invent an
-unbounded decode.
-
-When an encrypted folder has **no** folder digest and a member has **no** CRC
-(format-legal for store/copy), the system SHALL still return decoded bytes (best-effort,
-matching 7-Zip) and SHALL emit `DIGEST_UNVERIFIABLE` with
-`DigestContext.reason="no_integrity_anchor"` — it MUST NOT imply the decryption was
-authenticated. A tail-padding confirmation SHALL NOT suppress it: that check attests the
-key, not the data. The reader SHALL NOT decode such a folder merely to discover that nothing
-can be checked — several candidates do not change that. After decoding a
-header-encrypted `kEncodedHeader`, a parsed result with zero file records SHALL raise
-`EncryptionError` (legitimate writers never encrypt an empty header) so a wrong password
-cannot open as a silent empty listing.
-
-#### Scenario: encryption matrix
-
-| Case | Expected |
-| --- | --- |
-| Header-encrypted archive, no password/provider result | `EncryptionError` before listing |
-| Header-encrypted archive, valid password + crypto | Header is decrypted natively; members list; `is_encrypted` true |
-| Encrypted folders with different passwords | Each folder uses its matching candidate in random access or one streaming pass |
-| Sole wrong password, integrity anchor present (folder digest and/or member CRC) or compressed codec rejects garbage | `EncryptionError`/`CorruptionError`; no incorrect data handed to the caller as success |
-| Header-encrypted archive, wrong password decodes to zero file records | `EncryptionError` (never a silent empty listing) |
-| Encrypted store/copy member, no folder digest, no member CRC, any password | Bytes returned; `DIGEST_UNVERIFIABLE` (`reason="no_integrity_anchor"`) emitted |
-| `NumCyclesPower` 25–62 | `UnsupportedFeatureError` (not remapped to wrong-password) |
-| Repeated salt/cycles/password | Derived key cache avoids repeated key derivation |
-| Sole wrong password, LZMA2, CRC at 200 MiB | `EncryptionError` at open (codec rejects in the prefix; no 200 MiB read) |
-| Correct password, LZMA2, CRC at 200 MiB, AES tail check not confirming, `read(1)` then close | `INCONCLUSIVE`; `ENCRYPTED_MEMBER_UNVERIFIED` |
-| Correct password, LZMA2, CRC at 200 MiB, zero AES tail padding of 4 bytes or more, `read(1)` then close | `CONFIRMED` on the tail; no diagnostic |
-| Sole wrong password, store/copy, CRC at 200 MiB | Walk to the CRC; `EncryptionError` at open |
-| Correct password, store/copy, CRC at 200 MiB, `read(1)` then close | No diagnostic (anchor confirmed) |
-| Sole wrong password, store/copy, no CRC at all | Accepted at open; surfaces on the caller's read; `ENCRYPTED_MEMBER_UNVERIFIED` on an abandoned partial read |
-| Store/copy, no CRC, two candidates, AES tail padding under 4 bytes or not zero | First candidate; `DIGEST_UNVERIFIABLE`; confirmation ≤ budget |
-| No integrity anchor, several candidates, zero AES tail padding of 4 bytes or more | The candidate whose tail is zero is chosen; `DIGEST_UNVERIFIABLE` still emitted |
-| AES tail padding of 4 to 15 bytes, all zero for one candidate | `CONFIRMED` with no folder decode |
-| AES tail padding non-zero for every candidate | No candidate dropped; the ladder goes on to the anchor |
-| AES tail padding under 4 bytes, or a pack stream that is not a whole number of blocks | Check skipped; the ladder starts at the anchor |
-| AES coder declares more output than its pack stream holds | `CorruptionError` before any candidate, not a wrong password |
-| Ambiguous candidates, store/copy folder, only CRC at folder end | Unbounded pass; the candidate matching the CRC wins |
-| AES → Delta → Copy or AES → BCJ → Copy | Treated as non-rejecting (the filter does not reject random input) |
-| Rejecting chain, packed input past 1 MiB before the prefix is decoded | Input capped at `PASSWORD_CONFIRM_MAX_INPUT_BYTES`; running out of it is `INCONCLUSIVE`, not a rejection |
-| Solid folder, first member 4 KiB, folder 200 MiB | Confirmation decodes the first member only |
-| Folder carrying both a folder digest and per-member CRCs | Anchors on the earliest member CRC, not the folder digest |
-| LZMA2 decoded before AES, member CRC past the prefix, candidates `wrong` then `right` | Non-rejecting chain: the CRC is walked, `wrong` is rejected, `right` is used |
-
 ### Requirement: Stream solid folders with bounded memory
 
 The system SHALL implement `stream_members()` as a pull stream: each folder is
 decoded once, members are yielded in archive order as bytes become available, and
 peak memory is bounded by decoder working set plus in-flight output. The reader
 MUST NOT buffer an entire solid folder in memory or keep a growing decompressed
-cache until close. Random `open()` for a member inside a solid folder MAY
-re-decode from the folder start or use explicitly bounded/disk-backed retention.
+cache until close.
 
 #### Scenario: streaming and random access matrix
 
 | Case | Expected |
 | --- | --- |
 | `stream_members()` over a solid 7z | Each folder decodes once; peak memory is not proportional to folder size |
-| Random `open()` inside a multi-file folder | Backend decodes from folder start or uses bounded/disk-backed retention |
-| Repeated random opens in one folder | Any acceleration obeys `archive-reading` bounded-storage rules |
+
+### Requirement: Keep the last folder's decoder between opens
+
+When a member stream from random `open()` or `read()` closes, the reader SHALL keep the
+folder's decoder at the position it reached, and a later `open()` of a member in that
+folder at or after the position SHALL go on from it. Any other `open()` decodes the
+folder from its start. The bytes, errors and verification levels of each member SHALL be
+those of a decode from the folder's start.
+
+The reader SHALL keep at most one decoder, only while a member starts at or after its
+position, and SHALL close it before it starts another folder decode and when it closes.
+A decoder whose read raised, or met the end of its data, SHALL NOT be kept. Nor SHALL
+one opened under `seekable_members=True`, for listing work, or in a folder whose digest
+spans members or whose password no checksum has confirmed. Under `concurrent_operations`
+an `open()` that finds the decoder taken SHALL decode from the folder's start and not
+wait, and the kept decoder MAY exist beside one decoder for each stream still open.
+
+#### Scenario: kept decoder matrix
+
+| Case | Expected |
+| --- | --- |
+| Members of a solid folder read in order, each by its own `read()`; some skipped or half read | The folder is decoded once |
+| A member read twice, or one before the last read | The folder is decoded again from its start |
+| A pass, or an `open()` in another folder, after a read | The kept decoder is closed first |
+| A read raises on damage, then a member further on is opened | Decoded from the folder's start; the same outcome as with no earlier read |
+| The last member read to its end; a folder of one member | No decoder is kept |
+| `seekable_members=True` | Every `open()` decodes its folder afresh |
 
 ### Requirement: A 7z folder is decoded at most once for its link targets
 

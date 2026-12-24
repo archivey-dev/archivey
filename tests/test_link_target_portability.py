@@ -64,6 +64,13 @@ _CASES: list[tuple[str, str, str | None, str | None]] = [
     ("\\??\\C:\\Windows", "C:/Windows", _DRIVE_OR_UNC, _DRIVE_OR_UNC),
     ("/??/C:/Windows", "C:/Windows", _DRIVE_OR_UNC, _DRIVE_OR_UNC),
     ("\\??\\UNC\\srv\\share", "//srv/share", _DRIVE_OR_UNC, _DRIVE_OR_UNC),
+    # A junction to a mounted volume: not the relative path ``Volume{...}``.
+    (
+        "\\??\\Volume{0e4f}\\",
+        "//?/Volume{0e4f}/",
+        _DRIVE_OR_UNC,
+        _DRIVE_OR_UNC,
+    ),
     ("..\\up\\x", "../up/x", _ESCAPES, _ESCAPES),
     ("C:\\abs\\y", "C:/abs/y", _DRIVE_OR_UNC, _DRIVE_OR_UNC),
     ("rel\\sub", "rel/sub", None, None),
@@ -77,6 +84,7 @@ _IDS = [
     "nt-drive",
     "rar51-drive",
     "nt-unc",
+    "nt-volume",
     "dotdot",
     "bare-drive",
     "relative",
@@ -233,6 +241,14 @@ def test_normalizer(stored: str, listed: str) -> None:
 )
 def test_every_unc_spelling_keeps_its_root(stored: str) -> None:
     assert normalize_windows_link_target(stored) == "//srv/share"
+
+
+@pytest.mark.parametrize("prefix", ["\\??\\", "\\\\?\\", "/??/", "//?/"])
+def test_a_device_name_keeps_a_root(prefix: str) -> None:
+    """Without the prefix, a name in the device namespace reads as a relative path."""
+    listed = normalize_windows_link_target(prefix + "GLOBALROOT\\Device\\x")
+    assert listed == "//?/GLOBALROOT/Device/x"
+    assert normalize_windows_link_target(prefix + "C:\\x") == "C:/x"
 
 
 # --- listing ------------------------------------------------------------------
