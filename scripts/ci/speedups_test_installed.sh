@@ -20,3 +20,4 @@ if "$py" -c 'import sys, sysconfig; sys.exit(0 if sysconfig.get_config_var("Py_G
   "$py" -W error -c 'import sys, archivey_speedups._speedups; assert not sys._is_gil_enabled()'
   echo "free-threaded: the GIL stays off after import"
 fi
+# trial, never merge
