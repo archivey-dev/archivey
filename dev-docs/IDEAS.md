@@ -164,11 +164,6 @@ Each idea carries a status:
 
 ## Performance
 
-- **Batch small members into one `unrar` call.** *Open idea.* A non-solid
-  `stream_members()` pass spawns one `unrar` per member, about 5 ms each. Small adjacent
-  members could share a process and be split by size, as the solid path already does.
-  This needs a measured threshold and a spec change, because `format-rar` forbids
-  multiple member paths per call today.
 - **zstd frame index from frame headers.** *Open idea.* zstd seeks from frame starts a
   forward read has reached, and from the seekable format's seek table. A multi-frame file
   with no table (`pzstd`) could have its frames found by walking frame and block headers,
