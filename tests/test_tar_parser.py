@@ -2706,3 +2706,36 @@ def test_a_forward_only_member_read_after_kept_bytes_were_returned_raises_the_he
     with pytest.raises(OSError, match="transient"):
         stream.read(len(content))
     assert first + stream.read() == content
+
+
+class _ShortThenRaises(io.BytesIO):
+    """A stream that holds an error behind the bytes before it, as a decoder's buffer
+    does: the read that meets ``at`` returns short and the one after it raises, once."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.failed or size is None:
+            return super().read(size)
+        if self.tell() == self._at:
+            self.failed = True
+            raise OSError("transient")
+        return super().read(min(size, self._at - self.tell()))
+
+
+def test_a_whole_member_read_keeps_the_bytes_before_a_held_error() -> None:
+    """A read with no size asks again after a short read and gets the error there; the
+    retry still starts with the bytes of the short one."""
+    data = _tarfile_bytes(lambda t: _add(t, "a", bytes(range(250)) * 20))
+    source = _ShortThenRaises(data, at=512 + 3000)
+    walker = TarWalker(source, seekable=False)
+    entry = walker.next_entry()
+    assert isinstance(entry, TarEntry)
+    stream = walker.open_data(entry.span())
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.tell() == 0
+    assert stream.read() == bytes(range(250)) * 20

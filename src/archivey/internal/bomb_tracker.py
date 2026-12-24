@@ -656,9 +656,12 @@ class _RatioCheck:
         except BaseException as e:
             if isinstance(e, ResourceLimitError):
                 self._refused = KeptError.of(e)
-            # A seek that moved the decoder before it raised leaves the kept bytes
-            # behind it; one refused before moving leaves them for the next read,
-            # except at a limit: reads raise ``_refused`` until the next seek.
+            # It may have moved the decoder part of the way, which only the decoder
+            # knows. The kept bytes are then behind it; a seek refused before moving
+            # leaves them for the next read, except at a limit: reads raise
+            # ``_refused`` until the next seek.
+            with suppress(Exception):
+                self._pos = self._inner.tell()
             if self._pos != before:
                 self._unread = b""
             raise
@@ -905,6 +908,16 @@ class ReadRatioTally:
                 self._furthest[key] = position
                 self._total += position - before
             return self._total
+
+    def move(self, count: int, old: int, new: int) -> None:
+        """Make ``count`` bytes counted as ``old``'s the first bytes of ``new``, which
+        decodes the same ones again. The total stands. Nothing to move where no
+        ratio is set, so nothing was counted."""
+        with self._lock:
+            counted = self._furthest.get(old, 0)
+            count = min(count, counted)
+            self._furthest[old] = counted - count
+            self._furthest[new] = self._furthest.get(new, 0) + count
 
 
 class MemberRatioCheck(_RatioCheck):

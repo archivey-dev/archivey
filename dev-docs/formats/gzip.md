@@ -21,6 +21,7 @@ behaviour and links the row.
 | Digests | None listed. Every gzip member's CRC-32 is checked on read, and a zlib stream's Adler-32 too; under `rapidgzip`, archivey checks the Adler-32 when the stream is read to its end (§2.3) |
 | Metadata | gzip only: `MTIME` → `modified`, `FNAME` → `raw_name` and `extra["gzip.original_filename"]` |
 | Truncation | Always raised by the standard library engine. Through `rapidgzip`, raised by `rapidgzip` itself from 0.17, which checks every member's CRC-32 and ISIZE (§2.3) |
+| Contract | [`single-file.md`](single-file.md#guarantees), Guarantees |
 | Refuses | A member whose method is not 8 (deflate) or whose header sets a reserved FLG bit, as `UnsupportedFeatureError` (gzip: "-- not supported"; `gzip_error`). A zlib stream whose CM is not 8 is `CorruptionError`, not unsupported (`zlib_error`): zlib reports it as damage ("unknown compression method"), RFC 1950 defines no other method, and DR-4 covers only valid features. This changes only if a zlib method other than 8 is ever defined. A zlib stream with a preset dictionary fails to decode, since archivey holds no dictionary |
 
 **Four things a reader might expect and will not find.** The gzip trailer's CRC-32 is not
@@ -510,6 +511,22 @@ reports once, and a truncated one still raises `TruncatedError`. The switch deco
 from the start of the stream up to that position; it is paid only by a file that fails
 under `rapidgzip`.
 
+**Salvage: the members after a damaged one** (`ArchiveyConfig(salvage=SalvageLimits())`,
+`streams/codecs/gzip_segments.py`). Every member starts a fresh DEFLATE stream, so the
+decode goes on at the next member that passes: `1f 8b 08` with no reserved flag, decoded
+to its end, where zlib checks its CRC-32 and ISIZE. A BGZF `BC` or mgzip `MZ` size in
+the failed member's header is followed first, with no search. A file of one member, what
+`gzip` and `pigz` write, gains nothing: a decode cannot start inside it.
+
+- The search starts at the member that failed. After a resume from a DEFLATE block or a
+  `rapidgzip` handover it starts at the resume point, which lies in that member.
+- A later member's place in the decoded stream is not known: the damaged member's ISIZE
+  is a field nothing checks.
+- An empty member, such as BGZF's end marker, starts no segment.
+- DEFLATE hands bytes out before the CRC-32 check, and damage can change how many. A
+  TAR, CPIO or ar walk over a damaged gzip stream therefore searches for its next header
+  at every byte, in the first member too.
+
 ### 2.4 Extract
 
 Nothing here is gzip-specific ([`single-file.md`](single-file.md) §2.4).
@@ -568,6 +585,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | The same truncated `.gz` raises `TruncatedError` on Linux and `CorruptionError` on Windows under `rapidgzip` | **library** | Windows loses the message detail (§2.3). Catch `ReadError` for both |
 | A member after the first with reserved `FLG` bits reads clean under `rapidgzip`; the standard library raises `UnsupportedFeatureError` | **library** | No writer sets those bits, and every member's data is still checked by its CRC-32. The trailer backstop caught it by side effect until it was removed with the 0.17 floor (maintainer ruling, 2026-12-20, decision card in the rapidgzip 0.17 thread, §2.3). A later header CRC that does not match makes `rapidgzip` raise (`CorruptionError`), as without it, except on macOS (next row). The pre-start probe sees only the first member, whose reserved bits and header CRC are refused as without `rapidgzip` (§2.3) |
 | On macOS, a member after the first whose header CRC does not match reads clean under `rapidgzip`; the standard library raises `CorruptionError` | **library** | `rapidgzip`'s macOS build has no ISA-L, and its zlib path does not check a later header CRC; the ISA-L build (Linux, Windows) refuses it. Same kind of difference as the reserved flag above: the header is not data, and the member's data is still checked by its CRC-32 (maintainer ruling, 2026-12-20, decision card in the rapidgzip 0.17 thread) |
+| Salvage lists nothing after damage that hits the first bytes of a member | **archivey** | A member whose `1f 8b` is gone reads as bytes after the data (`ARCHIVE_TRAILING_DATA`), and one whose method or flags changed as an unsupported file. Salvage searches only after a member that fails: GNU `gzip` ends at such bytes too, and a search there would run on every honest file with trailing junk |
 | `rapidgzip` 0.16 did not check a zlib stream's Adler-32 | **library** | 0.17 checks each stream's own ("Mismatching Adler32"). archivey still checks it after `rapidgzip`, once the stream is read to its end (§2.3) |
 | Several zlib streams after empty ones, whose last trailer then matches the Adler-32 of all of them, read as one under `use_rapidgzip=ON` when read to the end (completing `read()` and bounded reads included) or after a seek to the end, which lands past every stream | **library** / **archivey** | No known writer makes the shape. A forged last trailer no longer passes: `rapidgzip` 0.17 checks each stream's own Adler-32, and the read goes to the standard library. Telling it apart from one stream costs a second decode, or a scan for further zlib headers with a probe at each: one was built, cost about 45% of a standard-library decode on every accelerated read to the end, and was removed after 0.3.0, since bounded reads of honest streams (next row) already differ (maintainer ruling, 2026-11-04). The ZIP two-stream member is the same trade ([`zip.md`](zip.md) §5); a caller who needs the standard library's result sets `use_rapidgzip=OFF` |
 | Several zlib streams one after another, read in bounded reads to the end under `use_rapidgzip=ON`, read as one; the standard library reads the first alone and reports the rest as bytes after the stream | **library** | RFC 1950 defines one stream per file. A completing `read()` and a seek to the end stop at the first stream as with the accelerator off; bounded reads have the second stream's bytes before the end shows up, and the Adler-32 check accepts them when the standard library reproduces them stream by stream (§2.3), so they get those bytes as content and no `ARCHIVE_TRAILING_DATA`. In a container coder's data (a XAR member) the second stream raises `CorruptionError` with or without the accelerator ([`xar.md`](xar.md) §2) |

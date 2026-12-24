@@ -562,6 +562,37 @@ def test_a_volume_set_opens_from_a_list_of_streams() -> None:
     assert _digests(streams) == _VOLUME_CONTENTS
 
 
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_a_failed_read_of_a_later_volume_loses_no_bytes(
+    error: type[BaseException],
+) -> None:
+    """The read has the end of the first part when the second volume fails: the next
+    read starts with those bytes again."""
+    armed = False
+
+    class FailsOnce(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            nonlocal armed
+            if armed:
+                armed = False
+                raise error("once")
+            return super().read(n)
+
+    first, *others = (path.read_bytes() for path in _VOLUMES)
+    streams = [io.BytesIO(first), *map(FailsOnce, others)]
+    with open_archive(_VOLUMES[0]) as reader:
+        data = reader.read("noise.bin")
+    with open_archive(streams) as reader, reader.open("noise.bin") as stream:
+        assert stream.read(100) == data[:100]
+        armed = True
+        with pytest.raises(error, match="once"):
+            stream.read(20_000)
+        assert stream.tell() == 100
+        # More than one read serves the kept bytes, and the first ends inside them.
+        assert stream.read(50) == data[100:150]
+        assert stream.read(20_000) == data[150:]
+
+
 def test_a_split_member_lists_the_sizes_of_all_its_parts() -> None:
     with open_archive(_VOLUMES[0]) as reader:
         member = reader.get("noise.bin")

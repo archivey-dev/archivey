@@ -1523,3 +1523,92 @@ def test_an_aes_hmac_mismatch_wins_over_a_codec_unsupported_feature(
         ar.open("m") as stream,
     ):
         stream.read(16)
+
+
+class _FailsOnceAt(io.BytesIO):
+    """A source whose first read of the byte at ``at`` fails, once ``armed``. A read
+    before it stops there."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.armed = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        left = self._at - self.tell()
+        if self.armed and left >= 0:
+            if left == 0:
+                self.armed = False
+                raise OSError("transient")
+            n = left if n is None or n < 0 else min(n, left)
+        return super().read(n)
+
+    def readinto(self, b: bytearray | memoryview, /) -> int:  # type: ignore[override]
+        data = self.read(len(b))
+        b[: len(data)] = data
+        return len(data)
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("into_code", [0, 4], ids=["at-the-code", "inside-the-code"])
+@pytest.mark.parametrize("tampered", [False, True], ids=["intact", "tampered"])
+@pytest.mark.parametrize("last", [-1, 20_000], ids=["to-end", "sized"])
+@pytest.mark.parametrize("method", [0, 8], ids=["stored", "deflated"])
+def test_a_source_error_at_the_code_loses_no_plaintext(
+    method: int, last: int, tampered: bool, into_code: int
+) -> None:
+    """The read that reaches the member's end checks the authentication code before it
+    returns. When the source fails there, the retry checks again and returns the bytes
+    that read had taken, or the mismatch."""
+    content = random.Random(82).randbytes(60_000)
+    blob = build_aes_zip(
+        [(b"a.bin", content)], password=_PASSWORD, method=method, tamper_hmac=tampered
+    )
+    source = _FailsOnceAt(blob, blob.rindex(b"PK\x01\x02") - 10 + into_code)
+    with (
+        open_archive(source, password=_PASSWORD) as reader,
+        reader.open("a.bin") as stream,
+    ):
+        source.armed = True
+        got = stream.read(50_000)
+        if source.armed:
+            with pytest.raises(OSError, match="transient"):
+                stream.read(last)
+        if tampered:
+            with pytest.raises(CorruptionError, match="HMAC"):
+                stream.read(last)
+        else:
+            assert stream.tell() == 50_000
+            assert got + stream.read(last) == content
+            assert stream.read(1) == b""
+    assert not source.armed
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("n", [-1, 7], ids=["to-end", "sized"])
+def test_a_codec_end_keeps_the_bytes_of_a_read_to_the_end_it_could_not_check(
+    n: int,
+) -> None:
+    """A read to the end takes every decoded byte before the code is checked. When the
+    source fails in the check, no later read returns them unchecked."""
+    aes_key, auth_key = bytes(32), bytes(32)
+    plain_text = b"payload" * 5
+    cipher = aes_ctr_le_encrypt(aes_key, plain_text)
+    mac = hmac.new(auth_key, cipher, hashlib.sha1).digest()[:10]
+    source = _FailsOnceAt(cipher + mac, len(cipher))
+    stage = WinZipAesDecryptStream(
+        source, enc_key=aes_key, auth_key=auth_key, cipher_len=len(cipher)
+    )
+    decoded = io.BytesIO(plain_text)
+    with WinZipAesCodecEnd(decoded, stage) as stream:
+        source.armed = True
+        with pytest.raises(OSError, match="transient"):
+            stream.read()
+        assert stream.tell() == 0
+        source.armed = True
+        with pytest.raises(OSError, match="transient"):
+            stream.read(n)
+        got = stream.read(n)
+        assert got == plain_text[: n if n > 0 else None]
+        assert stream.seek(-3, io.SEEK_CUR) == len(got) - 3
+        assert stream.read() == plain_text[len(got) - 3 :]
