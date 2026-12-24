@@ -184,7 +184,7 @@ promised support matrix beyond what CI actually exercises. The API is not frozen
 1.0, but no large changes are expected, and each change is listed in `CHANGELOG.md`.
 Before 1.0 a minor release may break the API, but a removed or renamed name keeps
 working for one more minor release with a `DeprecationWarning` ([versioning and
-stability](docs/how-it-is-built.md#versioning-and-stability)). 1.0 is
+stability](docs/versioning.md)). 1.0 is
 declared once early users have run archivey for a while and the API has held up.
 
 [How it is built](https://archivey-dev.github.io/archivey/how-it-is-built/) tells users how

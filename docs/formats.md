@@ -478,7 +478,8 @@ Microsoft cabinets: Windows updates and drivers, the payloads inside many instal
 `makecab` and `gcab` write. Cabinets need nothing extra: MSZIP is read with Python's `zlib`, and
 LZX is decoded by archivey itself, in Python, at a few megabytes a second.
 
-- **Supported:** stored, MSZIP and LZX folders, and cabinets split across several files.
+- **Supported:** stored, MSZIP and LZX folders, cabinets split across several files, and the
+  cabinet inside a Windows installer ([Self-extracting archives](#self-extracting-archives)).
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
   `UnsupportedFeatureError`.
 - **Split cabinets:** open any one file of the set (`disk1.cab`, `disk2.cab`), and archivey finds
@@ -735,11 +736,13 @@ Some formats behave differently from a pipe:
 A self-extracting archive is a program with an archive stored after it, or for some Windows
 installers inside it. Archivey reads the archive and never runs the program. It finds:
 
-- a ZIP, 7z, RAR, LHA or ARJ behind a Windows, Linux or macOS program;
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a Windows, Linux or macOS program;
+- the cabinet inside a Windows installer, such as one made with IExpress, and the first cabinet of
+  a WiX bundle, which holds its setup screens;
 - the DOS, Windows, Amiga, Atari and X68000 self-extractors of LHA, and ARJ's own;
-- a ZIP, 7z, RAR, LHA or ARJ behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
   compressed TAR behind a shell-script installer, such as CMake's CPack `.sh`;
-- a ZIP, 7z, RAR, LHA or ARJ behind any other bytes, such as an image, within the first 2 MiB.
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind any other bytes, such as an image, within the first 2 MiB.
 
 `FormatInfo.prefixed` is `True`, and `payload_offset` says where the archive starts. A signed
 Windows program's signature isn't reported as data after the archive. makeself `.run` installers

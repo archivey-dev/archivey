@@ -4,7 +4,7 @@ Access *mode* is not modelled here — it is the plain ``streaming: bool`` and
 ``pipe: bool`` parameters of ``open_archive`` (``streaming=False`` = random access;
 ``streaming=True`` = forward-only, single pass; ``pipe=True`` = a single pass read as a
 pipe is read, the only mode that takes a non-seekable source). This module is only the
-cost half of the ``access-mode-and-cost`` capability.
+cost half; both are described in ``dev-docs/topics/access-modes.md``.
 """
 
 from __future__ import annotations
@@ -33,9 +33,9 @@ class ListingCost(Enum):
 
     Examples: ZIP central directory, 7z header, ISO directory tree at open, and a
     single-file compressed stream (gzip, xz, …), whose one member is known from the
-    header without decompressing (in salvage mode the listing of a ``.bz2`` or ``.xz``
-    decodes it, and is ``REQUIRES_DECOMPRESSION``). A filesystem directory is **not**
-    indexed (its walk is ``REQUIRES_SCANNING``).
+    header without decompressing (in salvage mode the listing of a ``.gz``, ``.lz``,
+    ``.bz2`` or ``.xz`` decodes it, and is ``REQUIRES_DECOMPRESSION``). A filesystem
+    directory is **not** indexed (its walk is ``REQUIRES_SCANNING``).
     """
 
     REQUIRES_SCANNING = "requires_scanning"
@@ -105,7 +105,7 @@ class CostReceipt:
 
     The three axes are **orthogonal** and must not be conflated: ``listing_cost`` is about
     enumeration, ``access_cost`` about the format layout, and ``stream_capability`` about
-    the source bytes. See the ``access-mode-and-cost`` capability spec for the full model.
+    the source bytes.
     """
 
     listing_cost: ListingCost

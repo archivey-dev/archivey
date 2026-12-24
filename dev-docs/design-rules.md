@@ -961,7 +961,7 @@ the rulings above.
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
 
-Public docs: `docs/how-it-is-built.md` §Versioning and stability.
+Public docs: `docs/versioning.md`.
 
 **Why.** 1.0 waits until early users have run archivey for a while (maintainer,
 2026-10-21), so those users are who the 0.x line serves. A warning release keeps their

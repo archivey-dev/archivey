@@ -75,6 +75,7 @@ from archivey.internal.backends.zip.methods import (
 from archivey.internal.backends.zip.parser import (
     ARCHIVE_EXTRA_DATA_SIGNATURE,
     CENTRAL_HEADER_SIGNATURE,
+    DIGITAL_SIGNATURE_SIGNATURE,
     EOCD_SIGNATURE,
     EOCD_SIZE,
     STRONG_ENCRYPTED_DIRECTORY_MSG,
@@ -108,6 +109,7 @@ from archivey.internal.sfx import (
     executable_layout,
     is_cut_signature,
 )
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
@@ -148,6 +150,7 @@ _DIRECTORY_STARTS = _AFTER_MEMBER - {LOCAL_HEADER_SIGNATURE}
 _STEPPED_OVER = frozenset(
     {
         CENTRAL_HEADER_SIGNATURE,
+        DIGITAL_SIGNATURE_SIGNATURE,
         ZIP64_EOCD_SIGNATURE,
         ZIP64_LOCATOR_SIGNATURE,
         EOCD_SIGNATURE,
@@ -603,6 +606,11 @@ class MemberData(ReadOnlyIOStream):
         # returns it first, so the retry does not start past it.
         return read_keeping(self._unread, n, self._read_some, _READ_CHUNK)
 
+    def give_back(self, data: bytes) -> None:
+        """Take back ``data``, the last bytes handed out: the next read returns them
+        first. They stay counted in ``consumed``, as the walk has read them."""
+        self._unread.data = data + self._unread.data
+
     def _read_some(self, size: int) -> bytes:
         raise NotImplementedError
 
@@ -644,6 +652,9 @@ class MemberData(ReadOnlyIOStream):
     ) -> DataDescriptor | None:
         """Finish the member: skip its unread data, read its data descriptor.
 
+        An error of the source's own (an ``OSError``, a caller's stop) leaves the member
+        unfinished: this can be called again, and goes on from there.
+
         ``used`` is how many compressed bytes the codec consumed. On a member whose
         end the walk knows it is optional and checked against that end: a sized
         member refuses one past its stated size, a scanned one any other than its
@@ -658,13 +669,16 @@ class MemberData(ReadOnlyIOStream):
         """
         if self._settled:
             raise ValueError("settle() called twice")
-        self._settled = True
         try:
             descriptor = self._finish(used, crc=crc, file_size=file_size)
         except ArchiveyError as exc:
+            if from_source_callback(exc):
+                raise
             # Where the data ends is unknown, so no next header can be found.
+            self._settled = True
             self._walk._member_failed(exc)
             raise
+        self._settled = True
         self._walk._member_settled()
         return descriptor
 
@@ -709,9 +723,13 @@ class _SizedData(MemberData):
     ) -> DataDescriptor | None:
         left = self._size - self.consumed
         if left > 0:
-            skipped = self._source.skip(left)
-            self.consumed += skipped
-            if skipped < left:
+            start = self._source.offset
+            try:
+                self._source.skip(left)
+            finally:
+                # What a skip that raises went past stays passed.
+                self.consumed += self._source.offset - start
+            if self.consumed < self._size:
                 raise TruncatedError(
                     f"ZIP stream ends inside member #{self.entry.index}'s data "
                     f"({self.consumed} of {self._size} bytes)"
@@ -794,6 +812,7 @@ class _CodecData(MemberData):
         if excess:
             tail = b"".join(self._kept)[-excess:]
             self._source.unread(tail)
+            self.consumed = used
         self._kept.clear()
         self._kept_len = 0
         return self._walk._read_descriptor(
@@ -858,16 +877,24 @@ class _CodecData(MemberData):
         # the few after them. Junk between the two is searched to
         # :data:`_DESCRIPTOR_SEARCH_PAST` bytes past what was handed out, however
         # little the codec's last read took, before the search gives up.
-        ahead = self._source.read(_DESCRIPTOR_LOOKAHEAD)
-        at_end = len(ahead) < _DESCRIPTOR_LOOKAHEAD
-        buffer += ahead
-        found = search(at_end)
-        if found is None and not at_end:
-            more = self._source.read(_DESCRIPTOR_SEARCH_PAST - len(ahead))
-            ahead += more
-            at_end = len(ahead) < _DESCRIPTOR_SEARCH_PAST
-            buffer += more
+        ahead = b""
+        try:
+            ahead = self._source.read(_DESCRIPTOR_LOOKAHEAD)
+            at_end = len(ahead) < _DESCRIPTOR_LOOKAHEAD
+            buffer += ahead
             found = search(at_end)
+            if found is None and not at_end:
+                more = self._source.read(_DESCRIPTOR_SEARCH_PAST - len(ahead))
+                ahead += more
+                at_end = len(ahead) < _DESCRIPTOR_SEARCH_PAST
+                buffer += more
+                found = search(at_end)
+        except BaseException:
+            # The source's read raised: the next ``settle`` searches again.
+            self._source.unread(ahead)
+            self._kept.append(bytes(buffer[:handed]))
+            self._kept_len = handed
+            raise
         if found is None:
             self._source.unread(ahead)
             index = self.entry.index
@@ -1843,7 +1870,7 @@ class ForwardTail:
         """The end record the seekable read would use.
 
         ``find_end_record`` runs over :meth:`read_at`, so it picks the record a file
-        read picks, decoy signatures in the comment included. A record that places
+        read picks, an end record inside the comment included. A record that places
         a non-empty directory among the members' data, which the walk has read past,
         is refused, and so is a ZIP64 end record there, unless the classic record
         needs none of its fields and stands in for it as it does for a file read
@@ -1949,7 +1976,10 @@ class ForwardTail:
         header: no more than the data a stub could have prepended. A file read not
         told where the archive starts (``format=`` skips the detection that slices
         the stub off) would instead read a record the locator names in unkept bytes
-        within that shift; that takes a stub longer than the tail keeps. Otherwise the
+        within that shift; that takes a stub longer than the tail keeps. A locator
+        whose offset counts a stub that was cut off (``parser._counts_a_cut_stub``)
+        places the record past the one before it: the shift is negative, and the
+        parser's checks alone decide, as in ``find_end_record``. Otherwise the
         record the locator names is unseen, not missing. A split set is refused as
         from a file (``read_zip64_locator``); a corrupt locator is left to
         ``find_end_record``, which reads past it when the classic record needs

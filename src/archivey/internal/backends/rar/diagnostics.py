@@ -352,7 +352,6 @@ def emit_trailing_data(
     archive_name: str | None,
     archive: RarArchive,
     in_set: bool,
-    program_tail: bool,
 ) -> None:
     """Report each volume with a non-zero byte after its end-of-archive block.
 
@@ -362,13 +361,10 @@ def emit_trailing_data(
     since ``rar`` pads volumes with zeros. ``unrar`` says nothing about these
     bytes; 7-Zip warns "There are data after the end of archive" for any tail,
     zeros included. ``observed_bytes`` counts from the end of that volume's end
-    block. Not reported for a lone archive stored as a PE program resource when
-    the byte follows that resource (``program_tail``, decided by
-    ``RarReader._trailing_in_program``): it is the rest of the program.
+    block. For a lone archive stored as a PE program resource, the rest of the
+    program is not counted (``RarReader._skip_program_tail``).
     """
     for index, trailing in sorted(archive.trailing_data_volumes.items()):
-        if program_tail:
-            continue
         offset = trailing.offset
         where = f"volume {index + 1} of the set" if in_set else "RAR archive"
         collector.emit(

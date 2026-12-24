@@ -1617,6 +1617,11 @@ class VerifyingStream(ReadOnlyIOStream):
     def _digest_intact(self) -> bool | None:
         return self._verifier.digest_intact
 
+    def return_failed_chunks(self) -> None:
+        """Set :attr:`MemberVerifier.returns_failed_chunk`, for a handle above that has
+        no verifier of its own (``MemberStreamParts.return_failed``)."""
+        self._verifier.returns_failed_chunk = True
+
     def _verification_proofs(self) -> VerificationProofs:
         return self._verifier.proofs().combine(ask_verification_proofs(self._inner))
 

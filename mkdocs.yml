@@ -22,6 +22,7 @@ nav:
   - How it works: how-it-works.md
   - How it is built: how-it-is-built.md
   - API reference: api.md
+  - Versioning and stability: versioning.md
   - Acknowledgements: acknowledgements.md
 
 # Everything under `docs/` is published and is for users; nothing else lives there.
@@ -88,6 +89,7 @@ plugins:
           - migrating.md: Equivalent calls and behaviour differences from zipfile, tarfile, py7zr and rarfile
         Reference:
           - api.md: Every public class, function and exception, generated from the docstrings
+          - versioning.md: What each kind of release may change, and what is not part of the public API
         Background:
           - philosophy.md: What archivey is for and the design choices behind its defaults
           - how-it-works.md: How formats are recognized, structures read and member data decoded

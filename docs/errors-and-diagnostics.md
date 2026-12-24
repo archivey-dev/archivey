@@ -217,7 +217,7 @@ member, reports its own.
 !!! warning "Experimental"
     `Verification`, `verified`, `verifiable`, `stream.verify()`, `reader.verify_all()` and the
     `VerifyReport` it returns are experimental and outside the
-    [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
+    [stability policy](versioning.md): any release, a patch
     release included, may change or remove them, their levels, names or meaning. The checks
     themselves are not experimental: a read that fails one raises as before, whatever level
     the stream reports.
