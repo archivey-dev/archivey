@@ -937,7 +937,8 @@ the rulings above.
   for an old spelling: a command-line user has no Python call site to attribute a
   `DeprecationWarning` to. The text it prints for people may change in a
   minor release. A minor release may add a verb, which then wins over a file of that
-  name; `archivey list <path>` and `./<path>` always reach the file (`cli` spec).
+  name; `archivey list <path>` and `./<path>` always reach the file
+  (`dev-docs/topics/cli.md`).
 - `archivey.internal` is not public and changes freely.
 - The plugin interface is experimental and outside this rule: `archivey.formats` and the
   name that exists only for it (`FormatPolicy.replace`) may change or go in any release,

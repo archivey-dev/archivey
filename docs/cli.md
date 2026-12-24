@@ -18,8 +18,8 @@ archivey info photos.zip            # the format, and what reading it costs
 archivey cat photos.zip notes.txt   # write one member to stdout
 ```
 
-`list`, `test`, `extract` and `info` also answer to `l`, `t`, `x` and `i`. `archivey <command>
---help` lists every option.
+`list`, `test`, `extract` and `info` also answer to `l`, `t`, `x` and `i`, and `info` to `detect`.
+`archivey <command> --help` lists every option.
 
 ## Listing and inspecting
 
@@ -74,9 +74,11 @@ new folder is always new: if something named `photos` is already there, archivey
 To choose the folder yourself, pass `-d out/`, or `-d .` for the current directory.
 
 ??? note "When does a single folder stay inside `photos/`?"
-    Without `-d`, archivey never replaces or deletes anything in the current directory. If a name it
-    needs is already taken, the default `--overwrite rename` gives the new entry a free name, such
-    as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays in `photos/` instead.
+    Without `-d`, archivey never replaces or deletes anything in the current directory, except that
+    `--overwrite replace` on a single compressed file such as `notes.txt.gz` replaces `notes.txt`.
+    If a name it needs is already taken, the default `--overwrite rename` gives the new entry a free
+    name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays in `photos/`
+    instead.
 
     For an archive that doesn't list its members up front, such as a TAR, archivey extracts into
     `photos/` first and moves the folder out at the end. It does the same for any archive whose
@@ -113,19 +115,22 @@ two members land on the same name or a name had to be changed to be written.
 `--dry-run` runs every check and reads every member, but writes nothing. It prints the same report
 and exits with the same code as a real extraction into the destination as it is now: a member that
 would clash with a file already there is reported as renamed under the default
-`--overwrite rename`, and fails under `--overwrite error`, as it would for real. Before the summary it adds one
-line, `peak use of the reader limits:`. It gives the largest decoder allocation archivey checked
-and what it was for, the bytes spooled to a temporary file at their peak, and two totals: the
-key-derivation rounds and the listing's members and metadata bytes. These are the numbers to
-compare with [`DecoderLimits`, `SpoolLimits` and `ListingLimits`](security.md) before you open an
-untrusted archive with tighter limits. The listing's metadata bytes are what the listing holds at
-the end. Some formats also weigh paths or tables of their own against `max_metadata_bytes`, such as
-an ISO image's UDF paths or a CAB file's block tables, and what archivey holds only while it reads
-the member list is gone by the time the line is printed. So an archive can still be refused with
-`max_metadata_bytes` set above this number. A part that is zero is left out, and when every part is
-zero there is no line. A run that stops before its summary, such as a limit refusal or
-`--stop-on-error`, prints no line either. Decoder memory counts only the allocations archivey checks
-itself: xz, LZMA Alone and zstd leave that check to their library.
+`--overwrite rename`, and fails under `--overwrite error`, as it would for real. Two things it
+doesn't foresee: renames made when the files move into a folder that already exists
+([Extracting](#extracting)), and that folder not being writable, which makes the real run exit with
+`1`. Before the summary it adds one line, `peak use of the reader limits:`. It gives the largest
+decoder allocation archivey checked and what it was for, the bytes spooled to a temporary file at
+their peak, and two totals: the key-derivation rounds and the listing's members and metadata bytes.
+These are the numbers to compare with [`DecoderLimits`, `SpoolLimits` and
+`ListingLimits`](security.md) before you open an untrusted archive with tighter limits. The
+listing's metadata bytes are what the listing holds at the end. Some formats also weigh paths or
+tables of their own against `max_metadata_bytes`, such as an ISO image's UDF paths or a CAB file's
+block tables, and what archivey holds only while it reads the member list is gone by the time the
+line is printed. So an archive can still be refused with `max_metadata_bytes` set above this number.
+A part that is zero is left out, and when every part is zero there is no line. A run that stops
+before its summary, such as a limit refusal or `--stop-on-error`, prints no line either. Decoder
+memory counts only the allocations archivey checks itself: xz, LZMA Alone and zstd leave that check
+to their library.
 
 `--outer` removes only the compression layer: `archivey extract data.tgz --outer` writes
 `data.tar` and keeps the original, as `gunzip -k` does.
@@ -165,9 +170,10 @@ that match:
 given more than once. On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't
 expand them first.
 
-If a pattern matches nothing, archivey says so. `test`, `extract` and `cat` then exit with `1`, as
-they do when `--exclude` leaves nothing; `list` exits with `0`. From Python, the same matching is
-`members=match_glob(pattern, with_contents=True)` from `archivey.paths`.
+If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
+matches or `--exclude` leaves nothing, `test`, `extract` and `cat` exit with `1`; `list` exits with
+`0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)` from
+`archivey.paths`.
 
 ## Passwords
 
@@ -268,7 +274,7 @@ the store's own configuration rather than in the URL.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. |
-| `1` | The command failed: a member failed, a pattern matched nothing, `test` couldn't check everything, or an extraction stopped early. |
+| `1` | The command failed: a member failed, no member was selected, `test` couldn't check everything, or an extraction stopped early. |
 | `2` | The command line was wrong. |
 | `3` | `extract` finished, with every member written or refused, and at least one refused. |
 | `130` | Interrupted with Ctrl-C. |
