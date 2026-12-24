@@ -22,10 +22,10 @@ from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import KeyDerivationBudget
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
 from archivey.internal.streams.streamtools import read_exact
-from archivey.types import OptionalLibrary
 
 _RAR_MAX_PASSWORD = 127
 _RAR_MAX_KDF_SHIFT = 24
@@ -85,7 +85,7 @@ def _rar3_password_forms(password: str | bytes) -> tuple[bytes, ...]:
 
 
 def aes_cbc_decrypt(
-    ciphertext: bytes, key: bytes, iv: bytes, excluded: frozenset[OptionalLibrary]
+    ciphertext: bytes, key: bytes, iv: bytes, excluded: LibrariesOff
 ) -> bytes:
     """``ciphertext``, whole AES blocks, decrypted; the padding is left in."""
     return open_aes_decrypt_stage(AesParams(key=key, iv=iv), excluded=excluded).update(
@@ -137,7 +137,7 @@ class _HeaderDecryptStream:
         key: bytes,
         iv: bytes,
         *,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
     ) -> None:
         self._source = source
         self._stage = open_aes_decrypt_stage(

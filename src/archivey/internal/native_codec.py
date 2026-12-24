@@ -23,7 +23,10 @@ from typing import TYPE_CHECKING, Any
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError
 from archivey.internal import logs
-from archivey.internal.excluded_libraries import is_excluded_module
+from archivey.internal.excluded_libraries import (
+    LibrariesOff,
+    is_excluded_module,
+)
 from archivey.internal.kernels import speedups_of
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.decoder_child import (
@@ -36,7 +39,6 @@ from archivey.internal.streams.codecs.decoder_worker import NATIVE_PREFIX, _load
 
 if TYPE_CHECKING:
     from archivey.formats import CodecCall
-    from archivey.types import OptionalLibrary
 
 # The attributes a child's stand-in answers from the state of the last reply, with
 # no round trip; every other name is a method the child runs.
@@ -197,7 +199,7 @@ def _note_libraries_used(
 
 def usable_speedups(
     names: tuple[str, ...],
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     *,
     in_child: bool = False,
 ) -> tuple[str, ...]:

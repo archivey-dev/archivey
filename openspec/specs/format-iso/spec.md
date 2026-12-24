@@ -419,6 +419,30 @@ checksum, so its entries are taken as written, as the volume space size is.
 | Protective MBR entry (`0xEE`) spanning the whole medium, then `b"JUNK"` | `ARCHIVE_TRAILING_DATA` at the volume space's end | `DiagnosticRaisedError` |
 | Non-zero byte at 1 MiB or more past the end | Nothing | Opens |
 
+### Requirement: Report an ISO image that ends before its volume space
+
+At open, an image whose file ends before its volume space does (the primary volume
+descriptor's volume space size times its logical block size) SHALL emit one
+`ARCHIVE_EOF_MARKER_MISSING` with `format="iso"`,
+`expected_marker="end_of_volume_space"`, `observed_kind="short"`, `expected_bytes` the
+declared size and `observed_bytes` the file's. It is a warning by default and raises
+under `DiagnosticPolicy.STRICT`. The listing and the reads are unchanged: every file is
+listed at its declared length, and only a file the cut reaches raises `TruncatedError`.
+
+Up to 150 missing blocks SHALL be silent when no file of the primary tree runs past the
+end of the image: mkisofs and genisoimage pad with 150 blocks that the volume space
+counts, and a copy of a disc written track-at-once can lose its last ones. A raw sector
+image, a `.cue` sheet's disc and a UDF-only image are not checked.
+
+#### Scenario: ISO image ending early
+
+| Case | Default policy | `STRICT` |
+| --- | --- | --- |
+| Image cut 151 blocks or more before the end of its volume space, no file cut | `ARCHIVE_EOF_MARKER_MISSING`; every file reads | `DiagnosticRaisedError` |
+| Image cut inside a file, however few bytes are missing | `ARCHIVE_EOF_MARKER_MISSING`; that file raises `TruncatedError`, the files before it read | `DiagnosticRaisedError` |
+| Image missing 1 to 150 blocks of padding | Nothing | Opens |
+| Whole image | Nothing | Opens |
+
 ### Requirement: Weigh every parsed directory tree against one image-wide metadata budget
 
 The ISO backend parses the primary tree and a Joliet tree of an image inside
