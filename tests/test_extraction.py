@@ -9031,7 +9031,7 @@ def test_a_destination_not_spelled_through_itself_keeps_its_spelling(
 def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does(
     tmp_path: Path, spelled: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The real run looks at the destination after creating it, the dry run before."""
+    """Both runs settle the spelling before the real one creates the destination."""
     monkeypatch.chdir(tmp_path)
     archive = _tar_bytes([("file", "x", b"1")])
     paths = []
