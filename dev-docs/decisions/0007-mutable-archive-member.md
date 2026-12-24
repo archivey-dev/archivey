@@ -2,8 +2,8 @@
 
 - **Status:** accepted (reversed from an earlier frozen draft)
 - **Date:** Phase 5 / data-model work
-- **Provenance:** `dev-docs/history/ARCHITECTURE.md` §2.1 / §5.2; OpenSpec
-  `archive-data-model`
+- **Provenance:** `dev-docs/history/ARCHITECTURE.md` §2.1 / §5.2; now in
+  `dev-docs/topics/member-model.md`
 
 ## Context
 

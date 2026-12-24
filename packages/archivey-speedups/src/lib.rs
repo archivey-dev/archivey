@@ -17,7 +17,8 @@ use std::borrow::Cow;
 
 use kernels::error::DecodeError;
 use kernels::{
-    adc, bcj2, crc16, filters, lzfse, lzh, lzo, lzw, lzx, ppmd, state, zip_legacy, zipcrypto,
+    adc, bcj2, brotli, crc16, filters, lzfse, lzh, lzo, lzw, lzx, ppmd, state, zip_legacy,
+    zipcrypto,
 };
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyEOFError, PyMemoryError, PyOverflowError, PyTypeError, PyValueError};
@@ -58,6 +59,7 @@ const KERNELS: &[(&str, u32)] = &[
     ("adc", 1),
     ("arm64", 1),
     ("bcj2", 1),
+    ("brotli", 1),
     ("crc16_arc", 1),
     ("lzfse", 1),
     ("lzh", 2),
@@ -1337,6 +1339,57 @@ impl ZipLegacyDecompressor {
     }
 }
 
+// ── Brotli ──────────────────────────────────────────────────────────────────────────
+
+/// One Brotli stream, with the interface of `lzma.LZMADecompressor`: `eof` is set where
+/// the stream ends, and `unused_data` is the input after it. A stream that ends early
+/// raises nothing: `eof` stays false. The window, 16 MiB at most, grows with the output;
+/// `MemoryError` when it cannot be allocated.
+#[pyclass(module = "archivey_speedups.brotli", name = "Decompressor")]
+struct BrotliDecompressor {
+    inner: brotli::BrotliDecoder,
+}
+
+#[pymethods]
+impl BrotliDecompressor {
+    #[new]
+    fn new() -> Self {
+        BrotliDecompressor {
+            inner: brotli::BrotliDecoder::new(),
+        }
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let data = input(data)?;
+        let inner = &mut self.inner;
+        let out = py
+            .detach(|| inner.decompress(&data, max_length.0))
+            .map_err(to_py0)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn unused_data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.unused_data())
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.inner.needs_input()
+    }
+}
+
 // ── PPMd ────────────────────────────────────────────────────────────────────────────
 
 int_param!(PpmdVariant, u32, "variant", "7 to 8");
@@ -2176,6 +2229,7 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "ZipLegacyDecompressor",
         py.get_type::<ZipLegacyDecompressor>(),
     )?;
+    m.add("BrotliDecompressor", py.get_type::<BrotliDecompressor>())?;
     m.add("PpmdDecompressor", py.get_type::<PpmdDecompressor>())?;
     m.add("Bcj2Decompressor", py.get_type::<Bcj2Decompressor>())?;
     Ok(())

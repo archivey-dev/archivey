@@ -379,6 +379,13 @@ bytes. The outcome is the same on every platform. ADR
 `TRUSTED` keys collisions on the exact path and writes faithful bytes; the local OS
 decides.
 
+Under every policy, `internal/spellings.py` maps each name on a member's path to the
+spelling this run first used for that entry, where the disk makes the two one entry,
+before anything looks at the path. The run's records (what it wrote, which directory it
+renamed, what a hard link can link to) are by path, so without it a case variant would
+be missed by each of them. Each name costs a fixed number of lookups, so an archive of
+many variants of one name stays linear (`tests/test_spellings.py`).
+
 **Residual.** Directories are not in the collision map, because they merge structurally,
 so a file `Foo` against a directory `foo/` is OS-dependent (ADR 0013). The public
 [policy list](../docs/extracting.md#what-each-policy-does-with-unusual-members) covers
@@ -1421,11 +1428,10 @@ raise. A table whose entries each name a one-byte frame, or a file of empty memb
 costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
-§"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
-decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach
+([single files §2.3](formats/single-file.md#23-member-data)). A zlib
+snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
-instead (§"Snapshot points have a memory cap"). A ZIP read from a pipe
+instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
 consumes the stream once, and the entries its directory places in the bytes kept after
 its members consume those at most twice more, however many it names there
 ([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
@@ -1434,15 +1440,17 @@ still bounds the amount, only the rate is lower. Detection of an unrecognised fi
 no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
 back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
 ([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
-In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
-runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
-`ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
-512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s on
-random bytes or in the search at the walk's phase. bzip2 compresses such bytes to almost
-nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
-default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
-for each offset it examines against `max_search_bytes`, not one block for each header
-it checks. A CPIO or ar walk over such a segment searches at every byte too
+In salvage mode, the search for a TAR header in a later segment of a damaged compressed
+tar runs at every byte offset (`tar_unaligned_header_search`), and so does every search
+over a codec whose damage can shift the bytes after it, gzip first among them
+(`salvage_segments.counts_exactly`, `tar_shifted_header_search`). It checks the header
+at each `ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of
+them in 512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s
+on random bytes or in the search at the walk's phase. bzip2 compresses such bytes to
+almost nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before
+the default `max_ratio` refuses it, about 93 µs an input byte. The search counts one
+byte for each offset it examines against `max_search_bytes`, not one block for each
+header it checks. A CPIO or ar walk over such a stream searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold

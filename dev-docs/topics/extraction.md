@@ -35,6 +35,7 @@ this page describes how it works today and may change.
 | Under `STRICT` and `STANDARD` a name gives the same result on every system: written, rewritten or refused. One exception: a dot or space at the end under `STANDARD`, which Windows drops. The list is in [`docs/extracting.md`](../../docs/extracting.md#what-each-policy-does-with-unusual-members). `TRUSTED` writes the name as stored and lets the system decide | A name that works on the developer's machine must not fail, or open a device, on a user's |
 | A rewritten name shows in the result, with the name before it (`presented_name`) and what was done (`rewrites`), and an escaped one can be turned back | A program that looks for the stored name has to find its file |
 | Under `STRICT` and `STANDARD`, two names that differ only in case, in how Unicode writes a letter, or in a dot or space at the end count as one file on every system | On macOS and Windows the second would replace the first without a word |
+| When the disk makes two spellings one entry (`Docs` and `docs`), every member written there is reported in the spelling that this run used first, under every policy: `Docs/a`, then `docs/b`, gives `Docs/a` and `Docs/b`. An entry that was there before the run keeps the spelling it has on disk, and a result can spell it otherwise | The paths in the report name the same folder the same way, and nothing looks renamed |
 | Names in Arabic, Hebrew and other right-to-left scripts are not refused, and neither are direction marks. Only characters that reorder the text around them are | The first are ordinary names. The others can show `.exe` as `.png` |
 | A name that the filesystem refuses fails that member with an `ExtractionError` | It is about this disk and one member, and `on_problem` decides |
 
@@ -44,8 +45,9 @@ this page describes how it works today and may change.
 | --- | --- |
 | `overwrite` decides for every kind of member and for a file in place of a folder on the way to one: `ERROR` fails the member, `SKIP` leaves it out, `REPLACE` puts the new one there, `RENAME` finds a free name. Folders merge. Later members of a renamed folder follow it. A file that the same run wrote, on the way to a later member, fails that member with `ExtractionError` under every value | One setting for every way of being in the way |
 | **A folder that holds something is never removed**, also under `REPLACE` | It can hold the caller's files, or members that were just written |
-| `REPLACE` of a file or a link swaps it in one step. When writing fails, the old one is still there | Half a file is worse than an old one |
+| `REPLACE` of a file or a link swaps it in one step, except that Windows needs a link to a folder removed just before. When writing fails, the old one is still there | Half a file is worse than an old one |
 | Under the other three, a file that another program puts there during the run is not replaced, on a filesystem with hard links | Two extractions into one folder must not eat each other's files |
+| On Windows a junction counts as a symlink to a folder: `overwrite` decides about the junction, and never about what it points to. A volume mounted in a folder counts as a folder. The destination itself may be a link or a junction | Going through it would change files somewhere else |
 | A folder that was there before keeps its mode and its times, and `kept_mode` says so when the archive wanted another mode | The caller's folder is not the archive's to change |
 
 **Repeated names and deletions**
@@ -122,8 +124,11 @@ no text).
 - **`STANDARD` keeps a dot or space at the end.** Windows drops it, and the result then
   has the name that is on disk. The system did that and not the policy, so `rewrites` is
   empty.
-- **`TRUSTED` compares exact paths.** Two names that the disk joins meet as they would
-  in any program.
+- **Under `TRUSTED` no two names collide.** Two that the disk joins meet as they would in
+  any program, and under `REPLACE` the first one's result becomes `OVERWRITTEN`.
+- **Which spellings the disk joins is asked of the disk**, folder by folder, and not
+  taken from the system's name. It takes a fixed number of lookups for each new name.
+  `RENAME` starts from the member's own spelling: `README`, then `readme (1)`.
 - **Windows** gets paths over `MAX_PATH`, read-only files that a later member replaces,
   and links to folders as it needs them. None of that shows in results or messages.
 
@@ -261,7 +266,8 @@ destination.
 It cannot show what depends on the real disk: permissions and full disks, a filesystem
 without links or with other rules for upper and lower case than the temporary one, a
 hard link across devices inside the destination, and links that leave the destination
-and come back.
+and come back. A link in the destination that the system will not make again in the
+temporary folder is an empty file there, and an entry that cannot be copied is missing.
 
 ## 9. Progress
 

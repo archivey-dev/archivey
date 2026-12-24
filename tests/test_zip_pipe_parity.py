@@ -931,3 +931,81 @@ def test_a_saturated_zip64_locator_naming_member_data_writes_the_same_files(
         (tmp_path / side).mkdir(exist_ok=True)
     tree = _tree(tmp_path / "file", since=started)
     assert len(tree) == 3 and _tree(tmp_path / "pipe", since=started) == tree
+
+
+@pytest.mark.parametrize("count_first", [False, True], ids=["listed", "counted"])
+@pytest.mark.parametrize("change", [8, 1000, -7], ids=["added-8", "added-1000", "lost"])
+def test_members_before_a_shift_are_listed_once_past_a_damaged_entry(
+    change: int, count_first: bool
+) -> None:
+    """Bytes added before the fourth of five members, or lost from the end of the
+    third's data, and the directory's third entry damaged. The first two members sit
+    at their stored offsets, where the walk over the local headers meets them too:
+    each is listed once, in data order, and reads. ``counted``: the index pass that
+    ``member_count`` runs meets the damage before the listing does."""
+    data = _stored_members(20, 30, 40, 50, 60)
+    fourth = _local_header_offsets(bytes(data))[3]
+    entry = _central_header(data, 2)
+    data[entry : entry + 4] = b"XXXX"
+    if change > 0:
+        data[fourth:fourth] = b"J" * change
+    else:
+        del data[fourth + change : fourth]
+    with archivey.open_archive(NonSeekableBytesIO(bytes(data)), pipe=True) as reader:
+        piped = [member.name for member in reader.members_report().members]
+    assert len(set(piped)) == len(piped) >= 3
+    with archivey.open_archive(io.BytesIO(bytes(data))) as reader:
+        if count_first:
+            assert reader.info.member_count is None
+        report = reader.members_report()
+        assert [member.name for member in report.members] == piped
+        assert isinstance(report.error, CorruptionError)
+        for index, size in ((0, 20), (1, 30)):
+            assert reader.read(report.members[index]) == bytes([index]) * size
+        if change > 0:
+            assert reader.read(report.members[2]) == bytes([2]) * 40
+
+
+def test_a_shift_by_a_whole_member_past_a_damaged_entry_lists_each_member_once() -> (
+    None
+):
+    """The bytes added are as long as a member, so the directory puts each of the first
+    two entries over the local header of the member after its own."""
+    data = _stored_members(20, 20, 20, 20, 20)
+    starts = _local_header_offsets(bytes(data))
+    stride = starts[1]
+    entry = _central_header(data, 2)
+    data[entry : entry + 4] = b"XXXX"
+    data[starts[3] : starts[3]] = b"J" * stride
+    with archivey.open_archive(NonSeekableBytesIO(bytes(data)), pipe=True) as reader:
+        piped = [member.name for member in reader.members_report().members]
+    with archivey.open_archive(io.BytesIO(bytes(data))) as reader:
+        members = reader.members_report().members
+        assert [member.name for member in members] == piped
+        for index in range(3):
+            assert reader.read(members[index]) == bytes([index]) * 20
+
+
+def test_shifted_entries_over_one_local_header_read_it_once_past_damage() -> None:
+    """Three entries share the stored offset of one local header, and the directory is
+    damaged after them: one of them reads, as when each is listed at its own place
+    (the overlap guard)."""
+    data = _stored_members(20, 20, 20, 20, 20)
+    first = bytes(data[_central_header(data, 0) : _central_header(data, 1)])
+    for index in (1, 2):
+        at = _central_header(data, index)
+        data[at : at + len(first)] = first
+    damaged = _central_header(data, 3)
+    data[damaged : damaged + 4] = b"XXXX"
+    at = _local_header_offsets(bytes(data))[4]
+    data[at:at] = b"J" * 7
+    with archivey.open_archive(io.BytesIO(bytes(data))) as reader:
+        copies = [m for m in reader.members_report().members if m.name == "m000.bin"]
+        assert len(copies) == 3
+        read = []
+        for copy in copies:
+            try:
+                read.append(reader.read(copy))
+            except CorruptionError as exc:
+                assert "Overlapped" in str(exc)
+    assert read == [bytes(1) * 20]

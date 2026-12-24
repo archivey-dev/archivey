@@ -14,7 +14,7 @@ beside the others, and [`docs/remote.md`](../../docs/remote.md) is the user's pa
 What callers may rely on, with why each rule is worth keeping. The rows and the rules
 they link to by name are the contract. Rows also stated in `docs/remote.md` change only
 together with that page. Everything else here describes how it works today and may
-change. 
+change.
 
 **Reading a remote archive**
 

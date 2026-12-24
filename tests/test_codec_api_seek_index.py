@@ -422,3 +422,32 @@ def test_the_walk_keeps_block_states_within_their_cap(
     (report,) = collector.snapshot().retained
     assert report.code == DiagnosticCode.SEEK_TABLE_THINNED
     assert "bytes of block states" in report.message
+
+
+def test_a_seek_in_place_after_a_disagreement_decodes_again() -> None:
+    """The disagreement is kept like a decoder's own error: a read after it raises it
+    again, and a seek, also to the position, restarts the decoder."""
+    blocks = [bytes((i * 7 + j) % 251 for j in range(200)) for i in range(1500)]
+    data = b"".join(blocks)
+    raw = blk_compress(*blocks)
+    lying = list(_walk(io.BytesIO(raw)))
+    block = lying[600]
+    lying[600] = BlockStart(block.input_offset, block.output_offset, 99)
+    with registration_scope():
+        register_codec(_IndexedHandler)
+        _IndexedHandler.index = _index(lying, len(data))
+        with open_stream(io.BytesIO(raw), seekable=True) as stream:
+            at = stream.seek(1000)
+            with pytest.raises(CorruptionError, match="do not agree"):
+                while chunk := stream.read(5000):
+                    assert chunk == data[at : at + len(chunk)]
+                    at += len(chunk)
+            with pytest.raises(CorruptionError, match="do not agree"):
+                stream.read(3000)
+            assert stream.tell() == at
+            assert stream.seek(at) == at
+            # The seek point before the block that disagrees gives the bytes up to it.
+            with pytest.raises(CorruptionError, match="do not agree"):
+                while chunk := stream.read(3000):
+                    assert chunk == data[at : at + len(chunk)]
+                    at += len(chunk)

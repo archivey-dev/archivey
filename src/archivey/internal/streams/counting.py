@@ -368,12 +368,22 @@ class BudgetDrawStream(DelegatingStream):
                 raise
         return self._seek(offset, whence)
 
+    def _seek_inner(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        """The inner stream's seek. One that raises may have moved it part of the way,
+        which only that stream knows, so ``_pos`` follows it."""
+        try:
+            return self._inner.seek(offset, whence)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._pos = self._inner.tell()
+            raise
+
     def _seek(self, offset: int, whence: int) -> int:
         budget = self._budget
         room = budget._bytes_room()
         end = self._known_end()
         if whence == io.SEEK_END and end is None and room is not None:
-            self._inner.seek(self._reach)
+            self._seek_inner(self._reach)
             self._read_toward(None)
             end = self._end
         if room is not None:
@@ -397,7 +407,7 @@ class BudgetDrawStream(DelegatingStream):
                 before = self._pos
                 # Outside the ``try``: a stream that cannot be positioned fails the
                 # seek, as with no limit.
-                self._inner.seek(self._reach)
+                self._seek_inner(self._reach)
                 try:
                     self._cross_gap(target)
                 except Exception as exc:
@@ -408,7 +418,7 @@ class BudgetDrawStream(DelegatingStream):
                 if self._end is not None and self._end < target:
                     self._seek_past_end(target, before)
                 return self._pos
-        self._pos = self._inner.seek(offset, whence)
+        self._pos = self._seek_inner(offset, whence)
         if end is None:
             if whence != io.SEEK_END:
                 return self._pos  # with no limit the next read draws the gap

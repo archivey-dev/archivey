@@ -1286,7 +1286,7 @@ def _payload(source: ReaderSource) -> ReaderSource:
     if scan.hit is None:
         if head[:1] == b"\0":
             return source  # an empty archive, which lists no members
-        raise scan_miss_error("LHA", scan)
+        raise scan_miss_error("an LHA", scan)
     return rebased_source(source, scan.hit.candidate_origin)
 
 
