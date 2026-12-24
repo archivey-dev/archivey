@@ -931,9 +931,9 @@ class DiagnosticCollector:
         except Exception as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own stop: carried past every recovery to the public call
             # (``caller_stop``, S79-C15).
-            own = without_stop_iteration(exc)
-            mark_diagnostic_delivery(own)
-            stop = CallerStop(own)
+            exc = without_stop_iteration(exc)
+            mark_diagnostic_delivery(exc)
+            stop = CallerStop(exc)
         else:
             return False
         state.raise_or_hold(stop)

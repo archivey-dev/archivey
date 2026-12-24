@@ -39,6 +39,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from archivey.internal.streams.decompressor_stream import DataAfterEndError, SeekPoint
+from archivey.types import CreateSystem
 from tests.conftest import requires, requires_binary
 from tests.extract_util import open_and_extract
 from tests.streams_util import NonSeekableBytesIO
@@ -1039,7 +1040,7 @@ def test_info_zips_host_11_is_windows_ntfs() -> None:
     )
     with archivey.open_archive(io.BytesIO(_build_zip([entry]))) as ar:
         (member,) = ar.members()
-    assert member.create_system is archivey.CreateSystem.WINDOWS_NTFS
+    assert member.create_system is CreateSystem.WINDOWS_NTFS
     assert member.name == "dir/file.txt"
 
 

@@ -1896,7 +1896,8 @@ def test_cli_test_fails_when_the_stream_digest_went_unchecked(tmp_path: Path) ->
         info = tarfile.TarInfo("a.txt")
         info.size = len(payload)
         tf.addfile(info, io.BytesIO(payload))
-    raw = buf.getvalue() + b"\0" * (2 << 20)
+    # Past the 4 MiB of padding the listing reads through.
+    raw = buf.getvalue() + b"\0" * (5 << 20)
     # Stored DEFLATE blocks, so a flipped content byte still decodes; only the
     # gzip trailer's CRC-32 can see it.
     data = bytearray(gzip.compress(raw, compresslevel=0))

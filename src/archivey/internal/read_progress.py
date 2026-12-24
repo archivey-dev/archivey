@@ -242,11 +242,11 @@ class SourceReadReporter:
         except BaseException as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own exception: carried past every recovery to the public
             # call (``caller_stop``).
-            own = without_stop_iteration(exc)
-            mark_source_callback(own)
-            self._stopped = own
+            exc = without_stop_iteration(exc)
+            mark_source_callback(exc)
+            self._stopped = exc
             self._stopped_traceback = exc.__traceback__
-            stop = carried(own)
+            stop = carried(exc)
         else:
             return
         raise stop
