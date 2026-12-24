@@ -870,12 +870,14 @@ that is not an `Exception`) SHALL NOT be called again: the next read SHALL resta
 a seek point when the source can seek, and otherwise every later read SHALL raise
 `ArchiveyUsageError`. A source that cannot seek SHALL NOT be read again after a read of
 it raised, since that read may have taken bytes: a later read that needs more of it
-SHALL raise `ArchiveyUsageError`. Two cases SHALL be read on: after a read that returned
-`None` (nothing was ready, which archivey raises as `BlockingIOError`), and over
-archivey's own stream. A `BlockingIOError` that the source itself raises is not the
-first case: a buffer over a pipe drops what it had gathered. A decoder that no stream
-restarts (LZX and LZH in this process, rapidgzip's child) SHALL refuse the same way
-until the member is opened again or its reader restarts it for a seek back.
+SHALL raise `ArchiveyUsageError`, or raise that error again when it is an
+`ArchiveyError` (a nested archive's data that ends early). Two cases SHALL be read on:
+after a read that returned `None` (nothing was ready, which archivey raises as
+`BlockingIOError`), and over archivey's own stream. A `BlockingIOError` that the source
+itself raises is not the first case: a buffer over a pipe drops what it had gathered. A
+decoder that no stream restarts (LZX and LZH in this process, rapidgzip's child) SHALL
+refuse the same way until the member is opened again or its reader restarts it for a
+seek back.
 
 #### Scenario: lazy decoder seeks
 

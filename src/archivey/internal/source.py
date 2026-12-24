@@ -89,7 +89,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
-from archivey.exceptions import ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.arg_checks import raise_if_text_stream
 from archivey.internal.caller_stop import raise_recarried
 from archivey.internal.overrides import override
@@ -1339,6 +1339,10 @@ class ArchiveSource(ReadOnlyIOStream):
         archivey's own stream, whose next read starts at its position or raises. Not
         after a ``BlockingIOError`` that the source raised: a buffer over a raw stream
         that raised it has dropped what it had gathered.
+
+        A verdict on the data is raised again as it is. It comes from archivey's own
+        stream under this one (a nested archive's data that ends early), and says more
+        than that this source cannot be read on.
         """
         if self._refusal is not None or self._reader is None:
             return
@@ -1348,6 +1352,9 @@ class ArchiveSource(ReadOnlyIOStream):
             or from_source_callback(exc)
             or isinstance(read, ArchiveStreamImpl)
         ):
+            return
+        if isinstance(exc, ArchiveyError):
+            self._refusal = KeptError.of(exc)
             return
         refusal = ArchiveyUsageError(
             "this source cannot be read on: a read of it failed and may have taken "

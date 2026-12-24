@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
@@ -450,6 +450,23 @@ def test_a_refused_seek_does_not_stop_the_reads_of_a_pipe() -> None:
     with pytest.raises(io.UnsupportedOperation):
         source.seek(0)
     assert source.read() == b"bc"
+
+
+def test_a_pipe_whose_read_raised_a_verdict_raises_it_again() -> None:
+    """A nested archive's data ends early: the reader inside gives up the member, and
+    its next read says "truncated" again, not that the source was misused."""
+
+    class _Cut(io.RawIOBase):
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, b: bytearray) -> int:  # type: ignore[override]
+            raise TruncatedError("the archive ends here")
+
+    source = ArchiveSource.for_stream(_Cut())  # type: ignore[arg-type]
+    for _ in range(2):
+        with pytest.raises(TruncatedError, match="the archive ends here"):
+            source.read(10)
 
 
 def test_an_archivey_stream_as_a_pipe_is_read_on_after_its_error() -> None:
