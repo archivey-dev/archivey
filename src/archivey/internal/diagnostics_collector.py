@@ -266,6 +266,8 @@ class CollectorThreadState(threading.local):
         self.nesting_depth = 0
         # How many ``muted()`` blocks are open.
         self.muted = 0
+        # How many ``archive_reports_muted()`` blocks are open.
+        self.archive_muted = 0
         # The innermost ``replaying()`` block's log and cursor; an inner block saves
         # the outer one and gives it back on exit.
         self.replay: _Replay | None = None
@@ -452,6 +454,22 @@ class DiagnosticCollector:
             yield
         finally:
             local.muted = before
+
+    @contextmanager
+    def archive_reports_muted(self) -> Generator[None]:
+        """Like :meth:`muted`, but only for emits that name no member: what they say is
+        about the archive as a whole, and the listing read all of it and said it.
+
+        For reading a member's data again through a decoder of its own, which may meet
+        the end of the archive's stream a second time (``_NestedData``). What the read
+        finds about the member is still delivered."""
+        local = self._local
+        before = local.archive_muted
+        local.archive_muted = before + 1
+        try:
+            yield
+        finally:
+            local.archive_muted = before
 
     @property
     def nesting_depth(self) -> int:
@@ -662,7 +680,11 @@ class DiagnosticCollector:
         """
         state, context = self._prepare(code, context)
         raising = code in self._policy.raise_on
-        if state.muted:
+        if state.muted or (
+            state.archive_muted
+            and member is None
+            and getattr(context, "member_id", None) is None
+        ):
             return self._muted_emit(
                 state,
                 code,

@@ -21,6 +21,7 @@ from archivey.internal.format_table import (
     load,
     stream_methods,
 )
+from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import (
     ArchiveFormat,
@@ -145,7 +146,7 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
         c.DEB: (Codec.GZIP, Codec.BZIP2),
         c.MAKESELF: (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
     }
-    for container in c:
+    for container in core_names(c):
         assert container_speedup_codecs(container) == expected.get(container, ())
 
 

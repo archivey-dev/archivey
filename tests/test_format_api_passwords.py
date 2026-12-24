@@ -57,7 +57,7 @@ from archivey.formats import (
 )
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.password import is_unverified_data_error
-from archivey.types import HashAlgorithm, PluginContainer, Verification
+from archivey.types import ContainerFormat, HashAlgorithm, Verification
 
 CONFIRMED = PasswordConfirmVerdict.CONFIRMED
 INCONCLUSIVE = PasswordConfirmVerdict.INCONCLUSIVE
@@ -66,13 +66,8 @@ REJECTED = PasswordConfirmVerdict.REJECTED
 _MAGIC = b"TOYXARC1"
 
 
-class ToyContainer(PluginContainer):
-    TOYX = "toyx"
-    TOYW = "toyw"
-
-
-TOYX = ArchiveFormat(ToyContainer.TOYX, StreamFormat.UNCOMPRESSED)
-TOYW = ArchiveFormat(ToyContainer.TOYW, StreamFormat.UNCOMPRESSED)
+TOYX = ArchiveFormat(ContainerFormat("toyx"), StreamFormat.UNCOMPRESSED)
+TOYW = ArchiveFormat(ContainerFormat("toyw"), StreamFormat.UNCOMPRESSED)
 
 
 def _key(password: bytes) -> bytes:

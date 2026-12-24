@@ -439,6 +439,22 @@ def test_ci_and_merge_state() -> None:
     assert (row.ci, row.conflict, row.behind) == ("none", False, True)
 
 
+def test_the_signal_takes_no_machine() -> None:
+    """The signal's job is always skipped: its run still finishes and starts the
+    dashboard. While it ran a step, it asked for a machine on every pull request event,
+    1,107 times by 15:15 UTC on 2026-12-23, in line with the merge queue's jobs."""
+    yaml = pytest.importorskip("yaml")
+    workflows = ROOT / ".github" / "workflows"
+    signal = yaml.safe_load((workflows / "pr-dashboard-signal.yml").read_text())
+    assert [job["if"] for job in signal["jobs"].values()] == [False]
+    dashboard = yaml.safe_load((workflows / "pr-dashboard.yml").read_text())
+    trigger = dashboard[True]["workflow_run"]
+    assert signal["name"] in trigger["workflows"]
+    assert trigger["types"] == ["completed"]
+    # No condition on the finished run's conclusion, which is "skipped" now.
+    assert "workflow_run.conclusion" not in dashboard["jobs"]["dashboard"]["if"]
+
+
 def test_ci_keeps_the_latest_run_of_each_check_and_ignores_the_signal() -> None:
     checks = [
         check("lint", conclusion="CANCELLED", at="2026-11-29T09:00:00Z"),

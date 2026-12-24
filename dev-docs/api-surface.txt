@@ -2,9 +2,9 @@
 # tests/test_api_surface.py fails when this file is stale. Do not edit it by hand.
 module archivey
 class archivey.ArchiveFormat()
-init archivey.ArchiveFormat(container: ContainerFormat | PluginContainer | ContainerFormatStr, stream: StreamFormat | PluginStream | StreamFormatStr) -> None
-field archivey.ArchiveFormat.container: ContainerFormat | PluginContainer
-field archivey.ArchiveFormat.stream: StreamFormat | PluginStream
+init archivey.ArchiveFormat(container: ContainerFormat | str, stream: StreamFormat | str = StreamFormat.UNCOMPRESSED) -> None
+field archivey.ArchiveFormat.container: ContainerFormat
+field archivey.ArchiveFormat.stream: StreamFormat = StreamFormat.UNCOMPRESSED
 attribute archivey.ArchiveFormat.AR = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ARJ = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.BASE64 = ArchiveFormat(...)
@@ -175,8 +175,8 @@ init archivey.ArchiveyError(message: str, *, source_format: ArchiveFormat | None
 field archivey.ArchiveyError.report: ExtractionReport | None
 class archivey.ArchiveyUsageError(Exception)
 init archivey.ArchiveyUsageError(message: str, *, refused_member_type: MemberType | None = None) -> None
-class archivey.ContainerFormat(StrEnum)
-enum archivey.ContainerFormat
+class archivey.ContainerFormat(OpenName)
+open-name archivey.ContainerFormat
 value archivey.ContainerFormat.ZIP = 'zip'
 value archivey.ContainerFormat.TAR = 'tar'
 value archivey.ContainerFormat.RAR = 'rar'
@@ -197,6 +197,8 @@ value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+property archivey.ContainerFormat.name: str
+property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
 init archivey.CorruptionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.CorruptionError.report: ExtractionReport | None
@@ -282,10 +284,10 @@ class archivey.FormatDetectionError(OpenError)
 init archivey.FormatDetectionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.FormatDetectionError.report: ExtractionReport | None
 class archivey.FormatPolicy()
-init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | PluginContainer | StreamFormat | PluginStream] | None = None, exclude: Iterable[ContainerFormat | PluginContainer | StreamFormat | PluginStream | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (), only_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] | None = None) -> None
-field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | PluginContainer | StreamFormat | PluginStream | CompressionAlgorithm]
+init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (), only_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] | None = None) -> None
+field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
 field archivey.FormatPolicy.exclude_libraries: frozenset[OptionalLibrary]
-field archivey.FormatPolicy.only: frozenset[ContainerFormat | PluginContainer | StreamFormat | PluginStream] | None
+field archivey.FormatPolicy.only: frozenset[ContainerFormat | StreamFormat] | None
 field archivey.FormatPolicy.only_libraries: frozenset[OptionalLibrary] | None
 field archivey.FormatPolicy.plugins: bool
 field archivey.FormatPolicy.replace: Mapping[ContainerFormat, type[IndexedFormatHandler]]
@@ -326,8 +328,8 @@ field archivey.PackageNotInstalledError.report: ExtractionReport | None
 class archivey.ResourceLimitError(ArchiveyError)
 init archivey.ResourceLimitError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.ResourceLimitError.report: ExtractionReport | None
-class archivey.StreamFormat(StrEnum)
-enum archivey.StreamFormat
+class archivey.StreamFormat(OpenName)
+open-name archivey.StreamFormat
 value archivey.StreamFormat.UNCOMPRESSED = 'uncompressed'
 value archivey.StreamFormat.GZIP = 'gz'
 value archivey.StreamFormat.BZIP2 = 'bz2'
@@ -346,6 +348,8 @@ value archivey.StreamFormat.SNAPPY = 'sz'
 value archivey.StreamFormat.PBZX = 'pbzx'
 value archivey.StreamFormat.UU = 'uu'
 value archivey.StreamFormat.BASE64 = 'b64'
+property archivey.StreamFormat.name: str
+property archivey.StreamFormat.value: str
 class archivey.TruncatedError(CorruptionError)
 init archivey.TruncatedError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.TruncatedError.report: ExtractionReport | None
@@ -355,7 +359,7 @@ field archivey.UnsupportedFeatureError.report: ExtractionReport | None
 function archivey.detect_format(source: SourceItem, *, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, follow_stub_volumes: bool = True) -> FormatInfo
 function archivey.format_availability(fmt: ArchiveFormat | str, *, check_programs: bool = True, config: ArchiveyConfig | None = None) -> FormatAvailability
 function archivey.open_archive(source: OpenSourceInput, *, format: ArchiveFormat | str | None = None, streaming: bool = False, pipe: bool = False, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, encoding: str | None = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None) -> ForwardArchiveReader
-function archivey.open_stream(source: SourceItem, *, format: StreamFormat | PluginStream | ArchiveFormat | str | None = None, seekable: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ArchiveStream
+function archivey.open_stream(source: SourceItem, *, format: StreamFormat | ArchiveFormat | str | None = None, seekable: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ArchiveStream
 module archivey.core
 reexport archivey.core.detect_format = archivey.detect_format
 reexport archivey.core.format_availability = archivey.format_availability
@@ -605,10 +609,6 @@ value archivey.types.OverwritePolicy.ERROR = 'error'
 value archivey.types.OverwritePolicy.SKIP = 'skip'
 value archivey.types.OverwritePolicy.REPLACE = 'replace'
 value archivey.types.OverwritePolicy.RENAME = 'rename'
-class archivey.types.PluginContainer(StrEnum)
-enum archivey.types.PluginContainer
-class archivey.types.PluginStream(StrEnum)
-enum archivey.types.PluginStream
 class archivey.types.RarExtra()
 field archivey.types.RarExtra.EXTRACT_VERSION: Final
 field archivey.types.RarExtra.FILE_VERSION: Final
@@ -1470,8 +1470,8 @@ method archivey.formats.FormatReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.FormatReader.close(self) -> None
 method archivey.formats.FormatReader.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.ForwardStream()
-init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable[[int, int], None], decompress: Callable[[int, StreamFormat | PluginStream], ForwardStream] | None = None) -> None
-method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat | PluginStream) -> ForwardStream
+init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable[[int, int], None], decompress: Callable[[int, StreamFormat], ForwardStream] | None = None) -> None
+method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat) -> ForwardStream
 property archivey.formats.ForwardStream.offset: int
 method archivey.formats.ForwardStream.read(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
@@ -1544,10 +1544,6 @@ enum archivey.formats.PasswordConfirmVerdict
 value archivey.formats.PasswordConfirmVerdict.REJECTED = 'rejected'
 value archivey.formats.PasswordConfirmVerdict.CONFIRMED = 'confirmed'
 value archivey.formats.PasswordConfirmVerdict.INCONCLUSIVE = 'inconclusive'
-class archivey.formats.PluginContainer(StrEnum)
-enum archivey.formats.PluginContainer
-class archivey.formats.PluginStream(StrEnum)
-enum archivey.formats.PluginStream
 class archivey.formats.ProbeContext(Protocol)
 init archivey.formats.ProbeContext(*args, **kwargs)
 method archivey.formats.ProbeContext.decodes(self, end: int | None = None) -> bool | None
@@ -1575,8 +1571,8 @@ method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, 
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
-method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat | PluginStream, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
-method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat | PluginStream, *, max_size: int, one_stream: bool = False) -> bytes
+method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
+method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, max_size: int, one_stream: bool = False) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None

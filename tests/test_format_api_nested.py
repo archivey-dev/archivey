@@ -68,12 +68,7 @@ from archivey.internal.format_adapter import (
 )
 from archivey.internal.listing_limits import ListingLimitTracker
 from archivey.internal.nesting import NestAccount, NestDraws
-from archivey.types import (
-    CompressionAlgorithm,
-    PluginContainer,
-    PluginStream,
-    SourceProgress,
-)
+from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
     NonSeekableBytesIO,
     hold_views,
@@ -87,10 +82,6 @@ _KINDS = {
     b"Z": ArchiveFormat.ZIP,
     b"7": ArchiveFormat.SEVEN_Z,
 }
-
-
-class BoxesContainer(PluginContainer):
-    BOXES = "boxes"
 
 
 class BoxesReader(SequentialReader):
@@ -159,7 +150,7 @@ def _first_two(spans: Iterator[MemberSpan]) -> Iterator[MemberSpan]:
 
 
 class BoxesHandler(SequentialFormatHandler):
-    format = ArchiveFormat(BoxesContainer.BOXES, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("boxes"), StreamFormat.UNCOMPRESSED)
     magic = (Magic(0, b"BOXES"),)
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -946,7 +937,7 @@ def test_a_seek_back_in_a_nested_member_counts_the_members_before_it(
     """Inside a compressed layer the inner archive is read forward again to go back."""
     big = random.Random(5).randbytes(2 << 20)
     data = gzip.compress(_boxes((b"T", _tar([("big", big), ("small", b"s" * 1000)]))))
-    fmt = ArchiveFormat(BoxesContainer.BOXES, StreamFormat.GZIP)
+    fmt = ArchiveFormat(ContainerFormat("boxes"), StreamFormat.GZIP)
     with (
         open_archive(io.BytesIO(data), format=fmt, seekable_members=True) as reader,
         reader.open("0/small") as stream,
@@ -1011,13 +1002,9 @@ class LinksInDataBoxesReader(BoxesReader):
     link_target_in_data = True
 
 
-class LinksInDataBoxesContainer(PluginContainer):
-    LINKS_IN_DATA_BOXES = "links-in-data-boxes"
-
-
 class LinksInDataBoxesHandler(BoxesHandler):
     format = ArchiveFormat(
-        LinksInDataBoxesContainer.LINKS_IN_DATA_BOXES, StreamFormat.UNCOMPRESSED
+        ContainerFormat("links-in-data-boxes"), StreamFormat.UNCOMPRESSED
     )
     magic = ()
 
@@ -1061,17 +1048,16 @@ def test_an_inner_symlink_with_no_target_does_not_end_the_inner_walk() -> None:
     assert len(empty) == 1
 
 
-class NestedCodec(PluginStream):
-    NESTED = "nested-codec"
-
-
 @pytest.mark.usefixtures("boxes")
 @pytest.mark.parametrize(
     ("inner", "what"),
     [
         (BoxesHandler.format, "plugin format"),
         # Refused before the reader lookup, so the codec need not be registered.
-        (ArchiveFormat(ContainerFormat.TAR, NestedCodec.NESTED), "plugin codec"),
+        (
+            ArchiveFormat(ContainerFormat.TAR, StreamFormat("nested-codec")),
+            "plugin codec",
+        ),
     ],
     ids=["container", "codec"],
 )
@@ -1105,10 +1091,6 @@ def test_a_plugin_format_inside_is_refused_under_plugins_false(
 # every level alone fits the limit, and all 3 together do not.
 
 
-class HoldingBoxesContainer(PluginContainer):
-    HOLDING_BOXES = "holding-boxes"
-
-
 class HoldingBoxesReader(BoxesReader):
     """BOXES, but the walk keeps a 400-byte name, charged with ``hold()``, until it
     ends, as a reader keeps a manifest it never yields."""
@@ -1120,9 +1102,7 @@ class HoldingBoxesReader(BoxesReader):
 
 
 class HoldingBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(
-        HoldingBoxesContainer.HOLDING_BOXES, StreamFormat.UNCOMPRESSED
-    )
+    format = ArchiveFormat(ContainerFormat("holding-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -1204,10 +1184,6 @@ def test_a_hold_the_budget_refuses_takes_its_nest_charge_back() -> None:
     assert outer._nested_bytes == 0
 
 
-class ChargingBoxesContainer(PluginContainer):
-    CHARGING_BOXES = "charging-boxes"
-
-
 class ChargingBoxesReader(BoxesReader):
     """BOXES, but the walk keeps a 400-byte name table, charged with
     ``charge_metadata()``, until it ends."""
@@ -1218,9 +1194,7 @@ class ChargingBoxesReader(BoxesReader):
 
 
 class ChargingBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(
-        ChargingBoxesContainer.CHARGING_BOXES, StreamFormat.UNCOMPRESSED
-    )
+    format = ArchiveFormat(ContainerFormat("charging-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -1257,10 +1231,6 @@ def test_walk_charges_of_inner_levels_count_against_one_metadata_budget(
 def _names(data: bytes, fmt: ArchiveFormat, config: ArchiveyConfig) -> list[str]:
     with open_archive(io.BytesIO(data), format=fmt, config=config) as reader:
         return [m.name for m in reader.members()]
-
-
-class LzmaBoxesContainer(PluginContainer):
-    LZMA_BOXES = "lzma-boxes"
 
 
 # lc=3, lp=0, pb=2: the LZMA properties byte xz and 7-Zip write by default.
@@ -1306,7 +1276,7 @@ class LzmaBoxesReader(BoxesReader):
 
 
 class LzmaBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(LzmaBoxesContainer.LZMA_BOXES, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("lzma-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -1346,7 +1316,7 @@ def test_xz_levels_count_against_one_decoder_memory_budget(
     """The same with xz, whose dictionary liblzma reads and checks itself: a BOXES.xz
     holds a BOXES.xz, which holds a tar.xz, each with a 1 MiB dictionary."""
     monkeypatch.setitem(
-        _KINDS, b"W", ArchiveFormat(BoxesContainer.BOXES, StreamFormat.XZ)
+        _KINDS, b"W", ArchiveFormat(ContainerFormat("boxes"), StreamFormat.XZ)
     )
     filters = [{"id": lzma.FILTER_LZMA2, "dict_size": 2**20}]
 
@@ -1364,10 +1334,6 @@ def test_xz_levels_count_against_one_decoder_memory_budget(
             _names(data, BoxesHandler.format, config)
     else:
         assert _names(data, BoxesHandler.format, config) == ["0/0/0/a"]
-
-
-class CodecBoxesContainer(PluginContainer):
-    CODEC_BOXES = "codec-boxes"
 
 
 _CODECS = {b"x": StreamFormat.XZ, b"a": StreamFormat.LZMA_ALONE}
@@ -1396,7 +1362,7 @@ class CodecBoxesReader(BoxesReader):
 
 
 class CodecBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(CodecBoxesContainer.CODEC_BOXES, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("codec-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -1464,10 +1430,6 @@ def test_a_primed_stream_releases_its_views_of_the_buffer(
     assert len(held) == 6  # the view and its cast, for each of the three calls
 
 
-class PaddedBoxesContainer(PluginContainer):
-    PADDED_BOXES = "padded-boxes"
-
-
 class PaddedBoxesReader(BoxesReader):
     """BOXES whose kind ``P`` box is padding the walk skips."""
 
@@ -1490,7 +1452,7 @@ class PaddedBoxesReader(BoxesReader):
 
 
 class PaddedBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(PaddedBoxesContainer.PADDED_BOXES, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("padded-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -1507,7 +1469,7 @@ def test_every_level_is_held_to_the_ratio_of_the_outermost_archive(
     monkeypatch.setitem(
         _KINDS,
         b"G",
-        ArchiveFormat(PaddedBoxesContainer.PADDED_BOXES, StreamFormat.GZIP),
+        ArchiveFormat(ContainerFormat("padded-boxes"), StreamFormat.GZIP),
     )
     padding = 8 * 2**20
     level3 = gzip.compress(
@@ -1525,7 +1487,7 @@ def test_every_level_is_held_to_the_ratio_of_the_outermost_archive(
     assert len(level3) < 2000 * len(level2)
     assert padding > 2000 * len(data)
     monkeypatch.setitem(
-        _KINDS, b"X", ArchiveFormat(PaddedBoxesContainer.PADDED_BOXES, StreamFormat.XZ)
+        _KINDS, b"X", ArchiveFormat(ContainerFormat("padded-boxes"), StreamFormat.XZ)
     )
     config = ArchiveyConfig(
         decoder_limits=DecoderLimits(
@@ -1546,10 +1508,6 @@ def test_every_level_is_held_to_the_ratio_of_the_outermost_archive(
 
 # An indexed format over the same bytes: the boxes are found by seeking, and an inner
 # member's locator says which box holds it.
-
-
-class IndexedBoxesContainer(PluginContainer):
-    IBOXES = "iboxes"
 
 
 class IndexedBoxesReader(IndexedReader[tuple[int, int, ArchiveFormat]]):
@@ -1588,7 +1546,7 @@ class IndexedBoxesReader(IndexedReader[tuple[int, int, ArchiveFormat]]):
 
 
 class IndexedBoxesHandler(IndexedFormatHandler):
-    format = ArchiveFormat(IndexedBoxesContainer.IBOXES, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("iboxes"), StreamFormat.UNCOMPRESSED)
 
     def open(self, source: ReaderSource, context: ReaderContext) -> IndexedBoxesReader:
         return IndexedBoxesReader(source, context)
@@ -1657,10 +1615,6 @@ def test_open_member_of_a_member_from_no_inner_archive_is_refused() -> None:
             reader.read("plain")
 
 
-class ReadingBoxesContainer(PluginContainer):
-    READING_BOXES = "reading-boxes"
-
-
 class ReadingBoxesReader(BoxesReader):
     """BOXES, but the walk reads each inner file whole, as a ``.deb`` reads its
     ``control``, and yields it again from those bytes. ``plain`` yields them in a
@@ -1681,9 +1635,7 @@ class ReadingBoxesReader(BoxesReader):
 
 
 class ReadingBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(
-        ReadingBoxesContainer.READING_BOXES, StreamFormat.UNCOMPRESSED
-    )
+    format = ArchiveFormat(ContainerFormat("reading-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:
@@ -1736,10 +1688,6 @@ def test_read_nested_refuses_a_span_open_nested_did_not_yield() -> None:
     assert len(seen) == 1
 
 
-class BorderBoxesContainer(PluginContainer):
-    BORDER_BOXES = "border-boxes"
-
-
 class BorderBoxesReader(BoxesReader):
     """BOXES whose walk passes ``under`` and ``keep_out`` to ``open_nested`` and
     leaves the names as archivey gives them."""
@@ -1761,7 +1709,7 @@ class BorderBoxesReader(BoxesReader):
 
 
 class BorderBoxesHandler(BoxesHandler):
-    format = ArchiveFormat(BorderBoxesContainer.BORDER_BOXES, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("border-boxes"), StreamFormat.UNCOMPRESSED)
     magic = ()
 
     def open_sequential(self, context: ReaderContext) -> BoxesReader:

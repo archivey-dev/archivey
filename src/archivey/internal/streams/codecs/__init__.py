@@ -83,7 +83,6 @@ from archivey.internal.streams.codecs import (  # noqa: F401
 )
 from archivey.internal.streams.codecs.base import (
     LZMA_FILTER_IDS,
-    AnyStreamFormat,
     Codec,
     CodecId,
     CodecParams,
@@ -143,7 +142,6 @@ from archivey.internal.streams.codecs.zstd_codec import ZstdCodec
 __all__ = [
     "LZMA_DICTIONARY_FILTERS",
     "LZMA_FILTER_IDS",
-    "AnyStreamFormat",
     "Bzip2Codec",
     "Codec",
     "CodecBackend",

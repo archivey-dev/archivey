@@ -37,7 +37,7 @@ from archivey.formats import CodecCall, CodecHandler, register_codec
 from archivey.internal.detection import _extension_corroborates
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs.brotli_framing import BrotliBlock, parse_metablock
-from archivey.types import ContainerFormat, PluginStream, StreamFormat
+from archivey.types import ContainerFormat, StreamFormat
 from tests.conftest import requires
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.streams_util import truncated_brotli
@@ -479,10 +479,6 @@ def test_strict_extension_only_failure_keeps_typed_error(tmp_path: Path) -> None
     assert caught.value.format_unconfirmed is True
 
 
-class _PlainStream(PluginStream):
-    CODED = "codedfailure"
-
-
 class _CodeError(CorruptionError):
     """A plugin's own error, built from its library's error code."""
 
@@ -501,7 +497,7 @@ class _FailingDecompressor:
 
 
 class _CodedFailureHandler(CodecHandler):
-    stream_format = _PlainStream.CODED
+    stream_format = StreamFormat("codedfailure")
 
     def decompressor(self, call: CodecCall) -> _FailingDecompressor:
         return _FailingDecompressor()
