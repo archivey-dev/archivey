@@ -1438,18 +1438,19 @@ file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's heade
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
 them once in each header. The search for a 7z end header in the last 1 MiB (rule R4)
 runs on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
-signature. It parses a header at each `01 04` and `17 06`, about 13 µs each: 1 MiB of
-nothing but those pairs costs about 7 s an open (CPython 3.11), against about 0.1 s for
-2 MiB of random bytes. Extraction resolves each member's parent from the destination
-root before it writes the member, because an earlier member can have changed the tree,
-and a dry run also walks each member's path from the scratch root to copy in what dest
-holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its
-members times its depth, and `PATH_MAX` is the only bound on the depth. A tar listing
-`a`, `a/a`, … 1000 levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and
-dry-runs in about 19 s (CPython 3.11). The directories a run creates under one member
-are resolved from their parent's answer instead, so a single member that deep costs
-about 0.2 s. Callers who need a time bound run archivey in a worker they can kill.
-Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
+signature. It parses a header at each `01 04` and `17 06`, about 13 µs each, too short
+to reach the cap on parse work: 1 MiB of nothing but those pairs costs about 7 s an open
+(CPython 3.11), against about 0.1 s for 2 MiB of random bytes. Extraction resolves each
+member's parent from the destination root before it writes the member, because an
+earlier member can have changed the tree, and a dry run also walks each member's path
+from the scratch root to copy in what dest holds there (`DryRun.bring_in`). Each is one
+`lstat` per level, so a tree costs its members times its depth, and `PATH_MAX` is the
+only bound on the depth. A tar listing `a`, `a/a`, … 1000 levels deep (14 KB gzipped at
+800 levels) extracts in about 6 s and dry-runs in about 19 s (CPython 3.11). The
+directories a run creates under one member are resolved from their parent's answer
+instead, so a single member that deep costs about 0.2 s. Callers who need a time bound
+run archivey in a worker they can kill. Public: [where the guarantees
+stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
