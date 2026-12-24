@@ -1121,6 +1121,9 @@ class _SplitStream(io.RawIOBase):
         self._index = 0
         self._crc = 0
         self._left = 0
+        # Bytes a read took before a later step of it raised: the next one returns
+        # them first. They are already in ``_crc`` and ``_left``.
+        self._unread = b""
 
     @override
     def readable(self) -> bool:
@@ -1139,6 +1142,9 @@ class _SplitStream(io.RawIOBase):
                     if got:
                         break  # hand back what came before; the next read raises it
                     raise
+                except BaseException:
+                    self._unread = bytes(view[:got])
+                    raise
                 if not data:
                     break
                 view[got : got + len(data)] = data
@@ -1147,6 +1153,9 @@ class _SplitStream(io.RawIOBase):
 
     def _read_some(self, n: int) -> bytes:
         """Up to ``n`` bytes of the current part, or of the next one with any."""
+        if self._unread:
+            data, self._unread = self._unread[:n], self._unread[n:]
+            return data
         while self._index < len(self._parts):
             location = self._parts[self._index]
             if self._part is None:
@@ -1180,8 +1189,9 @@ class _SplitStream(io.RawIOBase):
                     "data damaged"
                 )
             raise CorruptionError(f"{self._name}: part {number} fails its CRC-32")
-        self._close_part()
+        # Before the close, which may raise: this part is read, and never opened again.
         self._index += 1
+        self._close_part()
 
     def _close_part(self) -> None:
         if self._part is not None:
@@ -1293,7 +1303,7 @@ def _payload(source: ReaderSource) -> ReaderSource:
         return source
     scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
     if scan.hit is None:
-        raise scan_miss_error("ARJ", scan)
+        raise scan_miss_error("an ARJ", scan)
     return rebased_source(source, scan.hit.candidate_origin)
 
 

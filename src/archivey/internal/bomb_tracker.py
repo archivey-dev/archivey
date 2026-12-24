@@ -656,9 +656,12 @@ class _RatioCheck:
         except BaseException as e:
             if isinstance(e, ResourceLimitError):
                 self._refused = KeptError.of(e)
-            # A seek that moved the decoder before it raised leaves the kept bytes
-            # behind it; one refused before moving leaves them for the next read,
-            # except at a limit: reads raise ``_refused`` until the next seek.
+            # It may have moved the decoder part of the way, which only the decoder
+            # knows. The kept bytes are then behind it; a seek refused before moving
+            # leaves them for the next read, except at a limit: reads raise
+            # ``_refused`` until the next seek.
+            with suppress(Exception):
+                self._pos = self._inner.tell()
             if self._pos != before:
                 self._unread = b""
             raise

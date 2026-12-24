@@ -1,8 +1,7 @@
 """Archive arguments that name a URL: resolution through fsspec, labels and redaction.
 
 The CLI's archive argument is a local path unless it looks like a URL that fsspec
-knows (``openspec/specs/cli/spec.md``, "CLI archive arguments accept fsspec URLs").
-:func:`resolve_archive` applies the rule:
+knows (``dev-docs/topics/cli.md`` §4). :func:`resolve_archive` applies the rule:
 
 1. The empty argument and ``-`` keep their own rules, decided by the verbs before
    anything here runs.

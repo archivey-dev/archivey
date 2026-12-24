@@ -475,7 +475,8 @@ class OptionalLibrary(OpenName):
     _listing: ClassVar[str] = "archivey.core.list_known_libraries() lists the packages"
 
     PYPPMD: ClassVar[OptionalLibrary] = core_name("pyppmd")
-    """PPMd members in 7z and ZIP."""
+    """PPMd members in 7z and ZIP. archivey-speedups decodes them too, and is used
+    instead when it is installed and allowed."""
     INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
     BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
@@ -506,12 +507,11 @@ class OptionalLibrary(OpenName):
     """``crc32c``: the CRC-32C of ``.sz`` files, used when ``google-crc32c`` is not
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
-    """``archivey-speedups``: Rust versions of decoders archivey otherwise runs in
-    Python: CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V
-    filters, traditional ZIP encryption, the CRC-16 of LHA archives, and the LZFSE
-    and LZVN of DMG images. They give the same bytes and the same errors, faster.
-    The package is not on PyPI yet; until it is installed, this switch changes
-    nothing."""
+    """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
+    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
+    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
+    and the LZFSE and LZVN of DMG images. The results are the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]
@@ -1616,7 +1616,8 @@ class ArchiveMember:
     """Raw Windows file-attribute bitmask, if recorded."""
 
     # compare=False: digests may be filled after first construction; equality is
-    # about the entry identity, not verification state (see archive-data-model).
+    # about the entry identity, not verification state (see
+    # dev-docs/topics/member-model.md).
     hashes: Mapping[HashAlgorithm, bytes] = field(default_factory=dict, compare=False)
     """Stored content digests keyed by :class:`HashAlgorithm` (values always ``bytes``).
 
@@ -2145,7 +2146,7 @@ class ArchiveInfo:
     """Whether the archive spans multiple volumes."""
 
     cost: CostReceipt
-    """Listing/access cost receipt for the archive (see the ``access-mode-and-cost`` capability)."""
+    """Listing/access cost receipt for the archive."""
 
     extra: ArchiveInfoExtra = field(default_factory=ArchiveInfoExtra, compare=False)
     """Format-specific archive-level metadata, keyed by namespaced strings (mirrors

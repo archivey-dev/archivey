@@ -1,0 +1,145 @@
+# Members and formats as data
+
+**In one minute.** Every reader hands out the same `ArchiveMember` whatever the format,
+with `None` where the archive does not say. A member is a live object: archivey fills in
+what it learns later, and `member_state_final` says when nothing more will change. This
+page has what callers may rely on in these records, and the rules a backend follows to
+fill them. Each field is described in its docstring in `src/archivey/types.py`, which is
+the [API reference](../../docs/api.md#members-and-archive-details). What a format puts
+in each field is on its page in [`formats/`](../formats/README.md), and `verified` is in
+[`verification.md`](verification.md).
+
+## Guarantees
+
+**Fields**
+
+| Guarantee | Why |
+| --- | --- |
+| A field is `None` when the archive does not record it, and never a made-up default | `0` for an owner or 1980 for a date would be written to disk as if it were true |
+| `name` keeps what makes a stored name dangerous: a leading `/` and `..` stay | Hiding them would hide the attack. Extraction refuses them instead |
+| `raw_name` has the bytes as stored, so a name that was decoded wrongly can be decoded again | archivey has to guess for old archives |
+| `created` is a birth time. The Unix change time is in `ctime`, in every format | A backup tool that takes one for the other sorts and restores wrongly |
+| Two entries with the same name are both listed, and `is_current` is `True` on the one that the archive makes current. An older version that the archive keeps as history is never current | Extraction and lookup need one answer, and an audit needs all of them |
+| `info.is_encrypted` is about the member list, `member.is_encrypted` about its data | The first means "ask for a password before listing" |
+| `member.is_encrypted` is `True` also when archivey could not rule it out, with a diagnostic | "Not encrypted" would be a wrong answer |
+| Stored checksums are in `hashes` as `bytes`, under the name of their real algorithm | They can be compared with a computed value |
+| Unknown compression methods and unknown keys in `extra` do not raise | An archive from a newer tool still lists |
+
+**Kinds of member**
+
+| Guarantee | Why |
+| --- | --- |
+| A device, FIFO or socket without data is `OTHER` in every format, and extraction never creates it | An empty file in its place would hide what the archive said |
+| **An entry that has data is never hidden behind its type.** A "device" with data is a `FILE`, and a directory with data can be opened. Both are reported. The one exception is GNU tar's own list of a directory's contents (`tar -G`), which is no file data ([`tar.md`](../formats/tar.md)) | [DR-25](../design-rules.md#dr-25-type-follows-the-formats-own-type-field-contradictions-are-reported-and-lose-no-bytes) |
+| The kind that the archive named stays readable in `extra["special_file_type"]` | The type alone no longer says it |
+| Windows junctions and links are `SYMLINK`, with `is_junction` and `is_reparse_point` | Their targets are Windows paths |
+| `link_target_unrecorded` is `True` only when the archive has no target. It is `False` for a target that could not be read | The first is a fact about the archive, the second may work with a password |
+
+**Members are live objects**
+
+| Guarantee | Why |
+| --- | --- |
+| Archivey completes a member in place: the object from a loop is the one that gets its size, link target and checks | A program can keep members and look again |
+| `member_state_final` turns `True` only when nothing of the metadata can change, and then stays so | "Safe to store" must be a fact |
+| It never turns `True` because something stopped: a loop that was left, a failed read, a limit, damage, a closed reader | The part that was not read could have changed the member. It can stay `False` for good |
+| It says nothing about the member's data, nor about `verified` and `diagnostics`, which can still grow | Those are answers about reading, not about the listing |
+| `replace()` returns a copy and leaves the original as it is. The copy does not follow later changes, except that a link target read through it is filled in | It is an edit, not a second view |
+| Members compare by their metadata. `hashes`, `extra`, `diagnostics`, `link_target_member` and the verification fields do not count. A size or link target that a read fills in later does. They cannot be hashed | Checking a member should not make it a different one. A record that changes is no safe key |
+
+**Formats and names**
+
+| Guarantee | Why |
+| --- | --- |
+| An `ArchiveFormat` is a container and the compression around it, and equal pairs are equal | `.tar.gz` is a TAR to one program and a gzip file to another |
+| A container, compression or method name that archivey does not know can be written down, compared, copied and pickled. Using it in a call raises `ArchiveyUsageError` before the source is read | A settings file may name a plugin that is not loaded yet |
+| The constants can be compared with `is`, also after `pickle` | They were enums, and programs do that |
+
+## 1. How a name is normalised
+
+`internal/naming.py` does this in one place, in this order:
+
+1. `\` becomes `/` only where the format says that it separates (RAR, and ZIP written on
+   DOS or Windows). On a TAR it is part of the name.
+2. A leading `./` goes, and `/./` becomes `/`.
+3. `//` becomes `/`.
+4. A directory gets a `/` at the end.
+5. A name is never empty: the root is `.`.
+
+A change is reported with `MEMBER_NAME_NORMALIZED`, except for a leading `./`, the `/`
+added to a directory, and the `/` that a ZIP stores after a directory link.
+`tar czf a.tar.gz .` writes `./` on every member, and reporting that would make `STRICT`
+refuse ordinary archives (maintainer, 2026-10-31).
+
+`name_encoding` names the fallback codec when the stored bytes are not valid UTF-8 and
+either declare no encoding or break the one they declare. The field is set whether or
+not the matching report is kept. The two kinds of member that have the field and no
+report are in its docstring.
+
+## 2. When data and type disagree
+
+The format's own type field decides, and bytes are never lost:
+
+| Entry | Listed as |
+| --- | --- |
+| ZIP, 7z, RAR or ISO entry whose Unix mode is a device, FIFO or socket, without data | `OTHER` |
+| The same with data (`zip -FI` on a pipe) | `FILE`, `MEMBER_SPECIAL_FILE_HAS_DATA` |
+| TAR device or FIFO header with a size | `CorruptionError`: the type byte is the structure, and GNU tar ignores the size |
+| TAR type byte that archivey does not know | `FILE` with data and `OTHER` without, `MEMBER_TYPE_UNKNOWN` |
+| Directory with a size, or a body where an empty one is expected | `DIRECTORY`, `MEMBER_DATA_IGNORED`. Extraction makes the directory. A GNU dumpdir has no `size` and no report |
+| ZIP or 7z entry with the reparse bit, and data that is no link | `FILE`, and `is_reparse_point` stays |
+
+`open()` reads a directory that declares data where the bytes can be decoded, checked
+like a file's. A directory with no size, an `OTHER` and an `ANTI` are usage errors.
+`stream_members()` gives a stream for the same members, except for a ZIP directory with
+a data descriptor on a pipe.
+
+Several of these shapes are written by no tool we have, so their tests build them: a
+junction with its data in a ZIP, RAR5 Windows links, a TAR device, and a 7z delete
+marker where the installed `7z` cannot write one. The tests say so.
+
+## 3. What can still change
+
+A member waits for one of three things:
+
+- **The end of the listing.** Until then a later entry can have the same name, and links
+  have no target member. On a ZIP from a pipe the index comes last, so the type, the
+  name (a DOS host makes `\` a separator), the mode, the host, the owner, the comment
+  and the times can change too. `members()`, `members_report()`, `get()` and a pass that
+  reached the end settle it. `members_report_if_available()` does not, since it resolves
+  no links.
+- **A link target stored as data** (ZIP, 7z, RAR 4). The default reads it while listing.
+- **A size that only a full read finds** (`.gz`, `.bz2` and the other single files that
+  record none, and a ZIP member from macOS whose size was stored modulo 2³²). A read
+  from start to end without a skip sets it, and for that ZIP member only when the length
+  and the CRC-32 agree.
+
+A listing that ended on damage settles nothing, since the lost part could hold a later
+entry of the same name. The public description is in
+[Members that aren't final](../../docs/reading.md#members-that-arent-final).
+
+## 4. For who writes a backend
+
+- `created` and `ctime`: a format with one slot (ZIP, RAR, 7z) fills at most one of the
+  two, by who wrote the archive. Rock Ridge and libarchive's PAX records fill both.
+- `is_current`: mark only your own history rows (`FILE;1` in RAR and ISO). The shared
+  pass marks repeated names and leaves those rows alone.
+- `compression` lists the methods in the order they were applied. An unknown one is
+  `UNKNOWN`. RAR's own methods are `RAR` with the level.
+- `extra`: each key has a constant that carries its type (`ZipExtra.COMPRESS_TYPE`), and
+  is a plain string at run time. A shared key is an `EXTRA_*` constant.
+- `member_count` is `None` when counting would need a scan of the archive, or when the
+  index is damaged or over the listing limit.
+
+## 5. Decisions
+
+- **Members are mutable** ([ADR 0007](../decisions/0007-mutable-archive-member.md)). A
+  streaming pass learns a member's size after it handed the member out.
+- **`is_encrypted` of the archive means the list, in every format** (maintainer,
+  2026-12-23). It used to differ by format.
+
+## 6. Where the tests are
+
+`test_data_model.py`, `test_naming.py`, `test_open_names.py`,
+`test_duplicates_is_current.py`, `test_member_state_final.py`,
+`test_single_file_size_fill.py`, `test_windows_reparse.py`, `test_zip_pipe_reparse.py`,
+`test_extra_key_inventory.py` and `test_corpus_sweep.py`.

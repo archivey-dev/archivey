@@ -23,20 +23,28 @@ stored folder from the block that holds it, a compressed one by decoding, from t
 folder's start or on from the parked decoder.
 
 Bytes after the cabinet's declared end, and after the signature its header points at,
-are reported (:meth:`CabReader._report_trailing_data`).
+are reported (:meth:`CabReader._report_trailing_data`), unless they belong to a program
+the cabinet is stored in. A cabinet inside an installer is found by
+:func:`validate_stub_hit`, as detection's scan finds it.
 
-Cabinet sets (a folder continued in the next ``.cab``) are refused. The handbook page
-is ``dev-docs/formats/cab.md``.
+A set (``makecab`` splitting its output over several ``.cab`` files) reaches this reader
+as its cabinets back to back (``internal/volumes.py`` finds them). Each is a whole
+cabinet with a file table of its own. The last folder of one can go on as the first
+folder of the next, with a data block split between them, and the files that cross the
+border are in both tables. :meth:`CabReader._join` makes one folder of the two, and
+``_records`` lists such a file once. The handbook page is ``dev-docs/formats/cab.md``.
 """
 
 from __future__ import annotations
 
 import io
+import itertools
 import struct
 import threading
 import typing
 import zlib
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.diagnostics import (
@@ -61,6 +69,17 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+)
+from archivey.internal.sfx import (
+    HitOutcome,
+    PeekSource,
+    ScanNeedle,
+    ShortPeek,
+    data_after_program,
+    file_offset,
+    rebased_source,
+    scan_miss_error,
+    scan_reader_source,
 )
 from archivey.internal.streams.codecs.lzx_decoder import (
     FRAME_SIZE,
@@ -105,8 +124,12 @@ _PREV_CABINET = 0x0001
 _NEXT_CABINET = 0x0002
 _RESERVE_PRESENT = 0x0004
 
-# CFFILE.iFolder values that continue a file from or into another cabinet.
-_CONTINUED = 0xFFFD
+# CFFILE.iFolder values of a file that crosses into another cabinet of the set: from the
+# previous one, into the next one, or both. The first and the last are in the cabinet's
+# first folder, the second is in its last.
+_FROM_PREV = 0xFFFD
+_TO_NEXT = 0xFFFE
+_FROM_PREV_TO_NEXT = 0xFFFF
 
 # cabd.c reads a name (and a set's cabinet and disk names) into a 256-byte buffer and
 # refuses one with no NUL in it.
@@ -131,14 +154,57 @@ _READABLE = frozenset({_STORED, _MSZIP, _LZX})
 _TABLE_CHUNK = 65536
 
 
-class _Folder(NamedTuple):
+class _Cabinet(NamedTuple):
+    """One cabinet's header. Offsets are the source's."""
+
+    start: int
+    end: int
+    """Where the header says the cabinet ends (``cbCabinet``)."""
+    signature: tuple[int, int] | None
+    """Where the header puts an Authenticode signature, start and end."""
+    files_at: int
+    file_count: int
+    flags: int
+    set_id: int
+    index: int
+    """Its place in the set, from 0."""
+    previous: str
+    """The file name the header gives for the cabinet before it, or ``""``."""
+    next: str
+    folders: tuple[_Folder, ...]
+    """Its own folder records."""
+
+
+class _Part(NamedTuple):
+    """The data blocks one cabinet holds of a folder."""
+
     start: int
     """Where its first CFDATA block starts."""
     blocks: int
+    reserve: int
+    """The size of the reserve area after each block's header."""
+
+
+class _Folder(NamedTuple):
+    parts: tuple[_Part, ...]
+    """One, or one for each cabinet a folder of a set runs through."""
     method: int
     """``_STORED``, ``_MSZIP``, ``_QUANTUM`` or ``_LZX``, or a value no writer uses."""
     window_bits: int
     """The LZX window size as a power of two; ignored for the other methods."""
+    before: str | None = None
+    """The cabinet the folder starts in, when it is not here."""
+    after: str | None = None
+    """The cabinet the folder goes on in, when it is not here."""
+
+
+class _Piece(NamedTuple):
+    """The stored bytes one cabinet holds of a block split between cabinets."""
+
+    payload: int
+    stored: int
+    checksum: int
+    reserve: int
 
 
 class _Block(NamedTuple):
@@ -150,6 +216,10 @@ class _Block(NamedTuple):
     """How many bytes of folder output it decodes to."""
     checksum: int
     """The ``CFDATA`` checksum, 0 when the writer left it out."""
+    reserve: int
+    """The size of the reserve area before its stored bytes."""
+    split: tuple[_Piece, ...] = ()
+    """The pieces before these bytes, each at the end of an earlier cabinet."""
 
 
 # ``_A_EXEC`` and ``_A_NAME_IS_UTF``: bits a cabinet gives its own meaning, which in a
@@ -160,6 +230,9 @@ _CAB_ONLY_ATTRIBUTES = 0x40 | 0x80
 # 128 bytes measured for empty blocks, more once offsets and checksums outgrow the small
 # ints Python shares. A 4 GiB cabinet of full blocks keeps about 32 MiB.
 _BLOCK_WEIGHT = 256
+# What a folder or file record of a set weighs. One cabinet has at most 65 535 of each;
+# a set's are bounded by this alone.
+_RECORD_WEIGHT = 256
 
 
 class _BlockTable(NamedTuple):
@@ -168,7 +241,8 @@ class _BlockTable(NamedTuple):
     """Where each block's output starts in the folder's output, and, last, the total."""
     complete: bool
     """``False`` when the table stops before the folder's last block header: the
-    cabinet ends there, or that header is refused (``refused``)."""
+    cabinet ends there, the folder goes on in a cabinet that is not here, or that
+    header is refused (``refused``)."""
     first_unchecked: int | None
     """The first block without a stored checksum, or ``None`` when every block has one.
     No default: ``None`` lets a member be reported checksum-verified, so every table
@@ -185,6 +259,7 @@ class _Record(NamedTuple):
     size: int
     offset: int
     folder: int
+    """An index into ``CabReader._folders``."""
     stamp: int
     """The DOS date in the high 16 bits, the time in the low."""
     attribs: int
@@ -231,57 +306,23 @@ def _block_checksum(payload: bytes, decoded: int, reserve: bytes = b"") -> int:
 
 
 class CabReader(IndexedReader[_Location]):
-    """One open cabinet."""
+    """One open cabinet, or a set of them read as one."""
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         self._source = source
         self._context = context
-        header = self._read(0, _HEADER.size, "the cabinet header")
-        (
-            _magic,
-            _reserved1,
-            self._size,
-            _reserved2,
-            self._files_at,
-            _reserved3,
-            minor,
-            major,
-            folders,
-            self._file_count,
-            flags,
-            _set_id,
-            _index,
-        ) = _HEADER.unpack(header)
-        self._version = f"{major}.{minor}"
-        if flags & (_PREV_CABINET | _NEXT_CABINET):
-            raise UnsupportedFeatureError(
-                "the cabinet is part of a set that spans several files; archivey "
-                "reads a single cabinet"
-            )
-        pos = _HEADER.size
-        folder_reserve = 0
-        self._data_reserve = 0
-        signature = None
-        if flags & _RESERVE_PRESENT:
-            header_reserve, folder_reserve, self._data_reserve = _RESERVE.unpack(
-                self._read(pos, _RESERVE.size, "the reserve sizes")
-            )
-            pos += _RESERVE.size
-            if header_reserve == _SIGNATURE.size:
-                marker, start, length = _SIGNATURE.unpack(
-                    self._read(pos, _SIGNATURE.size, "the reserve area")
-                )
-                if marker == _SIGNATURE_MARKER:
-                    signature = (start, start + length)
-            pos += header_reserve
-        self._folders = self._read_folders(pos, folders, folder_reserve)
+        self._max_meta = context.config.listing_limits.max_metadata_bytes
+        self._version = ""
+        self._cabinets = self._read_cabinets()
+        # Which folder of ``_folders`` each cabinet's own folders are.
+        self._folder_of: list[tuple[int, ...]] = []
+        self._folders = self._join()
         self._solid = any(f.method != _STORED for f in self._folders)
         self._lock = threading.Lock()
         self._tables: dict[int, _BlockTable] = {}
         # What the kept tables weigh, against ``max_metadata_bytes``: folders may all
         # name the same run of block headers, so they are not bounded by the file.
         self._table_bytes = 0
-        self._max_meta = context.config.listing_limits.max_metadata_bytes
         # The folder decoder a member stream left behind, to go on from.
         self._parked: _FolderStream | None = None
         # Where each folder's files end, when the whole file table was read
@@ -289,7 +330,7 @@ class CabReader(IndexedReader[_Location]):
         # record: the members before it then read unchecked.
         self._extents: dict[int, int] | None = None
         self._check_file_layout()
-        self._report_trailing_data(signature)
+        self._report_trailing_data()
 
     # ── Header ───────────────────────────────────────────────────────────────────────
 
@@ -298,34 +339,231 @@ class CabReader(IndexedReader[_Location]):
             return self._source.read_exact(pos, length)
         except TruncatedError:
             raise TruncatedError(
-                f"the cabinet ends inside {what} at offset {pos}"
+                f"the cabinet ends inside {what} at offset "
+                f"{file_offset(self._source, pos)}"
             ) from None
 
-    def _report_trailing_data(self, signature: tuple[int, int] | None) -> None:
-        """Report a non-zero byte after the cabinet's end, except in ``signature``,
-        the span the header gives for a signature after it.
+    def _read_cabinets(self) -> tuple[_Cabinet, ...]:
+        """The cabinet at the start of the source, and those of its set after it."""
+        cabinets = [self._read_cabinet(0)]
+        records = 0
+        while cabinets[-1].flags & (_PREV_CABINET | _NEXT_CABINET):
+            last = cabinets[-1]
+            signature = _signature_after(last, last.end)
+            end = last.end if signature is None else signature[1]
+            if end <= last.start:
+                break  # a wrong size: the search would find this cabinet again
+            start = self._source.first_nonzero(end)
+            if start is None or self._source.read_at(start, len(MAGIC)) != MAGIC:
+                break
+            cabinet = self._read_cabinet(start)
+            if not last.flags & _NEXT_CABINET and cabinet.set_id != last.set_id:
+                break  # data after the set's last cabinet, reported as such
+            if cabinet.set_id != last.set_id or cabinet.index <= last.index:
+                raise CorruptionError(
+                    f"cabinet {len(cabinets) + 1} says it is number "
+                    f"{cabinet.index + 1} of set {cabinet.set_id}, after number "
+                    f"{last.index + 1} of set {last.set_id}: the files are not one set "
+                    "of cabinets in order"
+                )
+            records += len(cabinet.folders) + cabinet.file_count + 1
+            if self._max_meta is not None and records * _RECORD_WEIGHT > self._max_meta:
+                raise self._context.metadata_limit_error(
+                    f"the cabinets of the set hold more than {records} folder and file "
+                    "records"
+                )
+            cabinets.append(cabinet)
+        return tuple(cabinets)
 
-        The end is the one the header declares (``cbCabinet``). Nothing else reads that
-        field, so it is checked where it would give a wrong answer: when it is past the
-        end of the file, and would hide what is appended, or when a non-zero byte
-        follows it, which may be the cabinet's own. The end is then where the last
-        folder's data blocks end, whose headers are read only here."""
-        end = self._size
-        if self._past_the_file(end):
-            end = self._data_end()
-        found = self._first_after(end, signature)
-        if found is not None and end == self._size:
-            data_end = self._data_end()
-            if data_end > end:
-                end = data_end
-                found = self._first_after(end, signature)
+    def _read_cabinet(self, start: int) -> _Cabinet:
+        """The header and folder records of the cabinet at ``start``."""
+        (
+            _magic,
+            _reserved1,
+            size,
+            _reserved2,
+            files_at,
+            _reserved3,
+            minor,
+            major,
+            folders,
+            file_count,
+            flags,
+            set_id,
+            index,
+        ) = _HEADER.unpack(self._read(start, _HEADER.size, "the cabinet header"))
+        self._version = self._version or f"{major}.{minor}"
+        pos = start + _HEADER.size
+        folder_reserve = data_reserve = 0
+        signature = None
+        if flags & _RESERVE_PRESENT:
+            header_reserve, folder_reserve, data_reserve = _RESERVE.unpack(
+                self._read(pos, _RESERVE.size, "the reserve sizes")
+            )
+            pos += _RESERVE.size
+            if header_reserve == _SIGNATURE.size:
+                marker, at, length = _SIGNATURE.unpack(
+                    self._read(pos, _SIGNATURE.size, "the reserve area")
+                )
+                if marker == _SIGNATURE_MARKER:
+                    signature = (start + at, start + at + length)
+            pos += header_reserve
+        names = _Cursor(self, pos)
+        previous = following = ""
+        if flags & _PREV_CABINET:
+            previous = self._read_set_name(names)
+        if flags & _NEXT_CABINET:
+            following = self._read_set_name(names)
+        return _Cabinet(
+            start,
+            start + size,
+            signature,
+            start + files_at,
+            file_count,
+            flags,
+            set_id,
+            index,
+            previous,
+            following,
+            self._read_folders(
+                start, names.offset, folders, folder_reserve, data_reserve
+            ),
+        )
+
+    def _read_set_name(self, cursor: _Cursor) -> str:
+        """The file name of a cabinet's neighbour in the set, for messages; the disk
+        label after it is passed over."""
+        name = cursor.read_name(empty=True)
+        cursor.read_name(empty=True)
+        return self._context.decode_name(name) or "(no name)"
+
+    def _join(self) -> tuple[_Folder, ...]:
+        """The folders of all the cabinets, a folder that goes on in the next cabinet
+        made one with that cabinet's first."""
+        cabinets = self._cabinets
+        if len(cabinets) == 1 and not cabinets[0].flags & (
+            _PREV_CABINET | _NEXT_CABINET
+        ):
+            self._folder_of = [tuple(range(len(cabinets[0].folders)))]
+            return cabinets[0].folders
+        folders: list[_Folder] = []
+        # Each one's parts, put together at the end: a folder may run through every
+        # cabinet of the set.
+        parts: list[list[_Part]] = []
+        crossed_out = False
+        for number, cabinet in enumerate(cabinets):
+            crosses_in, crosses_out = self._crossings(cabinet)
+            own = list(cabinet.folders)
+            last = cabinets[number - 1] if number else None
+            follows = last is not None and cabinet.index == last.index + 1
+            first = len(folders)
+            if own and follows and folders and (crossed_out or crosses_in):
+                left, right = folders[-1], own.pop(0)
+                if left.method != right.method or (
+                    left.method == _LZX and left.window_bits != right.window_bits
+                ):
+                    raise CorruptionError(
+                        f"the last folder of cabinet {number} goes on in cabinet "
+                        f"{number + 1}, whose first folder has another compression"
+                    )
+                parts[-1] += right.parts
+                first -= 1
+            else:
+                if crossed_out and last is not None:
+                    folders[-1] = folders[-1]._replace(after=last.next)
+                if own and crosses_in:
+                    own[0] = own[0]._replace(before=cabinet.previous)
+            folders += own
+            parts += [list(folder.parts) for folder in own]
+            self._folder_of.append(tuple(range(first, first + len(cabinet.folders))))
+            crossed_out = crosses_out and bool(cabinet.folders)
+        if crossed_out:
+            folders[-1] = folders[-1]._replace(after=cabinets[-1].next)
+        return tuple(
+            folder._replace(parts=tuple(own))
+            for folder, own in zip(folders, parts, strict=True)
+        )
+
+    def _crossings(self, cabinet: _Cabinet) -> tuple[bool, bool]:
+        """Whether a file of ``cabinet``'s table comes from the cabinet before, and
+        whether one goes on in the next, up to the first damaged record."""
+        table = _Cursor(self, cabinet.files_at)
+        crosses_in = crosses_out = False
+        try:
+            for _ in range(cabinet.file_count):
+                folder = _FILE.unpack(table.read(_FILE.size, "a file record"))[2]
+                table.read_name()
+                crosses_in |= folder in (_FROM_PREV, _FROM_PREV_TO_NEXT)
+                crosses_out |= folder in (_TO_NEXT, _FROM_PREV_TO_NEXT)
+        except (TruncatedError, CorruptionError):
+            pass  # the listing raises it at this record
+        return (
+            crosses_in and bool(cabinet.flags & _PREV_CABINET),
+            crosses_out and bool(cabinet.flags & _NEXT_CABINET),
+        )
+
+    def _missing(self) -> str | None:
+        """What to say about the cabinets of the set that are not here, or ``None``."""
+        cabinets = self._cabinets
+        absent = []
+        if cabinets[0].flags & _PREV_CABINET:
+            absent.append(cabinets[0].previous)
+        for before, after in itertools.pairwise(cabinets):
+            if after.index != before.index + 1:
+                absent.append(before.next)
+        if cabinets[-1].flags & _NEXT_CABINET:
+            absent.append(cabinets[-1].next)
+        if not absent:
+            return None
+        names = " and ".join(quoted(name) for name in absent)
+        return (
+            f"the cabinet is one of a set, and {names} of that set is not here: put "
+            "every cabinet of the set in one folder, under the names they were made "
+            "with, or pass them all as a list, in order"
+        )
+
+    def _report_trailing_data(self) -> None:
+        """Report a non-zero byte after the end of a cabinet, except in the span the
+        header gives for a signature after it. What follows a cabinet that is not the
+        last, up to the next one, is only zeros and such a signature, so only the bytes
+        before the signature are left to check there. What belongs to the program the
+        cabinet is stored in is not reported either.
+
+        The end is the one the header declares (``cbCabinet``). For the last cabinet the
+        only other use of that field is the search for a cabinet after it, which stops
+        at bytes that are not a cabinet header. So the field is checked where it would
+        give a wrong answer: when it is past the end of the file, and would hide what is
+        appended, or when a non-zero byte follows it, which may be the cabinet's own.
+        The end is then where the last folder's data blocks end, whose headers are read
+        only here.
+        """
+        found = None
+        end = 0
+        for cabinet in self._cabinets[:-1]:
+            end = cabinet.end
+            signature = _signature_after(cabinet, end)
+            if signature is not None:
+                found = self._first_between(end, end, signature[0])
+            if found is not None:
+                break
+        if found is None:
+            last = self._cabinets[-1]
+            end = last.end
+            if self._past_the_file(end):
+                end = self._data_end()
+            found = self._first_after(last, end)
+            if found is not None and end == last.end:
+                data_end = self._data_end()
+                if data_end > end:
+                    end = data_end
+                    found = self._first_after(last, end)
         if found is None:
             return
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
-            f"The cabinet ends at byte {end}, and a non-zero byte at {found} belongs "
-            "to nothing it names (this file may hold something appended to the "
-            "cabinet)",
+            f"The cabinet ends at byte {file_offset(self._source, end)}, and a non-zero "
+            f"byte at {file_offset(self._source, found)} belongs to nothing it names "
+            "(this file may hold something appended to the cabinet)",
             ArchiveEofContext(
                 format="cab",
                 expected_marker="zeros_to_eof",
@@ -341,55 +579,76 @@ class CabReader(IndexedReader[_Location]):
         return end > 0 and not self._source.read_at(end - 1, 1)
 
     def _data_end(self) -> int:
-        """Where the data blocks of the folder that starts last end, or the file table
-        when no folder has any. Only a folder that holds files counts: a read of them
-        finds blocks that run off the file, and nothing would find another's."""
-        last = max(
-            (
-                (folder.start, index)
-                for index, folder in enumerate(self._folders)
-                if folder.blocks and (self._extents is None or index in self._extents)
-            ),
-            default=None,
-        )
-        if last is None:
-            return self._table_end
+        """Where the data blocks of the last cabinet's folder that starts last end, or
+        its file table when no folder has any. Only a folder that holds files counts: a
+        read of them finds blocks that run off the file, and nothing would find
+        another's."""
+        cabinet = self._cabinets[-1]
+        folders = zip(cabinet.folders, self._folder_of[-1], strict=True)
+        parts = [
+            folder.parts[0]
+            for folder, index in folders
+            if folder.parts[0].blocks
+            and (self._extents is None or index in self._extents)
+        ]
+        if not parts:
+            return self._table_end(cabinet)
+        part = max(parts, key=lambda part: part.start)
         # Not ``_block_table``, which keeps what it reads and raises at a limit: this is
         # a check on the way to a report.
-        pos, index = last
-        for _ in range(self._folders[index].blocks):
-            header = pos + _DATA.size + self._data_reserve
+        pos = part.start
+        for _ in range(part.blocks):
+            header = pos + _DATA.size + part.reserve
             try:
                 raw = self._read(pos, _DATA.size, "a data block header")
             except TruncatedError:
                 return header  # the file is cut here: nothing follows it
             _checksum, stored, decoded = _DATA.unpack(raw)
-            if not decoded or stored > _INPUT_MAX or decoded > _BLOCK_MAX:
+            if stored > _INPUT_MAX or decoded > _BLOCK_MAX:
                 break  # damage, which a read that gets here raises
             pos = header + stored
-        return max(pos, self._table_end)
+        return pos
 
-    def _first_after(self, end: int, signature: tuple[int, int] | None) -> int | None:
-        """The first non-zero byte after ``end`` that is not in ``signature``."""
-        spans = [(end, None)]
-        if signature is not None and signature[0] >= end:
-            spans = [(end, signature[0]), (signature[1], None)]
-        for start, stop in spans:
-            length = DEFAULT_TRAILING_SCAN
-            if stop is not None:
-                length = min(length, stop - start)
-            found = self._source.first_nonzero(start, length) if length else None
-            if found is not None:
-                return found
-        return None
+    def _table_end(self, cabinet: _Cabinet) -> int:
+        table = _Cursor(self, cabinet.files_at)
+        with suppress(TruncatedError, CorruptionError):
+            for _ in range(cabinet.file_count):
+                table.read(_FILE.size, "a file record")
+                table.read_name()
+        return table.offset
 
-    def _read_folders(self, pos: int, count: int, reserve: int) -> tuple[_Folder, ...]:
+    def _first_after(self, cabinet: _Cabinet, end: int) -> int | None:
+        """The first non-zero byte after ``end`` that is not in ``cabinet``'s
+        signature."""
+        signature = _signature_after(cabinet, end)
+        if signature is None:
+            return self._first_between(end, end, None)
+        found = self._first_between(end, end, signature[0])
+        if found is None:
+            found = self._first_between(end, signature[1], None)
+        return found
+
+    def _first_between(self, end: int, start: int, stop: int | None) -> int | None:
+        """The first non-zero byte from ``start`` to ``stop``, for a cabinet that ends
+        at ``end``, not counting the program the cabinet is stored in."""
+        length = DEFAULT_TRAILING_SCAN
+        if stop is not None:
+            length = min(length, stop - start)
+        found = self._source.first_nonzero(start, length) if length else None
+        if found is not None:
+            found = data_after_program(self._source, end, found)
+        return None if found is None or (stop is not None and found >= stop) else found
+
+    def _read_folders(
+        self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int
+    ) -> tuple[_Folder, ...]:
         record = _FOLDER.size + reserve
         raw = self._read(pos, count * record, "the folder records")
         folders = []
         for index in range(count):
             start, blocks, kind = _FOLDER.unpack_from(raw, index * record)
-            folders.append(_Folder(start, blocks, kind & 0x0F, (kind >> 8) & 0x1F))
+            part = _Part(cabinet + start, blocks, data_reserve)
+            folders.append(_Folder((part,), kind & 0x0F, (kind >> 8) & 0x1F))
         return tuple(folders)
 
     def _check_file_layout(self) -> None:
@@ -414,28 +673,21 @@ class CabReader(IndexedReader[_Location]):
         not judged, and the members before it read unchecked (``LENGTH``): nothing
         vouched for their offsets.
         """
-        table = _Cursor(self, self._files_at)
-        self._table_end = self._files_at
         ranges: dict[int, list[tuple[int, int]]] = {}
         complete = True
         try:
-            for _ in range(self._file_count):
-                size, offset, folder, *_rest = _FILE.unpack(
-                    table.read(_FILE.size, "a file record")
-                )
-                table.read_name()
-                self._table_end = table.tell()
-                if folder >= len(self._folders):
-                    complete = False  # the listing refuses it at this record
-                    break
-                if size:
-                    ranges.setdefault(folder, []).append((offset, size))
+            for record in self._table_records():
+                if record.size:
+                    ranges.setdefault(record.folder, []).append(
+                        (record.offset, record.size)
+                    )
         except (TruncatedError, CorruptionError):
-            complete = False
+            complete = False  # the listing raises it at this record
         extents: dict[int, int] = {}
         for folder, spans in ranges.items():
             spans.sort()
-            end = 0
+            # The files before these are in a cabinet that is not here.
+            end = 0 if self._folders[folder].before is None else spans[0][0]
             for offset, size in spans:
                 if offset < end or (complete and offset != end):
                     where = "overlaps" if offset < end else "leaves a gap after"
@@ -475,9 +727,9 @@ class CabReader(IndexedReader[_Location]):
         which entry is current: the one it lists last. Sorted, the entries a later
         record supersedes come first, in data order, then the others in data order,
         so the current entry still comes after the entries it supersedes, and each
-        block decodes at most twice. Each later entry of the name, by table
-        position, reports ``MEMBER_NAME_DUPLICATE_UNEXPECTED``: a cabinet has no way
-        to update a file, so no writer repeats a name.
+        block decodes at most twice. An entry whose stored name an earlier one has,
+        byte for byte, reports ``MEMBER_NAME_DUPLICATE_UNEXPECTED``: a cabinet has no
+        way to update a file, so a repeated name means nothing the format defines.
 
         A damaged table yields the members before the damage, then the error, as when
         each record is read as it is reached; those members are sorted by the same
@@ -494,7 +746,7 @@ class CabReader(IndexedReader[_Location]):
         records: list[_Record] = []
         failure: ArchiveyError | None = None
         try:
-            self._read_records(records)
+            records.extend(self._table_records())
         except ArchiveyError as exc:
             failure = exc
         repeated, superseded = self._repeated_names(records)
@@ -512,45 +764,74 @@ class CabReader(IndexedReader[_Location]):
             yield self._record(records[index], repeated=index in repeated)
         if failure is not None:
             raise failure
+        missing = self._missing()
+        if missing is not None:
+            raise TruncatedError(missing)
 
-    def _read_records(self, records: list[_Record]) -> None:
-        """Read the file table into ``records``, up to the first damaged record."""
-        table = _Cursor(self, self._files_at)
-        for _ in range(self._file_count):
-            size, offset, folder, date, time, attribs = _FILE.unpack(
-                table.read(_FILE.size, "a file record")
-            )
-            raw = table.read_name()
-            if folder >= _CONTINUED or folder >= len(self._folders):
-                name = self._context.decode_name(raw).replace("\\", "/")
-                if folder >= _CONTINUED:
-                    raise CorruptionError(
-                        f"file {quoted(name)} continues into another cabinet, but "
-                        "this cabinet is not part of a set"
-                    )
-                raise CorruptionError(
-                    f"file {quoted(name)} is in folder {folder}; the cabinet has "
-                    f"{len(self._folders)}"
+    def _table_records(self) -> Iterator[_Record]:
+        """The records of the file tables, one cabinet's after another, a file that
+        crosses from one into the next once; then the error of the first damaged
+        record."""
+        # The files of the cabinet before that go on in this one.
+        crossing: set[tuple[int, int, bytes]] = set()
+        for cabinet, folder_of in zip(self._cabinets, self._folder_of, strict=True):
+            table = _Cursor(self, cabinet.files_at)
+            listed, crossing = crossing, set()
+            for _ in range(cabinet.file_count):
+                size, offset, folder, date, time, attribs = _FILE.unpack(
+                    table.read(_FILE.size, "a file record")
                 )
-            records.append(
-                _Record(size, offset, folder, date << 16 | time, attribs, raw)
-            )
+                raw = table.read_name()
+                from_prev = folder in (_FROM_PREV, _FROM_PREV_TO_NEXT)
+                to_next = folder in (_TO_NEXT, _FROM_PREV_TO_NEXT)
+                if (from_prev and not cabinet.flags & _PREV_CABINET) or (
+                    to_next and not cabinet.flags & _NEXT_CABINET
+                ):
+                    raise CorruptionError(
+                        f"file {quoted(self._slashed(raw))} continues into another "
+                        "cabinet, but this cabinet is not part of a set that has one"
+                    )
+                if from_prev:
+                    folder = 0
+                elif to_next:
+                    folder = max(len(folder_of) - 1, 0)
+                if folder >= len(folder_of):
+                    raise CorruptionError(
+                        f"file {quoted(self._slashed(raw))} is in folder {folder}; the "
+                        f"cabinet has {len(folder_of)}"
+                    )
+                key = (size, offset, raw)
+                if to_next:
+                    crossing.add(key)
+                if from_prev and key in listed:
+                    continue
+                yield _Record(
+                    size, offset, folder_of[folder], date << 16 | time, attribs, raw
+                )
+
+    def _slashed(self, raw: bytes) -> str:
+        return self._context.decode_name(raw).replace("\\", "/")
 
     def _repeated_names(self, records: list[_Record]) -> tuple[set[int], set[int]]:
-        """The table positions of the records whose name, normalized as the listing
-        presents it, an earlier record has, and of those a later record has (the
-        superseded ones)."""
+        """The table positions of the records whose stored name an earlier record has,
+        byte for byte, and of those whose name, normalized as the listing presents it,
+        a later record has (the superseded ones).
+
+        The first set is narrower because a writer can list one file under two
+        spellings (``.\\a`` and ``.\\.\\a``: Microsoft's Visual C++ 2010 installer).
+        """
         context = self._context
         last: dict[str, int] = {}
+        stored: set[bytes] = set()
         repeated: set[int] = set()
         superseded: set[int] = set()
         for index, record in enumerate(records):
-            name = context.normalize_name(
-                context.decode_name(record.raw).replace("\\", "/"), MemberType.FILE
-            )
+            if record.raw in stored:
+                repeated.add(index)
+            stored.add(record.raw)
+            name = context.normalize_name(self._slashed(record.raw), MemberType.FILE)
             earlier = last.get(name)
             if earlier is not None:
-                repeated.add(index)
                 superseded.add(earlier)
             last[name] = index
         return repeated, superseded
@@ -577,6 +858,7 @@ class CabReader(IndexedReader[_Location]):
             record.size
             and self._extents is not None
             and self._folders[record.folder].method in _READABLE
+            and self._folders[record.folder].before is None
         ):
             # The blocks of nearly every cabinet carry checksums, and a read
             # checks them; the first open settles it at LENGTH when a block of
@@ -588,8 +870,8 @@ class CabReader(IndexedReader[_Location]):
                 DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
                 f"File {quoted(member.name)} has the name of a file listed before it "
                 "in the file table. A cabinet has no way to update or append a file, "
-                "so no writer makes this: the file listed later supersedes the "
-                "earlier one.",
+                "so the format gives this no meaning: archivey takes the file listed "
+                "later as the current one.",
                 UnexpectedNameDuplicateContext(format="cab"),
                 member=member,
             )
@@ -606,20 +888,28 @@ class CabReader(IndexedReader[_Location]):
         if table is not None:
             return table
         folder = self._folders[index]
-        blocks = []
+        pos = 0
+        blocks: list[_Block] = []
         output = [0]
-        pos = folder.start
-        header = _DATA.size + self._data_reserve
         size = self._source.size
-        complete = True
+        complete = folder.after is None
         refused: str | None = None
         first_unchecked: int | None = None
         max_meta = self._max_meta
-        for number in range(folder.blocks):
+        # Headers read, and the pieces read of a block split between cabinets, with the
+        # bytes they store: a block may be split over every cabinet of the set.
+        read = 0
+        split: list[_Piece] = []
+        split_stored = 0
+        for part, last_part, number in _headers_of(folder):
+            if not number:
+                pos = part.start
+            header = _DATA.size + part.reserve
+            read += 1
             if max_meta is not None and (
-                self._table_bytes + (number + 1) * _BLOCK_WEIGHT > max_meta
+                self._table_bytes + read * _BLOCK_WEIGHT > max_meta
             ):
-                raise self._table_limit(index, number + 1)
+                raise self._table_limit(index, read)
             if size is not None and pos + header > size:
                 complete = False
                 break
@@ -630,25 +920,39 @@ class CabReader(IndexedReader[_Location]):
                 complete = False
                 break
             checksum, stored, decoded = _DATA.unpack(raw)
-            if not decoded:
-                # libmspack reads this as a block split across cabinets, and fails
-                # it when there is no next cabinet. Sets are refused at open.
+            total = stored + split_stored
+            if total > _INPUT_MAX or decoded > _BLOCK_MAX:
                 refused = (
-                    f"data block {number} of folder {index} has no output: a block "
-                    "split across cabinets, in a cabinet that is not part of a set"
-                )
-            elif stored > _INPUT_MAX or decoded > _BLOCK_MAX:
-                refused = (
-                    f"data block {number} of folder {index} stores {stored} bytes "
+                    f"data block {len(blocks)} of folder {index} stores {total} bytes "
                     f"for {decoded}; a block holds at most {_INPUT_MAX} for "
                     f"{_BLOCK_MAX}"
+                )
+            elif not decoded and number == part.blocks - 1 and not last_part:
+                # The next cabinet's first block of the folder holds the rest, and
+                # what the whole decodes to.
+                split.append(_Piece(pos + header, stored, checksum, part.reserve))
+                split_stored = total
+                continue
+            elif not decoded and number == part.blocks - 1 and folder.after is not None:
+                break
+            elif not decoded:
+                refused = (
+                    f"data block {len(blocks)} of folder {index} has no output: a block "
+                    "split across cabinets, with no cabinet after it that has the rest"
                 )
             if refused is not None:
                 complete = False
                 break
-            if not checksum and first_unchecked is None:
-                first_unchecked = number
-            blocks.append(_Block(pos + header, stored, decoded, checksum))
+            if first_unchecked is None and not (
+                checksum and all(piece.checksum for piece in split)
+            ):
+                first_unchecked = len(blocks)
+            blocks.append(
+                _Block(
+                    pos + header, stored, decoded, checksum, part.reserve, tuple(split)
+                )
+            )
+            split, split_stored = [], 0
             output.append(output[-1] + decoded)
             pos += header + stored
         table = _BlockTable(
@@ -658,10 +962,10 @@ class CabReader(IndexedReader[_Location]):
             kept = self._tables.get(index)
             if kept is not None:  # another thread read it meanwhile
                 return kept
-            self._table_bytes += len(blocks) * _BLOCK_WEIGHT
+            self._table_bytes += read * _BLOCK_WEIGHT
             if max_meta is not None and self._table_bytes > max_meta:
-                self._table_bytes -= len(blocks) * _BLOCK_WEIGHT
-                raise self._table_limit(index, len(blocks))
+                self._table_bytes -= read * _BLOCK_WEIGHT
+                raise self._table_limit(index, read)
             self._tables[index] = table
         return table
 
@@ -670,7 +974,7 @@ class CabReader(IndexedReader[_Location]):
         return self._context.metadata_limit_error(
             f"the block tables kept weigh {self._table_bytes} bytes, and folder "
             f"{index}'s passes the limit at block {block} of "
-            f"{self._folders[index].blocks}"
+            f"{sum(part.blocks for part in self._folders[index].parts)}"
         )
 
     @override
@@ -702,6 +1006,11 @@ class CabReader(IndexedReader[_Location]):
         if not size:
             # Nothing to decode: do not run the folder up to the member's offset.
             return MemberData(io.BytesIO(b""), bounded=True)
+        if folder.before is not None:
+            raise TruncatedError(
+                f"the folder of {quoted(member.name)} starts in the cabinet "
+                f"{quoted(folder.before)} of the set, which is not here"
+            )
         table = self._block_table(locator.folder)
         end = locator.offset + size
         if table.refused is not None and end > table.output[-1]:
@@ -789,6 +1098,21 @@ class CabReader(IndexedReader[_Location]):
         return ReaderArchiveInfo(is_solid=self._solid, format_version=self._version)
 
 
+def _signature_after(cabinet: _Cabinet, end: int) -> tuple[int, int] | None:
+    """``cabinet``'s signature, when it is at or after ``end``, where the cabinet
+    ends."""
+    signature = cabinet.signature
+    return signature if signature is not None and signature[0] >= end else None
+
+
+def _headers_of(folder: _Folder) -> Iterator[tuple[_Part, bool, int]]:
+    """Each block header of ``folder``: its part, whether that is the last part, and
+    its place in the part."""
+    for part in folder.parts:
+        for number in range(part.blocks):
+            yield part, part is folder.parts[-1], number
+
+
 def _opens(folder: _Folder) -> bool:
     """Whether a member of ``folder`` opens a folder stream: Quantum, unknown methods
     and LZX windows out of range are refused before one is made. It must match the
@@ -848,6 +1172,11 @@ class _Cursor:
         self._buf = b""
         self._at = 0
 
+    @property
+    def offset(self) -> int:
+        """Where the next byte is in the source."""
+        return self._pos - (len(self._buf) - self._at)
+
     def _fill(self, need: int) -> None:
         source = self._reader._source
         while len(self._buf) - self._at < need:
@@ -858,9 +1187,6 @@ class _Cursor:
             self._at = 0
             self._pos += len(chunk)
 
-    def tell(self) -> int:
-        return self._pos - (len(self._buf) - self._at)
-
     def read(self, n: int, what: str) -> bytes:
         self._fill(n)
         data = self._buf[self._at : self._at + n]
@@ -869,7 +1195,7 @@ class _Cursor:
         self._at += n
         return data
 
-    def read_name(self) -> bytes:
+    def read_name(self, *, empty: bool = False) -> bytes:
         self._fill(_NAME_MAX)
         end = self._buf.find(b"\0", self._at, self._at + _NAME_MAX)
         if end < 0:
@@ -878,7 +1204,7 @@ class _Cursor:
             raise CorruptionError(
                 f"a file name runs past {_NAME_MAX - 1} bytes with no end"
             )
-        if end == self._at:
+        if end == self._at and not empty:
             raise CorruptionError("a file record has an empty name")
         name = self._buf[self._at : end]
         self._at = end + 1
@@ -945,17 +1271,21 @@ class _FolderStream:
 
     def _payload(self, number: int) -> bytes:
         block = self._table.blocks[number]
+        last = _Piece(block.payload, block.stored, block.checksum, block.reserve)
+        # Only the last piece of a split block says what the block decodes to.
+        data = b"".join(self._piece(number, piece, 0) for piece in block.split)
+        return data + self._piece(number, last, block.decoded)
+
+    def _piece(self, number: int, piece: _Piece, decoded: int) -> bytes:
         # The reserve area lies between the block's header and its stored bytes.
-        extra = self._reader._data_reserve
+        extra = piece.reserve
         data = self._reader._read(
-            block.payload - extra, extra + block.stored, "a data block"
+            piece.payload - extra, extra + piece.stored, "a data block"
         )
         reserve = b""
         if extra:
             reserve, data = data[:extra], data[extra:]
-        if block.checksum and block.checksum != _block_checksum(
-            data, block.decoded, reserve
-        ):
+        if piece.checksum and piece.checksum != _block_checksum(data, decoded, reserve):
             raise CorruptionError(
                 f"data block {number} of folder {self.index} fails its checksum"
             )
@@ -1001,6 +1331,21 @@ class _FolderStream:
             if out:
                 return out
 
+    def _ended(self) -> ArchiveyError:
+        """The error of a read past the last block of the table."""
+        if self._table.refused is not None:
+            return CorruptionError(self._table.refused)
+        if self._table.complete:
+            message = f"folder {self.index} ends after {self.position} bytes"
+        elif self._folder.after is not None:
+            message = (
+                f"folder {self.index} goes on in the cabinet "
+                f"{quoted(self._folder.after)} of the set, which is not here"
+            )
+        else:
+            message = f"the cabinet ends inside folder {self.index}"
+        return TruncatedError(message)
+
     def _lzx_step(self, data: bytes, frame_size: int) -> bytes:
         """One call of the LZX decoder, whose error is kept (``_lzx_error``)."""
         d = self._lzx
@@ -1020,29 +1365,23 @@ class _FolderStream:
             assert self._lzx is not None
             # Frames are 32 KiB, the last one shorter, whatever the blocks hold.
             left = table.output[-1] - self.position
-            if table.complete and left <= 0:
-                raise TruncatedError(
-                    f"folder {self.index} ends after {self.position} bytes"
-                )
-            if table.refused is not None and left <= 0:
-                raise CorruptionError(table.refused)
+            if left <= 0 and (
+                table.complete
+                or table.refused is not None
+                or self._lzx_input >= len(table.blocks)
+            ):
+                raise self._ended()
             frame = min(FRAME_SIZE, left) if table.complete else FRAME_SIZE
             try:
                 return self._lzx_frame(frame)
             except TruncatedError:
-                # The input ran out at the refused block, not at a cut.
-                if table.refused is not None:
-                    raise CorruptionError(table.refused) from None
-                raise
+                if table.complete:
+                    raise
+                # The input ran out where the block table stops.
+                raise self._ended() from None
         number = self._next
         if number >= len(table.blocks):
-            if table.refused is not None:
-                raise CorruptionError(table.refused)
-            raise TruncatedError(
-                f"folder {self.index} ends after {self.position} bytes"
-                if table.complete
-                else f"the cabinet ends inside folder {self.index}"
-            )
+            raise self._ended()
         out = self._decode_block(number)
         # Counted only now: a read repeated after the source failed, or after a seek,
         # decodes this block again, never the one after it.
@@ -1181,8 +1520,71 @@ class _MemberStream(io.RawIOBase):
         super().close()
 
 
+# ── Cabinets inside a program ──────────────────────────────────────────────────────
+
+# An installer keeps its cabinet as a resource of the program (IExpress), at the end of
+# the resource section (Microsoft's own update packages) or after the program (WiX).
+_SFX_NEEDLES = (ScanNeedle(MAGIC, 0),)
+
+
+def validate_stub_hit(
+    peek_more: Callable[[int], bytes], remaining: int | None
+) -> HitOutcome:
+    """Whether a cabinet starts at the candidate: its header is version 1.3 and names
+    at least one folder and one file, and the first record of each fits in the size the
+    header gives, the file's with a name and a folder the cabinet has.
+
+    No checksum covers these fields, and a program that unpacks cabinets can hold the
+    signature in its code. A cabinet the source ends inside, after the name of its first
+    file, is ``VALID`` too: the members before the cut read. One cut before that gives
+    too little to tell.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        header = _HEADER.unpack(source.read_exact(0, _HEADER.size))
+        _, _, size, _, files_at, _, minor, major, folders, files, flags, _, _ = header
+        if (major, minor) != (1, 3) or not folders or not files:
+            return HitOutcome.NOT_THIS_FORMAT
+        folders_end = _HEADER.size + folders * _FOLDER.size
+        if files_at < folders_end or files_at + _FILE.size + 2 > size:
+            return HitOutcome.NOT_THIS_FORMAT
+        # The folder records follow what the flags add to the header, which only a set
+        # or a reserve area does: then the first record's place takes a full parse.
+        if not flags & (_PREV_CABINET | _NEXT_CABINET | _RESERVE_PRESENT):
+            data_at, _, _ = _FOLDER.unpack(source.read_exact(_HEADER.size, 8))
+            if not folders_end <= data_at <= size:
+                return HitOutcome.NOT_THIS_FORMAT
+        record = source.read_exact(files_at, _FILE.size)
+        _, _, folder, _, _, _ = _FILE.unpack(record)
+        if folder >= folders and folder < _FROM_PREV:
+            return HitOutcome.NOT_THIS_FORMAT
+        name = source.read_at(files_at + _FILE.size, _NAME_MAX)
+        if name.startswith(b"\0") or b"\0" not in name:
+            return HitOutcome.NOT_THIS_FORMAT
+    except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    return HitOutcome.VALID
+
+
+def _payload(source: ReaderSource) -> ReaderSource:
+    """``source`` from its cabinet: byte 0, or inside a program, found as detection
+    finds it (the same needle, validator and window), so a forced ``format=`` reads the
+    cabinet detection would. When the scan finds none and the file starts with
+    ``MSCF``, the cabinet is read from byte 0: one whose reserved field is not zero,
+    which detection does not take."""
+    head = source.read_at(0, len(MAGIC))
+    if MAGIC.startswith(head):  # or a file cut inside the signature
+        return source
+    scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
+    if scan.hit is None:
+        if head.startswith(MAGIC[:4]):
+            return source
+        raise scan_miss_error("a CAB", scan)
+    return rebased_source(source, scan.hit.candidate_origin)
+
+
 class CabHandler(IndexedFormatHandler):
-    """Microsoft cabinets: ``.cab``."""
+    """Microsoft cabinets: ``.cab``, and one inside an installer."""
 
     format = ArchiveFormat.CAB
     extensions = (".cab",)
@@ -1192,4 +1594,4 @@ class CabHandler(IndexedFormatHandler):
 
     @override
     def open(self, source: ReaderSource, context: ReaderContext) -> CabReader:
-        return CabReader(source, context)
+        return CabReader(_payload(source), context)
