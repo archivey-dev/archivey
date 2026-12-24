@@ -448,7 +448,7 @@ _PE32_PLUS_MAGIC = 0x20B
 # per magic.
 _SIZE_OF_HEADERS = 60
 _DATA_DIRECTORIES = {_PE32_MAGIC: (92, 96), _PE32_PLUS_MAGIC: (108, 112)}
-_SECURITY_DIRECTORY = 4
+SECURITY_DIRECTORY = 4
 _SECTION_HEADER_SIZE = 40
 # The PE format defines 16 data directories; a larger declared count adds none.
 _MAX_DATA_DIRECTORIES = 16
@@ -580,9 +580,9 @@ def pe_layout(prefix: bytes, total_size: int | None) -> ExecutableLayout | None:
         return ExecutableLayout(overlay_start, None)
     if overlay_start > total_size:
         return None
-    if len(headers.data_directories) <= _SECURITY_DIRECTORY:
+    if len(headers.data_directories) <= SECURITY_DIRECTORY:
         return ExecutableLayout(overlay_start, None)
-    cert_start, cert_size = headers.data_directories[_SECURITY_DIRECTORY]
+    cert_start, cert_size = headers.data_directories[SECURITY_DIRECTORY]
     if (
         cert_size
         and overlay_start <= cert_start
@@ -1369,14 +1369,18 @@ def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
     return rebased
 
 
-def belongs_to_program(source: ReaderSource, archive_end: int, nonzero_at: int) -> bool:
-    """Whether the non-zero byte at ``nonzero_at`` is the program's that the archive in
-    ``source`` is stored in, not data after the archive (``ProgramResources.explains``).
-    Both offsets are ``source``'s."""
-    program = source._program
-    return program is not None and program.explains(
-        source._origin + archive_end, source._origin + nonzero_at
-    )
+def gaps_after_program(
+    source: ReaderSource, archive_end: int, nonzero_at: int
+) -> tuple[tuple[int, int], ...] | None:
+    """The spans after the program that the archive in ``source`` is stored in, or
+    ``None`` when the non-zero byte at ``nonzero_at`` is data after the archive and not
+    the program's (``ProgramResources.gaps_after_program``). All offsets are
+    ``source``'s."""
+    if source._program is None:
+        return None
+    origin = source._origin
+    gaps = source._program.gaps_after_program(origin + archive_end, origin + nonzero_at)
+    return None if gaps is None else tuple((a - origin, b - origin) for a, b in gaps)
 
 
 def file_offset(source: object, offset: int) -> int:

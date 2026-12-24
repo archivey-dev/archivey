@@ -590,7 +590,7 @@ class ReaderSource:
     # the bytes. Set by archivey only; a plugin's source always starts the file.
     _origin: int = 0
     # The resources of the program at the file's start, for the reader of a built-in
-    # format stored in one (``sfx.belongs_to_program``). Set by archivey only.
+    # format stored in one (``sfx.gaps_after_program``). Set by archivey only.
     _program: ProgramResources | None = None
     # Tells archivey that ``[start, end)`` of this source is read next, so a remote
     # source fetches the span in one request (``ArchiveSource.will_read``). Set by

@@ -74,7 +74,7 @@ rules) is not repeated here. The tests in the file §3 names explore each row's 
 | Guarantee | Why |
 | --- | --- |
 | A damaged or cut folder fails only the members whose bytes reach the damage: the members before it in the folder still read. A cut cabinet raises `TruncatedError` for what the cut removes | A caller keeps every intact member (DR-2) |
-| Bytes after the end the header declares are reported as `ARCHIVE_TRAILING_DATA` when one of the first 1 MiB is not zero, and `DiagnosticPolicy.STRICT` refuses the cabinet. The signature of a signed cabinet is not counted, nor is what follows a cabinet inside a program and belongs to the program | Something was appended to the cabinet, or it was cut out of a larger file, and the caller should hear of it (DR-3). Signed cabinets are ordinary, so they must open under `STRICT` |
+| Bytes after the end the header declares are reported as `ARCHIVE_TRAILING_DATA` when one of the first 1 MiB is not zero, and `DiagnosticPolicy.STRICT` refuses the cabinet. The signature of a signed cabinet is not counted, nor is what follows a cabinet inside a program and belongs to the program: the rest of its sections and its certificate table. What follows the program is | Something was appended to the cabinet, or it was cut out of a larger file, and the caller should hear of it (DR-3). Signed cabinets are ordinary, so they must open under `STRICT` |
 | LZX streams decode as libmspack's `lzxd.c` decodes them (what cabextract reads), and one that `lzxd.c` refuses raises `CorruptionError` or `TruncatedError`. The one exception: a tree that overfills its code space with a code longer than `lzxd.c`'s first table level is refused, where `lzxd.c` decodes on | No other LZX reference is widely available, so agreeing with it is how a cabinet reads the same everywhere (DR-6). Past such a tree `lzxd.c`'s output is wrong, and no encoder writes one (§2.4) |
 | The block tables the reader keeps count against `ListingLimits.max_metadata_bytes` as they are read, and an LZX window larger than `DecoderLimits.max_decoder_memory` raises `ResourceLimitError` before a member of its folder opens | Folders may all name one run of block headers, so a small cabinet could otherwise ask for unbounded memory. Both costs need a public limit a caller can raise (DR-9) |
 
@@ -320,7 +320,8 @@ version 1.3, a folder and a file at least, the first record of each inside the s
 header gives, and a file name. A cabinet cut after the name of its first
 file is taken, since its table comes first and lists; one cut before that is not found
 by detection. The bytes after the cabinet are the program's when `ProgramResources` says
-so.
+so. The trailing-data check then goes on after the program, so bytes appended to an
+installer are reported; its certificate table is not.
 
 A WiX bundle's payload cabinets are not joined to the first one: the program's own
 `.wixburn` section says where each is, and archivey does not read it, as 7-Zip does not.

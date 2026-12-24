@@ -75,8 +75,8 @@ from archivey.internal.sfx import (
     PeekSource,
     ScanNeedle,
     ShortPeek,
-    belongs_to_program,
     file_offset,
+    gaps_after_program,
     rebased_source,
     scan_miss_error,
     scan_reader_source,
@@ -630,14 +630,26 @@ class CabReader(IndexedReader[_Location]):
 
     def _first_between(self, end: int, start: int, stop: int | None) -> int | None:
         """The first non-zero byte from ``start`` to ``stop``, for a cabinet that ends
-        at ``end``, unless it belongs to the program the cabinet is stored in."""
+        at ``end``, not counting the program the cabinet is stored in."""
+        found = self._first_nonzero(start, stop)
+        if found is None:
+            return None
+        gaps = gaps_after_program(self._source, end, found)
+        if gaps is None:
+            return found
+        for gap_start, gap_end in gaps:
+            found = self._first_nonzero(
+                max(start, gap_start), gap_end if stop is None else min(stop, gap_end)
+            )
+            if found is not None:
+                return found
+        return None
+
+    def _first_nonzero(self, start: int, stop: int | None) -> int | None:
         length = DEFAULT_TRAILING_SCAN
         if stop is not None:
             length = min(length, stop - start)
-        found = self._source.first_nonzero(start, length) if length else None
-        if found is not None and belongs_to_program(self._source, end, found):
-            return None
-        return found
+        return self._source.first_nonzero(start, length) if length > 0 else None
 
     def _read_folders(
         self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int

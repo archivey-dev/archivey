@@ -87,6 +87,34 @@ def test_a_cabinet_in_the_resource_section_after_the_last_resource(
 
 
 @_forced
+@pytest.mark.parametrize("signed", [False, True], ids=["unsigned", "signed"])
+@pytest.mark.parametrize("in_resource", [False, True], ids=["section", "resource"])
+@pytest.mark.parametrize("before", [False, True], ids=["after", "before-certificate"])
+def test_bytes_after_the_program_are_reported(
+    before: bool, in_resource: bool, signed: bool, forced: bool
+) -> None:
+    """The program's own bytes after its cabinet are not data after the archive, and
+    what follows the program is, whether its certificate comes before it or after."""
+
+    def build(overlay: bytes) -> bytes:
+        return pe_with_resources(
+            [_ICON, _CAB] if in_resource else [_ICON],
+            in_section=b"" if in_resource else _CAB + b"\x59\xab\xe5\xaa",
+            after_resources=_RELOC,
+            overlay=overlay,
+            certificate_size=0x400 if signed else None,
+        )[0]
+
+    clean = build(bytes(8))
+    padded = clean + bytes(600)
+    data = build(b"\0\0\0JUNK\0") if before else padded + b"JUNK"
+    at = data.index(b"JUNK") - (data.index(_CAB) + len(_CAB))
+    assert _read(clean, forced=forced, config=_STRICT) == (_READ, [])
+    assert _read(padded, forced=forced, config=_STRICT) == (_READ, [])
+    assert _read(data, forced=forced) == (_READ, [at])
+
+
+@_forced
 def test_a_cabinet_after_the_program_reports_what_follows(forced: bool) -> None:
     """A WiX bundle: the first cabinet is read, as 7-Zip does, and the report says that
     the file holds more."""

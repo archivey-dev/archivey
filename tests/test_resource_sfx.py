@@ -68,6 +68,19 @@ def test_bytes_after_the_archive_resource_are_not_reported(
 
 @pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
+def test_bytes_after_an_archive_outside_the_resources_are_reported(
+    fmt: ArchiveFormat, forced: bool
+) -> None:
+    """In the resource section and in no resource: only Microsoft's cabinets are known
+    to sit there, so only the CAB reader takes what follows for the program's."""
+    data, _ = pe_with_resources(
+        [_ICON], in_section=_payload(fmt) + b"JUNK", after_resources=_RELOC
+    )
+    assert _trailing(data, fmt, forced=forced) == [0]
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
+@pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_zero_padding_inside_the_resource_is_silent(
     fmt: ArchiveFormat, forced: bool
 ) -> None:

@@ -168,7 +168,7 @@ unchecked was delivered.
 | Non-zero byte within 1 MiB past a 7z archive's end (next header or last packed stream) | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="7z"` |
 | Non-zero byte within 1 MiB past a RAR volume's end-of-archive block | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="rar"`, once per volume |
 | Non-zero byte within 1 MiB past an ISO image's volume space and listed partitions | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="iso"` |
-| Non-zero byte within 1 MiB past the end a cabinet's header declares, outside the signature the header points at | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="cab"` |
+| Non-zero byte within 1 MiB past the end a cabinet's header declares, outside the signature the header points at; or, for a cabinet stored in a Windows program, the same past the program, outside its certificate table | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="cab"` |
 | Non-zero byte within 1 MiB past the last heap byte a XAR or package's table of contents names, a stapled notarization ticket and libarchive's copy of the table's first bytes not counted | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="xar"` |
 | Non-zero byte past a ZIP end record and its declared comment | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="zip"` |
 | A ZIP read from a pipe holds a local entry its central directory does not list | `ARCHIVE_UNLISTED_DATA` naming the entry; the entry is dropped from the listing, as the seekable read never sees it |

@@ -7,13 +7,13 @@ strings) and other sections follow the archive. Those bytes belong to the progra
 to the archive, so when an archive ends inside one resource's data, its reader's
 trailing-data check stops at that resource's end.
 
-:class:`ProgramResources` answers one question, :meth:`ProgramResources.explains`, for
-the ZIP, 7z, RAR and CAB readers' trailing-data checks. ``open_archive`` builds it for
-every open of a format that can carry a self-extractor stub, the same way whether the
-format was detected or named, so auto-detect and a forced ``format=`` report the same
-diagnostics. It reads nothing until a reader asks, which only happens when a reader
-already found a non-zero byte after its archive: an archive with no trailing bytes
-pays nothing.
+:class:`ProgramResources` answers :meth:`ProgramResources.explains` for the ZIP, 7z and
+RAR readers' trailing-data checks, and :meth:`ProgramResources.gaps_after_program` for
+the CAB reader's. ``open_archive`` builds it for every open of a format that can carry a
+self-extractor stub, the same way whether the format was detected or named, so
+auto-detect and a forced ``format=`` report the same diagnostics. It reads nothing
+until a reader asks, which only happens when a reader already found a non-zero byte
+after its archive: an archive with no trailing bytes pays nothing.
 
 What is read is bounded: the first :data:`~archivey.internal.sfx.LAYOUT_PREFIX` bytes
 for the headers, then at most :data:`RESOURCE_TABLES_READ` bytes from the start of the
@@ -26,7 +26,12 @@ from __future__ import annotations
 import struct
 from typing import BinaryIO
 
-from archivey.internal.sfx import LAYOUT_PREFIX, pe_headers
+from archivey.internal.sfx import (
+    LAYOUT_PREFIX,
+    SECURITY_DIRECTORY,
+    PeHeaders,
+    pe_headers,
+)
 
 # Data directory 2 of the optional header: the resource directory.
 _RESOURCE_DIRECTORY = 2
@@ -52,8 +57,10 @@ class ProgramResources:
         self._source = source
         self._size = size
         self._extents: tuple[tuple[int, int], ...] | None = None
-        # Where the section with the resource tables ends in the file, once read.
+        # Read with the extents: where the section with the resource tables ends in
+        # the file, and the spans after the program that are not its own.
         self._section_end = 0
+        self._gaps: tuple[tuple[int, int], ...] = ()
 
     def explains(self, archive_end: int, nonzero_at: int) -> bool:
         """Whether the non-zero byte at ``nonzero_at`` belongs to the program, not to
@@ -64,20 +71,32 @@ class ProgramResources:
         stored in that resource, and what follows the resource is the rest of the
         program. A non-zero byte between the archive's end and the resource's end is
         not explained. Both offsets count from the start of the source.
+        """
+        return any(
+            start < archive_end <= end <= nonzero_at for start, end in self.extents()
+        )
 
-        True also when the archive ends past every resource's data and inside the
-        section that holds them: Microsoft's own installers put their cabinet there,
-        with a checksum and zero padding after it up to the section's end. No
-        resource says where the archive's room ends, so the section does.
+    def gaps_after_program(
+        self, archive_end: int, nonzero_at: int
+    ) -> tuple[tuple[int, int], ...] | None:
+        """For an archive stored in the program, the spans of the source after it that
+        are not the program's: between its last section and its certificate table, and
+        after that. ``None`` when the non-zero byte at ``nonzero_at`` is not explained,
+        or no such layout holds the archive that ends at ``archive_end``.
+
+        Only the CAB reader asks. Besides an archive in a resource (:meth:`explains`),
+        this takes one that ends past every resource's data and inside the section
+        that holds them: Microsoft's own installers put their cabinet there, with a
+        checksum and zero padding after it up to the section's end. No resource says
+        where the archive's room ends, so the section does.
         """
         extents = self.extents()
-        if any(start < archive_end <= end <= nonzero_at for start, end in extents):
-            return True
-        return (
-            max((end for _, end in extents), default=self._size)
-            < archive_end
-            <= (self._section_end)
-        )
+        if not extents or not (
+            self.explains(archive_end, nonzero_at)
+            or max(end for _, end in extents) < archive_end <= self._section_end
+        ):
+            return None
+        return self._gaps
 
     def extents(self) -> tuple[tuple[int, int], ...]:
         """Each resource's data as ``(start, end)`` file offsets; empty when the
@@ -103,6 +122,7 @@ class ProgramResources:
             for section in headers.sections
             if section.file_offset(rva, 16) is not None
         )
+        self._gaps = self._read_gaps(headers)
         tables = self._read(base, min(window, self._size - base))
         extents: list[tuple[int, int]] = []
         for data_rva, data_size in _data_entries(tables):
@@ -110,6 +130,16 @@ class ProgramResources:
             if start is not None and data_size and start + data_size <= self._size:
                 extents.append((start, start + data_size))
         return tuple(extents)
+
+    def _read_gaps(self, headers: PeHeaders) -> tuple[tuple[int, int], ...]:
+        image_end = max(
+            section.raw_pointer + section.raw_size for section in headers.sections
+        )
+        if len(headers.data_directories) > SECURITY_DIRECTORY:
+            start, size = headers.data_directories[SECURITY_DIRECTORY]
+            if size and image_end <= start:
+                return (image_end, start), (start + size, self._size)
+        return ((image_end, self._size),)
 
     def _read(self, offset: int, length: int) -> bytes:
         source = self._source
