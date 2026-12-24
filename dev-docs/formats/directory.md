@@ -59,10 +59,10 @@ refusal to extract a folder into itself, how a hard link extracts) is not repeat
 
 | Guarantee | Why |
 | --- | --- |
-| An entry that disappears between being found and being inspected is skipped, the walk goes on, and `SCAN_ENTRY_VANISHED` is reported on the reader | A file deleted during a walk is normal in a live folder, and is no reason to lose the rest. The report keeps the gap visible (DR-3) |
+| An entry that disappears between being found and being inspected is skipped and `SCAN_ENTRY_VANISHED` is reported on the reader. The walk goes on, unless the caller's diagnostic policy raises that code | A file deleted during a walk is normal in a live folder, and is no reason to lose the rest. The report keeps the gap visible (DR-3) |
 | Any other `OSError` of the walk, such as a subfolder that may not be read, fails the listing with that same error | A listing with a hole in it would pass for a complete one |
 | On POSIX, a listed subfolder replaced before the walk scans it, by a symlink or by another folder, stops the listing with an `OSError` whose `errno` is `ESTALE`, and nothing in the replacement is listed. A swap for another folder is noticed only where the filesystem reports file identities. Windows has no such check ([`threat-model.md`](../threat-model.md#windows-directory-sources)) | Someone else may be able to write to the folder, and must not be able to steer the listing to files outside it (§4) |
-| A file replaced or resized since the walk passed it, or swapped for a symlink or a FIFO, is refused with an `OSError` when it is opened. A rewrite that keeps the size is not noticed, and neither is a same-size replacement on a filesystem that reports no file identity | A read must not leave the folder, hang, or return data the listing did not describe (§4). `docs/security.md` promises this to callers with the same limits |
+| A file replaced or resized since the walk passed it, or swapped for a symlink or a FIFO, is refused with an `OSError` when it is opened. A rewrite that keeps the size is not noticed, and neither is a same-size replacement on a filesystem that reports no file identity. A file on `/proc` or `/sys` is listed with no size, so its size is not checked | A read must not leave the folder, hang, or return data the listing did not describe (§4). `docs/security.md` promises this to callers with the same limits |
 
 ### Hard-link rules
 

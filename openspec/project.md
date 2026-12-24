@@ -67,8 +67,8 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `error-handling` | The `ArchiveyError` hierarchy and error-translation contract |
 | `diagnostics` | Lifecycle-aware advisory data: stable codes, exact bounded summaries, reader/stream/format/member/extraction aggregates, policy/callback delivery, and typed escalation |
 | `logging` | The `archivey` logger hierarchy (cross-cutting; library never configures handlers) |
-| `format-zip` / `format-tar` / `format-single-file-compressors` / `format-7z` / `format-rar` / `format-iso` / `format-directory` | Per-format behavioral contracts |
-| (ar, deb, lha, rpm, cab, xar, cpio, squashfs, arj) | No spec: the Guarantees section of the handbook page (`dev-docs/formats/ar.md`, `dev-docs/formats/deb.md`, `dev-docs/formats/lha.md`, `dev-docs/formats/rpm.md`, `dev-docs/formats/cab.md`, `dev-docs/formats/xar.md`, `dev-docs/formats/cpio.md`, `dev-docs/formats/squashfs.md`, `dev-docs/formats/arj.md`) is the contract, and the format's tests check it |
+| `format-*` | Per-format behavioral contracts, for the formats that still have a spec here |
+| (every other format) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/<format>.md`) is the contract, and the format's tests check it. Where another spec names `format-<x>` or "the format's capability spec" for such a format, read that section |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
 | `seekable-decompressor-streams` | Random access inside single compressed streams (builds on `compressed-streams`) |
 | `format-dmg` | macOS disk images: UDIF, partitions, HFS+ and APFS |
@@ -94,8 +94,8 @@ These are **decided** deferrals (a conscious "not for v1"):
 - NTFS junction recreation on non-Windows.
 - Async API.
 
-Multi-volume **joining** is **no longer deferred**: `format-rar` and `format-7z` now
-specify reading a split set as one logical archive (RAR volume stitching; 7z volume
-concatenation). See those specs.
+Multi-volume **joining** is **no longer deferred**: the handbook pages of RAR and 7z
+(`dev-docs/formats/rar.md`, `dev-docs/formats/7z.md`) specify reading a split set as one
+logical archive (RAR volume stitching; 7z volume concatenation).
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.
