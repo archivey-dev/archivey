@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import bz2
 import dataclasses
+import gzip
 import io
 import json
 import lzma

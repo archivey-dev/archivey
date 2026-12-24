@@ -1536,6 +1536,7 @@ def _read_brotli(
     return b"".join(parts), libraries, after
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("pipe", [False, True])
 def test_brotli_reads_through_the_kernel_without_its_package(
     pipe: bool, monkeypatch: pytest.MonkeyPatch
@@ -1552,6 +1553,7 @@ def test_brotli_reads_through_the_kernel_without_its_package(
     assert availability.support is FormatSupport.FULL
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("case", ["switched off", "an old kernel"])
 def test_brotli_needs_its_package_where_the_kernel_cannot_run(
     case: str, monkeypatch: pytest.MonkeyPatch
@@ -1563,6 +1565,7 @@ def test_brotli_needs_its_package_where_the_kernel_cannot_run(
     assert built == []
 
 
+@requires("archivey_compressors")
 def test_brotli_with_no_child_for_the_kernel_is_a_shortage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1584,6 +1587,7 @@ def test_the_brotli_package_is_listed_when_it_decodes(
     assert built == []
 
 
+@requires("archivey_compressors")
 def test_brotli_kernel_faults(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_brotli(monkeypatch, PanicException("index out of bounds"))
     with pytest.raises(CorruptionError) as info:
