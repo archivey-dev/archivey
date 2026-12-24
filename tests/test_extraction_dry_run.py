@@ -923,6 +923,51 @@ def test_existing_junctions_are_met_alike(
     _run_existing_case(held, members, overwrite, streaming, tmp_path)
 
 
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry", "real"])
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param(
+            "sym",
+            marks=pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks"),
+        ),
+        pytest.param(
+            "junction",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="junctions are Windows-only"
+            ),
+        ),
+    ],
+)
+def test_a_dot_member_merges_into_a_dest_that_is_a_link(
+    link: str, overwrite: OverwritePolicy, dry_run: bool, tmp_path: Path
+) -> None:
+    # ``tar -C dir -cf a.tar .`` writes a ``./`` member. A link inside dest is a clash
+    # for a directory member; dest itself is the caller's choice of where to extract.
+    parent = tmp_path / "parent"
+    target = parent / "real"
+    dest = parent / "out"
+    _put(target, {"mine": b"mine"})
+    if link == "junction":
+        _junction(dest, target)
+    else:
+        os.symlink("real", dest)
+    before = os.readlink(dest)
+    blob = _tar([("./", "dir", None), ("./f", "file", b"f")])
+    with open_archive(io.BytesIO(blob)) as reader:
+        report = reader.extract_all(
+            dest, overwrite=overwrite, on_problem="continue", dry_run=dry_run
+        )
+    assert [result.status for result in report.results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert os.readlink(dest) == before
+    assert sorted(os.listdir(parent)) == ["out", "real"]
+    assert sorted(os.listdir(target)) == (["mine"] if dry_run else ["f", "mine"])
+
+
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
 def test_symlink_loop_error_names_dest_in_its_cause(tmp_path: Path) -> None:
     # The report shape compares the message only; the cause keeps a file name too.

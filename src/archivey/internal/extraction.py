@@ -3468,16 +3468,26 @@ class ExtractionCoordinator:
         return self._prepare_destination(member, blocked)
 
     def _blocks_directory(self, path: Path) -> bool:
-        """Whether ``path`` holds an entry that is not a real directory: a file or a
-        symlink (to a directory too, as it is never written through), which a directory
-        member cannot merge into."""
+        """Whether ``path`` holds an entry that a directory member cannot merge into
+        (``_merges_directory``): a file or a symlink (to a directory too, as it is never
+        written through)."""
         if not self._occupied(path):
             return False
         try:
             st = os.lstat(long_path(path))
         except (OSError, ValueError):
             return False
-        return not stat.S_ISDIR(st.st_mode) or is_link(path, st)
+        return not self._merges_directory(path, st)
+
+    def _merges_directory(self, path: Path, st: os.stat_result) -> bool:
+        """Whether a directory member at ``path`` merges into the entry there (``st``
+        its ``lstat``): a real directory, or the destination root whatever it is. The
+        root is decided by name, as it may be the caller's link to a directory: it is
+        where the caller asked to extract, so a ``./`` member never replaces or
+        renames it."""
+        if is_link(path, st):
+            return path == self._state.dest
+        return stat.S_ISDIR(st.st_mode)
 
     def _follow_renamed_dirs(self, requested: Path, *, is_dir: bool) -> Path:
         """``requested`` moved under the derived name of the nearest directory RENAME
@@ -5817,7 +5827,7 @@ class ExtractionCoordinator:
         except (OSError, ValueError):  # the same errors ``os.path.lexists`` absorbs
             return True
         existing = st.st_mode
-        is_directory = stat.S_ISDIR(existing) and not is_link(dest_path, st)
+        is_directory = self._merges_directory(dest_path, st)
         # Replacing a symlink or a directory can move where an earlier link resolves;
         # the member's handler rechecks the links once the member is done.
         moves_links = stat.S_ISLNK(existing) or stat.S_ISDIR(existing)
@@ -5826,7 +5836,9 @@ class ExtractionCoordinator:
         # written it.
         parked = dest_path in self._current.parked
         if not parked:
-            # A real directory recreated as a directory is fine under any policy.
+            # A real directory recreated as a directory is fine under any policy. So is
+            # the destination root, which only a directory member can name
+            # (``filters.check_universal``).
             if member.type == MemberType.DIRECTORY and is_directory:
                 return True
             if self._overwrite is OverwritePolicy.ERROR:

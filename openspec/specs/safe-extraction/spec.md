@@ -769,6 +769,10 @@ alone, and a DIRECTORY member does not merge through it. A volume mounted in a f
 is stored as a junction too, and is a directory, as a mount point is on POSIX. So is an
 entry stored as a junction whose target cannot be read.
 
+`dest` itself MAY be a symlink or a junction to a directory. No member replaces, renames
+or clashes with it: a `./` member merges into the directory it leads to, under every
+policy.
+
 FILE and HARDLINK replacement SHALL be atomic: the new entry is built beside the
 destination (a temp file for FILE data, a temp link for HARDLINK), metadata is
 applied to it, and `os.replace()` moves it onto the destination. A failure part-way

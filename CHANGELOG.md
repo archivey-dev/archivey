@@ -139,6 +139,10 @@ line. How to write the entry: see
   folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
   itself, where it failed unless the folder it points to was empty. A directory member
   of the same name is a clash too, where it went into that folder.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder. It failed with `overwrite="error"`, was skipped with `"skip"`, raised a
+  `ValueError` with `"rename"`, and with `"replace"` it replaced the symlink with a new
+  folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
