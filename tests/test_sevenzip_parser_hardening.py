@@ -795,11 +795,16 @@ def _times(prop_id: int, values: list[int | None]) -> bytes:
 
 
 def _lines_run_by_parse(header: bytes) -> int:
-    """Python source lines ``parse_header_block`` runs: a cost with no clock in it."""
+    """Python source lines ``parse_header_block`` runs in its own module: a cost with no
+    clock in it. Lines of other modules do not count, since the garbage collector may run
+    finalizers during the parse, for objects that earlier tests left (PyPy does)."""
     count = 0
+    module = parse_header_block.__code__.co_filename
 
-    def trace(_frame: FrameType, event: str, _arg: Any) -> Any:
+    def trace(frame: FrameType, event: str, _arg: Any) -> Any:
         nonlocal count
+        if frame.f_code.co_filename != module:
+            return None
         if event == "line":
             count += 1
         return trace
@@ -880,6 +885,25 @@ def test_a_digest_list_longer_than_the_header_is_refused_before_it_is_built(
     # The sizes before the digests need a list too, so its peak is the measure.
     without = _peak_of_parse(header[: header.index(b"\x0a")])
     assert _peak_of_parse(header) < without + 4 * count
+
+
+def test_the_line_count_leaves_out_finalizers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Code that is not the parser's, run while it parses, does not change the count."""
+    header = b"\x01\x05\x00\x00\x00"
+    alone = _lines_run_by_parse(header)
+
+    read = sevenzip_parser._read_property
+
+    def finalizer() -> None:
+        for _ in range(1000):
+            pass
+
+    def read_and_collect(*args: Any) -> int:
+        finalizer()
+        return read(*args)
+
+    monkeypatch.setattr(sevenzip_parser, "_read_property", read_and_collect)
+    assert _lines_run_by_parse(header) == alone > 0
 
 
 def test_the_cost_of_a_file_table_grows_with_its_files() -> None:
