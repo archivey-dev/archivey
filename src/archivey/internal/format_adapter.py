@@ -5321,11 +5321,12 @@ def _refinement_check(
     def quiet(peek: Callable[[int], bytes], name: str | None) -> bool:
         """An installed package's: one that fails says no, and the file stays the wider
         format, which the same package reads. What the source raises in ``peek`` is no
-        failure of the check: it ends the detection."""
+        failure of the check: it ends the detection. So an ``OSError`` that arrives here
+        is the check's own (a data file its package lacks)."""
         with source_errors_out():
             try:
                 return bool(check(source_read(peek), name))
-            except (MemoryError, OSError):
+            except MemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 - as for a probe
                 detection_logger.warning("refinement check %r failed: %r", path, exc)
