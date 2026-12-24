@@ -47,11 +47,11 @@ the spelling and nothing else: it reads no registry, so a name from a config fil
 where its plugin is not registered. A call that uses a container or stream name no
 format goes by, in `format=` or in a `FormatPolicy`, SHALL raise `ArchiveyUsageError`
 before it reads the source, and so SHALL a stream's name used as a container and the
-reverse, with an error that names the format meant. `FormatPolicy.allows()` SHALL raise
-it too, for its argument and for the policy's own names, never answer for a format or
-from a policy that a call refuses. Iterating over either type, `len()`, `X["NAME"]` and
-`X.__members__`, which the enums had, SHALL work with a `DeprecationWarning` until the
-minor release after 0.7.
+reverse, with an error that names the format meant. `FormatPolicy.allows()` and
+`allows_library()` SHALL raise it too, for the policy's own names and for the format
+`allows()` is asked about, never answer for a format or from a policy that a call
+refuses. Iterating over either type, `len()`, `X["NAME"]` and `X.__members__`, which the
+enums had, SHALL work with a `DeprecationWarning` until the minor release after 0.7.
 
 Constructing `ArchiveFormat` SHALL convert plain strings to the two name types: a
 constant's value or name, in any case and with `-` and `_` interchangeable, gives the
@@ -232,7 +232,7 @@ The system SHALL define `CompressionAlgorithm`, frozen `CompressionMethod`, and
 `tuple[CompressionMethod, ...]` for filter chains:
 
 ```python
-class CompressionAlgorithm(Enum):
+class CompressionAlgorithm:  # an open name type; the constants' values
     STORED = "stored"
     DEFLATE = "deflate"
     DEFLATE64 = "deflate64"
@@ -256,6 +256,13 @@ class CompressionMethod:
     properties: bytes | None = None
 ```
 
+`CompressionAlgorithm` SHALL be an open type as `ContainerFormat` is: constants for the
+methods archivey names, and any other well-formed name as a value. It SHALL NOT be a
+string: it equals only another `CompressionAlgorithm`, so a `FormatPolicy.exclude` set
+can hold `CompressionAlgorithm.XZ` and `StreamFormat.XZ` as two entries. A name in
+`FormatPolicy.exclude` that no decoder goes by SHALL raise `ArchiveyUsageError` when a
+call starts. Its `str()` SHALL stay `CompressionAlgorithm.XZ`.
+
 The enum SHALL be open-ended by appending new members over time. Unrecognized
 codec IDs SHALL map to `UNKNOWN` rather than raising. Ordinary RAR M1–M5 SHALL
 map to `RAR`, not `UNKNOWN`.
@@ -267,6 +274,7 @@ map to `RAR`, not `UNKNOWN`.
 | ZIP member stored with DEFLATE | `(CompressionMethod(algo=CompressionAlgorithm.DEFLATE),)` |
 | 7z member uses BCJ2 + LZMA2 | `(CompressionMethod(BCJ2), CompressionMethod(LZMA2))` |
 | Compressed RAR member (M1–M5) | `(CompressionMethod(algo=CompressionAlgorithm.RAR, level=<1-5>),)`; `extra["rar.extract_version"]` is the RAR3 `UNP_VER` byte as stored (unvalidated), or `50` for RAR5 |
+| Stored RAR member (M0) | `(CompressionMethod(algo=CompressionAlgorithm.STORED),)`; `extra["rar.extract_version"]` as for a compressed member |
 | Archive contains an unknown codec ID | `CompressionAlgorithm.UNKNOWN`; no exception |
 | Single-file `.gz` or `.xz` member | `(CompressionMethod(DEFLATE),)` or `(CompressionMethod(XZ),)`, as a ZIP member compressed the same way (`format-single-file-compressors`) |
 
@@ -361,13 +369,14 @@ whose name is not strict UTF-8 (`"surrogateescape"`; RAR5 declares UTF-8 and no
 semantics apply uniformly across ALL container formats (ZIP, TAR, 7z, RAR, ISO,
 directory); when the same name appears more than once in an archive, the **last** entry
 in archive order has `is_current=True` and all earlier same-name entries have
-`is_current=False`. RAR file-version history rows (`format-rar`) use the `;N` suffix
+`is_current=False`. RAR file-version history rows
+(`dev-docs/formats/rar.md`, Guarantees) use the `;N` suffix
 convention (unique presentation names) and MUST still set `is_current=False` on those
 rows, as plain ISO 9660 does on an older file version (`format-iso`); the shared
 last-entry-wins pass MUST NOT overwrite a backend's `is_current=False`, and counts
 only the remaining rows, so it leaves a name that appears once among them
 unchanged. Anti entries (7z delete markers)
-supersede their targets per `format-7z`. Unavailable values SHALL be `None`;
+supersede their targets (7z's handbook page). Unavailable values SHALL be `None`;
 `name` follows normalization while `raw_name` preserves stored bytes; timestamp
 timezone semantics are preserved; digest keys name their real algorithms; there
 is no `crc32` alias. Sizes, link targets, hashes, and diagnostics MAY be
@@ -590,11 +599,16 @@ archive cannot supply a count: a ZIP whose central directory walk met damage or
 stopped at `ListingLimits.max_members`. A ZIP reads its count from that walk, an index
 read rather than a scan of member data; reading `member_count` before the listing has
 walked the directory runs the walk.
+`is_encrypted` SHALL be `True` only when the list of members is itself encrypted, so
+that listing the archive needs the password. It SHALL be `False` when only members' data
+is encrypted, in every format; `ArchiveMember.is_encrypted` says that for each member.
 
 #### Scenario: archive info matrix
 
 | Case | Expected |
 | --- | --- |
+| 7z or RAR with encrypted headers, opened with its password | `ar.info.is_encrypted is True` |
+| ZIP, 7z, RAR or ARJ whose members' data is encrypted, and its list of members is not | `ar.info.is_encrypted is False`; each such member has `is_encrypted=True` |
 | TAR archive opens without central directory | `ar.info.member_count is None` |
 | ZIP whose central directory is damaged at its third entry, or holds more entries than `max_members` | `ar.info.member_count is None`; `members()` raises |
 | ISO 9660 image richest namespace is Joliet | `ar.info.extra["iso.namespace"] == "joliet"` |

@@ -25,6 +25,7 @@ from archivey.internal.config import (
     StreamConfig,
 )
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -88,7 +89,6 @@ from archivey.types import (
     ArchiveFormat,
     MagicSignature,
     MissingComponent,
-    OptionalLibrary,
     StreamFormat,
 )
 
@@ -712,8 +712,8 @@ class _Bzip2Layout:
     not been seen to do, restarts the walk over the whole index.
 
     For a container coder's single stream (``single_stream``), no further stream may
-    start: the standard library ends the data at the first one, so a block after it
-    counts as skipped, and the read hands over there.
+    start, after an empty one either: the standard library ends the data at the first
+    one, so a block after it counts as skipped, and the read hands over there.
     """
 
     def __init__(self, *, single_stream: bool = False) -> None:
@@ -770,10 +770,11 @@ class _Bzip2Layout:
                         self._last_bit = bit
                         self.covered = offsets[bit]
                         continue
-                    # Byte 0 is the first stream, checked as usual; under
-                    # single_stream any later stream is a gap.
+                    # Under single_stream the first entry must be the first block of a
+                    # stream at byte 0, at bit 32 after its header. A first block
+                    # anywhere else follows empty streams, and is a further stream too.
                     if (
-                        self._single_stream and self._next_stream != 0
+                        self._single_stream and bit != _BZIP2_HEADER_LEN * 8
                     ) or not _bzip2_stream_starts(view, self._next_stream, bit):
                         self.gap = offsets[bit]
                         return self.gap
@@ -941,7 +942,7 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         mode = (
             config.use_rapidgzip
@@ -1038,13 +1039,20 @@ class Bzip2Codec(StreamCodec):
         )
         # _refuse_forward_only_accelerator has refused a source that cannot seek.
         assert views is not None
-        child = _open_rapidgzip(accel_source, "bzip2", config)
-        if child is None:
-            return None
 
-        # Both fallbacks below decode with the accelerator off.
+        # Every fallback below decodes with the accelerator off.
         def open_stdlib(fallback: CodecSource) -> BinaryIO:
             return self.open_framed(fallback, params, config)
+
+        try:
+            child = _open_rapidgzip(accel_source, "bzip2", config)
+        except Exception as exc:
+            if not crashed_on_data(exc):
+                raise
+            # The child may have moved the source: a fresh view reads from its start.
+            return open_stdlib(views.for_stdlib())
+        if child is None:
+            return None
 
         # A data error hands the read to the standard library, which delivers what it
         # delivers with the accelerator off and raises its error; see

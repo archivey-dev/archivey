@@ -107,8 +107,8 @@ class _UnrarBanner:
 
 @dataclass(frozen=True, slots=True)
 class _UnrarProbe:
-    """Banner verdict for one resolved decompressor path, plus the stat identity
-    that lets a later call skip the subprocess.
+    """Banner verdict for one resolved decompressor path, plus the stat ``identity``
+    (:func:`_stat_identity`) that lets a later call skip the subprocess.
 
     Keyed on the absolute candidate, not on ``PATH``. The ``PATH`` search
     (:func:`archivey.internal.external.which.which`) keeps a miss for at most a few
@@ -118,19 +118,14 @@ class _UnrarProbe:
     most one per name). Entries persist for the process lifetime so a lookalike
     ``unrar`` plus a usable ``rar`` does not re-probe both on every member read.
     The lookup does not key cwd or ``PATHEXT`` (Windows ``which`` consults both).
-    ``version`` is parsed from the same banner as ``is_rarlab`` — a genuine
-    RARLAB binary that is too old (or unparseable) stays ``is_rarlab=True``.
-    ``timed_out`` marks a binary that ran and printed no banner within
-    ``_PROBE_TIMEOUT_SECONDS``; it is ``is_rarlab=False`` and the refusal names it.
+    A genuine RARLAB binary that is too old (or has no readable version) keeps
+    ``banner.is_rarlab=True``. ``timed_out`` marks a binary that ran and printed no
+    banner within ``_PROBE_TIMEOUT_SECONDS``; its banner is ``is_rarlab=False`` and
+    the refusal names it.
     """
 
-    unrar_path: str
-    is_rarlab: bool
-    version: tuple[int, int] | None
-    st_dev: int
-    st_ino: int
-    st_mtime_ns: int
-    st_size: int
+    banner: _UnrarBanner
+    identity: tuple[int, int, int, int]
     timed_out: bool = False
 
 
@@ -398,11 +393,6 @@ def find_rarlab_unrar(program: str | None = None) -> str:
     timed_out: list[str] = []
     run_cause: BaseException | None = None
 
-    def _note_floor(path: str, version: tuple[int, int] | None) -> None:
-        if any(existing == path for existing, _ in floor_refusals):
-            return
-        floor_refusals.append((path, version))
-
     for candidate in _unrar_candidates(program):
         try:
             identity = _stat_identity(candidate, not_installed)
@@ -410,52 +400,30 @@ def find_rarlab_unrar(program: str | None = None) -> str:
             run_cause = exc.__cause__ if exc.__cause__ is not None else exc
             continue
 
-        cached = _cached_unrar.get(candidate)
-        if (
-            cached is not None
-            and (cached.st_dev, cached.st_ino, cached.st_mtime_ns, cached.st_size)
-            == identity
-        ):
-            if _banner_meets_floor(
-                _UnrarBanner(is_rarlab=cached.is_rarlab, version=cached.version)
-            ):
-                return candidate
-            if cached.is_rarlab:
-                _note_floor(candidate, cached.version)
-            elif cached.timed_out and candidate not in timed_out:
-                timed_out.append(candidate)
-            continue
+        probe = _cached_unrar.get(candidate)
+        if probe is None or probe.identity != identity:
+            try:
+                banner = _is_rarlab_unrar(candidate)
+                probe = _UnrarProbe(banner, identity)
+            except subprocess.TimeoutExpired as exc:
+                # The binary ran and did not answer. Unlike a spawn failure, remember
+                # it: otherwise every member read pays the probe timeout again. A
+                # replaced binary changes the stat identity and is probed afresh.
+                run_cause = exc
+                no_banner = _UnrarBanner(is_rarlab=False, version=None)
+                probe = _UnrarProbe(no_banner, identity, timed_out=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                run_cause = exc
+                continue
+            _cached_unrar[candidate] = probe
 
-        probe_timed_out = False
-        try:
-            banner = _is_rarlab_unrar(candidate)
-        except subprocess.TimeoutExpired as exc:
-            # The binary ran and did not answer. Unlike a spawn failure, remember
-            # it: otherwise every member read pays the probe timeout again. A
-            # replaced binary changes the stat identity and is probed afresh.
-            run_cause = exc
-            probe_timed_out = True
-            banner = _UnrarBanner(is_rarlab=False, version=None)
-            timed_out.append(candidate)
-        except (OSError, subprocess.SubprocessError) as exc:
-            run_cause = exc
-            continue
-
-        st_dev, st_ino, st_mtime_ns, st_size = identity
-        _cached_unrar[candidate] = _UnrarProbe(
-            unrar_path=candidate,
-            is_rarlab=banner.is_rarlab,
-            version=banner.version,
-            st_dev=st_dev,
-            st_ino=st_ino,
-            st_mtime_ns=st_mtime_ns,
-            st_size=st_size,
-            timed_out=probe_timed_out,
-        )
-        if _banner_meets_floor(banner):
+        if _banner_meets_floor(probe.banner):
             return candidate
-        if banner.is_rarlab:
-            _note_floor(candidate, banner.version)
+        if probe.banner.is_rarlab:
+            if all(path != candidate for path, _ in floor_refusals):
+                floor_refusals.append((candidate, probe.banner.version))
+        elif probe.timed_out and candidate not in timed_out:
+            timed_out.append(candidate)
 
     if floor_refusals:
         raise _unrar_missing(_unrar_floor_message(floor_refusals, pinned=pinned))
@@ -480,8 +448,8 @@ def unrar_reads_rolling_volumes(program: str | None = None) -> bool:
     cached = _cached_unrar.get(found)
     return (
         cached is not None
-        and cached.version is not None
-        and cached.version >= _ROLLING_VOLUMES_FLOOR
+        and cached.banner.version is not None
+        and cached.banner.version >= _ROLLING_VOLUMES_FLOOR
     )
 
 
@@ -740,7 +708,8 @@ def unrar_plain_name_max(program: str | None = None) -> int:
     except PackageNotInstalledError:
         return _UNRAR6_PLAIN_NAME_MAX
     probe = _cached_unrar.get(path)
-    if probe is not None and probe.version is not None and probe.version >= (7, 0):
+    version = probe.banner.version if probe is not None else None
+    if version is not None and version >= (7, 0):
         return _UNRAR7_PLAIN_NAME_MAX
     return _UNRAR6_PLAIN_NAME_MAX
 

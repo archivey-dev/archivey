@@ -188,7 +188,7 @@ def test_open_list_and_read(toya: ArchiveFormat, tmp_path: Path) -> None:
     with open_archive(path) as reader:
         assert reader.format == toya
         assert reader.format_info is not None
-        assert reader.format_info.from_plugin
+        assert reader.format_info.provider is None
         names = [m.name for m in reader.members()]
         assert names == ["docs/", "docs/a.txt", "b.bin"]
         assert reader.read("docs/a.txt") == b"alpha\n"
@@ -221,11 +221,11 @@ def test_detection(toya: ArchiveFormat, tmp_path: Path) -> None:
     info = detect_format(io.BytesIO(data))
     assert info.format == toya
     assert info.detected_by == "magic"
-    assert info.from_plugin
+    assert info.provider is None
     by_name = detect_format(_write(tmp_path, b"not toya at all", "x.toya"))
     assert by_name.format == toya
     assert by_name.detected_by == "extension"
-    assert not detect_format(io.BytesIO(b"PK\x05\x06" + bytes(18))).from_plugin
+    assert detect_format(io.BytesIO(b"PK\x05\x06" + bytes(18))).provider == "archivey"
 
 
 def test_format_spelling_and_queries(toya: ArchiveFormat, tmp_path: Path) -> None:
@@ -527,6 +527,7 @@ def _plugin_with(
     name: str,
     *,
     reader: type[ToyReader] = ToyReader,
+    provider: str | None = None,
     **attrs: object,
 ) -> type[ToyHandler]:
     """A TOYA variant registered under its own container, reading with ``reader``."""
@@ -545,7 +546,7 @@ def _plugin_with(
     }
     body.update(attrs)
     plugin = type(f"{name.title()}Plugin", (ToyHandler,), body)
-    register_format(plugin)
+    register_format(plugin, provider=provider)
     return plugin
 
 
@@ -839,7 +840,7 @@ def test_probe_detects_a_format_with_no_magic(clean_registry: None) -> None:
     info = detect_format(io.BytesIO(build_toya(_ENTRIES)), config=config)
     assert info.format == plugin.format
     assert info.detected_by == "content_probe"
-    assert info.from_plugin
+    assert info.provider is None
     assert seen
     with pytest.raises(archivey.FormatDetectionError):
         detect_format(io.BytesIO(b"nothing here" * 10), config=config)
@@ -963,7 +964,7 @@ def test_a_probe_that_answers_with_no_verdict_is_no_match(
 
 def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
     class Solid(ToyReader):
-        member_list_upfront = False
+        listing_cost = archivey.cost.ListingCost.REQUIRES_SCANNING
 
         def archive_info(self) -> ReaderArchiveInfo:
             return ReaderArchiveInfo(is_solid=True, extra={"solid.blocks": 1})
@@ -979,6 +980,83 @@ def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
     with open_archive(_write(tmp_path, build_toya(_ENTRIES))) as reader:
         assert reader.info.cost.access_cost is archivey.cost.AccessCost.DIRECT
         assert reader.info.cost.listing_cost is archivey.cost.ListingCost.INDEXED
+
+
+@pytest.mark.parametrize("declared", archivey.cost.ListingCost)
+def test_a_reader_declares_its_listing_cost(
+    clean_registry: None, tmp_path: Path, declared: archivey.cost.ListingCost
+) -> None:
+    class Declaring(ToyReader):
+        listing_cost = declared
+
+    _plugin_with("declaring", reader=Declaring)
+    path = _write(tmp_path, build_toya(_ENTRIES), "t.declaring")
+    with open_archive(path, format="declaring") as reader:
+        cost = reader.info.cost
+        assert cost.listing_cost is declared
+        assert cost.access_cost is archivey.cost.AccessCost.DIRECT
+        # A peek must stay cheap, so it lists the members only from an index.
+        peeked = reader.members_report_if_available() is not None
+        assert peeked is (declared is archivey.cost.ListingCost.INDEXED)
+
+
+def test_a_wrong_listing_cost_declaration_is_a_plugin_bug(
+    clean_registry: None, tmp_path: Path
+) -> None:
+    closed: list[str] = []
+
+    class Recording(ToyReader):
+        def close(self) -> None:
+            closed.append(type(self).__name__)
+            raise RuntimeError("does not replace the error being raised")
+
+    class Outdated(Recording):
+        member_list_upfront = False
+
+    class NotACost(Recording):
+        listing_cost = "indexed"  # type: ignore[assignment]
+
+    _plugin_with("outdated", reader=Outdated)
+    _plugin_with("notacost", reader=NotACost)
+    data = build_toya(_ENTRIES)
+    with pytest.raises(TypeError, match="Outdated sets member_list_upfront"):
+        open_archive(_write(tmp_path, data, "t.outdated"))
+    with pytest.raises(TypeError, match=r"NotACost\.listing_cost is str, not a List"):
+        open_archive(_write(tmp_path, data, "t.notacost"))
+    # A reader refused at open still gives back what its open() acquired.
+    assert closed == ["Outdated", "NotACost"]
+
+
+@pytest.mark.parametrize("known", [{}, {"member_list_upfront": False}])
+def test_a_reader_that_answers_any_name_is_not_an_outdated_one(
+    clean_registry: None, tmp_path: Path, known: dict[str, object]
+) -> None:
+    class Proxy(ToyReader):
+        def __getattr__(self, name: str) -> object:
+            return known[name]
+
+    _plugin_with("proxy", reader=Proxy)
+    path = _write(tmp_path, build_toya(_ENTRIES), "t.proxy")
+    with open_archive(path, format="proxy") as reader:
+        assert reader.info.cost.listing_cost is archivey.cost.ListingCost.INDEXED
+
+
+def test_a_failed_open_closes_the_source(clean_registry: None, tmp_path: Path) -> None:
+    sources: list[ReaderSource] = []
+
+    def refuse(
+        self: IndexedFormatHandler, source: ReaderSource, context: ReaderContext
+    ) -> ToyReader:
+        sources.append(source)
+        raise archivey.CorruptionError("no")
+
+    _plugin_with("refusing", open=refuse)
+    with pytest.raises(archivey.CorruptionError, match="no"):
+        open_archive(
+            _write(tmp_path, build_toya(_ENTRIES), "t.refusing"), format="refusing"
+        )
+    with pytest.raises(ValueError, match="closed"):
+        sources[0].view(0, 1)
 
 
 def test_archive_info_errors_are_translated(
