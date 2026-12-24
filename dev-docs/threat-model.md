@@ -148,6 +148,16 @@ resolve through it back into the destination.
 - A superseded copy is taken back where it was written, never where its name leads
   now (`_take_back_written`): a later member may have re-pointed a caller's symlink on
   that name, to a directory of the caller's or, under `TRUSTED`, one outside.
+- A folder gets its mode, times and owner at the end of the run, and only when the entry
+  at its path is still the folder the run made (`_apply_directory_metadata`: device and
+  inode). On POSIX it is opened without following a symlink and changed through that
+  descriptor, so a later member that put a link there cannot aim the change elsewhere.
+- A hard link is made only from a path that still is the regular file this run wrote,
+  asked just before `os.link` (`_source_path_current`), since `os.link` follows a
+  symlink that a later member put there.
+- An empty file that holds a hard link's place is filled only while it is still that
+  file (`_holds_placeholder`: regular, empty, same device and inode), at the place where
+  it was physically made. One that cannot be filled is removed (`_remove_placeholder`).
 
 **Residual.** A local process racing the destination (out of scope, §1). A hard kill, or a removal the filesystem
 refuses (logged), can leave `.archivey-tmp-*` files, or a pipe ZIP's staging directory of them,

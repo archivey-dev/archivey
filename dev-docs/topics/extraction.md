@@ -22,6 +22,7 @@ this page describes how it works today and may change.
 | --- | --- |
 | **No member is written outside the destination, under any policy**, and none replaces the destination itself. A name with `..` in it, a device, a pipe or a socket is refused | It is the reason to call this and not a loop over `read()` |
 | **Nothing is written through a symlink that the same extraction made**, wherever it leads, also under `TRUSTED` and in a dry run. A symlink that was in the destination before is followed while it stays inside, unless its own way goes through one that the extraction made | An archive must not choose where a later member lands. The caller's own links are the caller's choice |
+| **Nothing outside the destination is changed through a link that the same extraction made**: no mode, time or owner is set there, and no hard link is made to a file there | A later member could turn a finished folder into a link, and the folder's mode would land on the caller's files |
 | A symlink that leads out of the destination is refused, and one that a later member makes lead out is removed, before the next member is written. One exception: under `TRUSTED` a target that starts with `/` is written as stored | Programs that copy or read the tree afterwards follow it. A root filesystem image is full of absolute links, and its caller asks for `TRUSTED` |
 | A symlink to a Windows drive or network path is refused on every system | Windows would follow it out. The same archive gives the same result everywhere |
 | A hard link gets the content of the earlier member it names, wherever that was written. When that member was refused, so is the link | Or a refused file would come in under the link's name |
@@ -41,7 +42,7 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| `overwrite` decides for every kind of member and for a file in place of a folder on the way to one: `ERROR` fails the member, `SKIP` leaves it out, `REPLACE` puts the new one there, `RENAME` finds a free name. Folders merge. Later members of a renamed folder follow it | One setting for every way of being in the way |
+| `overwrite` decides for every kind of member and for a file in place of a folder on the way to one: `ERROR` fails the member, `SKIP` leaves it out, `REPLACE` puts the new one there, `RENAME` finds a free name. Folders merge. Later members of a renamed folder follow it. A file that the same run wrote, on the way to a later member, fails that member with `ExtractionError` under every value | One setting for every way of being in the way |
 | **A folder that holds something is never removed**, also under `REPLACE` | It can hold the caller's files, or members that were just written |
 | `REPLACE` of a file or a link swaps it in one step. When writing fails, the old one is still there | Half a file is worse than an old one |
 | Under the other three, a file that another program puts there during the run is not replaced, on a filesystem with hard links | Two extractions into one folder must not eat each other's files |
@@ -58,12 +59,12 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
+| Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"`, which raises it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
 | A result does not say `EXTRACTED` for content that a later member removed. It becomes `OVERWRITTEN` | The list has to match the disk when the call ends |
 | `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in | A caller that renames can still join each file to its member |
 | **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` raises at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
-| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays, except from [a ZIP in a pipe](#7-a-zip-from-a-pipe) | None of these is about one member |
+| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays. A ZIP from a pipe that stops before its index was read leaves nothing ([below](#7-a-zip-from-a-pipe)) | None of these is about one member |
 | When the member list is damaged and the archive could be opened, the members before the damage are extracted, and then the damage is raised | As `stream_members()`, `unrar` and 7-Zip do |
 | `report.ok` and `report.raise_for_failure()` say whether anything was refused or failed. Testing the report for truth raises `TypeError` | An empty archive's clean report would be false, and a failed one true |
 
@@ -227,6 +228,9 @@ the destination. When the index has come, each member is placed from there as fr
 file, with the selection, the filter, the checks and `overwrite` applied then. The
 checks also run on each member's first name, before its data is kept, so a hostile
 archive can be refused early.
+
+A run that stops before the index leaves nothing in the destination. One that stops
+while members are placed keeps those already placed, as from a file.
 
 It differs from a file in shapes that only a crafted archive has:
 

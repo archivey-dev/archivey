@@ -5160,8 +5160,8 @@ def test_hardlink_before_source_is_not_linked_forward(tmp_path: Path) -> None:
 
 
 def test_selector_archivemember_entry_matches_by_identity(tmp_path: Path) -> None:
-    # The collection selector's ArchiveMember entries match by object identity (the Phase 5
-    # semantics, now in docs/extracting.md): with duplicate names, passing one member
+    # The collection selector's ArchiveMember entries match by object identity (the
+    # `MemberSelector` docstring): with duplicate names, passing one member
     # object selects only that occurrence — while a str entry matches every duplicate.
     # Non-current duplicates are reported as SUPERSEDED (no write).
     src = tmp_path / "a.tar"
