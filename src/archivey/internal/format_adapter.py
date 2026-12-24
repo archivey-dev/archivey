@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import inspect
 import io
 import logging
 import lzma
@@ -1700,20 +1701,57 @@ class IndexedReaderAdapter(_PluginAdapter):
         plugin_source._progress_reporter = source.progress_reporter
         plugin = self._plugin
         assert isinstance(plugin, IndexedFormatHandler)
-        with self._translated_errors(), self._handle_guard():
-            reader = plugin.open(plugin_source, context)
-            reader = self._resolve_returned(
-                reader,
-                key=("open",),
-                run=_call,
-                allow_provider=True,
-                method=f"{type(plugin).__name__}.open()",
+        opened: IndexedReader[Any] | None = None
+        try:
+            with self._translated_errors(), self._handle_guard():
+                reader = plugin.open(plugin_source, context)
+                reader = self._resolve_returned(
+                    reader,
+                    key=("open",),
+                    run=_call,
+                    allow_provider=True,
+                    method=f"{type(plugin).__name__}.open()",
+                )
+                if not isinstance(reader, IndexedReader):
+                    self._wrong_reader(reader, "open", "an IndexedReader")
+                opened = reader
+                self._listing_cost = self._declared_listing_cost(reader)
+        except BaseException:
+            # As _close_archive closes: reader, then source. A failing close() must not
+            # replace the error being raised.
+            try:
+                if opened is not None:
+                    with suppress(Exception), self._handle_guard():
+                        opened.close()
+            finally:
+                shared.close()
+            raise
+        self._indexed = opened
+        self._MEMBER_LIST_UPFRONT = self._listing_cost is ListingCost.INDEXED
+        return opened
+
+    def _declared_listing_cost(self, reader: IndexedReader[Any]) -> ListingCost:
+        """The reader's ``listing_cost``, checked: it goes into the public receipt, and
+        decides whether a peek may list the members."""
+        name = type(reader).__name__
+        # A reader written for archivey 0.6 may still say ``False`` here. Ignoring it
+        # would report the default, ``INDEXED``, and let a peek run its whole scan.
+        # Looked up without the reader's own ``__getattr__``, which may answer any name.
+        if inspect.getattr_static(reader, "member_list_upfront", None) is not None:
+            raise _plugin_bug(
+                TypeError(
+                    f"{name} sets member_list_upfront, which archivey no longer reads: "
+                    f"set listing_cost to a ListingCost instead"
+                )
             )
-        if not isinstance(reader, IndexedReader):
-            self._wrong_reader(reader, "open", "an IndexedReader")
-        self._indexed = reader
-        self._MEMBER_LIST_UPFRONT = reader.member_list_upfront
-        return reader
+        cost: object = reader.listing_cost
+        if not isinstance(cost, ListingCost):
+            raise _plugin_bug(
+                TypeError(
+                    f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
+                )
+            )
+        return cost
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
         """``ReaderSource.view``: a view of the shared source, marked with its span
@@ -1731,11 +1769,7 @@ class IndexedReaderAdapter(_PluginAdapter):
     @override
     def _cost(self, info: ReaderArchiveInfo) -> CostReceipt:
         return CostReceipt(
-            listing_cost=(
-                ListingCost.INDEXED
-                if self._indexed.member_list_upfront
-                else ListingCost.REQUIRES_SCANNING
-            ),
+            listing_cost=self._listing_cost,
             access_cost=AccessCost.SOLID if info.is_solid else AccessCost.DIRECT,
             stream_capability=StreamCapability.SEEKABLE,
             solid_block_count=None,

@@ -96,6 +96,16 @@ line. How to write the entry: see
 
 ### Changed
 
+- A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
+  it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
+  are normally compressed. A package with uncompressed payloads, or with none, reports it
+  too and costs less to list.
+- **Breaking:** A format plugin's `IndexedReader` declares what its listing costs with
+  `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
+  `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
+  with `REQUIRES_DECOMPRESSION` where the reader decompresses the archive to list it.
+  Opening an archive with a reader that still sets `member_list_upfront` raises
+  `TypeError`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,
