@@ -54,6 +54,7 @@ from archivey.speedups import (
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 
 if TYPE_CHECKING:
+    from archivey.formats import Decompressor
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
@@ -78,6 +79,7 @@ __all__ = [
     "Lzx",
     "LzxDecompressor",
     "LzxFactory",
+    "PpmdFactory",
     "Readable",
     "ZipCrypto",
     "ZipCryptoDecryptor",
@@ -87,6 +89,7 @@ __all__ = [
     "ZipLegacyFactory",
     "adc",
     "bcj2",
+    "brotli",
     "caused_by_panic",
     "crc16_arc",
     "filters",
@@ -99,6 +102,7 @@ __all__ = [
     "lzw",
     "lzx",
     "panic_of",
+    "ppmd",
     "zip_legacy",
     "zipcrypto",
 ]
@@ -176,6 +180,20 @@ class ZipCryptoFactory(Protocol):
 
 class BranchFactory(Protocol):
     def __call__(self, start_offset: int = 0) -> BranchDecoder: ...
+
+
+class PpmdFactory(Protocol):
+    """``variant`` 7 is 7z's PPMd7, which needs ``size``; 8 is ZIP's PPMd8."""
+
+    def __call__(
+        self,
+        variant: int,
+        order: int,
+        mem_size: int,
+        *,
+        restore_method: int = 0,
+        size: int | None = None,
+    ) -> Decompressor: ...
 
 
 class Bcj2Factory(Protocol):
@@ -353,6 +371,25 @@ def zip_legacy(excluded: LibrariesOff, *, isolated: bool) -> ZipLegacy:
     return ZipLegacy(
         Decompressor=_bind(rust.ZipLegacyDecompressor, module), library=_CODECS
     )
+
+
+def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
+    """``ppmd.Decompressor`` (7z's PPMd7 and ZIP's PPMd8), or ``None`` when the
+    package's cannot run. It has no Python twin: the codec decodes with pyppmd then
+    (``codecs/ppmd_codec.py``)."""
+    module = decoding_kernels("ppmd", excluded, isolated=isolated)
+    if module is None:
+        return None
+    from archivey.internal.kernels import rust
+
+    return _bind(rust.PpmdDecompressor, module)
+
+
+def brotli(excluded: LibrariesOff, *, isolated: bool) -> bool:
+    """Whether ``brotli.Decompressor`` can run. It has no Python twin: Brotli's codec, a
+    plugin's, asks for it with ``CodecCall.speedup`` and decodes with the ``brotli``
+    package otherwise."""
+    return decoding_kernels("brotli", excluded, isolated=isolated) is not None
 
 
 def lzh(excluded: LibrariesOff, *, isolated: bool) -> Lzh:
@@ -646,6 +683,7 @@ def for_plugin(
     if name in ("adc", "lzfse", "lzvn"):
         return rust.apple_lz_decompress(module, name)
     stream = {
+        "brotli": rust.BrotliDecompressor,
         "lzh": rust.LzhDecompressor,
         "lzx": rust.LzxDecompressor,
         "zip_legacy": rust.ZipLegacyDecompressor,

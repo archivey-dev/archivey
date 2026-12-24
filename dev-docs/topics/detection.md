@@ -104,6 +104,7 @@ on the errors and diagnostics pages.
 | **Each field is an upper limit on the work it names**, plus the small fixed reads §4.1 names. `max_decode_output` bounds only the search for a TAR inside a compressed file; what another trial decode produces is bounded by fixed sizes (§4.1). When a call follows a self-extractor to its split volume, both files are detected, each under the full budget | A caller sizes the budget for its slowest store or its most hostile input. A limit that some step ignored would be no limit |
 | `BALANCED` is the default. `FAST` scans and decodes less, and `THOROUGH` checks a decoder's answer against more of the source. No preset searches a whole source, and detection never copies a pipe to disk | The three names cover the choice callers have without setting seven numbers. The cost of asking "what is this?" must not grow with the size of the file |
 | **A smaller budget can give a weaker answer, and the answer says so.** `FormatInfo.unavailable_tiers` lists each step that was skipped or cut short, with a reason. `BUDGET_EXHAUSTED`: a larger budget may change the answer. `CAPABILITY_UNAVAILABLE`: the step could not run here. A source that can seek, or a missing optional package, may change that; some inputs no decoder here can try, and then nothing does. `NOT_ENABLED_BY_POLICY`: a setting turns the step off, and the search is complete for what the settings ask. An empty list means nothing was skipped | This is what a caller branches on: whether to try again with more budget or a local copy, or to take the answer as final. Example: a `.tar.bz2` whose first block is larger than `FAST` decodes is reported as plain bzip2, with the budget named as the reason |
+| When no step matches, `FormatDetectionError.unavailable_tiers` holds the same list, from `detect_format`, `open_archive` and `open_stream`. It is empty when a format was detected and the call cannot use it. A content probe whose package is missing or turned off is not on it: that probe answers no | "This is no archive" and "the search stopped early" call for different next steps |
 | Branch on the `reason`, not on the `tier` name: the set of steps is open | A new detection step must not break a caller |
 | Two `FormatInfo` that differ only in `cost_receipt` and `unavailable_tiers` compare equal, and neither field shows in `repr` | Equality is about what the file is, not what it took to find out |
 | **A trial decode stays within `DecoderLimits.max_decoder_memory`.** When the limit stops one, the answer is "cannot tell", not "not this format": `DETECTION_DECODER_LIMITED` names the limit, and `unavailable_tiers` lists the step | Otherwise a file could make detection reserve the memory that the caller forbade for reading |
@@ -207,7 +208,7 @@ This step runs only when the first bytes carry a cue (`MZ`, ELF, a Mach-O header
 parses, or `#!`). It searches up to 2 MiB for a ZIP, 7z or RAR needle, and a hit counts
 only once that format's validator passes it. The validator judges the candidate's whole
 header, which may run past the window end (§4.1). Each format whose own parser scans
-(RAR, 7z, LHA and ARJ; `stub_parser_scans`) may have 256 candidates rejected, the cap
+(RAR, 7z, LHA, ARJ and CAB; `stub_parser_scans`) may have 256 candidates rejected, the cap
 its parser stops at. Past that, the scan stops searching for that format's needles, so
 its later candidates are not judged, and it records `sfx_scan` as *budget exhausted*
 even when it answers. ZIP has no cap: the ZIP reader finds the end of
@@ -395,9 +396,11 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
   is byte-for-byte the same file.
 
-When no step matches, `FormatDetectionError` says so. A source with no bytes left at its
-current position gets a different message, saying it is empty or already at its end. The
-general message would tell the caller that some magic byte was wrong.
+When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers` lists
+the steps that were skipped or cut short (§4), so a caller can tell whether a larger
+budget may help. A source with no bytes left at its current position gets a different
+message, saying it is empty or already at its end. The general message would tell the
+caller that some magic byte was wrong.
 
 ### 2.8 Special sources
 
@@ -561,6 +564,11 @@ three reasons:
 - `BUDGET_EXHAUSTED`: it started or would have started, and the budget cut it short
   (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
   search is incomplete.
+
+A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
+records nothing: it answers no. Otherwise almost every unrecognized file would carry a
+skip on an install without the optional packages. `format_availability()` names what is
+missing.
 
 The distinction matters to a caller deciding whether a miss means "not an archive" or "not
 found within what I allowed". The invariant a test holds: a receipt over its budget always

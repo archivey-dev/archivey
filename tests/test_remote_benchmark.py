@@ -119,9 +119,8 @@ def test_gate_catches_moved_counts_and_dropped_cases():
     ) == ["zip_stored_list_nocache: in the baseline but not measured"]
 
 
-# The ceilings table in openspec/changes/fsspec-integration/specs/fsspec-integration/
-# spec.md, §"ceilings that follow from the format", for the formats the planner cases
-# run on. ``F`` is the maximum fetch the planner cases run with.
+# The ceilings table in dev-docs/topics/remote-archives.md §1, for the formats the
+# planner cases run on. ``F`` is the maximum fetch the planner cases run with.
 _F = PLANNER_TEST_CONSTANTS.max_fetch
 _LIST_OPS = frozenset({"list"})
 _READ_ONE_OPS = frozenset({"read_first", "read_middle", "read_last", "file_system"})
@@ -156,10 +155,10 @@ def _ceiling_failures(case: dict[str, Any]) -> list[str]:
     return [] if fetched <= bound else [f"{fetched} bytes > {bound}"]
 
 
-def test_planner_baseline_stays_inside_the_spec_ceilings():
-    """Each planner case in the committed baseline is inside its row of the spec's
-    ceilings table, gated or not. The baseline gate holds a case to its own numbers;
-    this holds the numbers to the spec."""
+def test_planner_baseline_stays_inside_the_ceilings():
+    """Each planner case in the committed baseline is inside its row of the ceilings
+    table, gated or not. The baseline gate holds a case to its own numbers;
+    this holds the numbers to what the format needs."""
     cases = json.loads(REMOTE_BASELINE.read_text())["cases"]
     planner = {name: c for name, c in cases.items() if c["cache"] == PLANNER_MODE}
     # A new fixture format needs its row here, or this test checks nothing for it.

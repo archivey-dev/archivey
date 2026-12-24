@@ -7,7 +7,7 @@ Detection is **magic-first** (an exact magic-byte match at the expected offset โ
 ``CERTAIN``) with an extension fallback (``GUESS``). The magic and extension tables are
 not hand-maintained here: each registered backend declares its ``MAGIC`` / ``EXTENSIONS``
 as data and the detector aggregates them, so a new format becomes detectable by
-registering its backend (see ``backend-registry``).
+registering its backend (see ``dev-docs/topics/plugin-packages.md`` ยง1).
 
 Detection never consumes bytes from the source: paths keep one detection handle; a
 seekable stream is restored to its **starting position** (the archive is taken to begin
@@ -1583,7 +1583,7 @@ def _probe_pe_tail(
     found = locate_classic_record(read_at, end)
     if found is None:
         return None
-    eocd_offset, record, _comment = found
+    eocd_offset, record = found.offset, found.record
     base = confirm_tail_record(read_at, eocd_offset, record, layout.overlay_start)
     if base is None:
         return None
@@ -2101,12 +2101,14 @@ def _detect_format_body(
                 workspace,
             )
 
-        raise _undetected_error(
+        error = _undetected_error(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
             off_names=candidates.off_names,
         )
+        error.unavailable_tiers = workspace.skips
+        raise error
 
 
 @dataclass(frozen=True)

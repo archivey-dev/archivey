@@ -13,6 +13,13 @@ archivey-speedups has its own version and its own releases, tagged `speedups-vX.
 - `zip_legacy.Decompressor(method, size, flags=0)`: ZIP's legacy methods Shrink (1),
   Reduce (2 to 5), Implode (6) and PKWARE DCL Implode (10), with `decompress`,
   `end_input`, `eof`, `unused_data` and `needs_input`. Kernel revision `zip_legacy` 1.
+- `ppmd.Decompressor(variant, order, mem_size, restore_method=0, size=None)`: 7z's PPMd7
+  and ZIP's PPMd8, with the same interface as `zip_legacy.Decompressor`. It wraps
+  `ppmd-rust`, a port of 7-Zip's decoder. Kernel revision `ppmd` 1.
+- `brotli.Decompressor()`: Brotli streams, with the `lzma.LZMADecompressor` interface.
+  `unused_data` is the input after the stream's end, which the `brotli` package cannot
+  give. It wraps `brotli-decompressor`, a port of Google's decoder. Kernel revision
+  `brotli` 1.
 
 ## 0.1.0 - 2026-12-10
 

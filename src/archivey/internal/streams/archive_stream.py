@@ -1,7 +1,7 @@
 """``ArchiveStreamImpl``, archivey's ``ArchiveStream``: wraps a member/codec stream and
 translates raw exceptions.
 
-This is the carrier for the exception-translation contract (see ``error-handling`` and
+This is the carrier for the exception-translation contract (see ``topics/errors.md`` and
 CONTRIBUTING). Any exception raised while opening or reading the wrapped stream is routed
 through a per-library *translator* (raw third-party exception → ``ArchiveyError`` subclass
 or ``None`` to let it propagate), then *stamped* with format/archive/member context.
@@ -772,7 +772,7 @@ class ArchiveStreamImpl(ArchiveStream):
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
-            # publish, as ``reader-concurrency`` asks).
+            # publish, as ``topics/concurrency.md`` asks).
             try:
                 opened.close()
             except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing

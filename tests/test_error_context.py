@@ -4,7 +4,7 @@
 this module verifies it end-to-end on each shipped backend: a translated
 ``ArchiveyError`` raised while opening/scanning/reading a real archive opened from a
 **named path** must carry the format and archive-name context, and — when the failure is
-attributable to a specific member — the member name too (see ``error-handling``).
+attributable to a specific member — the member name too (see ``topics/errors.md``).
 """
 
 from __future__ import annotations

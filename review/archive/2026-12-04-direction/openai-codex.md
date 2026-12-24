@@ -157,7 +157,7 @@ byte accounting to the point where decoded member streams become public streams.
 Measure duplicate rule implementations and the modules touched for the next policy
 change. Retain a fast path if the shared version costs a second decode or breaks a
 remote I/O budget. Use the existing cost and corpus checks for that decision.
-[Reader contract](../../../openspec/specs/archive-reading/spec.md) · [Cost contract](../../../openspec/specs/access-mode-and-cost/spec.md) · [Engineering rules](../../../dev-docs/design-rules.md)
+[Reader contract](../../../openspec/specs/archive-reading/spec.md) · Cost contract · [Engineering rules](../../../dev-docs/design-rules.md)
 
 The physical distinctions are worth keeping. A ZIP central directory, a forward TAR
 walk and a solid 7z block imply different costs. Link policy and destination writes
@@ -313,7 +313,7 @@ shutdown. It also makes multiple workers pay for extra listings, remote requests
 handles. Measure ZIP and remote workloads with independent readers before taking
 this option. If they need shared metadata, share a read-only index keyed to a stable
 source identity and keep each reader's I/O and lifetime separate.
-[Concurrency contract](../../../openspec/specs/reader-concurrency/spec.md) · [Current state machinery](../../../src/archivey/internal/reader_state.py)
+Concurrency contract · [Current state machinery](../../../src/archivey/internal/reader_state.py)
 
 #### 3. Make member metadata immutable once it crosses the public API
 

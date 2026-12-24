@@ -18,7 +18,7 @@ Other pages own parts of this, and this page links them rather than repeating th
 - [`docs/errors-and-diagnostics.md`](../../docs/errors-and-diagnostics.md#damaged-archives)
   is the user-facing version, in the "Damaged archives" section.
 - The specs own the requirements: `compressed-streams` (the levels and `verify()`),
-  `archive-data-model` (the member fields), `archive-reading` (`verify_all()`).
+  `archive-reading` (`verify_all()`). The member fields are described here.
 - Each format page owns how its own checks work: what the format stores, where a
   password is confirmed, and its seek points. [`formats/7z.md`](../formats/7z.md),
   [`formats/zip.md`](../formats/zip.md), [`formats/rar.md`](../formats/rar.md),

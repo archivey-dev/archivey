@@ -65,6 +65,12 @@ on:
       - src/archivey/internal/streams/codecs/lharc_decoder.py
       - src/archivey/internal/streams/codecs/lzh_decoder.py
       - src/archivey/internal/streams/codecs/zip_legacy_decoder.py
+      # PPMd has no twin: its codec picks the kernel or pyppmd.
+      - src/archivey/internal/streams/codecs/ppmd_codec.py
+      - src/archivey/internal/streams/codecs/ppmd_decoder.py
+      # Nor has Brotli: its codec asks for the kernel, else the brotli package.
+      - src/archivey/internal/streams/codecs/brotli_codec.py
+      - src/archivey/internal/streams/codecs/core_handler.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - src/archivey/internal/streams/codecs/lzfse_decoder.py
       - src/archivey/internal/streams/codecs/lzo_decoder.py
@@ -82,6 +88,13 @@ on:
       - tests/test_arj.py
       - tests/test_zip_reduce_dcl.py
       - tests/test_zip_legacy_methods.py
+      - tests/test_ppmd_crash_isolation.py
+      - tests/test_ppmd_raw_streams.py
+      - tests/test_zip_native_codecs.py
+      - tests/test_zip_walk_codec_end.py
+      - tests/test_brotli_chain_decode.py
+      - tests/test_brotli_framing_gate.py
+      - tests/test_stream_trailing_data.py
   workflow_dispatch:
     inputs:
       target:
@@ -306,7 +319,7 @@ jobs:
       - name: Check sdist contents
         run: |
           got="$(tar tzf dist/archivey_speedups-*.tar.gz | cut -d/ -f2 | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ')"
-          want="$(printf '%s\n' .gitignore CHANGELOG.md Cargo.lock Cargo.toml LICENSE PKG-INFO README.md bench pyproject.toml python src tests | LC_ALL=C sort -u | paste -sd' ')"
+          want="$(printf '%s\n' .gitignore CHANGELOG.md Cargo.lock Cargo.toml LICENSE PKG-INFO README.md bench pyproject.toml python src tests vendor | LC_ALL=C sort -u | paste -sd' ')"
           if [ "$got" != "$want" ]; then
             echo "::error::the sdist holds top-level entries [$got], expected [$want]" >&2
             exit 1
@@ -354,6 +367,10 @@ jobs:
           tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
           tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
           tests/test_zip_reduce_dcl.py tests/test_zip_legacy_methods.py
+          tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
+          tests/test_zip_walk_codec_end.py tests/test_zip_native_codecs.py
+          tests/test_brotli_chain_decode.py tests/test_brotli_framing_gate.py
+          tests/test_stream_trailing_data.py
   check:
     name: distribution metadata${{ github.event.unset }}
     needs: [wheels, sdist]
