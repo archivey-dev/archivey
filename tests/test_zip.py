@@ -216,7 +216,7 @@ def test_directory_member_type(simple_zip: Path) -> None:
 
 
 def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
-    # archive-data-model: ZIP CRC32 under HashAlgorithm.CRC32 as 4 big-endian bytes.
+    # ZIP CRC32 under HashAlgorithm.CRC32 as 4 big-endian bytes.
     with open_archive(simple_zip) as ar:
         member = ar.get("hello.txt")
         assert member is not None

@@ -1254,7 +1254,7 @@ def test_cli_dry_run_names_where_a_root_lands_past_a_file(
     overwrite: str, tmp_path: Path
 ) -> None:
     # A root "foo/" stored as a directory member, with the operator's file "foo".
-    # The dry run does not list the hoist's own rename (the cli spec), so only the
+    # The dry run does not list the hoist's own rename (``topics/cli.md``), so only the
     # exit code and where the summary says the content lands are compared.
     blob = _tar([("foo", "dir", None), ("foo/x.txt", "file", b"x")])
     real, dry = _cli_both(blob, {"foo": b"mine"}, ["--overwrite", overwrite], tmp_path)

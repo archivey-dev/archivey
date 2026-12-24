@@ -1,11 +1,12 @@
 """Member-name normalization and link-target name resolution.
 
-Implements the ``ArchiveMember.name`` normalization rules from the
-``archive-data-model`` spec. Format backends call :func:`normalize_member_name`
-when decoding a stored name so that every backend produces names under the same
-deterministic rules, while keeping the verbatim bytes in ``ArchiveMember.raw_name``.
-:func:`resolve_link_target_name` maps a link member's stored target string to the
-archive-namespace name it refers to (see ``archive-reading``: link following).
+Implements the ``ArchiveMember.name`` normalization rules of
+``dev-docs/topics/member-model.md`` §1. Format backends call
+:func:`normalize_member_name` when decoding a stored name so that every backend produces
+names under the same deterministic rules, while keeping the verbatim bytes in
+``ArchiveMember.raw_name``. :func:`resolve_link_target_name` maps a link member's stored
+target string to the archive-namespace name it refers to (see ``archive-reading``: link
+following).
 """
 
 from __future__ import annotations

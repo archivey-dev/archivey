@@ -1,4 +1,4 @@
-"""Tests for the ``seekable-decompressor-streams`` capability: XZ block-index and lzip
+"""Tests for seeking (``dev-docs/topics/seeking.md``): XZ block-index and lzip
 trailer-scan random access, plus accelerator present/absent behaviour."""
 
 from __future__ import annotations

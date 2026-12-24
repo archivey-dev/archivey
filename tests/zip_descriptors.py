@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import struct
 import zipfile
+import zlib
 
 _DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 
@@ -46,3 +47,92 @@ def without_descriptor_signatures(raw: bytes) -> bytes:
     for c in reversed(cut):
         del out[c : c + 4]
     return bytes(out)
+
+
+def with_data_descriptor(data: bytes) -> bytes:
+    """``data``'s one member written as a pipe writer would: bit 3, zero CRC and
+    sizes in the local header, a signed descriptor after the data."""
+    out = bytearray(data)
+    flags, crc, csize, usize, name_len, extra_len = struct.unpack_from(
+        "<H6xIIIHH", out, 6
+    )
+    struct.pack_into("<H", out, 6, flags | 0x8)
+    struct.pack_into("<III", out, 14, 0, 0, 0)
+    end_of_data = 30 + name_len + extra_len + csize
+    descriptor = struct.pack("<IIII", 0x08074B50, crc, csize, usize)
+    eocd = out.rindex(b"PK\x05\x06")
+    (cd_offset,) = struct.unpack_from("<I", out, eocd + 16)
+    struct.pack_into("<H", out, cd_offset + 8, flags | 0x8)
+    out[end_of_data:end_of_data] = descriptor
+    eocd += len(descriptor)
+    struct.pack_into("<I", out, eocd + 16, cd_offset + len(descriptor))
+    return bytes(out)
+
+
+def with_plain_member(data: bytes) -> bytes:
+    """``data`` with an unencrypted ``plain.txt`` after its members, so a test can
+    see that the pass goes on past the encrypted one."""
+    with zipfile.ZipFile(io.BytesIO(data)) as src:
+        entries = src.infolist()
+    eocd = data.rindex(b"PK\x05\x06")
+    cd_size, cd_offset = struct.unpack_from("<II", data, eocd + 12)
+    body = data[:cd_offset]
+    directory = data[cd_offset : cd_offset + cd_size]
+    name = b"plain.txt"
+    payload = b"plain"
+    crc = zlib.crc32(payload)
+    local = (
+        struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50,
+            20,
+            0,
+            0,
+            0,
+            0,
+            crc,
+            len(payload),
+            len(payload),
+            len(name),
+            0,
+        )
+        + name
+        + payload
+    )
+    central = (
+        struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50,
+            20,
+            20,
+            0,
+            0,
+            0,
+            0,
+            crc,
+            len(payload),
+            len(payload),
+            len(name),
+            0,
+            0,
+            0,
+            0,
+            0,
+            len(body),
+        )
+        + name
+    )
+    count = len(entries) + 1
+    directory += central
+    end = struct.pack(
+        "<IHHHHIIH",
+        0x06054B50,
+        0,
+        0,
+        count,
+        count,
+        len(directory),
+        len(body) + len(local),
+        0,
+    )
+    return body + local + directory + end

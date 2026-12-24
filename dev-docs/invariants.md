@@ -22,7 +22,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | INV-1a | Accelerators on and off give the same members, bytes, error types and stream positions, also after an error and across seeks (a seek itself may raise with one and leave the error to the next read with the other; the position right after such a raise may differ) | DR-5, "accelerators never change result or error type" | **tested**: `test_invariants_accelerators_property.py`, for rapidgzip (gzip, zlib, bzip2, ZIP, compressed TAR) and archivey-speedups (LHA, ARJ, CAB, lzop, ZipCrypto, 7z RISC-V) |
 | INV-1b | `extract_all()` streaming and non-streaming write the same tree with the same statuses | ruling "streaming and non-streaming extraction match" | **tested** for TAR links: `test_link_parity_property.py`; next for other formats and damage |
 | INV-1c | Options that only change how the caller uses a reader (`seekable_members`, `concurrent_operations`, `on_source_read`) do not change members or bytes | ruling "same archive, same contents regardless of options" | next |
-| INV-1d | `members_report()`, `__iter__` and `stream_members()` give the same recovered prefix, then the same error; `members()` raises it and never returns a partial list | error-handling "Terminal archive listing errors stay loud" | partly: INV-1 compares prefixes; next: all three APIs on one reader |
+| INV-1d | `members_report()`, `__iter__` and `stream_members()` give the same recovered prefix, then the same error; `members()` raises it and never returns a partial list | [errors.md](topics/errors.md) | partly: INV-1 compares prefixes; next: all three APIs on one reader |
 
 ## Wrong answers
 

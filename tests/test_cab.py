@@ -1437,15 +1437,38 @@ def test_a_name_listed_three_times_keeps_the_last_current() -> None:
     ]
 
 
-def test_a_name_listed_twice_after_normalization_is_reported() -> None:
-    # Names are compared as the listing presents them: "a\\b" and "a/b" are one.
+def test_two_spellings_of_one_name_are_an_ordinary_duplicate() -> None:
+    # Microsoft's Visual C++ 2010 installer lists one file so. Only the same stored
+    # bytes are what no writer makes, so STRICT reads this cabinet.
     raw = write_cab(
-        [CabFile("a\\b", b"one"), CabFile("a/b", b"two")], [CabFolder("none")]
+        [
+            CabFile(".\\.\\.\\UiInfo.xml", b"one"),
+            CabFile(".\\.\\.\\.\\UiInfo.xml", b"two"),
+        ],
+        [CabFolder("none")],
+    )
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), config=strict) as reader:
+        earlier, later = reader.members()
+        assert reader.read("UiInfo.xml") == b"two"
+    assert [m.name for m in (earlier, later)] == ["UiInfo.xml"] * 2
+    assert (earlier.is_current, later.is_current) == (False, True)
+    assert [d.code for d in later.diagnostics] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
+
+
+def test_a_stored_name_repeated_past_another_spelling_is_reported() -> None:
+    # The entry between the two has the same name in the listing, not in the table.
+    raw = write_cab(
+        [CabFile("a\\b", b"1"), CabFile("a/b", b"2"), CabFile("a\\b", b"3")],
+        [CabFolder("none")],
     )
     with open_archive(io.BytesIO(raw)) as reader:
-        (_, later) = reader.members()
-    assert DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED in [
-        d.code for d in later.diagnostics
+        members = reader.members()
+    unexpected = DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED
+    assert [unexpected in [d.code for d in m.diagnostics] for m in members] == [
+        False,
+        False,
+        True,
     ]
 
 

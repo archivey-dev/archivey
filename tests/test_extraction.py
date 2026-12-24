@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -76,6 +77,7 @@ from archivey.types import (
 from tests.conftest import binary_refusal, case_sensitive
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.extract_util import open_and_extract
+from tests.memory_util import collector_paused
 from tests.streams_util import NonSeekableBytesIO, SizedNonSeekable, open_mode
 
 # ---------------------------------------------------------------------------
@@ -1539,6 +1541,63 @@ def test_error_when_dest_is_a_dangling_symlink_never_deletes_it(
 
     assert dest.is_symlink()  # preserved, not unlinked
     assert not target.exists()  # never created behind the link
+
+
+def test_dest_created_by_another_writer_during_the_check_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readers extracting into one new folder: the second one uses it.
+
+    The other writer creates the folder after this run saw no directory there and
+    before it asks whether anything else is, which used to be reported as a dest that
+    is not a directory.
+    """
+    src = tmp_path / "a.zip"
+    _write_zip(src, {"a.txt": b"new"})
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_meanwhile(path: str | os.PathLike[str]) -> bool:
+        dest.mkdir(exist_ok=True)
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", created_meanwhile)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows folders have no POSIX mode")
+def test_dest_created_by_another_writer_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dest another writer creates just before this run would is not this run's.
+
+    The archive's ``./`` member gives its mode only to a folder the run created, as
+    with any folder of the caller's.
+    """
+    src = tmp_path / "a.zip"
+    root = zipfile.ZipInfo("./")
+    root.create_system = 3
+    root.external_attr = (stat.S_IFDIR | 0o700) << 16
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr(root, b"")
+        zf.writestr("a.txt", b"new")
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_after_the_check(path: str | os.PathLike[str]) -> bool:
+        found = real_lexists(path)
+        if not found and not dest.exists():
+            dest.mkdir()
+            dest.chmod(0o751)
+        return found
+
+    monkeypatch.setattr(os.path, "lexists", created_after_the_check)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o751
 
 
 def test_dest_symlink_to_dir_is_followed_into_target(tmp_path: Path) -> None:
@@ -9587,12 +9646,13 @@ def test_the_destination_check_costs_the_same_per_folder_on_a_deep_path(
         nonlocal calls
         calls += event in ("call", "c_call")
 
-    profiler = sys.getprofile()
-    sys.setprofile(count)
-    try:
-        assert not resolves_through_itself(deep)
-    finally:
-        sys.setprofile(profiler)
+    with collector_paused():
+        profiler = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            assert not resolves_through_itself(deep)
+        finally:
+            sys.setprofile(profiler)
     assert calls < 60 * len(deep.parts)
 
 

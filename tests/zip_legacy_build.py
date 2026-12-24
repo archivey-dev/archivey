@@ -187,14 +187,20 @@ class ImplodeStats:
 
 
 def implode(
-    data: bytes, *, large_window: bool, literal_tree: bool, zeros_before: bool = True
+    data: bytes,
+    *,
+    large_window: bool,
+    literal_tree: bool,
+    zeros_before: bool = True,
+    early: bool = False,
 ) -> tuple[bytes, ImplodeStats]:
     """Implode ``data``. ``zeros_before``: a match may reach before the start of the
-    output, where a decoder reads zeros (Info-ZIP does)."""
+    output, where a decoder reads zeros (Info-ZIP does). ``early``: count lengths as
+    PKZIP 1.01 and 1.02 did, from a minimum the window flag sets."""
     stats = ImplodeStats()
     low_bits = 7 if large_window else 6
     window = 1 << (low_bits + 6)
-    min_match = 3 if literal_tree else 2
+    min_match = 3 if (large_window if early else literal_tree) else 2
     max_match = min_match + 63 + 255
     padded = bytes(window) + data if zeros_before else data
     base = window if zeros_before else 0
@@ -293,9 +299,16 @@ def shrink_entry(name: str, data: bytes) -> LegacyEntry:
 
 
 def implode_entry(
-    name: str, data: bytes, *, large_window: bool, literal_tree: bool
+    name: str,
+    data: bytes,
+    *,
+    large_window: bool,
+    literal_tree: bool,
+    early: bool = False,
 ) -> LegacyEntry:
-    compressed, _ = implode(data, large_window=large_window, literal_tree=literal_tree)
+    compressed, _ = implode(
+        data, large_window=large_window, literal_tree=literal_tree, early=early
+    )
     flags = (0x2 if large_window else 0) | (0x4 if literal_tree else 0)
     return LegacyEntry(name, data, 6, compressed, flags)
 

@@ -1025,7 +1025,7 @@ def _execute_stage(
                 # A bzip2 coder's data is one stream, as 7-Zip reads it: it ends at
                 # its first end-of-stream marker. No other codec stage reads the
                 # flag, and Zstd and LZ4 keep counting concatenated frames together
-                # (format-7z), so it is set for BZip2 only.
+                # (7z.md, Data end rules), so it is set for BZip2 only.
                 single_stream=stage.codec is Codec.BZIP2,
             ),
             collector=collector,

@@ -1293,7 +1293,7 @@ def _payload(source: ReaderSource) -> ReaderSource:
         return source
     scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
     if scan.hit is None:
-        raise scan_miss_error("ARJ", scan)
+        raise scan_miss_error("an ARJ", scan)
     return rebased_source(source, scan.hit.candidate_origin)
 
 

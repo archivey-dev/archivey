@@ -182,7 +182,7 @@ optional dependencies.
 If you keep two lines in your head, the rest of the tree follows from them:
 
 1. **Public vs `internal/`.** Above the line, every name is a promise under the
-   [stability policy](../../docs/how-it-is-built.md#versioning-and-stability): a removal
+   [stability policy](../../docs/versioning.md): a removal
    warns for one minor release first. Below the line, anything can move. The public
    surface is pinned by `dev-docs/api-surface.txt` and `scripts/checks/api_surface.py`,
    so an accidental new public name fails a check.

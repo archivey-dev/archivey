@@ -1,0 +1,141 @@
+# The `archivey` command
+
+**In one minute.** The command is a thin front end over the public API, written so that
+a script can trust its exit code and a person can trust what the terminal shows. What
+each command and option does is in the user docs, [`docs/cli.md`](../../docs/cli.md),
+and that page is the contract. This page has the promises that go across commands, and
+the reasons behind the behaviour that is not obvious, above all where `extract` puts the
+files.
+
+## Guarantees
+
+**For scripts**
+
+| Guarantee | Why |
+| --- | --- |
+| Lists, summaries of `info` and the bytes of `cat` go to stdout. Progress, warnings, errors and the counts of `test` and `extract` go to stderr | Output can be piped without cleaning it |
+| `0` means that everything asked for was done. `test` with something it could not test or could not check exits with `1`, and so does a listing that ended on damage, after it printed what it found | A script that checks only for `0` must not take half an answer for a whole one |
+| `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
+| When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
+| `4` to `127` are not used | They stay free for later meanings |
+| A pattern that matches nothing is named on stderr. When the patterns select no member at all, `test`, `extract` and `cat` exit with `1` | A typo in a script would otherwise do nothing and look fine |
+| An empty archive name or `-d ""` is a usage error | An unset variable must not mean the current directory |
+| `extract --dry-run` ends with the same exit code and the same lines per member as the real run, with two exceptions. When the files would move into a folder that exists, it does not list the renames that the move makes, and it does not check that it may write there: a real move that is refused exits with `1` | It is asked for to know what will happen |
+
+**For people**
+
+| Guarantee | Why |
+| --- | --- |
+| **Text from an archive never reaches the terminal as control codes.** Names, comments and error messages show them as `\x1b` and the like | An archive could erase the line that reports it |
+| Without `-d`, `extract` never replaces or deletes something in the current directory, whatever `--overwrite` says. The exception is a single compressed file: `--overwrite replace` on `notes.txt.gz` replaces `notes.txt`, as `gunzip -f` does | The user did not choose the place. For a compressed file the name comes from the one that was typed |
+| A folder that the command makes for the files is always new | Files from two archives must not mix because of a name |
+| Without `--password`, the password of an encrypted archive is asked for without showing it, when there is a terminal to ask on | It would stay on the screen |
+| A URL is printed without its `user:password@` part, and an `http` or `https` one without its query and fragment | A signed address is a secret, and terminals are logged |
+| `archivey list FILE` and `archivey ./FILE` always reach a file, also when its name is a command | New commands may be added in a minor release |
+
+## 1. Words, options and files
+
+The first word is a command when it is exactly the name of one, and else an archive to
+list. Commands are never options (`-x` is refused with a hint), and there is one archive
+for each call. `hash`, `create` and `convert` are reserved, and so is the letter `c`,
+which means "create" everywhere else.
+
+Patterns are `archivey.paths.match_glob(pattern, with_contents=True)`, for selecting,
+for `--exclude` and for the warning alike. With an index, patterns are checked before
+anything is written. Without one they are checked in the same pass, because a pass of
+its own would decompress a `.tar.gz` twice. A pass that ends early says nothing about
+patterns, since the match could have come later.
+
+A pipe, a character device or a socket opens in one pass, by itself, because the command
+line has no option for it. A format that has to seek is refused with "copy it to a file
+first", and never with advice that only a Python program can follow. `info` detects
+once, inside the open. After a failed open it detects again for what it can still say,
+but not on a pipe, where a second open could wait forever.
+
+`-` works for `cat` only. The other commands name `/dev/stdin` instead.
+
+## 2. Where `extract` puts the files
+
+This is the most involved part, in `cli/smart_dest.py` and `cli/hoist.py`. The aim is
+that an archive never spreads over the current directory, and that no `foo/foo/`
+appears.
+
+| Archive, after the patterns | Goes to |
+| --- | --- |
+| Has an index, and one folder or file at the top | The current directory |
+| Has an index, and several entries at the top | `./<archive name>/` |
+| A single compressed file | The current directory |
+| Has no index (TAR, a pipe) | `./<archive name>/`, and one entry alone is then moved up |
+
+The second way, *wrap and then move up*, is also used with an index when it is not clear
+that writing to the current directory is safe: the one name is taken there, the archive
+holds links, or a name starts with a root that a looser policy drops.
+
+**When the content stays in the new folder.** The command prints why, and exits with
+`0`:
+
+- The move could change what a link points to: the entry is itself a link, a link leads
+  out of it, or it holds a link and would merge into a folder that exists. Extraction
+  checked those links inside the new folder. `top/k -> ../../.ssh/authorized_keys` from
+  `.ssh.tar` is harmless there and leaves the current directory after a move.
+- A part of the entry could not be listed, since it could hold such a link.
+- Something is in the way, and `--overwrite` is not `rename`. The whole merge is checked
+  before anything moves. `replace` does not replace here: the user named no place, so
+  what is there wins.
+
+After a move the lines printed for each member name the place where it now is, as an
+extraction straight into the current directory would. If the current directory changes
+during the move, or the move fails, the rest stays in the new folder and the exit code
+is `1`.
+
+## 3. Text from outside
+
+Escaping happens where a text *becomes a message*: archivey's exceptions and diagnostics
+escape themselves, and the command escapes what it formats itself. Its log handler does
+not, because that would double every backslash. So an uncaught traceback is safe too. Of
+exceptions from elsewhere (an `OSError` with a file name), the command escapes the text.
+A path is written with `/` before it is escaped, or each Windows separator would be
+doubled. Files on disk and values in the API are never changed by this.
+
+For a URL the secrets are removed first. What an fsspec backend prints is cleaned of the
+exact text that was typed, and of each link in a chain. `aiohttp` writes the address in
+its own way, so its message is built from the status. A backend that rewrites the URL
+can still show it, and the user docs say so.
+
+## 4. URLs
+
+In this order: an existing local file wins; then something that looks like a URL
+(`scheme://`, or a `::` chain) is given to fsspec, exactly as typed; and an unknown
+scheme is a path again. A scheme has two letters or more, so `C:\` is none. fsspec is
+imported only for that. The library itself takes no URLs as text
+([`docs/remote.md`](../../docs/remote.md)).
+
+The folder name comes from the last part of the URL's path, not decoded and never from a
+redirect. When that is not one safe name on this system, it is `archive`.
+
+Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) exit with
+`1`. Others are not caught: they are bugs, or belong to a backend we do not know.
+
+## 5. Rules for changing it
+
+- **Only the public API.** Nothing in `src/archivey/cli/` imports from
+  `archivey.internal`, reads a private attribute or decides by the text of an exception.
+  `tests/test_cli_uses_public_api.py` holds the exceptions: `--track-io`, which measures
+  the library itself, and four fields of the extraction report. A dry run
+  writes nothing that the command could look at instead, and the numbers on resource use
+  stay private until it is clear which ones deserve a public name. The command is what
+  others copy, so a gap that it finds is a gap in the API.
+- **No extra package is needed.** Without `tqdm` there is no progress, and without
+  fsspec no URLs.
+- **Progress** is shown only on a terminal, after half a second, and is cleared before
+  any other line is printed.
+- **`list` is what `members_report()` says**, so it shows what was found before the
+  damage.
+- **`test` counts each fault once.** A stream that ends right after a member failed does
+  not add a second failure, and members it never reached are "not tested".
+
+## 6. Where the tests are
+
+`test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
+for §3, `urls` for §4, `uses_public_api` for §5. `test_extraction_dry_run.py` compares
+`--dry-run` with the real run.

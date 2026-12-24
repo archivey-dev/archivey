@@ -62,14 +62,11 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
 | `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
 | `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
-| `error-handling` | The `ArchiveyError` hierarchy and error-translation contract |
 | `diagnostics` | Lifecycle-aware advisory data: stable codes, exact bounded summaries, reader/stream/format/member/extraction aggregates, policy/callback delivery, and typed escalation |
 | `logging` | The `archivey` logger hierarchy (cross-cutting; library never configures handlers) |
-| (makeself) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/makeself.md`) is the contract, and the format's tests check it |
-| `format-zip` / `format-tar` / `format-single-file-compressors` / `format-7z` / `format-rar` / `format-iso` / `format-directory` | Per-format behavioral contracts |
-| (ar, deb, lha, rpm, cab, xar, cpio, squashfs, arj) | No spec: the Guarantees section of the handbook page (`dev-docs/formats/ar.md`, `dev-docs/formats/deb.md`, `dev-docs/formats/lha.md`, `dev-docs/formats/rpm.md`, `dev-docs/formats/cab.md`, `dev-docs/formats/xar.md`, `dev-docs/formats/cpio.md`, `dev-docs/formats/squashfs.md`, `dev-docs/formats/arj.md`) is the contract, and the format's tests check it |
+| `format-*` | Per-format behavioral contracts, for the formats that still have a spec here |
+| (every other format) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/<format>.md`) is the contract, and the format's tests check it. Where another spec names `format-<x>` or "the format's capability spec" for such a format, read that section |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
-| `seekable-decompressor-streams` | Random access inside single compressed streams (builds on `compressed-streams`) |
 | `format-dmg` | macOS disk images: UDIF, partitions, HFS+ and APFS |
 | `testing-contract` | Equivalence matrix, adversarial corpus, round-trip and non-seekable coverage |
 | `fsspec-integration` | Remote archives through fsspec, and an archive as an fsspec file system |

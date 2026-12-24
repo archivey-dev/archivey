@@ -542,7 +542,10 @@ class DecoderLimits:
     block, ``.lzma`` and each lzip member — the window each zstd frame declares,
     on ``.zst``, ZIP method 93 and 7z, and twice the decoded size a mozlz4 header
     declares (the decode buffer and its copy), and the block size a ``.bz3`` header
-    declares, at what libbzip3 allocates for it (about 10 times the block size). RAR's
+    declares, at what libbzip3 allocates for it (about 10 times the block size). A ZIP
+    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to
+    a quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
+    RAR's
     dictionary is checked too, before ``unrar`` or ``unar`` is started, at what that
     program allocates for it. ``unar`` writes to the whole declared dictionary, so the
     declared size counts. ``unrar`` writes to it only as output is produced, so the

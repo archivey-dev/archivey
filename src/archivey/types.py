@@ -1616,7 +1616,8 @@ class ArchiveMember:
     """Raw Windows file-attribute bitmask, if recorded."""
 
     # compare=False: digests may be filled after first construction; equality is
-    # about the entry identity, not verification state (see archive-data-model).
+    # about the entry identity, not verification state (see
+    # dev-docs/topics/member-model.md).
     hashes: Mapping[HashAlgorithm, bytes] = field(default_factory=dict, compare=False)
     """Stored content digests keyed by :class:`HashAlgorithm` (values always ``bytes``).
 

@@ -16,7 +16,7 @@ byte accounting are implemented once.
 | `seekable-decompressor-streams` | Seekable/indexed behavior when seekability is requested |
 | `error-handling` | Typed exception hierarchy and cause preservation |
 | `diagnostics` | Digest, rewind, and seek-index diagnostic policy/retention |
-| `backend-registry` | Codec availability and install hints for format support |
+| `dev-docs/topics/format-support.md` | Codec availability and install hints for format support |
 
 ## Requirements
 
@@ -65,8 +65,8 @@ and the migration guide offers `open_stream` as its replacement.
 
 Any other container — ZIP, 7z, RAR, ISO, DMG, or an uncompressed tar — has no
 compression layer to remove. Detecting one SHALL raise `FormatDetectionError`; passing
-one as `format=` SHALL raise `ArchiveyUsageError` (`backend-registry`). A directory path
-is refused as `ArchiveyUsageError` before detection runs, and so is
+one as `format=` SHALL raise `ArchiveyUsageError` (`dev-docs/topics/format-support.md`).
+A directory path is refused as `ArchiveyUsageError` before detection runs, and so is
 `format=ArchiveFormat.DIRECTORY`.
 
 #### Scenario: compressed tar through open_stream

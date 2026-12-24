@@ -1662,9 +1662,9 @@ def open_stream(
     built. A sequential read can still use an accelerator: ``AUTO`` picks rapidgzip for
     a large gzip or bzip2 that qualifies
     (:attr:`~archivey.ArchiveyConfig.use_rapidgzip`), and ``ON`` asks for it. Set it
-    to ``OFF`` to keep it out. Pass ``seekable=True`` to opt into the
-    seekable-decompressor-streams contract (native indexes, demand-driven accelerator
-    ``AUTO``, loud slow rewinds on the non-accelerated path).
+    to ``OFF`` to keep it out. Pass ``seekable=True`` to opt into
+    seeking: native indexes, the accelerator under ``AUTO``, and a diagnostic for a
+    seek back that decompresses much of the stream again.
 
     ``format`` accepts a :class:`~archivey.StreamFormat`, a raw-stream
     :class:`~archivey.ArchiveFormat` (e.g. ``ArchiveFormat.GZ``), a compressed-tar
