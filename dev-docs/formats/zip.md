@@ -22,6 +22,9 @@ states the behaviour and links the row.
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
 
+How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
+[`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
+
 ## Guarantees
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
