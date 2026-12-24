@@ -28,6 +28,7 @@ from archivey.internal.streams.decompressor_stream import (
     DecodeOut,
     Decoder,
     DecompressorStream,
+    FindPoints,
     FrameChecks,
     SeekPoint,
     damaged_stream_error,
@@ -986,10 +987,12 @@ def FramedDecompressorStream(
     plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
+    find_points: FindPoints | None = None,
 ) -> DecompressorStream:
     """Decode a one-stream library decompressor's codec.
 
-    Forward-only with an O(n) rewind, unless ``index`` makes its streams seek points.
+    Forward-only with an O(n) rewind, unless ``index`` makes its streams seek points or
+    ``find_points`` finds some (:class:`DecompressorStream`).
     ``source_origin`` is ``StreamConfig.source_origin``, for the offsets messages name.
     """
     return DecompressorStream(
@@ -1013,4 +1016,5 @@ def FramedDecompressorStream(
         refuse_input_after_end=refuse_input_after_end,
         file_index=file_index,
         source_origin=source_origin,
+        find_points=find_points,
     )

@@ -102,6 +102,12 @@ def lzma2_stream(data: bytes, *, dict_size: int = _DICT) -> bytes:
     )
 
 
+def lzma2_blocks(data: bytes, size: int) -> bytes:
+    """An LZMA2 stream of ``data`` that resets the dictionary every ``size`` bytes."""
+    blocks = [data[at : at + size] for at in range(0, len(data), size)] or [b""]
+    return b"".join(lzma2_stream(block)[:-1] for block in blocks) + b"\x00"
+
+
 def _lzma2_props(dict_size: int) -> bytes:
     for prop in range(40):
         if (2 | (prop & 1)) << (prop // 2 + 11) >= dict_size:
@@ -167,15 +173,19 @@ def write_7z(
     encode_header: bool = True,
     empty: list[str] | None = None,
     mtime: int | None = None,
+    block_size: int | None = None,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
-    empty files listed after them, and ``mtime`` gives every member that time."""
+    empty files listed after them, and ``mtime`` gives every member that time.
+    ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
+    multi-threaded encoder does."""
     empty = empty or []
     names = list(files)
     groups = [names] if solid else [[name] for name in names]
     packed: list[bytes] = []
     for group in groups:
-        packed.append(lzma2_stream(b"".join(files[n] for n in group)))
+        data = b"".join(files[n] for n in group)
+        packed.append(lzma2_blocks(data, block_size or len(data) or 1))
     coder = _coder(_LZMA2, _lzma2_props(_DICT))
     listed = names + empty
     name_blob = b"".join((n + "\0").encode("utf-16le") for n in listed)
