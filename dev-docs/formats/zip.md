@@ -15,7 +15,7 @@ states the behaviour and links the row.
 | Access cost | `DIRECT` |
 | Stream capability | `SEEKABLE`; `FORWARD_ONLY` from a pipe |
 | Core dependencies | None — ZIP reads on a zero-dependency install |
-| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
+| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`; archivey-speedups first when installed), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
 | Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
@@ -109,7 +109,7 @@ silent and `STRICT` refuses (DR-3). Bytes inside the declared comment are the co
 whatever they look like. A signed PE self-extractor's certificate table is not reported
 ([`7z.md`](7z.md) §6): with a payload end, from detection or, under a forced `format=ZIP`,
 read by `open_archive` from the same headers, the search and the scan stop before the
-table. Nor is anything after the end of a PE program resource that holds the archive
+table. Nor is the rest of a PE program that holds the archive as a resource
 ([`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §7). A tail longer
 than the search window hides the end record from the search; the reader then walks the local headers from the start (the pipe's walk,
 seeking over sized members and scanning bit-3 ones for their descriptor, decoding
@@ -676,8 +676,8 @@ passed by the same scan on its stored bytes. The scan starts at the bytes the wa
 of what the decode read (`_CODEC_RETAIN`, 4 MiB) and counts the ones before them into
 the size it matches, so the descriptor is found unless the decode read more than that
 past the data's end; then the scan runs to the end of the stream and the pass ends with
-its error. A bit-3 PPMd member is fed to pyppmd in pieces, in a child process unless
-`process_isolation` is `NONE`. Several
+its error. Where pyppmd decodes, a bit-3 PPMd member is fed to it in pieces, in a child
+process unless `process_isolation` is `NONE`. Several
 password candidates are confirmed on the first 1 MiB, kept and replayed (§2.3).
 
 **What the pass yields, and what changes at the end.** Each member is yielded with what
@@ -954,7 +954,20 @@ code just read, which stays the parent of the next entry (7-Zip's "orphan"), and
 table that fills with no clear is refused, as both tools refuse it; where the two differ
 (an unknown control code, a code that names a free slot) the decoder refuses as 7-Zip
 does, and `unshrink` would leave it to the CRC-32. An Implode copy from before the start
-of the output reads zeros, as both read it. The test-only encoders in
+of the output reads zeros, as both read it. PKZIP 1.01 and 1.02 counted match lengths
+from the window flag (3 bytes with the 8 KiB window, else 2) where APPNOTE and every
+later writer use the literal-tree flag, so a member of theirs with only one of the two
+flags set reads wrong by the APPNOTE rule. Three of the 13 members of PKZIP 1.01's own
+archive (`pkz101.exe`) are like that, and 7-Zip 23.01 and later PKUNZIPs refuse them. A
+local header has the same version fields for both rules, so the decoder tells them apart
+by the data: a member of up to 8 MiB (or a quarter of `max_decoder_memory`) with only
+one flag set is held until its input ends and decoded by the early rule. Unless that
+rule alone ends exactly at the declared size with all the input used, the ordinary
+decoder gets it (`EarlyImplodeDecompressor`). Of
+about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
+flag set, all by the APPNOTE rule, so few members pay for it. One of those archives,
+from a Unix ZIP writer of 1991, has one or two bytes left after the end of 11 of its 17
+members: refused here and by 7-Zip, where `unzip` warns. The test-only encoders in
 `tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
 Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
 makes no output, so no limit sees it: the decoder keeps a child count per slot and the

@@ -365,7 +365,7 @@ def _zip_directory_stores_data(entry: CentralEntry) -> bool:
 
 # ZIP create-system values whose entries use "\" as a path separator (DOS/Windows family).
 # For these, a stored backslash is a separator; for Unix/other entries it is a literal
-# filename character (see the minimal-name-normalization change / archive-data-model spec).
+# filename character (dev-docs/topics/member-model.md §1).
 _BACKSLASH_SEPARATOR_SYSTEMS: frozenset[CreateSystem] = frozenset(
     {
         CreateSystem.FAT,
@@ -1377,9 +1377,9 @@ class ZipReader(BaseArchiveReader):
         TAR trailer or a 7z archive's end: a warning by default, refused under
         ``DiagnosticPolicy.STRICT`` (DR-3). Zero padding is silent, and the scan
         stops at ``MAX_TRAILING_SCAN`` bytes past the comment. 7-Zip warns on the same
-        input; Info-ZIP ``unzip`` says nothing. Not reported when the archive is
-        stored as a resource of the PE program it sits in and the byte follows that
-        resource (``ProgramResources.explains``): it is the rest of the program.
+        input; Info-ZIP ``unzip`` says nothing. When the archive is stored as a
+        resource of a PE program, the rest of the program is skipped
+        (``ProgramResources.data_after``).
         """
         end = self._end
         if end.trailing == 0:
@@ -1402,8 +1402,10 @@ class ZipReader(BaseArchiveReader):
             # The resources count from the start of the source, the archive's
             # offsets from the region's start.
             archive_end += self._origin
-            if resources.explains(archive_end, archive_end + found):
+            data_at = resources.data_after(archive_end, archive_end + found)
+            if data_at is None:
                 return
+            found = data_at - archive_end
         self._emit_trailing_data(found)
 
     def _emit_trailing_data(self, found: int) -> None:
@@ -2686,8 +2688,8 @@ class ZipReader(BaseArchiveReader):
             else (None, None)
         )
         # 4. Digest and size.
-        # Surface the central-directory CRC-32 as a stored digest (archive-data-model:
-        # HashAlgorithm.CRC32 → 4 big-endian bytes), so a dedupe pass can key on it
+        # Surface the central-directory CRC-32 as a stored digest (4 big-endian
+        # bytes under HashAlgorithm.CRC32), so a dedupe pass can key on it
         # without decompressing (VISION "hashes without decompression"). Only for
         # members with data: FILE and SYMLINK, and a directory whose header declares
         # some (``open()`` delivers it, so the read is digest-checked like a file's).
