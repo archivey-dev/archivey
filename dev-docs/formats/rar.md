@@ -18,7 +18,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | Core dependencies | None to list an unencrypted archive. Compressed member data needs RARLAB `unrar` or `rar` **6.0 or later** on `PATH` (§1), or, by default, `unar` 1.10+ when no RARLAB binary is found (§3). Stored encrypted members need `cryptography` instead |
 | Optional | `[recommended]` (`cryptography`): header decryption, RAR3/RAR4 and RAR5 alike. BLAKE2sp needs nothing — stdlib `hashlib` |
 | Refuses | Non-seekable sources without RARLAB `unrar` 7.00 or later, and a volume set from one (§2.6) · a non-RARLAB `unrar`/`rar` (no fallback to `7z` / `bsdtar` / `unrar-free`; `unar` when no RARLAB binary is found, unless `RarOptions(decompressor="unrar")`) · with `unar`: encrypted RAR 2.x-4.x data and, in a solid archive, compressed members after it in the same solid stream, a non-ASCII password, a header-encrypted RAR5 volume set, RAR5 solid members after an empty entry, RAR 1.5 compression, a prefixed multi-volume set · a RARLAB binary older than 6.0, or one whose banner version cannot be parsed · a later volume opened without its first · a member that can only be read in place in the original archive (a RAR4 member past 4 GiB, a solid chain with unreachable data) when its name is not plain enough to select it alone (§2.3); a large member on a path source whose name is not plain is copied instead, and refused (`ResourceLimitError`) only when that copy is over `SpoolLimits.max_bytes` · a member whose dictionary, as the chosen program allocates it, is over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`, §7) · writing |
-| Contract | Archives behind a program, encrypted headers, file versions, archives of old RAR versions, compression methods and versions, damage and the end of the archive: [Guarantees](#guarantees) below. Everything else, volume sets included: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
+| Contract | Archives behind a program, encrypted headers, file versions, archives of old RAR versions, compression methods and versions, links and file copies, volume sets, damage and the end of the archive: [Guarantees](#guarantees) below. Everything else: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
 
 **Two things a reader might expect and will not find.** Nothing amortizes repeated
 random reads of a solid archive: there is no `unrar x` anywhere in `src/`, so every
@@ -36,7 +36,9 @@ skips it.
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
 keeping. The contract is these rows, and the numbered rules they link to by name:
-[Compression version rules](#compression-version-rules), [Cut rules](#cut-rules), [End
+[Link target rules](#link-target-rules), [File copy rules](#file-copy-rules), [Missing
+volume rules](#missing-volume-rules), [Compression version
+rules](#compression-version-rules), [Cut rules](#cut-rules), [End
 block rules](#end-block-rules), [Damaged header rules](#damaged-header-rules) and [Extra
 record rules](#extra-record-rules). The tables do not cover every topic yet: the
 [`format-rar`](../../openspec/specs/format-rar/spec.md) spec has the rest. Rows also
@@ -63,6 +65,24 @@ and RAR5, in random access and in a streaming pass.
 | A member whose compression method is not one that RAR has lists, with `CompressionAlgorithm.UNKNOWN` and no level | One member's method says nothing about the others (DR-2) |
 | An archive is not refused at open for being old: RAR 1.5 and 2.x archives list | `unrar` reads them (DR-6) |
 | A compressed member of a version that `unrar` 7.00 cannot decode lists. Reading it raises `UnsupportedFeatureError` before any program runs, with `unrar` and with `unar`, and so does reading the members that need it decoded first ([Compression version rules](#compression-version-rules)) | `unrar` writes nothing for it, which would read as a cut archive. The archive is sound (DR-4) |
+
+**Links and file copies**
+
+| Guarantee | Why |
+| --- | --- |
+| The target of a RAR5 link comes from the header, so it lists with no program and no further password. That of a Windows symlink or junction is written as in a ZIP or 7z: with `/`, and without the `\??\` in front of a drive or a server. A Unix symlink's is as stored | The same link should list alike whatever the format, and extraction judges the target by one set of rules. In a Unix target `\` is a character of the name |
+| A RAR 1.5-4 symlink lists with its target when archivey can read it without a program, encrypted ones included. When it tries and cannot, the archive still lists, and `SYMLINK_TARGET_UNAVAILABLE` says why ([Link target rules](#link-target-rules)) | The target is the member's data there. One that is out of reach must not hide the other members (DR-2), nor pass unseen (DR-1) |
+| A RAR5 file copy (`rar -oi`) lists as a `FILE` with `extra["is_file_copy"]`, and with its source in `link_target_member`. Reading it gives the source's bytes, and extraction writes it as a file of its own ([File copy rules](#file-copy-rules)) | It was a file of its own when it was packed; that its bytes are stored once is a matter of compression. `unrar` does the same (DR-6) |
+| A RAR5 link record of a type that RAR does not define lists as `MemberType.OTHER` with no `size` and no `link_target`, and is reported with `MEMBER_TYPE_UNKNOWN`. It gives no data, and the members after it read whole. Type 0 is read as no link at all | A later RAR may add a type. `unrar` creates nothing for one either, and reads type 0 the same way (DR-6) |
+
+**Volume sets**
+
+| Guarantee | Why |
+| --- | --- |
+| The volumes that RAR writes read as one archive: `name.part1.rar`, `.part2.rar` …, and `name.rar`, `.r00`, `.r01` …. Volume 1 can be a self-extractor, `.exe` or `.sfx`. A member split between volumes lists once and reads whole | How a set is found from any part, and what a list of volumes may hold, is the same for every format (`archive-reading`) |
+| A list of volume paths is read from those files, in that order, also when `unrar` would look for others. When `unrar` could not follow the list where the files are, archivey gives it a temporary directory of links to them, and copies them, within `SpoolLimits`, only where the file system refuses a link | The caller chose the files. `unrar` finds each next volume by its name, and could read a file that is not in the list |
+| With volumes missing, at the start, in the middle or at the end, the members in the others list, those that need no missing data read, and the listing ends in `TruncatedError` ([Missing volume rules](#missing-volume-rules)) | What is there can be read (DR-2), and a listing with no error would pass for the full one (DR-1). `unrar` reads such a set as far as it goes |
+| A member whose size `rar` did not know when it began (`rar a -v -si`) lists with the size that its last part gives. When no part gives one, a stored member that is not encrypted has the size of its packed data, and any other lists `size=None` until a read to its end finds it | Each earlier part holds a placeholder. Taken as a size, it made every read look cut short |
 
 **Damage and the end of the archive**
 
@@ -666,20 +686,37 @@ The absent RAR3 check value is why a wrong header password used to surface as
 `CorruptionError` and abort a whole candidate list on the first wrong entry
 (F1, fixed — candidate iteration works on RAR3 today, §8).
 
-Storing the target as data also means a RAR3/4 symlink can arrive with its target out
-of reach, where a RAR5 redirect never can — the redirect is in the header, which the
-reader has already parsed by the time anyone asks. The reader reads those bytes
-directly out of the archive (no `unrar` hop, even in a solid archive), decrypts a
-stored encrypted target as `open()` would (maintainer decision 2026-10-16, so a
-password gives the same listing as a plain archive, as in ZIP and 7z), and declines when
-it cannot, emitting `SYMLINK_TARGET_UNAVAILABLE` with the reason rather than leaving
-`link_target` silently unset:
+#### Link target rules
+
+These rules are part of the guarantee about RAR 1.5-4 symlinks: each numbered rule is a
+promise. They say what a read of the target does; `read_link_targets`, for every format,
+says whether there is one (`archive-reading`).
+
+1. A target that is stored without compression is read from the archive itself. No
+   program runs for it, also in a solid archive.
+2. When it is also encrypted, in one part, archivey decrypts it with `cryptography`. The
+   password is the one that a read of the member would use, so a password provider can
+   be asked. The target is set only when it matches the member's CRC-32.
+3. When an encrypted target cannot be had, `link_target` stays unset, the listing goes
+   on, and `SYMLINK_TARGET_UNAVAILABLE` gives the reason: `password_required` when there
+   was no password, `password_or_damage` when the CRC-32 does not match, and
+   `target_data_encrypted` when archivey cannot decrypt it (compressed, split between
+   volumes, RAR 2.0's cipher, or no `cryptography`).
+
+#### Why link targets can be out of reach
+
+Storing the target as data means a RAR3/4 symlink can arrive with its target out of
+reach, where a RAR5 redirect never can — the redirect is in the header, which the reader
+has already parsed by the time anyone asks. Rule 2 gives the same listing with a
+password as a plain archive gives, as in ZIP and 7z (maintainer decision 2026-10-16).
+RAR 2.9-4 has no password check, so a wrong password and damage look the same. All the
+reasons:
 
 | `reason` | When | Archive records a target |
 | --- | --- | --- |
-| `password_required` | the target is encrypted, stored and in one part, and no password was given | yes |
-| `password_or_damage` | the target decrypted under the password fails its CRC32: RAR 2.9-4 has no password check, so a wrong password and damage look the same | yes |
-| `target_data_encrypted` | the target is encrypted in a form archivey does not decrypt (compressed, split, RAR 2.0's cipher), or `cryptography` is not installed | yes |
+| `password_required` | Link target rule 3 | yes |
+| `password_or_damage` | Link target rule 3 | yes |
+| `target_data_encrypted` | Link target rule 3 | yes |
 | `target_data_split_across_volumes` | the target is split across volumes and a part was not found (a complete split target is joined and read) | yes |
 | `target_data_compressed` | the target is LZ-compressed rather than stored M0 | yes |
 | `no_target_data` | an unencrypted member's declared and packed sizes are both zero | no |
@@ -798,27 +835,46 @@ named file, in `resolve_source` and in the reader's own `RarSpool.open_shared` w
 "Volume discovery trusts the folder"). Headers are then read across the volumes
 in order with split members stitched into one logical member.
 `ArchiveInfo.is_multivolume` is `True` and `ArchiveInfo.extra["rar.volume_count"]`
-carries the count. A set whose last volume present says another follows — a lone
-volume 1 among them — lists the members whose headers are in the volumes present and then
-raises `TruncatedError` ("expects another volume (volume N is missing)"), the channel a cut
-file uses (`RarArchive.truncated`, set by `mark_missing_next_volume`). Members wholly
-inside the present volumes read normally; the one that runs into the missing volume is
-still `split_after` after the merge and raises `TruncatedError` on read, before any
-decompressor runs; `extract_all` writes the members before it and then raises. That is
-`unrar t`: every complete member OK, then "Cannot find volume" for the last one (ruled by
-davitf, 2026-10-06; this used to refuse at open).
+carries the count.
 
-**A gap is a missing volume too** (ruled by davitf, 2026-10-06: "list everything in all
-available parts, then raise at the end"; and for a missing volume 1, "we should support
-it"). Discovery returns every volume present, and when their names number them with a
-gap the reader passes those numbers to `parse_rar_volumes`, which checks each RAR5
-volume against its own number, merges nothing across a gap, and records the missing
-numbers in `truncated`. The member that ran into the gap keeps `split_after`; the
-continuation that opens the volume after it is listed on its own with `split_before`,
-as `lsar` lists it, and `unrar` warns "You need to start extraction from a previous
-volume" for it. Either flag left on after the merge refuses the read with
-`TruncatedError` (`_missing_data_error`), and in a solid archive so does every member
-past the gap: `unrar` gives checksum errors for them.
+#### Missing volume rules
+
+These rules are part of the guarantee about sets with volumes missing: each numbered
+rule is a promise.
+
+1. A volume is missing when the last one read says that another follows and there is
+   none, or when the volumes were found by name and a number is absent, 1 included. A
+   list of volumes is taken as numbered from 1, with no gap.
+2. Every member with a header in the volumes present lists, and the listing is the same
+   from whichever of them is opened. It then ends in `TruncatedError`, which names the
+   missing volumes.
+3. A member that is whole in the volumes present reads, with `unrar` and with `unar`.
+   One with data in a missing volume raises `TruncatedError` when it is read, before any
+   program runs. In a solid archive so does every member after the missing volume. No
+   data is joined across a gap.
+4. `extract_all()` writes the members that read, and ends in `TruncatedError` whatever
+   `on_problem` says. With `"stop"` it stops at the first member that does not read;
+   otherwise, by default too, it goes on past the gap.
+5. One volume of a set, opened alone, is such a set. The exception is a later volume
+   passed as a stream, which has no name to number it: it raises
+   `UnsupportedFeatureError` when its headers mark it as a later one. In RAR 1.5 and 2.x
+   they do so only when its first member began in an earlier volume; without that mark
+   it lists as a first volume.
+6. What only volume 1 holds, such as the archive comment, is absent when it is missing.
+
+#### How a missing volume is handled
+
+The error uses the channel of a cut file (`RarArchive.truncated`, set by
+`mark_missing_next_volume`): "list everything in all available parts, then raise at the
+end" (ruled by davitf, 2026-10-06, for a missing volume 1 too). `unrar t` does the same
+for a missing last volume: every complete member OK, then "Cannot find volume". When the
+names number the volumes with a gap, the reader passes those numbers to
+`parse_rar_volumes`, which checks each RAR5 volume against its own number. The member
+that ran into the gap keeps `split_after`; the continuation that opens the volume after
+it is listed on its own with `split_before`, as `lsar` lists it, and `unrar` warns "You
+need to start extraction from a previous volume" for it. Either flag left on after the
+merge refuses the read (`_missing_data_error`). Past a gap in a solid archive `unrar`
+gives checksum errors.
 
 **A member whose packed data the file cuts is refused before `unrar` runs.** The listing
 already raises `TruncatedError` for such a file, but `members_report()` and a pass still
@@ -839,19 +895,15 @@ prints that member's checksum error and "Unexpected end of archive". Before, the
 access mode and on timing. A member past a gap is read by
 pointing `unrar` at the first volume after the gap (`RarSpool.unrar_path_for`), the way
 `unrar` reads such a set opened there; for that a gapped set is always staged, under
-names that keep each volume's number, and so is `unar`'s private directory. Opened from
-any volume, the listing is the same. Archive data only volume 1 carries — the comment,
-an SFX stub — is absent with it. A lone later volume opened by path is a set missing the
-rest, numbered by its name; opened as a stream it has no name, and stays
-`UnsupportedFeatureError` ("Need first volume"). A later volume is recognised by RAR5
-MAIN's volume number, by the RAR 3.0+ end block's volume number (`EARC_VOLNUMBER`, flag
-`0x0008`), or by a first member that continues an earlier volume; the path case catches
-that refusal and parses the volume again under its name's number. A RAR 1.5 / 2.x later
-volume whose first member starts on its boundary records none of these, so as a stream it
-lists as volume 1, as `unrar` lists it. (RAR 3.0+ also sets MAIN flag `0x0100` on volume
-1, measured on the RAR 6.24 `tinyvol_rnn` fixtures; its absence does not mark a later
-volume, since RAR 1.5 / 2.x predate it.) Explicit sequences are still read as `1..N`. An
-explicit sequence of volume *paths* is used as given, with no discovery: headers are read
+names that keep each volume's number, and so is `unar`'s private directory. For rule 5,
+a later volume is recognised by RAR5 MAIN's volume number, by the RAR 3.0+ end block's
+volume number (`EARC_VOLNUMBER`, flag `0x0008`), or by a first member that continues an
+earlier volume; the path case catches that refusal ("Need first volume") and parses the
+volume again under its name's number. `unrar` lists an unmarked RAR 1.5 / 2.x one as
+volume 1 too. (RAR 3.0+ also sets MAIN flag `0x0100` on volume 1, measured on the RAR
+6.24 `tinyvol_rnn` fixtures; its absence does not mark a later volume, since RAR 1.5 /
+2.x predate it.) Explicit sequences are still read as `1..N`. An explicit sequence of
+volume *paths* is used as given, with no discovery: headers are read
 from those files in that order. For a discovered set and an explicit one alike, `unrar` is
 pointed at the first file in place only when its own next-volume rule, run from it, finds
 exactly the files parsed and nothing past the last, and no volume path holds `*` or `?`
@@ -1096,45 +1148,57 @@ above). RAR 1.5 / 2.x COMMENT subblocks on MAIN are the archive comment. Stored 
 comments decode natively; a compressed one (old-style or `CMT`) without `unrar` stays
 `None` and listing still succeeds.
 
-**A RAR5 file copy is a `FILE`.** `rar -oi` stores a second identical file as a
-redirect of type 5 (`FILE_COPY`; `unrar lt` says "File reference") naming an earlier
-member, with no data of its own: packed size 0, unpacked size the source's, CRC32
-`0x00000000`. `unrar x` writes it as an independent file, a copy and not a hard link, so
-archivey lists it as `MemberType.FILE` with `extra["is_file_copy"] = True`,
-`link_target` set to the stored source path and `link_target_member` set to the source
-member. Reading it (`open()`, `stream_members()`, `extract`, on `unrar` and `unar`,
-solid or not) returns the source's bytes, verified by the source's digest; `unrar p` with
-no member names and `unar` emit nothing for a copy, so the copy has no place in a solid
-pass's pipe. A solid pass (`stream_members()`, extraction) keeps each source a later copy
-reads as its pipe passes it, read by the caller or not, and serves the copies from that
-(`rar/copy_sources.py`): a named open of the source would decode the solid stream again
-from its start, so fifty copies of a 1 KiB file behind 100 MiB of solid data decoded
-about 5 GiB in 51 decompressor runs, and now decode 100 MiB in one. Up to 8 MiB per pass
-is kept in memory (a tuning constant, not a caller limit) and the rest in a temporary
-file charged to `SpoolLimits.max_bytes` from the source's first decoded byte, so a pass
-that reads nothing writes nothing and the pass's own copy of a stream source is charged
-first. A source is let go at the member after its last copy: its memory is freed, and
-once no source in the file still waits for a copy, the file is deleted and its charge
-given back; what is left goes when the pass ends. Only copies the pass will yield count:
-a `members=` collection is asked up front (`FileCopyPass.wanted`, recording nothing), so
-a source whose copies it leaves out is not kept; a predicate is asked once per member,
-in order, so every copy counts, except under extraction, which turns a predicate into a
-collection over the listing first when the reader has one. Members are still yielded in
-archive order. A source with no room left, or one the pass does not emit (a `unar`
-refusal), falls back to the named open, which is also what `open()` and a non-solid
-archive use (there a named open decodes only the source). Extraction keeps none of the
-sources it writes from the pass: the pass asks (`FileCopyPass.keep_source`) at a
-source's first decoded byte, and the coordinator says no for a member whose stream it is
-writing. Each later copy is then copied from that file, after checking on the opened
-file that it is still the one written (device, inode, size and mtime); if not, or if the
-source was never written, the copy reads its stream, which serves kept bytes or decodes
-the source again. A dry run writes empty files, so it keeps sources as a plain pass
-does. `stream_members(file_copy_streams=False)` yields `None` for each copy and the pass
-keeps nothing. The source is the latest **earlier** member whose name the target names
-(archive-root relative, like a hard link target) and it must be a `FILE`; a copy of a
-copy stands for the first source. A copy with no such source still lists, and reading it
-raises `LinkTargetNotFoundError`; a copy whose declared size differs from its source's
-raises `CorruptionError`. A RAR5 hard link (`rar -oh`, type 4) stays `HARDLINK`.
+#### File copy rules
+
+These rules are part of the guarantee about RAR5 file copies: each numbered rule is a
+promise.
+
+1. `link_target` is the stored path of the source, and `link_target_member` is the
+   latest `FILE` before the copy that this path names, from the root of the archive. A
+   path that climbs out of the root with `..` names no source.
+2. A copy with no source lists. Reading it raises `LinkTargetNotFoundError`.
+3. Extraction writes the copy under its own name from its source's bytes, also when the
+   source itself was refused. A hard link is not written then (`safe-extraction`). Under
+   `on_problem="stop"` the refusal of the source ends the run before the copy.
+4. From a pipe a copy lists, and reading it raises `UnsupportedFeatureError`: its source
+   has gone by.
+
+#### How file copies are read
+
+`rar -oi` stores a second identical file as a redirect of type 5 (`FILE_COPY`;
+`unrar lt` says "File reference") naming an earlier member, with no data of its own:
+packed size 0, unpacked size the source's, CRC32 `0x00000000`. `unrar x` writes it as an
+independent file. Reading it (`open()`, `stream_members()`, `extract`, on `unrar` and
+`unar`, solid or not) returns the source's bytes, verified by the source's digest;
+`unrar p` with no member names and `unar` emit nothing for a copy, so the copy has no
+place in a solid pass's pipe. A solid pass (`stream_members()`, extraction) keeps each
+source a later copy reads as its pipe passes it, read by the caller or not, and serves
+the copies from that (`rar/copy_sources.py`): a named open of the source would decode
+the solid stream again from its start, so fifty copies of a 1 KiB file behind 100 MiB of
+solid data decoded about 5 GiB in 51 decompressor runs, and now decode 100 MiB in one.
+Up to 8 MiB per pass is kept in memory (a tuning constant, not a caller limit) and the
+rest in a temporary file charged to `SpoolLimits.max_bytes` from the source's first
+decoded byte, so a pass that reads nothing writes nothing and the pass's own copy of a
+stream source is charged first. A source is let go at the member after its last copy:
+its memory is freed, and once no source in the file still waits for a copy, the file is
+deleted and its charge given back; what is left goes when the pass ends. Only copies the
+pass will yield count: a `members=` collection is asked up front (`FileCopyPass.wanted`,
+recording nothing), so a source whose copies it leaves out is not kept; a predicate is
+asked once per member, in order, so every copy counts, except under extraction, which
+turns a predicate into a collection over the listing first when the reader has one.
+Members are still yielded in archive order. A source with no room left, or one the pass
+does not emit (a `unar` refusal), falls back to the named open, which is also what
+`open()` and a non-solid archive use (there a named open decodes only the source).
+Extraction keeps none of the sources it writes from the pass: the pass asks
+(`FileCopyPass.keep_source`) at a source's first decoded byte, and the coordinator says
+no for a member whose stream it is writing. Each later copy is then copied from that
+file, after checking on the opened file that it is still the one written (device, inode,
+size and mtime); if not, or if the source was never written, the copy reads its stream,
+which serves kept bytes or decodes the source again. A dry run writes empty files, so it
+keeps sources as a plain pass does. `stream_members(file_copy_streams=False)` yields
+`None` for each copy and the pass keeps nothing. A copy of a copy stands for the first
+source. A copy whose declared size differs from its source's raises `CorruptionError`. A
+RAR5 hard link (`rar -oh`, type 4) stays `HARDLINK`.
 
 Two digest rules are worth stating because they look like missing data and are not:
 

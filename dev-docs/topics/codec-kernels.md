@@ -1,14 +1,15 @@
 # Codec kernels: archivey-speedups and the Python twins
 
-**In one minute.** archivey has its own Python decoders for a few old or rare formats:
-CAB's LZX, Unix `compress` (`.Z`), LZO, 7z's BCJ2 and its ARM64 and RISC-V branch
-filters, ZIP's traditional encryption (ZipCrypto), LHA's CRC-16, and Apple's LZFSE and
-LZVN (DMG images and HFS+ compressed files). The optional `archivey-speedups` package
-has Rust versions of the same ten kernels. Each Python decoder has a *twin* with the
-package's exact API, and a switch picks the Rust kernel or the twin: one switch per
+**In one minute.** archivey has its own Python decoders for a number of old or rare
+formats: CAB's LZX, Unix `compress` (`.Z`), LZO, 7z's BCJ2 and its ARM64 and RISC-V
+branch filters, ZIP's traditional encryption (ZipCrypto), LHA's CRC-16, and Apple's
+LZFSE and LZVN (DMG images and HFS+ compressed files). The optional `archivey-speedups`
+package has Rust versions of the same ten kernels. Each Python decoder has a *twin* with
+the package's exact API, and a switch picks the Rust kernel or the twin: one switch per
 package module, so the two branch filters share one. A call site builds its decoder
 through the switch and does not know which one it got: both give the same bytes and
-raise the same errors, so the package changes speed only. This page
+raise the same errors, so the package changes speed only. PPMd is the exception: it has
+no Python twin, and pyppmd decodes it where the kernel cannot run (§2.6). This page
 covers the switch, the two sides, what happens under `NATIVE_DECODERS`, and the rules
 for changing a kernel. The guide's [streams and
 codecs](../guide/06-streams-and-codecs.md) page sets the codec layer in context.
@@ -33,14 +34,14 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Thirteen kernels, twelve switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Fourteen kernels, thirteen switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.bcj2`, `kernels.adc`,
-  `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded libraries (and, for
-  a decoding kernel, whether the call is isolated). Most return a namespace with the
-  package module's names: `kernels.lzx(...).Decompressor`, and so on.
-  `kernels.crc16_arc` and `kernels.lzw` return the package's function or class, or
-  `None` (§2.1).
+  `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.ppmd`, `kernels.bcj2`,
+  `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded
+  libraries (and, for a decoding kernel, whether the call is isolated). Most return a
+  namespace with the package module's names: `kernels.lzx(...).Decompressor`, and so on.
+  `kernels.crc16_arc`, `kernels.lzw` and `kernels.ppmd` return the package's function or
+  class, or `None` (§2.1).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -58,15 +59,14 @@ page links them rather than repeating them:
 - **A Rust panic is `CorruptionError`.** The panic is its cause, and the kernel object
   that panicked refuses every later call (§2.3).
 - **What you might expect and will not find:**
-  - A kernel for every decoder archivey has. Only these ten have one. The DMG reader's
-    ADC decoder, PPMd, LHA's and ARJ's decompressors and the rest are Python or another
-    library only.
+  - A kernel for every decoder archivey has. The ones in the package's README have one;
+    the rest are Python or another library only.
   - The package's whole API on the twins. A twin has only what archivey's call sites
     use: no state methods (`getstate`, `from_state`, and `copy` except ZipCrypto's),
     and no LZX `unused_data` or `total_in`. The package's stubs
     (`python/archivey_speedups/`) have the whole API.
   - A way to tell, from outside, which side decoded a member. Nothing in the result
-    changes. LZO is the one kernel whose backend a reader records (§2.1).
+    changes. LZO and PPMd are the kernels whose backend a reader records (§2.1, §2.6).
   - Rust parsers. The package holds decoding kernels only; archive parsing stays in
     Python.
 
@@ -227,6 +227,35 @@ from the twin, so it is skipped, and the skip is logged once per process at DEBU
 newer one is a fixed kernel: it gives what the next archivey's twin gives, which is
 the point of "or newer" over an exact pin. A change to a signature, an attribute name or
 an error class is not a new revision; it is a new `KERNELS` key (design D4).
+
+### 2.6 PPMd: no twin, pyppmd instead (`streams/codecs/ppmd_codec.py`)
+
+A PPMd decoder in Python would be slow and a second port to keep, and pyppmd is there
+already. So `kernels.ppmd` returns the kernel or `None`, and `PpmdCodec.open` decodes
+with pyppmd then, in its child process ([`process-isolation.md`](process-isolation.md)
+§2.4). Either package is enough to read PPMd (`PpmdCodec.available`), and
+`backends_used` names the one that decoded.
+
+The kernel runs in the caller's process under `KNOWN_CRASHES`, where pyppmd does not. It
+is `ppmd-rust`, a port of 7-Zip's decoder whose every model access is an indexed read or
+write, so damaged data can at worst panic, which is `CorruptionError` (§2.3).
+
+The two give the same bytes. On damaged data the kernel follows 7-Zip where pyppmd
+cannot:
+
+| Damage | pyppmd | The kernel, as 7-Zip |
+| --- | --- | --- |
+| A symbol the model has no room for | Stops: `TruncatedError` | `CorruptionError` |
+| PPMd7 whose declared size cuts a few symbols | Reads clean when they need no more input | Input after the end, unless the range code is zero |
+| Damage inside PPMd8's end mark | Reads clean | `CorruptionError`: no end mark |
+
+A model the system refuses to allocate is `ResourceUnavailableError` with both. So is
+every PPMd member under `NATIVE_DECODERS` when no child can start, pyppmd installed or
+not: the error advises `KNOWN_CRASHES`, under which the kernel decodes in this process.
+
+`packages/archivey-speedups/vendor/ppmd-rust` holds the crate with one patch, so that a
+tiny member declaring a large model does not write all of it (`ARCHIVEY.md` there).
+`tests/test_kernels.py` compares the kernel with pyppmd.
 
 ## 3. Changing a kernel
 
