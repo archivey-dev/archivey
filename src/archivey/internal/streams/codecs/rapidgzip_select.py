@@ -461,16 +461,19 @@ def _open_rapidgzip(
     the child here, so the caller's own exception from it still reaches the caller.
 
     Where no child can be started (the spawn or its temporary file refused: a process
-    cap, no writable temporary directory, too many open files, a child that cannot
-    import rapidgzip), ``AUTO`` returns ``None`` and the caller decodes with the
-    standard library, as ``AUTO`` does when rapidgzip is absent. Each of those fails
-    before the child reads any of ``source``, so the caller's source is where it was.
-    ``ON`` raises ``ResourceUnavailableError`` rather than decode in-process.
+    cap, no writable temporary directory, too many open files, a child that ends before
+    its first reply or cannot import rapidgzip), ``AUTO`` returns ``None`` and the
+    caller decodes with the standard library, as ``AUTO`` does when rapidgzip is absent.
+    Each of those fails before the child reads any of ``source``, so the caller's source
+    is where it was. ``ON`` raises ``ResourceUnavailableError`` rather than decode
+    in-process.
 
     The child's memory is capped at ``DecoderLimits.max_decoder_memory``: rapidgzip
     keeps decoded chunks, so a small file that decodes to gigabytes would otherwise
     take that much. A child over the cap is stopped, and the standard library reads
-    the rest of the stream (``_StdlibOnAcceleratorError``).
+    the rest of the stream (``_StdlibOnAcceleratorError``). One stopped while it opens
+    the source raises here, after it may have read some of it: the caller then opens a
+    fresh view with the standard library (``crashed_on_data``).
     """
     bzip2 = label == "bzip2"
     field_name = _accelerator_field(label)
