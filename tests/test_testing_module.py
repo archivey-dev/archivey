@@ -8,7 +8,6 @@ import itertools
 import os
 import tarfile
 import tempfile
-import weakref
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -259,35 +258,31 @@ def test_a_file_listed_twice_is_found(check: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("first_failure", "message"),
+    ("failing", "message"),
     [
         (1, "with a file open raised RuntimeError"),
         (2, "during a pass raised RuntimeError"),
     ],
 )
 def test_a_reader_that_fails_to_close_with_a_stream_open_is_found(
-    first_failure: int, message: str
+    failing: int, message: str
 ) -> None:
-    closes = itertools.count(1)  # of an archive with a stream still open
+    """The check closes two archives, each with a stream open, and names the one whose
+    reader failed."""
+    closes = itertools.count(1)
 
     class Reader(ToyReader):
-        def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
-            super().__init__(source, context)
-            self.streams: list[weakref.ref[object]] = []
-
-        def open_member(
-            self, member: ArchiveMember, locator: tuple[int, int]
-        ) -> MemberData:
-            data = super().open_member(member, locator)
-            self.streams.append(weakref.ref(data.stream))
-            return data
-
         def close(self) -> None:
-            is_open = any(stream() is not None for stream in self.streams)
-            if is_open and next(closes) >= first_failure:
+            if next(closes) == failing:
                 raise RuntimeError("a stream is open")
 
-    _fails("early_close", message, Reader)
+    class Handler(ToyHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
+            return Reader(source, context)
+
+    register_format(Handler)
+    with pytest.raises(AssertionError, match=message):
+        SAMPLE_CHECKS["early_close"](FormatSample(_toya(), "toya", FILES))
 
 
 def test_a_reader_that_cannot_be_closed_early_is_found() -> None:
