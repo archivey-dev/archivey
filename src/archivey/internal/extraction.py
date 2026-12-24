@@ -396,6 +396,15 @@ def _is_real_directory(path: Path) -> bool:
     return stat.S_ISDIR(st.st_mode) and not is_link(path, st)
 
 
+def _leads_to_directory(path: str | os.PathLike[str], st: os.stat_result) -> bool:
+    """Whether the entry at ``path`` (``st`` its ``lstat``) is a directory, or a symlink
+    or a junction that resolves to one. ``lstat`` calls a junction a directory whether
+    or not its target exists."""
+    if is_link(path, st):
+        return os.path.isdir(long_path(path))
+    return stat.S_ISDIR(st.st_mode)
+
+
 def _is_windows_directory_link(path: Path, st: os.stat_result) -> bool:
     """Whether the entry at ``path`` (``st`` its ``lstat``) is a Windows directory
     symlink or a junction: ``os.replace`` cannot move a file over one (access denied),
@@ -3401,9 +3410,7 @@ class ExtractionCoordinator:
                 st = os.lstat(long_path(probe))
             except (OSError, ValueError):
                 return None
-            if stat.S_ISDIR(st.st_mode) or (
-                stat.S_ISLNK(st.st_mode) and os.path.isdir(long_path(probe))
-            ):
+            if _leads_to_directory(probe, st):
                 continue
             if probe in self._current.parked or not self._is_callers_entry(probe, st):
                 return None
@@ -3420,7 +3427,7 @@ class ExtractionCoordinator:
         directory = os.fspath(path)
         while directory != top:
             try:
-                mode = os.lstat(long_path(directory)).st_mode
+                st = os.lstat(long_path(directory))
             except FileNotFoundError:
                 head = os.path.dirname(directory)
                 if head in ("", directory):
@@ -3429,9 +3436,7 @@ class ExtractionCoordinator:
                 continue
             except (OSError, ValueError):
                 return False
-            return stat.S_ISDIR(mode) or (
-                stat.S_ISLNK(mode) and os.path.isdir(long_path(directory))
-            )
+            return _leads_to_directory(directory, st)
         # Nothing on the way exists: the destination does.
         return True
 

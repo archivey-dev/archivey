@@ -71,8 +71,9 @@ def entry_is_junction(entry: os.DirEntry[str], st: os.stat_result) -> bool:
     return is_junction(st)
 
 
-# How ``os.readlink`` spells the target of a mounted volume.
-_VOLUME_TARGET = "\\\\?\\Volume{"
+# How ``os.readlink`` spells the target of a mounted volume: the volume's root. A path
+# below the root is the target of a junction.
+_VOLUME_ROOT = re.compile(r"\\\\\?\\Volume\{[^}]*\}\\?")
 
 
 def is_link(path: str | os.PathLike[str], st: os.stat_result) -> bool:
@@ -80,7 +81,8 @@ def is_link(path: str | os.PathLike[str], st: os.stat_result) -> bool:
     junction, which extraction treats as a symlink to a directory.
 
     A volume mounted in a folder has a junction's tag too. It is a directory here, as
-    a mount point is on POSIX: removing that entry would unmount the volume."""
+    a mount point is on POSIX: removing that entry would unmount the volume. So is an
+    entry whose target cannot be read, as it may be a mounted volume."""
     if stat.S_ISLNK(st.st_mode):
         return True
     if not is_junction(st):
@@ -88,8 +90,8 @@ def is_link(path: str | os.PathLike[str], st: os.stat_result) -> bool:
     try:
         target = os.readlink(long_path(path))
     except OSError:
-        return True
-    return not target.startswith(_VOLUME_TARGET)
+        return False
+    return _VOLUME_ROOT.fullmatch(target) is None
 
 
 # REPARSE_DATA_BUFFER: ULONG ReparseTag, USHORT ReparseDataLength, USHORT Reserved.

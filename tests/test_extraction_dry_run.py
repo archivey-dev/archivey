@@ -585,7 +585,8 @@ def _zip_blob(entries: dict[str, bytes]) -> bytes:
 def _put(dest: Path, entries: dict[str, object]) -> None:
     """Create ``entries`` under ``dest``: bytes for a file, ``None`` for a directory,
     ``("sym", target)`` for a symlink, ``("junction", target)`` for a Windows junction
-    to ``target`` under ``dest``, an int for a directory with that mode. A
+    to ``target`` under ``dest``, ``("dangling", target)`` for one whose target is then
+    removed, an int for a directory with that mode. A
     target's ``{dest}`` and ``{parent}`` name ``dest`` and the directory holding it."""
     dest.mkdir(parents=True, exist_ok=True)
     for name, what in entries.items():
@@ -600,6 +601,9 @@ def _put(dest: Path, entries: dict[str, object]) -> None:
             path.chmod(what)
         elif what[0] == "junction":  # type: ignore[index]
             _junction(path, dest / what[1])  # type: ignore[index]
+        elif what[0] == "dangling":  # type: ignore[index]
+            _junction(path, dest / what[1])  # type: ignore[index]
+            (dest / what[1]).rmdir()  # type: ignore[index]
         else:
             _, target = what  # type: ignore[misc]
             os.symlink(_expand(str(target), dest), path)
@@ -869,7 +873,7 @@ def test_existing_symlinks_are_met_alike(
 
 
 # A junction of the caller's, to a directory of dest that holds a file or to an empty
-# one, or out of dest.
+# one, out of dest, or to a directory that is gone.
 _JUNCTION_CASES: dict[str, tuple[dict[str, object], list[tuple[str, str, object]]]] = {
     f"{kind}-over-junction-to-{where}": (
         {"real/keep.txt": b"mine", "empty": None, "ln": ("junction", target)},
@@ -892,6 +896,18 @@ _JUNCTION_CASES: dict[str, tuple[dict[str, object], list[tuple[str, str, object]
         [("ln/keep.txt", "file", b"theirs"), ("ln/new", "file", b"n")],
     )
     for where, target in (("inside", "real"), ("outside", "../elsewhere"))
+}
+_JUNCTION_CASES |= {
+    f"{kind}-over-dangling-junction": (
+        {"ln": ("dangling", "gone")},
+        [("f", "file", b"f"), ("ln", kind, extra), ("after", "file", b"after")],
+    )
+    for kind, extra in (("file", b"theirs"), ("sym", "f"), ("hard", "f"), ("dir", None))
+} | {
+    "through-dangling-junction": (
+        {"ln": ("dangling", "gone")},
+        [("ln/x", "file", b"x"), ("ln/sub/y", "file", b"y")],
+    )
 }
 
 
@@ -1761,7 +1777,8 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
 ) -> None:
     # Python 3.11 on Windows has no ``os.path.isjunction``, and ``lstat`` reports a
     # junction as a directory: its reparse tag says what it is. Simulated here: the
-    # entry is a plain directory whose ``lstat`` carries the junction's tag.
+    # entry is a plain directory whose ``lstat`` carries the junction's tag, and which
+    # has a target to read.
     from archivey.internal.windows_reparse import IO_REPARSE_TAG_MOUNT_POINT
 
     dest = tmp_path / "out"
@@ -1791,6 +1808,7 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
     monkeypatch.setattr(dry_run_module.DryRun, "_copy_link", copy_link)
     with dry_run_module.scratch_for(dest) as dry:
         monkeypatch.setattr(os, "lstat", lstat)
+        monkeypatch.setattr(os, "readlink", lambda path: "\\\\?\\C:\\elsewhere")
         dry._copy_in(dest / "j", dry.scratch / "j")
         monkeypatch.setattr(os, "lstat", real_lstat)
         assert copied == ["j"]

@@ -1709,9 +1709,10 @@ def test_a_streaming_symlink_is_written(tmp_path: Path) -> None:
     [
         ("\\\\?\\C:\\elsewhere", True),
         ("\\\\?\\Volume{0c4a4d5e-0000-0000-0000-100000000000}\\", False),
-        (None, True),  # its target cannot be read
+        ("\\\\?\\Volume{0c4a4d5e-0000-0000-0000-100000000000}\\some\\dir", True),
+        (None, False),  # its target cannot be read, so it may be a mounted volume
     ],
-    ids=["junction", "mounted-volume", "unreadable"],
+    ids=["junction", "mounted-volume", "junction-on-volume-path", "unreadable"],
 )
 def test_a_junction_is_a_link_and_a_mounted_volume_a_directory(
     monkeypatch: pytest.MonkeyPatch, target: str | None, expected: bool

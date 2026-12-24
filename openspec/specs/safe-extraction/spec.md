@@ -766,7 +766,8 @@ be atomic wherever the platform permits, and SHALL never write through a symlink
 On Windows, a junction already in `dest` SHALL be treated as a symlink to a directory:
 the policy meets the link and not what it points to, `REPLACE` removes the junction
 alone, and a DIRECTORY member does not merge through it. A volume mounted in a folder
-is stored as a junction too, and is a directory, as a mount point is on POSIX.
+is stored as a junction too, and is a directory, as a mount point is on POSIX. So is an
+entry stored as a junction whose target cannot be read.
 
 FILE and HARDLINK replacement SHALL be atomic: the new entry is built beside the
 destination (a temp file for FILE data, a temp link for HARDLINK), metadata is

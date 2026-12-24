@@ -336,7 +336,10 @@ pipe, a link starts as a file link, and when the run ends archivey remakes any l
 turned out to be a directory.
 
 A junction already in the destination counts as a symlink to a folder. With `overwrite="replace"` a
-member of the same name replaces the junction, and the folder it points to stays as it is.
+member of the same name replaces the junction, and the folder it points to stays as it is. A folder
+in the archive with the junction's name is a clash too, as it is with a symlink. A member that only
+has the junction in its path is written through it, if the junction leads to a folder inside the
+destination.
 
 Windows normally refuses paths of 260 characters or more unless its `LongPathsEnabled` setting is
 on. Archivey gets around the limit by handing Windows long paths in its extended form
