@@ -1592,6 +1592,40 @@ def test_sfx_miss_in_a_budget_shortened_window_records_the_scan_as_cut_short(
     )
 
 
+def test_a_miss_on_stub_and_volume_lists_what_both_passes_left_out(
+    tmp_path: Path,
+) -> None:
+    # The stub's search was cut short by the budget; the volume beside it is empty.
+    # open_archive runs two detections here and used to report the second one's skips.
+    from archivey.detection_cost import (
+        BALANCED_BUDGET,
+        FAST_BUDGET,
+        TierSkip,
+        TierSkipReason,
+    )
+
+    stub = tmp_path / "vol.exe"
+    stub.write_bytes(b"MZ" + b"\x00" * (300 * 1024 - 2) + _zip_bytes())
+    (tmp_path / "vol.exe.001").write_bytes(b"")
+    fast = ArchiveyConfig(detection_budget=FAST_BUDGET)
+
+    with pytest.raises(FormatDetectionError) as detected:
+        detect_format(stub, config=fast)
+    with pytest.raises(FormatDetectionError) as opened:
+        open_archive(stub, config=fast)
+    cut_short = TierSkip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
+    skips = opened.value.unavailable_tiers
+    assert cut_short in skips
+    assert len(set(skips)) == len(skips)
+    assert set(skips) == set(detected.value.unavailable_tiers)
+
+    # What the skip says is true: the larger budget opens it.
+    with open_archive(
+        stub, config=ArchiveyConfig(detection_budget=BALANCED_BUDGET)
+    ) as reader:
+        assert reader.info.format == ArchiveFormat.ZIP
+
+
 def test_sfx_miss_in_a_source_shorter_than_the_window_is_not_cut_short(
     tmp_path: Path,
 ) -> None:
