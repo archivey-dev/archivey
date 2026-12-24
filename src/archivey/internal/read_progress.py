@@ -242,6 +242,7 @@ class SourceReadReporter:
         except BaseException as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own exception: carried past every recovery to the public
             # call (``caller_stop``).
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame alive.
             exc = without_stop_iteration(exc)
             mark_source_callback(exc)
             self._stopped = exc

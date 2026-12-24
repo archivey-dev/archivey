@@ -931,6 +931,7 @@ class DiagnosticCollector:
         except Exception as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own stop: carried past every recovery to the public call
             # (``caller_stop``, S79-C15).
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame alive.
             exc = without_stop_iteration(exc)
             mark_diagnostic_delivery(exc)
             stop = CallerStop(exc)
