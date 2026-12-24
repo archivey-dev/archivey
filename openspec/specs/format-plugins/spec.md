@@ -1,7 +1,10 @@
 # format-plugins Specification
 
 ## Purpose
-TBD - created by archiving change format-policy. Update Purpose after archive.
+
+`archivey.formats` is the public surface a format or stream plugin is written against:
+what the plugin declares, how detection and selection treat it, and the services its
+reader gets for nested archives, passwords, limits and decoders.
 
 ## Requirements
 
