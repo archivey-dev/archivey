@@ -1074,10 +1074,11 @@ that are not errors are `Diagnostic` values with stable codes and a per-code pol
 the zero-configuration projection. Native
 decoders known to crash on crafted input run in a child process: the rapidgzip
 accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
+every PPMd member pyppmd decodes (`internal/streams/codecs/ppmd_child.py`), unless
+`process_isolation` is `NONE`. libbzip3 runs there too, as a precaution rather than for
+a known crash: it had seven memory-safety CVEs in 2023, and archivey checks each block's
+framing before the native call (`internal/streams/codecs/bzip3_codec.py`);
+`NATIVE_DECODERS` moves every other native decoder there too
 (`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
 `CorruptionError` and costs only the member; a crash in a reused child is re-run in a
 fresh one before it is charged. A rapidgzip child stopped at its memory cap
@@ -1435,8 +1436,8 @@ it checks. A CPIO or ar walk over such a segment searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
-them once in each header. The search for a 7z end header in the last 1 MiB (rule R4) runs
-on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
+them once in each header. The search for a 7z end header in the last 1 MiB (rule R4)
+runs on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
 signature. It parses a header at each `01 04` and `17 06`, about 13 µs each: 1 MiB of
 nothing but those pairs costs about 7 s an open (CPython 3.11), against about 0.1 s for
 2 MiB of random bytes. Extraction resolves each member's parent from the destination
@@ -1454,7 +1455,9 @@ Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-sto
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:

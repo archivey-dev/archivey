@@ -52,7 +52,7 @@ verification stage as data is read.
 | Zstd | `0x04f71101` | stdlib `compression.zstd` / `backports.zstd` | core on 3.14+; otherwise `[recommended]` |
 | Brotli | `0x04f71102` | `brotli` | `[recommended]` |
 | LZ4 | `0x04f71104` | `lz4` frame decoder (same backend as standalone / `.tar.lz4`) | `[recommended]` |
-| PPMd (var.H) | `0x030401` | `pyppmd` | `[recommended]` |
+| PPMd (var.H) | `0x030401` | `archivey-speedups` when it can run, else `pyppmd` | `[recommended]` (`pyppmd`) |
 | Deflate64 | `0x040109` | `inflate64` | `[recommended]` |
 | AES-256 / SHA-256 | `0x06f10701` | crypto backend | `[recommended]` |
 | BCJ2 | `0x0303011B` | archivey's own decoder (pure Python) | core |
@@ -137,10 +137,11 @@ the data the stream holds SHALL raise `CorruptionError`, not `TruncatedError`, s
 the input is too long rather than short. One zero byte after an LZMA1 stream without an
 end marker reads: 7-Zip's encoder sometimes flushes it past the decoder's last read.
 What cannot be told from a valid stream is a declared size that cuts off only zero
-bytes of LZMA1 data, or the last few symbols of PPMd data where pyppmd's end flag has
-already risen: there the hidden data is zeros, or a few bits. Under the rapidgzip
-accelerator, a Deflate or BZip2 coder SHALL hand over to the standard-library decoder
-where a further stream starts, so the verdict is the standard library's.
+bytes of LZMA1 data, or the last few symbols of PPMd data that need no more input: there
+the hidden data is zeros, or a few bits. With `archivey-speedups` the PPMd check is
+7-Zip's own (the range coder's code is zero), which misses fewer such cuts. Under the
+rapidgzip accelerator, a Deflate or BZip2 coder SHALL hand over to the standard-library
+decoder where a further stream starts, so the verdict is the standard library's.
 
 #### Scenario: coder-chain matrix
 
@@ -152,7 +153,7 @@ where a further stream starts, so the verdict is the standard library's.
 | RISC-V + LZMA2 folder written by 7-Zip 24+ (`-mf=RISCV`), with or without a start offset | LZMA2 chain, then a staged RISC-V filter, returns original bytes; the member CRC32 verifies |
 | RISC-V coder with an odd start offset | `UnsupportedFeatureError` when the folder is planned |
 | Member with stored CRC32 | Terminal verification raises `CorruptionError` on mismatch |
-| PPMd without `pyppmd` | `PackageNotInstalledError` names `pyppmd` and the `[recommended]` extra |
+| PPMd without `pyppmd` or `archivey-speedups` | `PackageNotInstalledError` names `pyppmd` and the `[recommended]` extra |
 | AES + LZMA2 folder | Crypto stage decrypts before LZMA2 decompression |
 | LZ4 folder (`0x04f71104`) with `lz4` installed | Shared `Codec.LZ4` returns original bytes |
 | LZ4 folder without `lz4` | `PackageNotInstalledError` names `lz4` and the `[recommended]` extra |
@@ -183,77 +184,3 @@ where a further stream starts, so the verdict is the standard library's.
 | Two BZip2 streams under rapidgzip (`use_rapidgzip` `ON`), whatever the size and CRC count | `CorruptionError`, as with the accelerator off |
 | Two Deflate streams under `use_rapidgzip=ON`, the unpack size covering the first only, or the last index point in the first | `CorruptionError`, as with the accelerator off |
 | Two Deflate streams under `use_rapidgzip=ON`, the last index point in the second, the unpack size covering both | Decodes both streams |
-
-### Requirement: Open a 7z whose start header is zero, as 7-Zip does
-
-When bytes 8 to 31 of the start header are all zero, as an interrupted 7-Zip write
-leaves them, the reader SHALL look for the end header where 7-Zip does (in the source's
-last 512 bytes, running to its end), in the default mode, and open the archive from it.
-It SHALL emit `ARCHIVE_STRUCTURE_INCONSISTENT` once at open, with
-`structure="start_header"` and the offset of the end header used; the pass SHALL raise
-nothing. When no end header is found there, and for any other start header that fails
-its CRC, the open SHALL raise `CorruptionError` with salvage off.
-
-#### Scenario: zeroed start header
-
-| Case | Expected |
-| --- | --- |
-| 7-Zip archive with bytes 8–31 zeroed | Every member lists and reads; one `ARCHIVE_STRUCTURE_INCONSISTENT` |
-| The same, a plain end header that starts before the last 512 bytes | `CorruptionError`, as 7-Zip refuses it |
-| The same, one byte appended | `CorruptionError` |
-| Zeroed, under `DiagnosticPolicy.STRICT` | `DiagnosticRaisedError` at open |
-| Only the start header's CRC field damaged, salvage off | `CorruptionError`, as 7-Zip |
-
-### Requirement: Salvage mode reads a 7z the default refuses at open
-
-In salvage mode, when the default open fails on damage, the reader SHALL look for an end
-header it can use: one that a repair of the start header leads to, one that fails its
-CRC and still parses, one found in the source's tail, or the packed copy 7-Zip writes in
-front of it. Every member of an end header it uses SHALL be listed by name, with
-`MEMBER_FOUND_BY_SCAN` (`method="header_repair"` when the start header led to it, else
-`"header_search"`; `offset` that of the end header; `confirmed=True` and nothing
-`unchecked` when a CRC-32 or the archive's own layout confirms it, else
-`unchecked=("position",)`), and be read and checked as in any 7z.
-
-With no usable end header, each packed stream found that starts with an LZMA2 dictionary
-reset, and an LZMA1 stream where the first one must be, SHALL be one member
-`__salvaged__/7z-stream-NNNN.bin`, numbered from `0001` in archive order, with
-`MEMBER_NAME_UNKNOWN` (`method="content"`; `unchecked` holds `"name"`, `"filters"` and,
-when `size` is `None`, `"size"`). It SHALL have no times or attributes, and be
-`UNLOCKED`. A cut stream SHALL be listed with `size=None`; its read SHALL deliver every
-byte that decodes, then raise `TruncatedError`.
-
-The pass SHALL end in the error the default raises at open, whose message SHALL say what
-salvage did.
-
-#### Scenario: 7z salvage
-
-| Case, salvage on | Expected |
-| --- | --- |
-| One byte of the start header damaged | Every member, `confirmed=True`; `CorruptionError` at the end |
-| The end header's 36 bytes cut or damaged, its packed copy intact | Every member by name; no content member |
-| Non-solid LZMA2, cut at 50 % | One content member per file before the cut, byte-exact, the last with `size=None`; `TruncatedError` at the end |
-| Solid LZMA2, cut at 50 % | One content member that holds the files before the cut, in order |
-| AES-encrypted folders, cut | No member; one `ARCHIVE_REGION_SKIPPED` |
-| Two start-header fields damaged, `max_search_bytes=0` | No member; the error names the limit |
-
-### Requirement: Salvage mode reads a 7z whose start is lost
-
-When the format came from `format=` or the source's name and no signature is found, the
-reader in salvage mode SHALL use a start header that still passes its CRC, or else look
-for an end header in the source's tail, and SHALL correct every stored offset by the
-place that end header itself gives. The files of a folder with a packed stream that
-starts in the lost bytes SHALL NOT be listed, and the error SHALL say how many there
-are. With no usable end header, the LZMA2 streams found from offset 0 on SHALL be
-content members. When nothing is found, the open SHALL raise.
-
-#### Scenario: 7z lost start
-
-| Case, salvage on | Expected |
-| --- | --- |
-| Non-solid 7z, first 4 KiB deleted, named `.7z` | The files of the folders after the lost bytes, by name; `ARCHIVE_REGION_SKIPPED` from 0 |
-| The same named `.bin`, no `format=` | `FormatDetectionError` |
-| Solid 7z, first 4 KiB deleted | No file with data; the error counts those left out |
-| First 32 bytes zeroed | Every member |
-| The end header lost too | One content member per stream that starts after the lost bytes |
-| A text file named `.7z` | `CorruptionError` at open |
