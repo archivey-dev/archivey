@@ -42,7 +42,7 @@ repeated here.
 | The source must be able to seek | The run tables are at the end of the image, and the filesystem anywhere in it |
 | Opening does a bounded amount of work, whatever the image's size ([Open bound rules](#open-bound-rules)) | An image of a few KB can declare a disk of many TB (DR-9) |
 | An encrypted image opens with its password, and then reads as an unencrypted one ([Encrypted image rules](#encrypted-image-rules)) | A caller handles it as any encrypted archive |
-| A segmented image, an image with no property list, a version 1 encrypted image (`cdsaencr`), an encrypted image that no password opens, and an image with no HFS+ or APFS volume raise `UnsupportedFeatureError`, which names what was found | "Needs another tool" and "broken" are different answers (DR-4) |
+| A segmented image, an image with no property list, a version 1 encrypted image (`cdsaencr`), an encrypted image with no password entry (only a certificate or keychain key), and an image with no HFS+ or APFS volume raise `UnsupportedFeatureError`, which names what was found | "Needs another tool" and "broken" are different answers (DR-4) |
 | Non-zero bytes that no structure of the image covers are reported as `ARCHIVE_TRAILING_DATA`. A code signature is a structure, and it is not verified | Every signed image has one, so a report would be noise (DR-3) |
 
 **Volumes and members**
@@ -242,8 +242,8 @@ otherwise.
 2. Past the property list, the bytes read and the bytes decoded are together at most
    64 MiB.
 3. A GPT of over 128 entries or with entries of over 512 bytes, or an Apple partition
-   map of over 64 entries, is reported and not used. The ranges of the run tables take
-   its place.
+   map of over 64 entries, is reported and not read: its size is checked from its header
+   first. The ranges of the run tables take its place.
 4. An image has at most 128 candidate partitions. One more is refused and not left out
    in silence.
 5. No checksum is computed at open.
@@ -541,12 +541,12 @@ promise.
 
 1. `verifiable` is known at the listing: `CHECKSUM` for a file whose whole partition is
    covered by tables that have a CRC-32, and `LENGTH` for any other.
-2. `verify_all()` decodes each table with a CRC-32 that overlaps a partition with files:
-   every run but the ignore runs, also those outside the partition, once per reader. A
-   normal read of a member does not do this.
+2. `verify_all()` decodes each table with a CRC-32 that overlaps a partition covered as
+   rule 1 says: every run but the ignore runs, also those outside the partition, once
+   per reader. A normal read of a member does not do this.
 3. A file's `verified` is `CHECKSUM` only when every table that covers its partition
-   matches. A mismatch or an error in a table fails each file of every partition that
-   the table overlaps.
+   matches. A mismatch or damage in a table fails each file of every such partition
+   that the table overlaps.
 4. A zero-fill run costs time by the logarithm of its length.
 
 #### How the checksums are checked
