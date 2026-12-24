@@ -1,6 +1,9 @@
 # `library` OpenSpec schema
 
-Default Archivey workflow: **proposal → specs + design → tasks**.
+Kept only for the open changes that name it in their `.openspec.yaml`. New changes use
+[`plan`](../plan/README.md), which has no delta specs.
+
+Workflow: **proposal → specs + design → tasks**.
 
 Tuned for a developer-facing Python library:
 
@@ -10,15 +13,6 @@ Tuned for a developer-facing Python library:
 - **design.md** holds technical investigations, alternatives, and decisions
   (format parsers, concurrency, codecs, etc.). For trivial deltas, a short
   stub is enough — the file is still required so status stays complete.
-
-## Activate
-
-```yaml
-# openspec/config.yaml
-schema: library
-```
-
-Or per change: `openspec new change <name> --schema library`
 
 ## Artifact roles
 
@@ -31,14 +25,6 @@ Or per change: `openspec new change <name> --schema library`
 
 `specs` and `design` both depend only on `proposal`, so either can be written
 first (common for spikes: design before specs crystallize).
-
-## When to use something else
-
-| Schema | Use when |
-| --- | --- |
-| `library` (default) | Normal and hard library changes |
-| `minimalist` | Tiny deltas where proposal + design are overhead |
-| `spec-driven` | Prefer the stock four-artifact wording (same shape as `library`) |
 
 ## Spec density (summary)
 

@@ -20,6 +20,7 @@ states the behaviour and links the row.
 | Digests | None. The format has no checksum |
 | Metadata | None beyond the shared fields |
 | Truncation | **Best-effort.** About half of the cuts measured on a 16-bit file read as a shorter complete file with no error (§1) |
+| Contract | [`single-file.md`](single-file.md#guarantees), Guarantees |
 | Refuses | A header with reserved flag bits set (`UnsupportedFeatureError`); a maximum code width over 16 (`UnsupportedFeatureError`, as gzip and ncompress say "can only handle 16 bits") or under 9 (`CorruptionError`) |
 
 **Three things a reader might expect and will not find.** A cut `.Z` file is not always

@@ -51,7 +51,7 @@ def _aes_no_crc(*, missing: int = 0) -> bytes:
     return _archive(packed, header)
 
 
-# --- archive-data-model: member level matrix ---------------------------------------
+# --- the levels on a member ---------------------------------------------------------
 
 
 def test_a_final_member_still_rises() -> None:

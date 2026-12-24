@@ -844,6 +844,7 @@ fn clone_err(e: &Err) -> Err {
         DecodeError::Truncated(m) => DecodeError::Truncated(m.clone()),
         DecodeError::Unsupported(m) => DecodeError::Unsupported(m.clone()),
         DecodeError::Value(m) => DecodeError::Value(m.clone()),
+        DecodeError::Memory(m) => DecodeError::Memory(m.clone()),
         DecodeError::Source(never) => match *never {},
     }
 }

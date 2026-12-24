@@ -328,6 +328,10 @@ offsets the image declares:
   (`investigations/lzo-compress-utils-vs-python-lzo.md`); it stays a test oracle, which
   the CI benchmark job (its `LZO against liblzo2` step) and the session setup script
   install.
+- **Bytes after the image are not reported.** DR-3 asks for a report, but data after a
+  SquashFS image is how the format is used: `mksquashfs` pads the image to 4 KiB,
+  dm-verity setups append the hash tree, and firmware puts the next partition straight
+  after it. A report would mark ordinary images, and `STRICT` would refuse them.
 - **Extended attributes are not read.** archivey's members have no field for them.
 - **`is_sparse` comes from the block list.** Reading it costs a scan of each file's
   list during the listing; the list sits in the inode table next to the inode, which the
