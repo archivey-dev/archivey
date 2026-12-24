@@ -617,9 +617,9 @@ def disc_source(
                     if track.mode not in _DATA_MODES:
                         continue
                     raise TruncatedError(
-                        f"the .cue sheet's data track {track.number} starts past the "
-                        f"end of its file: {quoted(track_file.name)} is "
-                        f"{track_file.size} bytes, and holds none of the track",
+                        f"the .cue sheet's data track {track.number} has no whole "
+                        f"sector in {quoted(track_file.name)}, which is "
+                        f"{track_file.size} bytes",
                         source_format=ArchiveFormat.ISO,
                         archive_name=archive_name,
                     )

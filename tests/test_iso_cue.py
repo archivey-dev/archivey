@@ -439,7 +439,7 @@ def test_a_data_track_with_no_sector_is_truncation(tmp_path: Path, held: int) ->
     cue.write_text(
         'FILE "cd.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
     )
-    with pytest.raises(TruncatedError, match="data track 1.*holds none of"):
+    with pytest.raises(TruncatedError, match="data track 1 has no whole sector in"):
         open_archive(cue)
 
 
