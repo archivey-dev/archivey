@@ -131,6 +131,7 @@ from archivey.internal.win32_errors import (
     ERROR_PRIVILEGE_NOT_HELD,
     ERROR_TOO_MANY_LINKS,
 )
+from archivey.internal.windows_reparse import is_link
 from archivey.paths import numbered_name
 from archivey.terminal import display_path, quoted
 from archivey.types import (
@@ -379,18 +380,28 @@ def _is_regular_file(path: Path) -> bool:
 
 
 def _is_real_directory(path: Path) -> bool:
-    """Whether ``path`` is a directory itself, not a symlink to one."""
+    """Whether ``path`` is a directory itself, not a symlink or a junction to one."""
     try:
-        return stat.S_ISDIR(os.lstat(long_path(path)).st_mode)
+        st = os.lstat(long_path(path))
     except (OSError, ValueError):
         return False
+    return stat.S_ISDIR(st.st_mode) and not is_link(path, st)
 
 
-def _is_windows_directory_link(st: os.stat_result) -> bool:
-    """Whether ``st`` (from ``lstat``) is a Windows directory symlink:
-    ``os.replace`` cannot move a file over one (access denied), so it is removed
-    first, as a directory is."""
-    return stat.S_ISLNK(st.st_mode) and bool(
+def _leads_to_directory(path: str | os.PathLike[str], st: os.stat_result) -> bool:
+    """Whether the entry at ``path`` (``st`` its ``lstat``) is a directory, or a symlink
+    or a junction that resolves to one. ``lstat`` calls a junction a directory whether
+    or not its target exists."""
+    if is_link(path, st):
+        return os.path.isdir(long_path(path))
+    return stat.S_ISDIR(st.st_mode)
+
+
+def _is_windows_directory_link(path: Path, st: os.stat_result) -> bool:
+    """Whether the entry at ``path`` (``st`` its ``lstat``) is a Windows directory
+    symlink or a junction: ``os.replace`` cannot move a file over one (access denied),
+    so the landing removes it just before the move (``_replace_entry``)."""
+    return is_link(path, st) and bool(
         getattr(st, "st_file_attributes", 0) & 0x10  # FILE_ATTRIBUTE_DIRECTORY
     )
 
@@ -997,8 +1008,8 @@ class _OldEntry(Enum):
     to replace, and not replaced yet: a write that fails now leaves it, with its
     content and its records."""
     REMOVED = "removed"
-    """Removed before the new entry was made (``_prepare_destination``): a write
-    that fails now leaves a hole."""
+    """Removed before the new entry was in place (``_prepare_destination``, or on
+    Windows a landing over a directory link): a write that fails now leaves a hole."""
     REPLACED = "replaced"
     """An atomic landing put the new entry over it (``_swap_into_place``,
     ``_swap_link_into_place``)."""
@@ -1025,10 +1036,10 @@ class _MemberState:
     # spelling differs, so an error raised while writing can name it as listed.
     spelled_from: ArchiveMember | None = None
     # What the landing did to the entry at the member's destination, as the writers
-    # report it (``_OldEntry``, ``_old_entry_gone``). Only a DIRECTORY landing, a
-    # directory in the way and, on Windows, a directory link in the way of a FILE or
-    # HARDLINK remove an entry up front (``REMOVED``), as does a SYMLINK on Windows
-    # that is or replaces a directory link once it is checked and made (a symlink it
+    # report it (``_OldEntry``, ``_old_entry_gone``). Only a DIRECTORY landing and a
+    # directory in the way remove an entry up front (``REMOVED``). On Windows, so does
+    # a landing over a directory link, once the new entry is complete under its temp
+    # name (``_replace_entry``), and a SYMLINK that is a directory link (a symlink it
     # replaced is put back if the check after landing refuses it,
     # ``_put_back_symlink``); a FILE or HARDLINK lands by a rename or a link
     # (``_swap_into_place``), a SYMLINK by a rename (``_swap_link_into_place``), and
@@ -3228,9 +3239,7 @@ class ExtractionCoordinator:
                 st = os.lstat(long_path(probe))
             except (OSError, ValueError):
                 return None
-            if stat.S_ISDIR(st.st_mode) or (
-                stat.S_ISLNK(st.st_mode) and os.path.isdir(long_path(probe))
-            ):
+            if _leads_to_directory(probe, st):
                 continue
             if probe in self._current.parked or not self._is_callers_entry(probe, st):
                 return None
@@ -3247,7 +3256,7 @@ class ExtractionCoordinator:
         directory = os.fspath(path)
         while directory != top:
             try:
-                mode = os.lstat(long_path(directory)).st_mode
+                st = os.lstat(long_path(directory))
             except FileNotFoundError:
                 head = os.path.dirname(directory)
                 if head in ("", directory):
@@ -3256,9 +3265,7 @@ class ExtractionCoordinator:
                 continue
             except (OSError, ValueError):
                 return False
-            return stat.S_ISDIR(mode) or (
-                stat.S_ISLNK(mode) and os.path.isdir(long_path(directory))
-            )
+            return _leads_to_directory(directory, st)
         # Nothing on the way exists: the destination does.
         return True
 
@@ -3290,15 +3297,26 @@ class ExtractionCoordinator:
         return self._prepare_destination(member, blocked)
 
     def _blocks_directory(self, path: Path) -> bool:
-        """Whether ``path`` holds an entry that is not a real directory: a file or a
-        symlink (to a directory too, as it is never written through), which a directory
-        member cannot merge into."""
+        """Whether ``path`` holds an entry that a directory member cannot merge into
+        (``_merges_directory``): a file or a symlink (to a directory too, as it is never
+        written through)."""
         if not self._occupied(path):
             return False
         try:
-            return not stat.S_ISDIR(os.lstat(long_path(path)).st_mode)
+            st = os.lstat(long_path(path))
         except (OSError, ValueError):
             return False
+        return not self._merges_directory(path, st)
+
+    def _merges_directory(self, path: Path, st: os.stat_result) -> bool:
+        """Whether a directory member at ``path`` merges into the entry there (``st``
+        its ``lstat``): a real directory, or the destination root whatever it is. The
+        root is decided by name, as it may be the caller's link to a directory: it is
+        where the caller asked to extract, so a ``./`` member never replaces or
+        renames it."""
+        if is_link(path, st):
+            return path == self._state.dest
+        return stat.S_ISDIR(st.st_mode)
 
     def _follow_renamed_dirs(self, requested: Path, *, is_dir: bool) -> Path:
         """``requested`` moved under the derived name of the nearest directory RENAME
@@ -3660,10 +3678,8 @@ class ExtractionCoordinator:
             st = os.lstat(long_path(path))
         except OSError:
             return None
-        if stat.S_ISDIR(st.st_mode):
-            return False
-        if not stat.S_ISLNK(st.st_mode):
-            return None
+        if not is_link(path, st):
+            return False if stat.S_ISDIR(st.st_mode) else None
         if self._is_run_link_entry(path, st):
             return True
         return self._state.links.caller_link_reaches(
@@ -4245,13 +4261,14 @@ class ExtractionCoordinator:
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
 
     def _symlink_at(self, path: Path) -> tuple[str, bool] | None:
-        """The target of the symlink at ``path`` and whether it is a Windows
-        directory link, or ``None`` when ``path`` holds no symlink that can be read."""
+        """The target of the symlink or junction at ``path`` and whether it is a
+        Windows directory link, or ``None`` when ``path`` holds no link that can be
+        read."""
         try:
             st = os.lstat(long_path(path))
-            if not stat.S_ISLNK(st.st_mode):
+            if not is_link(path, st):
                 return None
-            return os.readlink(long_path(path)), _is_windows_directory_link(st)
+            return os.readlink(long_path(path)), _is_windows_directory_link(path, st)
         except OSError:
             return None
 
@@ -4264,7 +4281,8 @@ class ExtractionCoordinator:
         """Make again at ``path`` the symlink ``link`` (``_symlink_at``) that a link
         refused once it had landed replaced: on Windows the check before landing
         cannot follow every walk (``_symlink_problem``). The process has just made a
-        symlink, so it may make this one. Made at ``path``'s spelling, which on a
+        symlink, so it may make this one; a junction comes back as a directory symlink
+        with the same target. Made at ``path``'s spelling, which on a
         case-insensitive disk may differ from the one it had. Put back, the entry is
         as it was (``KEPT``), and the earlier member that wrote it keeps its result;
         a failure leaves it gone, as before."""
@@ -5429,7 +5447,11 @@ class ExtractionCoordinator:
             st = os.lstat(long_path(path))
         except OSError:
             return False
-        return stat.S_ISDIR(st.st_mode) and not self._is_run_directory(path, st)
+        return (
+            stat.S_ISDIR(st.st_mode)
+            and not is_link(path, st)
+            and not self._is_run_directory(path, st)
+        )
 
     def _note_run_directory(self, path: Path) -> None:
         """Record that this run wrote or created the directory at ``path``."""
@@ -5492,6 +5514,7 @@ class ExtractionCoordinator:
         except (OSError, ValueError):  # the same errors ``os.path.lexists`` absorbs
             return True
         existing = st.st_mode
+        is_directory = self._merges_directory(dest_path, st)
         # Replacing a symlink or a directory can move where an earlier link resolves;
         # the member's handler rechecks the links once the member is done.
         moves_links = stat.S_ISLNK(existing) or stat.S_ISDIR(existing)
@@ -5500,8 +5523,10 @@ class ExtractionCoordinator:
         # written it.
         parked = dest_path in self._current.parked
         if not parked:
-            # A real directory recreated as a directory is fine under any policy.
-            if member.type == MemberType.DIRECTORY and stat.S_ISDIR(existing):
+            # A real directory recreated as a directory is fine under any policy. So is
+            # the destination root, which only a directory member can name
+            # (``filters.check_universal``).
+            if member.type == MemberType.DIRECTORY and is_directory:
                 return True
             if self._overwrite is OverwritePolicy.ERROR:
                 raise self._already_exists(dest_path, member)
@@ -5526,7 +5551,7 @@ class ExtractionCoordinator:
             # os.replace handles a file/symlink target atomically, so only a real
             # directory must be removed up front. Otherwise unlink a symlink/file (bytes
             # never follow the link). A directory is removed only when it is empty.
-            if stat.S_ISDIR(existing):
+            if is_directory:
                 # Only an empty directory is removed, as GNU tar does without
                 # --recursive-unlink. Removing a tree takes the members this run wrote
                 # into it, which would then still report EXTRACTED, and the caller's
@@ -5555,12 +5580,13 @@ class ExtractionCoordinator:
         if moves_links:
             self._note_link_change(dest_path)
         kept = atomic or (swaps and not parked)
-        if not kept or (atomic and _is_windows_directory_link(st)):
+        if not kept:
             with self._readonly_cleared(dest_path):
                 os.unlink(long_path(dest_path))
             self._old_entry_gone(dest_path, _OldEntry.REMOVED)
         elif not parked:
-            # Left for the landing to replace (``_swap_into_place``). Until it does,
+            # Left for the landing to replace (``_swap_into_place``), a directory link
+            # on Windows too, which it removes last (``_replace_entry``). Until it does,
             # the entry keeps its content, so it stays a hardlink source, and a held
             # link's placeholder there stays to be filled, whatever the write does.
             self._current.old_entry = _OldEntry.KEPT
@@ -6070,17 +6096,45 @@ class ExtractionCoordinator:
                 if landed is not None:
                     return landed
             try:
-                os.replace(long_path(tmp), long_path(dest))
+                self._replace_entry(tmp, dest)
             except PermissionError as exc:
                 if not self._taken_after_check(dest, atomic=True):
                     raise
                 raise self._refusal(dest, member) from exc
-            self._old_entry_gone(dest, _OldEntry.REPLACED)
             if fresh and not _WINDOWS:
                 return dest
             with contextlib.suppress(OSError):
                 os.unlink(long_path(tmp))
             return dest
+
+    def _replace_entry(self, tmp: Path, dest: Path) -> None:
+        """``os.replace`` the finished temp ``tmp`` onto ``dest`` and record that the
+        old entry is gone, for ``_swap_into_place``.
+
+        Windows will not move a file over a directory symlink or a junction. One that
+        this member may replace (under REPLACE, or a copy this run parked) is removed
+        here, once ``tmp`` holds the whole new entry, and ``tmp`` renamed into the free
+        name: a member that fails while it is read or checked leaves the link."""
+        try:
+            os.replace(long_path(tmp), long_path(dest))
+        except PermissionError:
+            if (
+                self._overwrite is not OverwritePolicy.REPLACE
+                and dest not in self._current.parked
+            ):
+                raise
+            in_the_way = False
+            # A name with nothing to look at leaves the move's own error.
+            with contextlib.suppress(OSError):
+                in_the_way = _is_windows_directory_link(dest, os.lstat(long_path(dest)))
+            if not in_the_way:
+                raise
+        else:
+            self._old_entry_gone(dest, _OldEntry.REPLACED)
+            return
+        os.unlink(long_path(dest))
+        self._old_entry_gone(dest, _OldEntry.REMOVED)
+        os.rename(long_path(tmp), long_path(dest))
 
     def _land_on_free_name(
         self, tmp: Path, dest: Path, member: ArchiveMember
