@@ -9,6 +9,15 @@ name: archivey-speedups wheels
 #   • a pull request that touches only a Python twin, a decoder a twin wraps or a test
 #     of them -> the Linux x86_64 wheel alone, its tests and archivey's tests with it;
 #     no Rust checks, sdist or metadata check (the job `scope`)
+#   • a stacked pull request (its base is another pull request's branch, not main)
+#     -> the same without the macOS wheels, until its base becomes main. The
+#     organization has five Macs, shared with the merge queue: on 2026-12-24 stacked
+#     pull requests had 12 of the 17 macOS jobs running or waiting, and merge groups
+#     waited up to 82 minutes for theirs. GitHub sends `edited` when the base changes,
+#     also when it moves the pull request itself after the lower one merges (not while
+#     it conflicts with main; the push that fixes that starts a run). Until the macOS
+#     legs pass, the PR dashboard shows its CI as pending (`MAC_LEGS` in
+#     scripts/review/pr_dashboard.py) and does not queue it.
 #   • pushing a `speedups-v*` tag                              -> real PyPI
 #   • Run workflow -> target=testpypi                        -> TestPyPI (dry run)
 #   • Run workflow -> target=pypi                            -> real PyPI from the ref
@@ -41,6 +50,7 @@ on:
     tags:
       - 'speedups-v*'
   pull_request:
+    types: [opened, reopened, synchronize, edited]
     paths:
       - packages/archivey-speedups/**
       - .github/workflows/speedups-publish.yml
@@ -55,6 +65,12 @@ on:
       - src/archivey/internal/streams/codecs/lharc_decoder.py
       - src/archivey/internal/streams/codecs/lzh_decoder.py
       - src/archivey/internal/streams/codecs/zip_legacy_decoder.py
+      # PPMd has no twin: its codec picks the kernel or pyppmd.
+      - src/archivey/internal/streams/codecs/ppmd_codec.py
+      - src/archivey/internal/streams/codecs/ppmd_decoder.py
+      # Nor has Brotli: its codec asks for the kernel, else the brotli package.
+      - src/archivey/internal/streams/codecs/brotli_codec.py
+      - src/archivey/internal/streams/codecs/core_handler.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - src/archivey/internal/streams/codecs/lzfse_decoder.py
       - src/archivey/internal/streams/codecs/lzo_decoder.py
@@ -72,6 +88,13 @@ on:
       - tests/test_arj.py
       - tests/test_zip_reduce_dcl.py
       - tests/test_zip_legacy_methods.py
+      - tests/test_ppmd_crash_isolation.py
+      - tests/test_ppmd_raw_streams.py
+      - tests/test_zip_native_codecs.py
+      - tests/test_zip_walk_codec_end.py
+      - tests/test_brotli_chain_decode.py
+      - tests/test_brotli_framing_gate.py
+      - tests/test_stream_trailing_data.py
   workflow_dispatch:
     inputs:
       target:
@@ -86,13 +109,21 @@ permissions:
 
 concurrency:
   # A new push to a PR cancels that PR's previous run. A tag or a dispatch gets its own
-  # group, so nothing cancels a publish.
-  group: speedups-publish-${{ github.event.pull_request.number || github.run_id }}
+  # group, so nothing cancels a publish. `edited` is also sent for a title or body edit:
+  # that run skips every job (the job `scope`), and in the shared group it would still
+  # cancel the push's run, so it has a group of its own.
+  group: >-
+    speedups-publish-${{ github.event.pull_request.number || github.run_id }}${{ github.event.action == 'edited' && (github.event.changes.base == null || github.event.pull_request.base.ref != 'main') && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
   PACKAGE: packages/archivey-speedups
 
+# GitHub names a skipped job by the text of its `name`, with expressions unread. The
+# `${{ github.event.unset }}` below is a field no event has, so it adds nothing to the
+# name of a job that runs; one that a text edit's run skips keeps it in its name, so the
+# skipped check does not replace, and hide, the result of the real one. (A constant
+# expression, `${{ 'scope' }}`, does not work: GitHub reads that one.)
 jobs:
   # Which wheels a run builds. A pull request that changes neither the package nor how
   # this file builds and tests it cannot change a wheel: what it can break is that a
@@ -101,7 +132,11 @@ jobs:
   # skipped. They are ten jobs, macOS among them, and the organization runs 20 jobs at
   # once, shared with the merge queue. Every other run, and a diff git cannot read, builds everything.
   scope:
-    name: scope
+    name: scope${{ github.event.unset }}
+    # Every other job needs this one, so they are all skipped with it.
+    if: >-
+      github.event.action != 'edited'
+      || (github.event.changes.base != null && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -116,6 +151,7 @@ jobs:
       - name: Choose the wheels
         id: scope
         env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           LEGS: |
             [
               { "name": "manylinux x86_64", "os": "ubuntu-latest", "target": "x86_64", "manylinux": "manylinux_2_28", "libc": "glibc" },
@@ -135,12 +171,15 @@ jobs:
               scripts/ci/speedups_test_installed.sh; then
             full=false
             LEGS="$(jq '[.[] | select(.name == "manylinux x86_64")]' <<< "$LEGS")"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$BASE_REF" != main ]; then
+            # A stacked pull request: no macOS until its base is main (see the top).
+            LEGS="$(jq '[.[] | select(.name | startswith("macOS") | not)]' <<< "$LEGS")"
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "legs=$(jq -c . <<< "$LEGS")" >> "$GITHUB_OUTPUT"
 
   rust-checks:
-    name: cargo fmt, clippy and test
+    name: cargo fmt, clippy and test${{ github.event.unset }}
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-latest
@@ -248,7 +287,7 @@ jobs:
           if-no-files-found: error
 
   sdist:
-    name: sdist
+    name: sdist${{ github.event.unset }}
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-latest
@@ -280,7 +319,7 @@ jobs:
       - name: Check sdist contents
         run: |
           got="$(tar tzf dist/archivey_speedups-*.tar.gz | cut -d/ -f2 | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ')"
-          want="$(printf '%s\n' .gitignore CHANGELOG.md Cargo.lock Cargo.toml LICENSE PKG-INFO README.md bench pyproject.toml python src tests | LC_ALL=C sort -u | paste -sd' ')"
+          want="$(printf '%s\n' .gitignore CHANGELOG.md Cargo.lock Cargo.toml LICENSE PKG-INFO README.md bench pyproject.toml python src tests vendor | LC_ALL=C sort -u | paste -sd' ')"
           if [ "$got" != "$want" ]; then
             echo "::error::the sdist holds top-level entries [$got], expected [$want]" >&2
             exit 1
@@ -301,7 +340,7 @@ jobs:
     # archivey's own tests of the code that uses the kernels (the switch, the decoder
     # child, the plugin helper, the CAB, 7z and .Z call sites), with the Linux x86_64
     # wheel installed. The main CI does not install the package, so there they skip.
-    name: archivey's tests with the wheel
+    name: archivey's tests with the wheel${{ github.event.unset }}
     needs: wheels
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -328,8 +367,12 @@ jobs:
           tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
           tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
           tests/test_zip_reduce_dcl.py tests/test_zip_legacy_methods.py
+          tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
+          tests/test_zip_walk_codec_end.py tests/test_zip_native_codecs.py
+          tests/test_brotli_chain_decode.py tests/test_brotli_framing_gate.py
+          tests/test_stream_trailing_data.py
   check:
-    name: distribution metadata
+    name: distribution metadata${{ github.event.unset }}
     needs: [wheels, sdist]
     runs-on: ubuntu-latest
     timeout-minutes: 10

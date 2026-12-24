@@ -78,7 +78,7 @@ would let old code silently acquire new semantics.
 
 ## Use member_id for the join
 
-[The data model](../../openspec/specs/archive-data-model/spec.md) pairs the
+[The data model](../../dev-docs/topics/member-model.md) pairs the
 reader and `member_id` for source identity. Registration precedes delivery
 under the [reading contract](../../openspec/specs/archive-reading/spec.md).
 Use the public integer within **one reader**. There is no need for a second

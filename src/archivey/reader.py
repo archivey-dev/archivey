@@ -580,7 +580,7 @@ class ForwardArchiveReader(ABC):
     @property
     @abstractmethod
     def cost(self) -> CostReceipt:
-        """The listing/access cost receipt for this archive (see ``access-mode-and-cost``)."""
+        """The listing/access cost receipt for this archive."""
         ...
 
     @property

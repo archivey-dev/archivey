@@ -38,6 +38,16 @@ class PpmdChildAllocationError(RuntimeError):
     """
 
 
+def model_allocation_message(mem_size: int) -> str:
+    """The error for a model that cannot be allocated in this process."""
+    return (
+        "The PPMd decoder could not allocate this member's model "
+        f"(mem_size={mem_size} bytes). A memory limit on this process (a container "
+        "limit, RLIMIT_AS) is the likely cause. Run with more memory, or lower "
+        "DecoderLimits.max_decoder_memory to refuse such members up front."
+    )
+
+
 def _allocation_error(mem_size: int, detail: str) -> PpmdChildAllocationError:
     return PpmdChildAllocationError(
         f"The PPMd decoder process could not allocate this member's model "

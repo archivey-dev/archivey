@@ -260,6 +260,7 @@ value archivey.DiagnosticCode.MEMBER_FOUND_BY_SCAN = 'member_found_by_scan'
 value archivey.DiagnosticCode.ARCHIVE_REGION_SKIPPED = 'archive_region_skipped'
 value archivey.DiagnosticCode.SALVAGE_UNAVAILABLE = 'salvage_unavailable'
 value archivey.DiagnosticCode.MEMBER_NAME_UNKNOWN = 'member_name_unknown'
+value archivey.DiagnosticCode.MEMBER_HIDDEN = 'member_hidden'
 property archivey.DiagnosticCode.group: DiagnosticGroup
 class archivey.DiagnosticPolicy()
 init archivey.DiagnosticPolicy(*, ignore: Iterable[DiagnosticCode | DiagnosticCodeStr] | None = None, raise_on: Iterable[DiagnosticCode | DiagnosticCodeStr] | None = None) -> None
@@ -284,6 +285,7 @@ method archivey.ExtractionReport.raise_for_failure(self) -> None
 class archivey.FormatDetectionError(OpenError)
 init archivey.FormatDetectionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.FormatDetectionError.report: ExtractionReport | None
+field archivey.FormatDetectionError.unavailable_tiers: tuple[TierSkip, ...]
 class archivey.FormatPolicy()
 init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), providers: Iterable[str] | None = None, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | str] = (), only_libraries: Iterable[OptionalLibrary | str] | None = None, plugins: bool | None = None) -> None
 field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
@@ -1015,6 +1017,8 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'salvage_unavailable'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'salvage-unavailable'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unknown'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member_hidden'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member-hidden'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'scan_directory_vanished'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'scan-directory-vanished'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_name_differs'
@@ -1240,7 +1244,7 @@ field archivey.diagnostics.RegionSkippedContext.segment: int | None = None
 field archivey.diagnostics.RegionSkippedContext.volume_index: int | None = None
 method archivey.diagnostics.RegionSkippedContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.SalvageScanContext(_JsonSafeContext)
-init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
+init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
 field archivey.diagnostics.SalvageScanContext.archive_name: str | None = None
 field archivey.diagnostics.SalvageScanContext.confirmed: bool = False
 field archivey.diagnostics.SalvageScanContext.decoded_offset_known: bool = True
@@ -1248,7 +1252,7 @@ field archivey.diagnostics.SalvageScanContext.format: str = ''
 field archivey.diagnostics.SalvageScanContext.kind: Literal['salvage_scan'] = 'salvage_scan'
 field archivey.diagnostics.SalvageScanContext.member_id: int | None = None
 field archivey.diagnostics.SalvageScanContext.member_name: str = ''
-field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment'] = 'header_search'
+field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header'] = 'header_search'
 field archivey.diagnostics.SalvageScanContext.offset: int = 0
 field archivey.diagnostics.SalvageScanContext.segment: int | None = None
 field archivey.diagnostics.SalvageScanContext.unchecked: tuple[str, ...] = ('position',)
@@ -1685,6 +1689,15 @@ function archivey.formats.unix_member_type(mode: int, *, has_data: bool) -> tupl
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
+class archivey.speedups.BrotliDecompressor(Protocol)
+init archivey.speedups.BrotliDecompressor(*args, **kwargs)
+method archivey.speedups.BrotliDecompressor.close(self) -> None
+method archivey.speedups.BrotliDecompressor.decompress(self, data: bytes | bytearray | memoryview, max_length: int = -1) -> bytes
+property archivey.speedups.BrotliDecompressor.eof: bool
+property archivey.speedups.BrotliDecompressor.needs_input: bool
+property archivey.speedups.BrotliDecompressor.unused_data: bytes
+class archivey.speedups.BrotliFactory(Protocol)
+init archivey.speedups.BrotliFactory(*args, **kwargs)
 class archivey.speedups.Crc16(Protocol)
 init archivey.speedups.Crc16(*args, **kwargs)
 class archivey.speedups.LzhDecompressor(Protocol)
@@ -1724,7 +1737,7 @@ method archivey.speedups.LzxDecompressor.set_output_size(self, output_size: int,
 property archivey.speedups.LzxDecompressor.total_out: int
 class archivey.speedups.LzxFactory(Protocol)
 init archivey.speedups.LzxFactory(*args, **kwargs)
-alias archivey.speedups.SpeedupName = Literal['adc', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
+alias archivey.speedups.SpeedupName = Literal['adc', 'brotli', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
 class archivey.speedups.ZipLegacyDecompressor(Protocol)
 init archivey.speedups.ZipLegacyDecompressor(*args, **kwargs)
 method archivey.speedups.ZipLegacyDecompressor.close(self) -> None

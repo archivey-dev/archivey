@@ -25,6 +25,7 @@ from archivey.internal.backends.zip import (
     reader as zip_reader,
 )
 from tests.conftest import requires
+from tests.memory_util import collector_paused
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
 from tests.zipcrypto import build_zipcrypto_zip
@@ -282,7 +283,10 @@ def _pass_calls(data: bytes) -> int:
         if event == "call":
             calls += 1
 
-    with archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as archive:
+    with (
+        archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as archive,
+        collector_paused(),
+    ):
         sys.setprofile(count)
         try:
             with pytest.raises(CorruptionError, match="no local header"):

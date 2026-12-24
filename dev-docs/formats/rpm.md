@@ -60,7 +60,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the first that differs, SHA-256 before SHA-1. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
-| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked, and each read of it reports `DIGEST_UNVERIFIABLE`. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23) |
+| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. The listing gives the digest in `member.hashes`. Archivey reads MD5, SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; under any other algorithm id the file is unchecked and has no digest in `member.hashes`, and each read of it reports `DIGEST_UNVERIFIABLE` | Bytes that differ from the package's own record must not pass as the file (DR-1). An algorithm that archivey does not have cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23) |
 
 **Refusals and damage**
 
@@ -205,7 +205,8 @@ How the reader behaves past those rules today, not promised:
   not reported.
 
 A regular file's digest (Guarantees, Checksums) is a `MemberDigest`, checked as the data
-is read. It is not in `ArchiveMember.hashes`, which holds only `HashAlgorithm` names.
+is read. The listing puts it in `ArchiveMember.hashes`, under the name `FILEDIGESTALGO`
+gives, for the six algorithms that archivey reads.
 
 ### 2.4 Extract
 

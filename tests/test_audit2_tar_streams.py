@@ -486,7 +486,7 @@ def test_accelerated_member_stream_seeks_like_the_stdlib_one(codec: str) -> None
 def test_tar_out_of_range_uid_does_not_abort_trusted_extraction(
     uid: int, streaming: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """error-handling: nothing the library raises is a builtin. A PAX ``uid`` record
+    """Nothing the library raises is a builtin. A PAX ``uid`` record
     (or a base-256 uid field) can hold any integer; the TAR reader passes it through
     unchecked, and ``_apply_metadata`` catches only ``OSError`` around ``os.chown``,
     which raises ``OverflowError`` before any syscall. ``geteuid`` is patched to 0,
@@ -529,7 +529,7 @@ def _sparse_huge(kind: str, realsize: int) -> bytes:
 def test_tar_sparse_realsize_past_any_file_is_typed(
     realsize: int, kind: str, streaming: bool
 ) -> None:
-    """error-handling: archive content never surfaces as a builtin exception. T3
+    """Archive content never surfaces as a builtin exception. T3
     refused a plain size of 2**63 or more; a sparse member's logical size comes from
     the GNU ``realsize`` field or ``GNU.sparse.realsize`` instead, and nothing bounded
     it. tarfile fills the trailing hole with ``NUL * length``, which raises

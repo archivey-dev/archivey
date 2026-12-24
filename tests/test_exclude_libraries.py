@@ -233,6 +233,7 @@ def _ppmd_and_lzma2_7z(tmp_path: Path) -> Path:
 @_both_forms
 @requires("pyppmd")
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_an_excluded_pyppmd_refuses_only_the_ppmd_member(tmp_path: Path) -> None:
     path = _ppmd_and_lzma2_7z(tmp_path)
     config = _excluding("pyppmd")
@@ -259,6 +260,7 @@ def test_an_excluded_pyppmd_refuses_only_the_ppmd_member(tmp_path: Path) -> None
 @_both_forms
 @requires("pyppmd")
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_threads_with_and_without_the_exclusion_get_their_own_answer(
     tmp_path: Path,
 ) -> None:
@@ -347,7 +349,9 @@ _NEVER_IMPORTED = textwrap.dedent(
     del sys.modules["brotli"]
     from archivey import ArchiveyConfig, FormatPolicy, PackageNotInstalledError
     from archivey import open_stream
-    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={{"brotli"}}))
+    # archivey-speedups decodes Brotli too.
+    off = {{"brotli", "archivey_speedups"}}
+    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries=off))
     try:
         open_stream(io.BytesIO(data), format="br", config=config).read()
     except PackageNotInstalledError as exc:

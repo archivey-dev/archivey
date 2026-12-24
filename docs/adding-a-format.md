@@ -17,7 +17,7 @@ and it is not public.
 
 !!! warning "Experimental"
     `archivey.formats` is experimental and outside the
-    [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
+    [stability policy](versioning.md): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
     the name that exists only for it, `FormatPolicy.replace`. Pin the
     exact archivey version your plugin is tested with (`archivey==X.Y.Z`).
@@ -1205,8 +1205,8 @@ the path the archive was opened from, or `None` when it was opened from a stream
 
 ## Fast decoders from archivey-speedups
 
-archivey-speedups, archivey's optional Rust package, has fast versions of some
-decoders. A reader asks for one by name with `context.speedup()`, and a codec with
+archivey-speedups, archivey's optional Rust package, makes some decoders faster and safer, with the
+same results either way. A reader asks for one by name with `context.speedup()`, and a codec with
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
@@ -1219,14 +1219,14 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"adc"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`, `"lzx"` and
-`"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives the same
-bytes and raises the same errors as a correct Python decoder of the same interface, so the
-choice changes speed only. When a speedup runs in a decoder child, archivey gives
-the child back when the reader closes (for `context.speedup()`) or when the member
-stream closes (for `call.speedup()`). It does so too when the reader's `open` or the
-handler's `decompressor()` raises. A reader that makes an `"lzw"` or `"lzx"`
-decompressor for each member calls its `close()` when the member is done, so it does
+The names are `"adc"`, `"brotli"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`,
+`"lzx"` and `"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives
+the same bytes and raises the same errors as a correct Python decoder of the same interface, so the
+choice changes speed only. `"brotli"` also reports where a stream ends, which the `brotli` package
+can't. When a speedup runs in a decoder child, archivey gives the child back when the reader closes
+(for `context.speedup()`) or when the member stream closes (for `call.speedup()`). It does so too
+when the reader's `open` or the handler's `decompressor()` raises. A reader that makes an `"lzw"` or
+`"lzx"` decompressor for each member calls its `close()` when the member is done, so it does
 not hold a decoder child per member until the reader closes. Closing twice is harmless,
 so archivey's own close at the end does no harm. The Python decoder you keep for the
 `None` case needs a `close()` too, one that does nothing.
@@ -1566,7 +1566,7 @@ Answer `PROBABLE` for a match, or `GUESS` for a weak one, which detection raises
 ### Reading the input again
 
 A library that fails the same way on damage and on bytes after the end of its stream
-(`brotli` does) cannot tell its caller where the stream ended. Its decoder can find out
+(the `brotli` package does) cannot tell its caller where the stream ended. Its decoder can find out
 by decoding part of the input a second time: `call.reopen_input()` returns a new,
 independent, seekable reader of the decoder's input. Its offset 0 is the first byte fed
 to this decoder (also for one built at a restart point), and it reads to the end of the

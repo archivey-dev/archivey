@@ -21,7 +21,7 @@ import pytest
 
 if TYPE_CHECKING:
     from archivey.reader import ForwardArchiveReader
-    from archivey.types import ArchiveMember
+    from archivey.types import ArchiveMember, OptionalLibrary
 
 
 # Whether this is CPython. Tests that pin CPython's exact wording or object lifetimes
@@ -569,6 +569,31 @@ def pytest_configure(config: pytest.Config) -> None:
         derandomize=True,
     )
     settings.load_profile("archivey")
+
+
+@pytest.fixture
+def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode PPMd with pyppmd (or refuse it, where that is absent or turned off) also
+    where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    monkeypatch.setattr(kernels, "ppmd", lambda excluded, *, isolated: None)
+
+
+@pytest.fixture
+def brotli_through_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode Brotli with the ``brotli`` package (or refuse it, where that is absent or
+    turned off) also where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    find = kernels.decoding_kernels
+
+    def without_brotli(
+        name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+    ) -> object | None:
+        return None if name == "brotli" else find(name, excluded, isolated=isolated)
+
+    monkeypatch.setattr(kernels, "decoding_kernels", without_brotli)
 
 
 @pytest.fixture

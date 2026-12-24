@@ -285,6 +285,7 @@ def test_a_zstd_member_of_several_frames_ends_after_its_last(signed: bool) -> No
 
 
 @requires("pyppmd")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_with_no_size_decodes_in_a_child_unless_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

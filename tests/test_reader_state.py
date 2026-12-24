@@ -645,7 +645,7 @@ def test_a_pass_still_held_is_refused_after_the_collection(tmp_path: Path) -> No
 
 
 def test_an_overlap_refusal_is_a_plain_usage_error(tmp_path: Path) -> None:
-    # The docs and the error-handling spec promise ArchiveyUsageError itself for an
+    # The docs and topics/errors.md promise ArchiveyUsageError itself for an
     # overlap; the mark that lets a collection retry it stays off the type.
     with open_archive(_zip_with_files(tmp_path)) as reader:
         first, second = reader.members()

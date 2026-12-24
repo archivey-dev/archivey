@@ -7,7 +7,7 @@ extraction. The interface is experimental: any release may change it. What a plu
 to do, and what each call does, is in [the guide](../../docs/adding-a-format.md) and in
 the docstrings of `src/archivey/formats.py`. This page has what the
 program that uses a plugin may rely on, and how archivey's side works. How an installed
-package is found is on a page of its own, `dev-docs/topics/plugin-packages.md`.
+package is found is on a page of its own, [`plugin-packages.md`](plugin-packages.md).
 
 ## Guarantees
 
@@ -91,7 +91,7 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
   plugin's calls while the caller's callback runs, so the callback may take as long as
   a person does, and other members can be read. The lock that orders a listing stays
   held. A call that would wait for that listing raises when it comes from the callback
-  and waits when it comes from another thread (`dev-docs/topics/concurrency.md`).
+  and waits when it comes from another thread ([`concurrency.md`](concurrency.md)).
 - **No call is repeated for a password.** `open_member` runs once and its `then` once,
   however many passwords are tried. What was tried is kept with the request.
 - **Opening again.** The password that won is kept for each request, by the call that
@@ -111,7 +111,7 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
 
 - **Seek points.** The points a decoder reports, those of `seek_index` and those of
   `further_stream_restarts` go into the one seek table that archivey's own codecs use,
-  with its caps (`dev-docs/topics/seeking.md`). An index is taken one block at a time,
+  with its caps ([`seeking.md`](seeking.md)). An index is taken one block at a time,
   so that a file of millions of tiny blocks costs no more memory than the caps.
 - **Why a block's state is limited to 256 bytes of plain values.** It is kept for each
   block, compared between decodes, and sent to a decoder child. The charge is fixed and

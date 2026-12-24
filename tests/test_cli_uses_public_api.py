@@ -97,9 +97,9 @@ def test_the_allowlist_admits_one_statement_not_its_file(tmp_path: Path) -> None
 # Private attributes the CLI may read on an object that is not its own, keyed like
 # ``ALLOWED_INTERNAL_IMPORTS`` by ``file: expression``, so an entry admits that
 # expression in that file and not the same attribute name on another object or in
-# another module. The four dry-run fields are the ``cli`` spec's recorded exception; the
-# rest are argparse's (``_actions``, ``_SubParsersAction``) and the CLI's own namespace
-# default (``_reserved_message``), none of which belong to the library.
+# another module. The four dry-run fields are the recorded exception (``topics/cli.md``
+# §5); the rest are argparse's (``_actions``, ``_SubParsersAction``) and the CLI's own
+# namespace default (``_reserved_message``), none of which belong to the library.
 #
 # The guard reads attribute syntax only: ``getattr(member, "_name")`` and other
 # dynamic lookups are invisible to it, so a read spelled that way is a review matter.

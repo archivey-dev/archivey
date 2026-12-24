@@ -255,6 +255,11 @@ fuzz = [
     "atheris>=3.0.0; python_version >= '3.12'",
 ]
 
+[tool.uv.dependency-groups]
+# Soup Sieve (through mkdocs-llmstxt) has security fixes only in versions that need
+# Python 3.11.5. Without this floor the lock keeps an old copy for 3.11.0 to 3.11.4.
+docs = { requires-python = ">=3.11.5" }
+
 # The sdist carries what a build needs, plus the changelog. Without this list hatch
 # packs every tracked file (openspec/, review/, dev-docs/, .claude/, tests/ ...), which
 # made the 0.2.0rc1 sdist about 7.5 MB. tests/ stays out on purpose: it would add about
@@ -412,7 +417,7 @@ timeout_method = "thread"
 
 markers = [
     "sample_archives: declarative parametrization over sample archives and config variants",
-    "concurrent_reader: post-materialization MemberStreams.CONCURRENT seam (also run under free-threaded CI)",
+    "concurrent_reader: several member streams of one reader read from threads (also run under free-threaded CI)",
     "ppmd_native_stress: PPMd native stress (non-blocking PPMd native stress workflow only)",
     "allow_resource_leaks: skip the leak-oracle fail for this test (still reaps)",
 ]

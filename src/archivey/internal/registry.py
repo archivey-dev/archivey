@@ -8,7 +8,7 @@ Availability is then derived centrally from the optional dependency's module-or-
 sentinel, so the registry can report a tri-state, compositional
 :class:`~archivey.types.FormatSupport` (FULL / PARTIAL / NONE) and produce install-hint
 errors, rather than silently dropping a format whose dependency is absent (see
-``backend-registry``).
+``dev-docs/topics/format-support.md``).
 
 Who writes it:
 
@@ -813,7 +813,8 @@ class BackendRegistry:
         replacement: type[FormatHandler] | None = None,
         config: ArchiveyConfig = DEFAULT_ARCHIVEY_CONFIG,
     ) -> FormatAvailability:
-        """Compute the tri-state support of ``fmt`` compositionally (see ``backend-registry``).
+        """Compute the tri-state support of ``fmt`` compositionally
+        (see ``dev-docs/topics/format-support.md``).
 
         ``check_programs`` also asks the backend for missing external programs
         (``ReadBackend.missing_programs``), which can run them to identify them. Only
@@ -916,7 +917,7 @@ class BackendRegistry:
         # The format's own stream codec — a bare single-file compressor's sole codec, or
         # the outer codec of a compressed tar (`tar.<codec>`). With it missing the archive
         # cannot even be listed, so the format is NONE (the single-codec rule in
-        # ``backend-registry``), not PARTIAL.
+        # ``dev-docs/topics/format-support.md``), not PARTIAL.
         if fmt.stream != StreamFormat.UNCOMPRESSED:
             stream_codec = codec_for_stream_format(fmt.stream)
             if not is_codec_available(stream_codec, excluded):

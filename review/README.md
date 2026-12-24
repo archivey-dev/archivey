@@ -59,7 +59,7 @@ Briefs reference this section instead of repeating it.
   from code (`file:line`), behaviour-focused (a fix-worthy finding names the
   concrete input/state that triggers it), with a runnable repro where practical.
   **Pause and ask** rather than silently resolving a spec/design discrepancy
-  (`CONTRIBUTING.md` §Working with the specs); a design question no spec covers goes
+  (`CONTRIBUTING.md` §Working with the contract); a design question no spec covers goes
   through `dev-docs/design-rules.md` first.
 
 ## Provenance notes
