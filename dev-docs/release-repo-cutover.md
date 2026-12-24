@@ -62,18 +62,13 @@ Do these in order — the `archivey` name must be free before this repo can take
    custom domain if one was used.
 5. **PyPI publishing** *(done; the owner is `archivey-dev` since the move)* (see
    `.github/workflows/publish.yml`):
-    - Configure Trusted Publishing on **PyPI** for owner `davitf`, repo `archivey`,
-      workflow `publish.yml`, environment `pypi`, and on **TestPyPI** with environment
-      `testpypi`. Do it twice on each index: once for project `archivey` and once for
-      project `archivey-cli` (the CLI companion in `packages/archivey-cli`, published by
-      the same run). A new project is a "pending publisher" until its first upload.
-    - Run the TestPyPI dry run before the first tag: it is the first upload of both new
-      projects through one workflow. The two projects upload in separate steps, each with
-      its own token, and with `skip-existing`, so if the `archivey-cli` step fails a
-      re-run publishes only what is missing.
-    - Create the GitHub `pypi` environment with a protection rule (required reviewer).
-    - Done: the workflow no longer routes on the `archivey-2` name; a `v*` tag goes to
-      PyPI and a manual run picks `testpypi` or `pypi` (see the header of `publish.yml`).
+    - Trusted Publishing is set up on **PyPI** and **TestPyPI** for `archivey` and
+      `archivey-cli`, and both projects have releases on both indexes. The header of
+      `publish.yml` lists the settings.
+    - The two projects upload in separate steps, each with its own token, and with
+      `skip-existing`, so if the `archivey-cli` step fails a re-run publishes only what is
+      missing.
+    - A `v*` tag goes to PyPI, and a manual run picks `testpypi` or `pypi`.
 6. **Local prose references** — done: `CLAUDE.md` and `AGENTS.md` no longer name
    `archivey-2`.
     - `dev-docs/history/COMPARISON.md` — leave unchanged; it is a historical record of the
