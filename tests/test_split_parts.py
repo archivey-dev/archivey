@@ -1,4 +1,4 @@
-"""Files cut into ``name.EXT.partN`` byte slices (``archive-reading`` §volumes).
+"""Files cut into ``name.EXT.partN`` byte slices (``dev-docs/topics/volumes.md``).
 
 ``split -b … --numeric-suffixes=1 x.tar.gz x.tar.gz.part`` cuts one file into
 ``x.tar.gz.part01`` … with no regard for its format, and download sites publish large

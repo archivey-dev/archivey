@@ -1,6 +1,6 @@
 """A member's data error stays with that member; the pass reads on past it.
 
-``archive-reading`` "Bounded-memory sequential streaming via stream_members": a damaged
+``dev-docs/topics/reading-members.md`` "Reading data": a damaged
 member raises from its own stream read, ``stream_members()`` then yields the members
 after it whenever the walk can reach them, and the pass ends without raising. Members
 after the damage in the same solid block raise their own error; a later solid block reads

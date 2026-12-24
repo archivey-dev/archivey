@@ -815,7 +815,7 @@ def test_a_reader_opened_without_parent_starts_its_own_nest() -> None:
     assert budget.decoded_bytes == _MEMBER
 
 
-# --- Joining a nest (archive-reading, "A reader opened inside another joins its nest")
+# --- Joining a nest (`dev-docs/topics/nested-archives.md`, "Opening")
 
 
 def _payload(size: int, zeros_per_byte: int, seed: int = 1) -> bytes:
@@ -982,7 +982,7 @@ def test_extraction_limits_stay_per_call(tmp_path) -> None:
             child.extract_all(tmp_path / "c2", limits=ok)
 
 
-# --- The nest ratio (archive-reading, "Limits apply per nest", Ratio) ---------------
+# --- The nest ratio (`dev-docs/topics/nested-archives.md`, "Limits") ---------------
 
 _RATIO = ArchiveyConfig(
     decoder_limits=DecoderLimits(max_ratio=100, ratio_activation_threshold=64 * 1024)

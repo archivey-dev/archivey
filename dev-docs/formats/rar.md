@@ -879,13 +879,13 @@ same **rc 3 after 839** — both stop at the volume-1 boundary.
 **Data encryption is `unrar`'s, and `unrar` takes one password.** A list is therefore
 resolved before the spawn. A RAR5 member's encryption record carries the same PswCheck
 the header block does, so the reader tries the candidates against it (known-good, then
-the list, then the provider, per `archive-reading`) and hands `unrar` the one it accepts.
-The winner is cached per salt, KDF cost and check; `rar` writes one salt per run, so an
-archive usually costs two key derivations per candidate tried (PswCheck, then HashKey;
-three when archivey decrypts a stored member itself), not two per member. The
-cost of each derivation is the archive's `kdf_count`, and an archive that salts every
-member defeats the cache; `DecoderLimits.max_key_derivation_rounds` bounds the total
-(threat-model O18). The tweaked-digest HashKey comes from the
+the list, then the provider, per [`passwords.md`](../topics/passwords.md)) and hands
+`unrar` the one it accepts. The winner is cached per salt, KDF cost and check; `rar`
+writes one salt per run, so an archive usually costs two key derivations per candidate
+tried (PswCheck, then HashKey; three when archivey decrypts a stored member itself), not
+two per member. The cost of each derivation is the archive's `kdf_count`, and an archive
+that salts every member defeats the cache; `DecoderLimits.max_key_derivation_rounds`
+bounds the total (threat-model O18). The tweaked-digest HashKey comes from the
 password the member is decoded with (`_digest_password`), so a pass makes a member's
 digest checks only once its process has started, when a provider has answered. A pass
 (`stream_members`, one `unrar p` for the whole archive) and a plain member of a solid

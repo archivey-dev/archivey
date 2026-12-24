@@ -10,7 +10,7 @@ This brief departs from the [review layout](../README.md) so each proposal
 can circulate with its evidence. Section 7 contains the experiment brief.
 The rest records the maintainer's initial preferences and
 proposes choices for review. The current
-[reading contract](../../openspec/specs/archive-reading/spec.md)
+[reading contract](../../dev-docs/topics/reading-members.md)
 still applies. Proposed spellings below are illustrative. This review covers correctness,
 resource ownership, cost and upgrades. It excludes security.
 

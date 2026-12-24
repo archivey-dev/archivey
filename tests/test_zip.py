@@ -1574,10 +1574,11 @@ def test_concurrent_open_members_interleaved_stream_source(simple_zip: Path) -> 
 
 
 def test_read_after_source_close_raises_typed_error() -> None:
-    # archive-reading "fail loudly" scenario: once the caller's source stream is closed,
-    # reading a still-open member stream surfaces a typed error at the reader boundary —
-    # not a raw ValueError, and not a misleading CorruptionError. The member must exceed
-    # ZipExtFile's read-ahead so the second read actually touches the closed source.
+    # `dev-docs/topics/reading-members.md`, "Opening": once the caller's source stream
+    # is closed, reading a still-open member stream surfaces a typed error at the reader
+    # boundary — not a raw ValueError, and not a misleading CorruptionError. The member
+    # must exceed ZipExtFile's read-ahead so the second read actually touches the closed
+    # source.
     payload = bytes(range(256)) * 1024  # 256 KiB, incompressible-ish and > read-ahead
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:

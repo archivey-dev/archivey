@@ -1,5 +1,5 @@
-"""GNU tar multi-volume sets (``tar -M``) read as one archive (``archive-reading``
-§volumes).
+"""GNU tar multi-volume sets (``tar -M``) read as one archive
+(``dev-docs/topics/volumes.md``).
 
 The sets in ``tests/fixtures/external/tar_multivolume_gnu/`` were written by GNU tar
 1.35 (its README gives the command). Every volume after the first opens with an ``M``

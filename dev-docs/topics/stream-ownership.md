@@ -31,7 +31,7 @@ decoder means "do not close the inner." Silence on a `DelegatingStream` means
 | TAR `_owned_stream`, RAR `_owned_concat` | what the reader built itself | not a wrapper flag; see §4 |
 
 The public contract is the borrow default: archivey never closes a
-caller-supplied `BinaryIO` (`openspec/specs/archive-reading/spec.md`). Views and
+caller-supplied `BinaryIO` ([`reading-members.md`](reading-members.md)). Views and
 decoders sit on those handles, so they borrow. `DelegatingStream` is a 1:1
 stand-in in a close chain, so it owns.
 

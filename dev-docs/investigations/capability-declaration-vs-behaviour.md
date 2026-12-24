@@ -12,12 +12,12 @@ being off the ABC is moot (there is no attribute).
 
 **Note (2026-09-26, `stream_members()` never seeks):** a `stream_members()` handle is
 now forward-only on every format, with or without `seekable_members=True`
-(`archive-reading` spec). The `stream_members_seekable` check enforces that: a pass
-handle that reports `seekable() True` or accepts `seek(0)` is `DELIVERED-NOT-DECLARED`.
-It used to record the flag and return `OK` whatever it saw. The snapshot was
-regenerated on 2026-09-26 and also takes in verdicts that had already moved on
-`main`: zip-aes `seekable_opt_in` is `OK` on all three rows (WinZip AES members seek
-since #480), and the single-file `listing_cost` rows other than gz are `OK`
+([`reading-members.md`](../topics/reading-members.md)). The `stream_members_seekable`
+check enforces that: a pass handle that reports `seekable() True` or accepts `seek(0)`
+is `DELIVERED-NOT-DECLARED`. It used to record the flag and return `OK` whatever it saw.
+The snapshot was regenerated on 2026-09-26 and also takes in verdicts that had already
+moved on `main`: zip-aes `seekable_opt_in` is `OK` on all three rows (WinZip AES members
+seek since #480), and the single-file `listing_cost` rows other than gz are `OK`
 (listing now records `seeks=1 decomp=1`). The tables and the "Violations"
 section below are still the 2026-09-17 run; read the JSON for current verdicts.
 

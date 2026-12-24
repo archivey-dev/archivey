@@ -1,11 +1,11 @@
 """archivey never closes a stream the caller handed it.
 
-``archive-reading`` states it as a rule ("Archivey SHALL never close a caller-supplied
-``BinaryIO``") and the stream layer keeps it by borrowing rather than owning. Those are
-both about *wrappers*, though, and a rule about wrappers can be broken from outside them:
-a caller's own object reaching a backend unwrapped is one owning wrapper away from being
-closed. ``SeekCountingStream`` is such a wrapper, in the ZIP and compressed-TAR close
-chains whenever measurement is on.
+``dev-docs/topics/reading-members.md`` states it as a rule ("A file object that the
+caller passes in is never closed by archivey") and the stream layer keeps it by
+borrowing rather than owning. Those are both about *wrappers*, though, and a rule about
+wrappers can be broken from outside them: a caller's own object reaching a backend
+unwrapped is one owning wrapper away from being closed. ``SeekCountingStream`` is such a
+wrapper, in the ZIP and compressed-TAR close chains whenever measurement is on.
 
 So this module tests the rule end to end, at the entry points, over the object the caller
 actually passed: every format from a stream, both of the two commonest stream shapes, with
