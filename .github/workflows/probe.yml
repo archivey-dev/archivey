@@ -1,0 +1,26 @@
+name: name probe
+on:
+  push:
+    branches: [claude/project-thread-8zed0f-stackprobe]
+permissions: {}
+jobs:
+  root:
+    name: ${{ github.event_name == 'push' && 'root (text edit)' || 'root' }}
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps: [{run: "true"}]
+  child:
+    name: ${{ github.event_name == 'push' && 'child (text edit)' || 'child' }}
+    needs: root
+    runs-on: ubuntu-latest
+    steps: [{run: "true"}]
+  legs:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+          github.event_name != 'push' && '{"name":"a/mac","os":"macos-latest"},' || '',
+          '{"name":"b/win","os":"ubuntu-latest"},{"name":"c","os":"ubuntu-latest"}')) }}
+    steps: [{run: "true"}]
