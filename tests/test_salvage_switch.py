@@ -2,7 +2,7 @@
 
 Salvage needs a seekable file, so ``streaming=True`` is refused before the source is
 read, also when the salvage comes from a ``parent=`` reader's config. A format without a
-salvage search (gzip here) reads exactly as the default and records
+salvage search (a ``.lzma`` file here) reads exactly as the default and records
 ``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, ZIP, CPIO, ar, deb, RAR)
 records none on an intact archive. ``salvage=False`` records none of the salvage codes.
 The searches themselves are tested in ``tests/test_tar_salvage.py``,
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import bz2
 import dataclasses
-import gzip
 import io
 import json
 import lzma
@@ -51,8 +50,8 @@ SALVAGE_CODES = {
 }
 
 
-def _gz(path: Path) -> Path:
-    path.write_bytes(gzip.compress(b"alpha" * 1000))
+def _lzma(path: Path) -> Path:
+    path.write_bytes(lzma.compress(b"alpha" * 1000, format=lzma.FORMAT_ALONE))
     return path
 
 
@@ -162,7 +161,7 @@ def test_config_salvage_takes_salvage_limits_or_none(value: object) -> None:
 
 
 @pytest.mark.parametrize(
-    ("make", "suffix"), [(_gz, "gz"), *_SALVAGING], ids=["gz", *_SALVAGING_IDS]
+    ("make", "suffix"), [(_lzma, "lzma"), *_SALVAGING], ids=["lzma", *_SALVAGING_IDS]
 )
 def test_an_intact_archive_reads_the_same_with_salvage(
     make, suffix: str, tmp_path: Path
@@ -171,7 +170,7 @@ def test_an_intact_archive_reads_the_same_with_salvage(
     assert _listing(path, salvage=True) == _listing(path)
 
 
-@pytest.mark.parametrize(("make", "fmt"), [(_gz, "GZ")], ids=["gz"])
+@pytest.mark.parametrize(("make", "fmt"), [(_lzma, "LZMA_ALONE")], ids=["lzma"])
 def test_a_format_without_salvage_records_unavailable_once(
     make, fmt: str, tmp_path: Path
 ) -> None:
@@ -211,7 +210,7 @@ def test_a_salvage_format_salvages_and_records_no_unavailable(
 
 
 @pytest.mark.parametrize(
-    ("make", "suffix"), [(_gz, "gz"), *_SALVAGING], ids=["gz", *_SALVAGING_IDS]
+    ("make", "suffix"), [(_lzma, "lzma"), *_SALVAGING], ids=["lzma", *_SALVAGING_IDS]
 )
 def test_without_salvage_no_salvage_code_is_recorded(
     make, suffix: str, tmp_path: Path
@@ -227,7 +226,7 @@ def test_without_salvage_no_salvage_code_is_recorded(
 
 def test_strict_does_not_raise_on_salvage_unavailable(tmp_path: Path) -> None:
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
-    path = _gz(tmp_path / "a.gz")
+    path = _lzma(tmp_path / "a.lzma")
     with open_archive(path, config=with_salvage(config)) as reader:
         assert reader.members()
         assert DiagnosticCode.SALVAGE_UNAVAILABLE in reader.diagnostics.counts
