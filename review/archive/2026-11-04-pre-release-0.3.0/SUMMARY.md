@@ -1,5 +1,11 @@
 # Summary — pre-release bug sweep for 0.3.0
 
+> **Closed.** F1 to F4 are fixed, and Q1 and Q2 in [`QUESTIONS.md`](QUESTIONS.md) are
+> answered. Q3 was never reproduced. A later run on Windows
+> ([`../2026-12-17-outside-windows/SUMMARY.md`](../2026-12-17-outside-windows/SUMMARY.md),
+> "Observations") tried to extract a trusted `a/.../b`, a close relative of the suspected
+> name: the write failed and nothing landed outside the destination.
+
 Run 2026-11-04 against `main` @ `f3d1b616`, per [`brief.md`](brief.md). This pull
 request (#1263) holds the record and two coverage tests. The fixes and their
 tests landed in their own pull requests: #1265, #1266, #1267.
@@ -64,7 +70,7 @@ name, and its payload is skipped. `read("late")` returns the earlier bytes.
 
 7-Zip 23.01 lists both names as files, extracts `EARLY` and `LATE!!`, and
 warns `Headers Error`. The handbook
-([`dev-docs/formats/cpio.md`](../../dev-docs/formats/cpio.md) §2.2) describes
+([`dev-docs/formats/cpio.md`](../../../dev-docs/formats/cpio.md) §2.2) describes
 empty newc links held until the one link that stores the data. It describes
 a skipped later payload for binary and odc, not for newc. The crc variant
 uses the same branch (`_defers_link_data`).
