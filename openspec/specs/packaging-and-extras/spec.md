@@ -12,7 +12,7 @@ format specs.
 | Spec | Relationship |
 | --- | --- |
 | `backend-registry` | Runtime registration, graceful degradation, install hints |
-| `format-7z` | Native 7z reading, optional codecs, AES, unsupported BCJ2 |
+| `format-7z` | Native 7z reading, optional codecs, AES |
 | `format-rar` | Native RAR metadata, `unrar` data path, crypto/checksum extras |
 | `archive-reading` | Reader API exposed by core installs |
 | `access-mode-and-cost` | Seekable gzip/bzip2 capability and access-cost reporting |

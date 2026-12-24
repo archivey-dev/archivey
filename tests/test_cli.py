@@ -28,7 +28,7 @@ from archivey.cli.exit_codes import (
     EXIT_POLICY,
     EXIT_USAGE,
 )
-from archivey.cli.extract_cmd import _report_extraction
+from archivey.cli.extract_report import report_extraction
 from archivey.cli.info_cmd import _can_reread
 from archivey.cli.main import _inject_default_list, _parse_cli_args, build_parser, main
 from archivey.cli.progress import ProgressCallback
@@ -1272,7 +1272,7 @@ def test_extract_reports_a_rename_inside_a_renamed_directory(
         diagnostics=DiagnosticSummary.empty(),
     )
     err = io.StringIO()
-    _report_extraction(report, target=tmp_path, verbose=False, err=err)
+    report_extraction(report, target=tmp_path, verbose=False, err=err)
     assert _report_lines(err.getvalue(), "renamed:") == [
         "renamed: dd -> dd (1)",
         "renamed: dd/b -> dd (1)/b (1)",
@@ -2202,7 +2202,7 @@ def test_test_summary_helper() -> None:
 
 
 def test_archive_stem_uses_format_extension() -> None:
-    from archivey.cli.extract_cmd import _archive_stem
+    from archivey.cli.smart_dest import _archive_stem
     from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
     assert _archive_stem(Path("photos.tar.gz"), format=ArchiveFormat.TAR_GZ) == "photos"
@@ -2725,7 +2725,7 @@ def test_may_land_on_existing_matches_the_spelling_extraction_writes(
 ) -> None:
     """Pins ``_may_land_on_existing`` against the library's name policy: whatever top
     level name extraction writes for ``stored``, the check finds it in the cwd."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     out = tmp_path / "out"
     archive = tmp_path / "n.zip"
@@ -2743,7 +2743,7 @@ def test_may_land_on_existing_matches_an_escaped_lone_surrogate(
 ) -> None:
     """A 7z name can hold a lone surrogate, which the policy writes as its UTF-8 bytes
     escaped (``hi%ED%A0%80``); the check finds that spelling in the cwd."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
     from tests.test_sevenzip_surrogate_names import _surrogate_7z
 
     out = tmp_path / "out"
@@ -2781,7 +2781,7 @@ def test_may_land_on_existing_takes_linear_time_on_a_crafted_name(
 ) -> None:
     """A root of many ``<`` against entries that nearly match their escapes: the check
     compares each entry once, with no backtracking, so it answers at once."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     for n in range(100):
@@ -2797,7 +2797,7 @@ def test_may_land_on_existing_with_many_rewritable_characters_in_an_empty_cwd(
 ) -> None:
     """An ordinary name with several spaces and escapes collides with nothing in an
     empty cwd, so the archive is not sent through the wrapper."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     assert _may_land_on_existing("My Holiday Photos <2024>") is False
@@ -2810,7 +2810,7 @@ def test_may_land_on_existing_ignores_case_where_the_filesystem_does(
 ) -> None:
     """``top `` is written as ``top``, which a case-insensitive filesystem holds as the
     operator's ``TOP``; a case-sensitive one keeps them apart."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "TOP").mkdir()
@@ -3936,10 +3936,10 @@ def test_hoist_escapes_a_collision_it_stops_on(
 ) -> None:
     """A collision the check before the move did not see (the cwd changed in between)
     still stops the hoist, which names the collision and the wrapper it left behind."""
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(extract_cmd, "_first_clash", lambda *args: None)
+    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
     archive = _hostile_collision_archive(tmp_path, name=f"w{_SPOOF_PORTABLE_ROOT}.tar")
     assert main(["x", str(archive), "--overwrite", "error"]) == EXIT_FAIL
     err = capsys.readouterr().err
@@ -4009,13 +4009,13 @@ def test_hoist_restore_never_replaces_a_member_the_merge_renamed(
 def test_hoist_escapes_the_wrapper_when_the_move_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise PermissionError("refused")
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(extract_cmd, "_merge_move", refuse)
+    monkeypatch.setattr(hoist, "_merge_move", refuse)
     archive = _tar(tmp_path / f"w{_SPOOF_PORTABLE_ROOT}.tar", {"root/a.txt": b"a"})
     assert main(["x", str(archive)]) == EXIT_FAIL
     err = capsys.readouterr().err
@@ -4405,9 +4405,9 @@ def test_stopped_hoist_names_members_left_in_the_wrapper(
     """When the cwd changes after the check, the hoist stops at the operator's
     ``c%02`` under ``--overwrite error`` and leaves the member in the wrapper: its
     line names ``c/c%02``, where it is, not the operator's ``c%02``."""
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
 
-    monkeypatch.setattr(extract_cmd, "_first_clash", lambda *args: None)
+    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
     archive = tmp_path / "c.tar"
     with tarfile.open(archive, "w") as tf:
         info = tarfile.TarInfo("c\x02")
@@ -4432,7 +4432,8 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
 ) -> None:
     """The in-place hoist moves the root in one rename: when it fails, every entry
     is still in the wrapper and is named there."""
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
+    from archivey.cli.extract_report import _relative_name
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "s" / "s").mkdir(parents=True)
@@ -4442,9 +4443,9 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
     def rename_fails(src: Path, dest: Path) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(extract_cmd, "_rename", rename_fails)
+    monkeypatch.setattr(hoist, "_rename", rename_fails)
     err = io.StringIO()
-    result = extract_cmd.maybe_hoist_single_root(
+    result = hoist.maybe_hoist_single_root(
         Path("s"), overwrite=OverwritePolicy.RENAME, err=err
     )
     assert not result.ok
@@ -4453,7 +4454,7 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
     assert (tmp_path / "s" / "s" / "a.txt").exists()
     assert (tmp_path / "s" / "s" / "b.txt").exists()
     target, moves = Path("s"), result.moves
-    assert extract_cmd._relative_name(Path("s/s/a.txt"), target, moves) == "s/s/a.txt"
+    assert _relative_name(Path("s/s/a.txt"), target, moves) == "s/s/a.txt"
 
 
 def test_relative_name_falls_back_to_forward_slashes() -> None:
@@ -4464,7 +4465,7 @@ def test_relative_name_falls_back_to_forward_slashes() -> None:
     """
     from pathlib import PureWindowsPath
 
-    from archivey.cli.extract_cmd import _relative_name
+    from archivey.cli.extract_report import _relative_name
 
     landed = PureWindowsPath("C:/out/elsewhere/a.txt")
     assert _relative_name(landed, PureWindowsPath("D:/target")) == (

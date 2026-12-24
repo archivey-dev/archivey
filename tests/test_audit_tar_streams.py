@@ -29,7 +29,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -766,20 +766,25 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
     assert at >= 0, "fixture premise: the member body is stored verbatim"
     compressed[at + 50] ^= 0x01
 
-    def _drained(data: bytes) -> set[DiagnosticCode]:
+    def _drained(data: bytes) -> list[str]:
         with open_archive(
             io.BytesIO(data), format=_CODEC_FORMATS[codec], streaming=streaming
         ) as ar:
             _drain(ar)
-            return set(ar.diagnostics.counts)
+            reasons = []
+            for d in ar.diagnostics.retained:
+                if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+                    assert isinstance(d.context, DigestContext)
+                    reasons.append(d.context.reason)
+            return reasons
 
     if padding <= 1 * 2**20:
         with pytest.raises(CorruptionError):
             _drained(bytes(compressed))
-        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in _drained(clean)
+        assert _drained(clean) == []
     else:
-        assert DiagnosticCode.DIGEST_UNVERIFIABLE in _drained(bytes(compressed))
-        assert DiagnosticCode.DIGEST_UNVERIFIABLE in _drained(clean)
+        assert _drained(bytes(compressed)) == ["trailing_scan_limit"]
+        assert _drained(clean) == ["trailing_scan_limit"]
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -799,7 +804,7 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
 def test_compressed_tar_cut_after_trailer_is_unverifiable(
     codec: str, cut: int, streaming: bool
 ) -> None:
-    """format-tar: a compressed stream cut after the tar trailer never reaches its
+    """tar.md End rules: a compressed stream cut after the tar trailer never reaches its
     checksum, so the members already read are unchecked, and DIGEST_UNVERIFIABLE
     (``reason="trailing_stream_truncated"``) says so, as it does on bzip2 and xz.
 
@@ -841,7 +846,7 @@ def test_compressed_tar_cut_after_trailer_is_unverifiable(
 def test_concatenated_tar_gz_claims_nothing_about_the_checksum(
     streaming: bool,
 ) -> None:
-    """format-tar: ``cat a.tar.gz b.tar.gz`` lists ``a.tar`` and reports ``b.tar`` as
+    """tar.md End rules: ``cat a.tar.gz b.tar.gz`` lists ``a.tar`` and reports ``b.tar`` as
     ``ARCHIVE_TRAILING_DATA``, and nothing else.
 
     The trailing bytes are a second gzip member. The first member's CRC-32, the one
@@ -874,7 +879,7 @@ def test_concatenated_tar_gz_claims_nothing_about_the_checksum(
 def test_damaged_further_gzip_member_is_not_called_unreached(
     size: int, streaming: bool
 ) -> None:
-    """format-tar: ``cat a.tar.gz b.gz``, ``b.gz`` with BFINAL cleared on its only
+    """tar.md End rules: ``cat a.tar.gz b.gz``, ``b.gz`` with BFINAL cleared on its only
     deflate block, so it decodes and then fails on its own footer.
 
     ``a.tar.gz``'s CRC-32, over the listed members, is checked on the way into
@@ -908,7 +913,7 @@ def test_damaged_further_gzip_member_is_not_called_unreached(
 
 
 def test_gzip_decode_failure_after_trailer_is_not_silent() -> None:
-    """format-tar: a deflate stream that fails past the tar trailer never reaches the
+    """tar.md End rules: a deflate stream that fails past the tar trailer never reaches the
     gzip CRC-32, so the scan reports ``DIGEST_UNVERIFIABLE``
     (``reason="trailing_decode_failed"``), as it does on bzip2 and xz. The fixture
     clears BFINAL on the only deflate block: every tar byte decodes, then the decoder
@@ -974,7 +979,7 @@ def _bad_last_block_check(codec: str, raw: bytes) -> tuple[bytes, bytes]:
 def test_untyped_block_check_after_trailer_is_reported(
     codec: str, streaming: bool
 ) -> None:
-    """format-tar: xz cannot tell a failed check from junk after the stream.
+    """tar.md End rules: xz cannot tell a failed check from junk after the stream.
 
     The last block's check is reached in the trailing scan (64 KiB of padding), so the
     failure there must be ``DIGEST_UNVERIFIABLE``, not silence: the same damage in a
@@ -1006,7 +1011,7 @@ def test_untyped_block_check_after_trailer_is_reported(
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("codec", ["bz2", "xz"])
 def test_untyped_block_check_is_never_silent(codec: str, streaming: bool) -> None:
-    """format-tar: a failed bzip2/xz check after the member is reported, never silent.
+    """tar.md End rules: a failed bzip2/xz check after the member is reported, never silent.
 
     With only ``tarfile``'s own record padding, the check fails after the member's
     bytes. For xz the member read hands back every byte before the failure, so the
@@ -1079,7 +1084,7 @@ def _checksumless_codec(codec: str, raw: bytes) -> bytes:
 def test_checksumless_stream_past_scan_bound_is_not_unverifiable(
     codec: str, streaming: bool
 ) -> None:
-    """format-tar: the trailing-scan bound reports only for a codec that can carry a
+    """tar.md End rules: the trailing-scan bound reports only for a codec that can carry a
     whole-stream checksum (DR-1). Brotli, ``.Z`` and LZMA Alone carry none.
 
     The same 2 MiB of padding that makes a ``.tar.gz`` report DIGEST_UNVERIFIABLE (the

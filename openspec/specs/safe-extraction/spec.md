@@ -15,7 +15,7 @@ results. It is the caller-facing path for putting archive contents on disk.
 | `access-mode-and-cost` | `extract_all()` as a forward-pass method and streaming legality |
 | `diagnostics` | Diagnostic values, retention budgets, watermarks, extraction outcome codes |
 | `error-handling` | Exception classes and ordered diagnostic/exception behavior |
-| `format-tar` | TAR hardlink ordering, link recovery, and TAR-specific extraction constraints |
+| TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | How many passes over a TAR the hardlinks of an extraction cost |
 ## Requirements
 ### Requirement: Per-Reader Extract-All Helper
 
@@ -380,17 +380,18 @@ There is no extract-all flag to force writing non-current revisions; callers tha
 
 A streaming pass learns that a member is shadowed only when the later same-name member
 arrives. So does a random-access TAR extraction, which is one forward pass too
-(`format-tar`); everything below about a streaming pass holds for it, except that it can
-read a hardlink's source again. At that point it SHALL report the earlier member `SUPERSEDED`, before the later
-member reaches the filter, and stop counting it against `max_entries` and
-`max_extracted_bytes`. Its bytes stay counted while a hardlink written in between still
-holds them, and the archive-wide ratio still counts its decoded bytes. What the
-earlier member wrote in this run SHALL stay in place until the later member is done, so
-a later member that lands at the same path replaces it atomically under any overwrite
-policy; if the later member does not land there, the earlier member's entry SHALL then be
-removed. If the filesystem refuses that removal, a warning is logged and the entry stays
-the run's own: other names still collide with it, and the next member of the same name
-may replace it. A directory that other members were written into stays, as their parent.
+(TAR's handbook page); everything below about a streaming pass holds for it, except that
+it can read a hardlink's source again. At that point it SHALL report the earlier member
+`SUPERSEDED`, before the later member reaches the filter, and stop counting it against
+`max_entries` and `max_extracted_bytes`. Its bytes stay counted while a hardlink written
+in between still holds them, and the archive-wide ratio still counts its decoded bytes.
+What the earlier member wrote in this run SHALL stay in place until the later member is
+done, so a later member that lands at the same path replaces it atomically under any
+overwrite policy; if the later member does not land there, the earlier member's entry
+SHALL then be removed. If the filesystem refuses that removal, a warning is logged and
+the entry stays the run's own: other names still collide with it, and the next member of
+the same name may replace it. A directory that other members were written into stays, as
+their parent.
 
 Results and the tree on disk then match random access, except where something that
 happened before the later member arrived depended on the earlier member. A streaming pass
@@ -574,10 +575,10 @@ scan to find them: a seekable source gets one conditional second pass after the 
 pass, and a forward-only source makes the orphaned link unrecoverable and therefore a
 per-member failure governed by `OnError`. When a free member list exists
 (`members_report_if_available()`), the coordinator MAY plan recovery into the first
-pass instead, as `format-tar` describes; archivey does not, so recovering an orphan in
-a solid archive decodes the solid stream a second time. A hardlink that merely precedes
-its selected source is linked after the source is written, with one read and one
-bomb-limit count for the source bytes.
+pass instead, writing the excluded source's bytes at the first selected link's path;
+archivey does not, so recovering an orphan in a solid archive decodes the solid stream a
+second time. A hardlink that merely precedes its selected source is linked after the
+source is written, with one read and one bomb-limit count for the source bytes.
 
 A link held back for the second pass SHALL be made at its place in archive order as an
 empty placeholder file, which the second pass fills with the source's bytes, so the

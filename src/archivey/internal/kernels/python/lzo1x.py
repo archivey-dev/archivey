@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.kernels.python._buffers import raw_bytes, sizes
+from archivey.internal.kernels.python._buffers import decompress_sized
 
 
 def decompress(
@@ -22,17 +22,10 @@ def decompress(
         lzo1x_decompress_python,
     )
 
-    out_size, max_size = sizes(out_size, max_size)
-    if (out_size is None) == (max_size is None):
-        raise TypeError(
-            "lzo1x.decompress() takes exactly one of out_size= and max_size="
-        )
-    limit = out_size if out_size is not None else max_size
-    assert limit is not None
-    try:
-        out = lzo1x_decompress_python(raw_bytes(block), limit)
-    except LzoError as exc:
-        raise CorruptionError(str(exc)) from None
-    if out_size is not None and len(out) != out_size:
-        raise CorruptionError(f"the block decodes to {len(out)} bytes, not {out_size}")
-    return out
+    def decode(data: bytes, limit: int) -> bytes:
+        try:
+            return lzo1x_decompress_python(data, limit)
+        except LzoError as exc:
+            raise CorruptionError(str(exc)) from None
+
+    return decompress_sized("lzo1x", decode, block, out_size, max_size, noun="block")
