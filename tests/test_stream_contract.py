@@ -67,7 +67,9 @@ from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
+from archivey.internal.streams.streamtools.binaryio import OverReadError
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
 from archivey.internal.streams.streamtools.locked import LockedStream
 from archivey.internal.streams.streamtools.slice import SharedView, SlicingStream
 from archivey.internal.streams.streamtools.sparse import SparseStream
@@ -187,7 +189,7 @@ _NOT_BUILT: dict[str, str] = {
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",
     "WinZipAesDecryptStream": "WinZip AES keys and a cipher backend",
     "WinZipAesForwardStream": "WinZip AES keys and a cipher backend",
-    "_CutShortWatch": "a ZIP pass's member data",
+    "_WatchedData": "a ZIP pass's member data",
     "_KeptData": "kept ZIP ciphertext",
     "_PassStream": "a ZIP pass",
     "MemberData": "a ZIP local-header walk",
@@ -1643,7 +1645,7 @@ def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
     import gc
     import tracemalloc
 
-    from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
+    from archivey.internal.streams.streamtools.kept import read_keeping
 
     def fails(_n: int) -> bytes:
         raise OSError("below")
@@ -1691,3 +1693,43 @@ def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
         source.read(4096)
     assert source.seek(-5000, io.SEEK_CUR) == 0
     assert source.read(10) == data[:10]
+
+
+@pytest.mark.parametrize("n", [10, -1], ids=["sized", "to-end"])
+def test_an_exact_read_that_raised_keeps_the_chunks_it_took(n: int) -> None:
+    """``read_exact_keeping`` over short reads: the retry returns the whole count, never
+    the kept chunks alone, and a short result is the end."""
+
+    class _Chunks:
+        def __init__(self, *steps: bytes | OSError) -> None:
+            self._steps = list(steps)
+
+        def read(self, n: int = -1, /) -> bytes:
+            step = self._steps.pop(0) if self._steps else b""
+            if isinstance(step, OSError):
+                raise step
+            return step
+
+    kept = KeptBytes()
+    source = _Chunks(b"abcd", b"ef", OSError("one"), OSError("two"), b"ghij", b"kl")
+    if n < 0:
+        # A read to the end is one read below, so only the retry gathers.
+        assert read_exact_keeping(kept, source, 6) == b"abcdef"
+        kept.data = b"abcdef"
+    for message in ("one", "two"):
+        with pytest.raises(OSError, match=message):
+            read_exact_keeping(kept, source, n)
+        assert kept.data == b"abcdef"
+    if n > 0:
+        assert read_exact_keeping(kept, source, n) == b"abcdefghij"
+        assert read_exact_keeping(kept, source, n) == b"kl"
+    else:
+        assert read_exact_keeping(kept, source, n) == b"abcdefghijkl"
+    assert read_exact_keeping(kept, source, n) == b""
+
+
+def test_an_exact_read_keeping_refuses_an_over_long_read() -> None:
+    source = io.BytesIO(b"abcdef")
+    source.read = lambda n=-1, /: b"abcdef"  # type: ignore[method-assign]
+    with pytest.raises(OverReadError):
+        read_exact_keeping(KeptBytes(), source, 4)

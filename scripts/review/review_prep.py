@@ -465,9 +465,12 @@ PROCESS_FILES = (
 # the merge gate's own files, the prose that states this rule and new architecture
 # decisions included, is an agent's to merge (maintainer, 2026-12-16: "let's change it
 # so you can merge everything unless it's something I actually care about"; before that
-# the gate stayed with them, 2026-10-29). The reviewer adds what a script cannot see,
-# such as a user-visible behaviour change, in its maintainer decisions block. The tier
-# and the merge line always come from the base branch's copy of this script
+# the gate stayed with them, 2026-10-29). A public name or a config default that the
+# maintainer already approved is an agent's merge too (maintainer, 2026-12-22). This
+# script cannot see an approval, so it still names the decision, and the merging agent
+# checks for one (address-review-findings §7). The reviewer adds what a script cannot
+# see, such as a user-visible behaviour change, in its maintainer decisions block. The
+# tier and the merge line always come from the base branch's copy of this script
 # (risk-label.yml, address-review-findings §7), so a pull request cannot take itself off
 # the list.
 MAINTAINER_FILES = {

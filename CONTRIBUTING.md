@@ -223,9 +223,8 @@ Commits, where `fix` means a patch and `feat` a minor. Here the public API file 
 `needs-minor` label decide ([Cutting a release](#cutting-a-release)), and some features
 ship in a patch. (Maintainer, 2026-12-24.)
 
-The squash commit on `main` takes the title. When the pull request has a single commit,
-GitHub takes that commit's subject instead, so give that commit the same title. A new
-title does not reach a commit the merge queue has already built.
+The squash commit on `main` takes the title. A new title does not reach a commit the
+merge queue has already built.
 
 The PR dashboard checks every open pull request (`scripts/review/pr_title.py`, which you
 can run on a title first). A bad title gets a failed `PR title` status and waits at
@@ -250,7 +249,7 @@ conflict on it. The release PR does the final
 pass (triage, order, wording), so each entry is an organized list at release time.
 
 Whether a release can be a patch follows
-[`docs/how-it-is-built.md`](docs/how-it-is-built.md) §Versioning and stability, and
+[`docs/versioning.md`](docs/versioning.md), and
 `scripts/release/release.py notes` answers it from two sources:
 
 - **`dev-docs/api-surface.txt`** lists the public API one line per item: the public
@@ -428,13 +427,14 @@ maintainer.
   needing something internal means the public API has a gap. That includes a private
   attribute of a library object it would read, or a library exception's message it
   would match (argparse's attributes and messages are not the library's). The same
-  test's second allowlist holds the two `ExtractionReport` dry-run fields, for the
-  reason the `cli` spec records. Close the gap through the ordinary `__all__` decision
-  above, or in a public module that is not re-exported (`archivey.terminal` holds the
-  display helpers any front end needs, and `archivey.paths` the `name (N)` rename
-  spelling), or do without: the library's enum-spelling helpers are internal, so the
-  CLI derives its option choices from the enums and maps a parsed choice back to its
-  member itself (`src/archivey/cli/choices.py`).
+  test's second allowlist holds four `ExtractionReport` fields, for the reasons
+  [`dev-docs/topics/cli.md`](dev-docs/topics/cli.md) gives. Close the gap through the
+  ordinary `__all__` decision above, or in a public module that is not re-exported
+  (`archivey.terminal` holds the display helpers any front end needs, and
+  `archivey.paths` the `name (N)` rename spelling), or do without: the library's
+  enum-spelling helpers are internal, so the CLI derives its option choices from the
+  enums and maps a parsed choice back to its member itself
+  (`src/archivey/cli/choices.py`).
 - **Report from what the run left behind, not a re-derivation of it.** When code has to
   report what an operation did or would do (a dry run, a preview, a summary line), read
   the answer from what the operation left behind, such as the tree it wrote, rather than
