@@ -253,6 +253,18 @@ def test_chains_are_read_through_fsspec(memfs: Any) -> None:
     assert "b.txt" in cached.out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the name holds a ':'")
+def test_a_one_letter_link_is_a_path_as_fsspec_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fsspec")
+    monkeypatch.chdir(tmp_path)
+    Path("a:").write_bytes(_zip_bytes({"inner.zip": _zip_bytes(TWO)}))
+    result = _run(["zip://inner.zip::a"])
+    assert result.code == EXIT_OK, result.err
+    assert "a.txt" in result.out
+
+
 def test_url_characters_are_kept_literally(memfs: Any) -> None:
     # Neither a glob nor a second name: one object whose name holds ``*`` and ``[``.
     memfs.pipe("/cli-urls/a*[1].zip", _zip_bytes(TWO))

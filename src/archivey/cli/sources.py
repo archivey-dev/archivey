@@ -48,7 +48,8 @@ from archivey.terminal import display_path, quoted
 _URL_PREFIX = re.compile(r"([A-Za-z][A-Za-z0-9+.-]+)://", re.ASCII)
 _BARE_PROTOCOL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+", re.ASCII)
 # What fsspec reads as a protocol when it is a link of a chain on its own.
-_BARE_CHAIN_PROTOCOL = re.compile(r"[a-z]+", re.ASCII)
+# One letter is a path to it, like a Windows drive.
+_BARE_CHAIN_PROTOCOL = re.compile(r"[a-z]{2,}", re.ASCII)
 # A URL inside a message: a scheme, ``://`` and everything up to whitespace or a quote.
 _URL_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://[^\s'\"<>]+", re.ASCII)
 
