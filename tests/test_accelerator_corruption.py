@@ -605,7 +605,7 @@ def test_bzip2_failed_read_keeps_tell_at_the_bytes_delivered(
 # The bundled bzip2 decoder ends the stream with no output and no error when the input is
 # not bzip2 at all: its offsets, ``tell_compressed()`` and ``size()`` read the same for
 # garbage as for a valid empty stream. The accelerated path must still raise what the
-# stdlib path raises (compressed-streams: an accelerator preserves the error contract).
+# stdlib path raises (process-isolation.md: the same errors under every value).
 _BZ2_EMPTY = bz2.compress(b"")
 
 _BZ2_NOT_A_STREAM = {

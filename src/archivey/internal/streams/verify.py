@@ -13,7 +13,7 @@ Two delivery shapes (same rules, different wrappers):
   length backstop, and a ZipCrypto member whose CRC is the only password check.
   Prefer fusion for members.
 
-Per ADR 0014 / ``compressed-streams``:
+Per ADR 0014 and ``dev-docs/topics/member-streams.md``:
 
 - Public ``read(n)`` (``n ≥ 1``) is **full-count**: ``n`` bytes or a terminal boundary,
   from one ``inner.read(n)`` — the guarantee is the inner's (fill-or-EOF), and a short
@@ -255,8 +255,9 @@ class _Owed(NamedTuple):
     """A length or digest verdict this verifier raised. Every later read that asks for
     bytes raises it again, as a fresh copy, until the caller seeks: the member's bytes
     do not change, so neither does the verdict (``_keep_verdict``). After a seek
-    (:attr:`rewound`) reads pass through, as on a member stream (the compressed-streams
-    content verdict rule), and the read that reaches the end raises it again. A rewind
+    (:attr:`rewound`) reads pass through, as on a member stream
+    (``dev-docs/topics/member-streams.md``, Guarantees), and the read that reaches the
+    end raises it again. A rewind
     to 0 re-arms the checks instead."""
 
     rewound: bool = False

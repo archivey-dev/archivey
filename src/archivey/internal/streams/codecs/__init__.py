@@ -1,7 +1,7 @@
 """The uniform, pull-based codec layer.
 
 Format backends compose these stream backends instead of importing codec libraries
-(the ``compressed-streams`` contract). Adding a standalone codec is "add one
+(``dev-docs/topics/member-streams.md`` §4). Adding a standalone codec is "add one
 :class:`StreamCodec` subclass" — not "edit the detector, single-file reader, and
 registry separately". Instances live in the registry (:func:`stream_codecs`).
 

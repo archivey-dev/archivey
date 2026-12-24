@@ -2,7 +2,7 @@
 
 Registering one synthetic StreamCodec subclass must make a new standalone codec detectable,
 readable as a one-member archive, and availability-reported — without touching the detector,
-the single-file reader, or the registry's availability logic (see ``compressed-streams``).
+the single-file reader, or the registry's availability logic.
 """
 
 from __future__ import annotations

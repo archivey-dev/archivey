@@ -197,10 +197,10 @@ def test_a_seek_before_a_bad_block_header_gets_the_good_blocks_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read resumed at a block returns every byte up to a bad block header before it
-    raises, as a read from the start does (``compressed-streams`` §"In-house decoders
-    hand back their bytes before an error"). The point comes from the header walk, or
-    from a forward read that recorded it and stopped before the bad header: a stream
-    that already raised withholds a rewound read's last bytes (``ArchiveStreamImpl``),
+    raises, as a read from the start does (member-streams.md §2). The point comes from
+    the header walk, or from a forward read that recorded it and stopped before the bad
+    header: a stream that already raised withholds a rewound read's last bytes
+    (``ArchiveStreamImpl``),
     which is not what this pins."""
     raw = bytearray(_raw())
     struct.pack_into("<i", raw, _block_offsets(_raw())[3] + 4, BLOCK + 1)

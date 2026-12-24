@@ -313,7 +313,7 @@ class LzwState:
         # A corrupt code hands back the bytes decoded before it, and the error raises
         # from the next call: a caller that reads the decoder in calls of a fixed
         # output size then gets every byte before the damage, as it would from calls
-        # of any other size (spec ``compressed-streams``).
+        # of any other size (``dev-docs/topics/member-streams.md`` §2).
         if self._raise_after is not None:
             raise self._raise_after
         parts: list[bytes] = []

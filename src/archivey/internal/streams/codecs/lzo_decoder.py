@@ -375,7 +375,7 @@ class LzopDecompressor:
         self._out = bytearray()
         # A block that fails its decode or check while a good block's output is still
         # held: that output is handed out first, and this raises once it is gone
-        # (spec ``compressed-streams``).
+        # (``dev-docs/topics/member-streams.md`` §2).
         self._raise_after: Exception | None = None
         self._header: LzopHeader | None = None
         self._ended = False

@@ -575,7 +575,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 ## 9. References
 
 - Specs: [`format-single-file-compressors`](../../openspec/specs/format-single-file-compressors/spec.md)
-  · [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
+  · [`member-streams.md`](../topics/member-streams.md)
   · [`seekable-decompressor-streams`](../../openspec/specs/seekable-decompressor-streams/spec.md)
   · [`format-detection`](../../openspec/specs/format-detection/spec.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
