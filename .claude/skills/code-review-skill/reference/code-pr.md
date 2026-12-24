@@ -199,8 +199,8 @@ those rules PRs in this repo actually break, and how to label a break. Violating
 **review blocker**, not a style nit.
 
 - [ ] **Zero-dep core.** Core, native 7z read and RAR metadata import nothing third-party
-  at runtime; a new dependency lands as an optional extra matching `packaging-and-extras`;
-  optional imports stay lazy at the boundary
+  at runtime; a new dependency lands as an optional extra matching
+  `dev-docs/topics/packaging.md`; optional imports stay lazy at the boundary
 - [ ] **Types.** Public API and what feeds it is typed, the `py.typed` story is preserved,
   Pyrefly *and* ty stay clean, and every suppression is specific and reasoned inline
 - [ ] **Exception translation.** `ArchiveyError` subclasses via the per-reader translator;

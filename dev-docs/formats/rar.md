@@ -2199,7 +2199,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
 - Specs: [`format-rar`](../../openspec/specs/format-rar/spec.md) ·
   [`access-mode-and-cost`](../../openspec/specs/access-mode-and-cost/spec.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
-  [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
+  [`packaging.md`](../topics/packaging.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
   `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
   `rar/crypto.py` (header crypto) · `rar/diagnostics.py` (the reader's diagnostic
