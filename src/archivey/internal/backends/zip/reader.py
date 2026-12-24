@@ -333,6 +333,7 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     SpecialFileType,
+    ZipExtra,
 )
 
 _new_tuple = tuple.__new__
@@ -2766,7 +2767,7 @@ class ZipReader(BaseArchiveReader):
             hashes: Mapping[HashAlgorithm, bytes] = _ZipHashes(crc)
         else:
             hashes = {}
-        extra = MemberExtra({"zip.compress_type": method})
+        extra = MemberExtra({ZipExtra.COMPRESS_TYPE: method})
         if special is not None:
             # Whatever the type decided above, the key records what the mode said, so
             # a reparse point that settles or re-types to FILE keeps it (DR-25).
@@ -2779,9 +2780,9 @@ class ZipReader(BaseArchiveReader):
             # re-typed. `is_junction` needs the tag inside that data, and is set later.
             extra[EXTRA_IS_REPARSE_POINT] = True
         if aes_info is not None:
-            extra["zip.aes_vendor_version"] = aes_info.vendor_version
-            extra["zip.aes_strength"] = aes_info.strength
-            extra["zip.aes_actual_method"] = aes_info.actual_method
+            extra[ZipExtra.AES_VENDOR_VERSION] = aes_info.vendor_version
+            extra[ZipExtra.AES_STRENGTH] = aes_info.strength
+            extra[ZipExtra.AES_ACTUAL_METHOD] = aes_info.actual_method
         size: int | None = entry.file_size
         size_unknown: _UnknownSize | None = None
         size_wrapped = False
@@ -2869,7 +2870,7 @@ class ZipReader(BaseArchiveReader):
                 used_tags.append(_ZIP_EXTRA_UNICODE_COMMENT)
             unparsed = _unparsed_extra_fields(fields, used_tags)
             if unparsed is not None:
-                extra["zip.extra_fields"] = unparsed
+                extra[ZipExtra.EXTRA_FIELDS] = unparsed
         if _is_encrypted_entry(entry.flags, method):
             member.is_encrypted = True
         member.create_system = create_system
@@ -3435,7 +3436,7 @@ class ZipReader(BaseArchiveReader):
             compressed_size=None if deferred else header.compressed_size,
             compression=compression,
             hashes=hashes,
-            extra=MemberExtra({"zip.compress_type": method}),
+            extra=MemberExtra({ZipExtra.COMPRESS_TYPE: method}),
             modified=modified,
             accessed=accessed,
             created=created,
@@ -4908,7 +4909,7 @@ class ZipReader(BaseArchiveReader):
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
-        info_extra = ArchiveInfoExtra({"zip.volume_count": self._volume_count})
+        info_extra = ArchiveInfoExtra({ZipExtra.VOLUME_COUNT: self._volume_count})
         return ArchiveInfo(
             format=ArchiveFormat.ZIP,
             format_version=None,

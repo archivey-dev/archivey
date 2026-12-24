@@ -375,13 +375,15 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     a format may report it."""
     SOURCE_CHANGE_UNDETECTABLE = "source_change_undetectable"
     """The archive is read by range requests from an ``fsspec`` file system that
-    archivey cannot pin to one version of the object, so a replacement of the same
+    names no version of the object archivey can check, so a replacement of the same
     length while it reads would go unseen, and so would a longer one on a store whose
     answers name no size. A shorter one raises
     :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
-    and over HTTP so does an answer that names another size, longer included. An
-    ``OpenFile`` with ``compression=`` records it too: it is read through fsspec's
-    decompressing file, and archivey checks nothing about the object. Advisory: it
+    and over HTTP so does an answer that names another size, longer included. Over HTTP
+    it is recorded when the server, asked for the size, sends no ``ETag`` or
+    ``Last-Modified``, or redirects. An ``OpenFile`` with ``compression=`` records it
+    too: it is read through fsspec's decompressing file, and archivey checks nothing
+    about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
     MEMBER_PATH_REFUSED = "member_path_refused"
     """A member is left out of an ``archivey://`` file system's tree
@@ -1469,8 +1471,8 @@ class SourceChangeContext(_JsonSafeContext):
     """Why a change to a remote source would go undetected.
 
     ``protocol`` is the first protocol of the ``fsspec`` file system the archive is
-    read from (``"s3"``, ``"https"``, ``"memory"``). ``reason`` says why neither a
-    pinned version nor a conditional request guards the reads, or that the archive is
+    read from (``"s3"``, ``"https"``, ``"memory"``). ``reason`` says why nothing
+    shows that the object was replaced, or that the archive is
     read through fsspec's decompressing file (``compression=``), which archivey cannot
     check at all.
     """
@@ -1644,7 +1646,8 @@ class SalvageScanContext(_JsonSafeContext):
       when its parse and decode check it);
     - ``"content"`` (``MEMBER_NAME_UNKNOWN``): content found where no header names it,
       listed under a name archivey made (for 7z, a packed stream with no usable
-      header). ``unchecked`` then always holds ``"name"``; 7z adds ``"filters"`` (a
+      header; for a single-file stream, a later segment, named by ``segment``).
+      ``unchecked`` then always holds ``"name"``; 7z adds ``"filters"`` (a
       filter that followed the codec is not known) and ``"size"`` when the size is not
       known;
     - ``"next_volume"``: the normal walk of a later volume of a multi-volume set,
@@ -2089,7 +2092,7 @@ reports only a seek's cost, on an intact index. ``MEMBER_NAME_DUPLICATE``
 and ``MEMBER_READERS_DISAGREE`` report shapes
 of ordinary archives that only matter to a caller comparing readers, who asks for them
 through the policy. ``SOURCE_CHANGE_UNDETECTABLE`` is recorded at every open of a
-remote archive whose store cannot pin a version, so a warning would fire on every one.
+remote archive whose store names no version, so a warning would fire on every one.
 ``SALVAGE_UNAVAILABLE`` says how the caller's salvage request was read, not what the
 archive holds. The policy still collects, counts and raises them like any other code.
 """

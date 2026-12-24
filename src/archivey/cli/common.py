@@ -32,7 +32,6 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     OnSourceRead,
-    PluginContainer,
     StreamFormat,
 )
 
@@ -109,16 +108,24 @@ def outer_layer_format(fmt: ArchiveFormat) -> ArchiveFormat | None:
         return fmt
     if (
         fmt.container
-        in (
-            ContainerFormat.TAR,
-            ContainerFormat.AR,
-            ContainerFormat.DEB,
-            ContainerFormat.CPIO,
-            ContainerFormat.RPM,
-            ContainerFormat.MAKESELF,
+        not in (
+            ContainerFormat.ZIP,
+            ContainerFormat.SEVEN_Z,
+            ContainerFormat.RAR,
+            ContainerFormat.ISO,
+            ContainerFormat.SQUASHFS,
+            ContainerFormat.XAR,
+            ContainerFormat.PKG,
+            ContainerFormat.CAB,
+            ContainerFormat.LHA,
+            ContainerFormat.ARJ,
+            ContainerFormat.DMG,
+            ContainerFormat.DIRECTORY,
+            ContainerFormat.UNKNOWN,
         )
-        or isinstance(fmt.container, PluginContainer)
-    ) and fmt.stream is not StreamFormat.UNCOMPRESSED:
+        and fmt.stream is not StreamFormat.UNCOMPRESSED
+    ):
+        # Every other container, a plugin's included, is read inside a stream.
         return ArchiveFormat(ContainerFormat.RAW_STREAM, fmt.stream)
     return None
 
