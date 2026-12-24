@@ -91,9 +91,12 @@ class HandlerEntry:
     an indexed plugin can read the format. ``speedup_codecs`` are the codecs with a
     speed-up package (``StreamCodec.missing_speedups``) that the reader decodes its
     members or payload with, for ``FormatAvailability.faster_with``: list one when the
-    reader can hand data in it to the codec layer. ``also_decodes`` is for a method the
-    reader decodes itself, with no :class:`CodecEntry`: ``(method, methods its data may
-    hold too)`` pairs. ``options`` is as on :class:`ModuleEntry`.
+    reader can hand data in it to the codec layer. ``optional_codecs`` are those that
+    need a package and that the reader decodes its members or payload with, for
+    ``FormatAvailability.support``: ``PARTIAL`` while one is missing. ``also_decodes``
+    is for a method the reader decodes itself, with no :class:`CodecEntry`:
+    ``(method, methods its data may hold too)`` pairs. ``options`` is as on
+    :class:`ModuleEntry`.
     """
 
     handler: str | type[FormatHandler]
@@ -116,6 +119,7 @@ class HandlerEntry:
     salvage: bool = False
     replaceable: bool = False
     speedup_codecs: tuple[Codec, ...] = ()
+    optional_codecs: tuple[Codec, ...] = ()
     also_decodes: tuple[
         tuple[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]], ...
     ] = ()
@@ -126,8 +130,9 @@ class HandlerEntry:
 class ModuleEntry:
     """A reader written against ``BaseArchiveReader``: ``backend`` is the
     ``"module:Class"`` path of its ``ReadBackend``, which the registry registers.
-    ``format`` is the one format it reads, set when ``replaceable`` or
-    ``speedup_codecs`` (as on :class:`HandlerEntry`) says something about it.
+    ``format`` is the one format it reads, set when ``replaceable``,
+    ``speedup_codecs`` or ``optional_codecs`` (as on :class:`HandlerEntry`) says
+    something about it.
 
     ``options`` is ``(short name, "module:Class")`` for a format with settings of its
     own: the class ``ArchiveyConfig(format_options=)`` takes an object of, and the name
@@ -137,6 +142,7 @@ class ModuleEntry:
     format: ArchiveFormat | None = None
     replaceable: bool = False
     speedup_codecs: tuple[Codec, ...] = ()
+    optional_codecs: tuple[Codec, ...] = ()
     options: tuple[str, str] | None = None
 
 
@@ -237,6 +243,13 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         ArchiveFormat.SEVEN_Z,
         replaceable=True,
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
+        optional_codecs=(
+            Codec.PPMD,
+            Codec.DEFLATE64,
+            Codec.ZSTD,
+            Codec.BROTLI,
+            Codec.LZ4,
+        ),
     ),
     ModuleEntry(f"{_BACKENDS}.single_file_reader:SingleFileBackend"),
     HandlerEntry(
@@ -250,6 +263,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
         # size, far below rapidgzip's AUTO gate, so zlib is not listed.
         speedup_codecs=(Codec.LZO,),
+        optional_codecs=(Codec.ZSTD, Codec.LZ4_BLOCK),
     ),
     ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
     ModuleEntry(
@@ -257,6 +271,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         ArchiveFormat.ZIP,
         replaceable=True,
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
+        optional_codecs=(Codec.DEFLATE64, Codec.ZSTD, Codec.PPMD),
     ),
 )
 
@@ -271,6 +286,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         sequential=True,
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+        optional_codecs=(Codec.ZSTD,),
     ),
     HandlerEntry(
         "archivey-package-formats",
@@ -281,6 +297,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         sequential=True,
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2, Codec.LZOP),
+        optional_codecs=(Codec.ZSTD, Codec.LZ4, Codec.BZIP3),
     ),
     HandlerEntry(
         "archivey-package-formats",
@@ -331,6 +348,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         salvage=True,
         # The compressed data tar.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+        optional_codecs=(Codec.ZSTD,),
     ),
     HandlerEntry(
         "archivey-package-formats",
@@ -552,6 +570,21 @@ def container_speedup_codecs(container: ContainerFormat) -> tuple[Codec, ...]:
     """The ``speedup_codecs`` of the entry that reads ``container``. The format's own
     stream codec (``tar.gz``'s gzip) is not among them."""
     return _speedup_codecs().get(container, ())
+
+
+@functools.cache
+def _optional_codecs() -> Mapping[ContainerFormat, tuple[Codec, ...]]:
+    return {
+        entry.format.container: entry.optional_codecs
+        for entry in (*CORE_FORMATS, *HINTED_FORMATS)
+        if entry.optional_codecs and entry.format is not None
+    }
+
+
+def container_optional_codecs(container: ContainerFormat) -> tuple[Codec, ...]:
+    """The ``optional_codecs`` of the entry that reads ``container``. The format's own
+    stream codec (``tar.zst``'s zstd) is not among them."""
+    return _optional_codecs().get(container, ())
 
 
 def load(path: str) -> object:
