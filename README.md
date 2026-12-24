@@ -90,14 +90,15 @@ Coding agents can read the docs as Markdown, starting from
 
 ## How it is built
 
-Almost all of archivey's code, tests and documentation are written by AI coding agents
-(Claude Code and Cursor). The maintainer designs the library, makes the decisions,
-directs the work and reviews the code, especially the architecture and the tricky parts.
-Changes are tested on Linux, macOS and Windows and reviewed by a separate AI session
-that reads them from zero, and several reviews of the whole codebase hunt for bugs,
-unclear or dead code, and API problems. If you are wary of AI-written code, that is
-reasonable: [How it is built](https://archivey-dev.github.io/archivey/how-it-is-built/) says
-how changes are made and checked, and what the process does not promise.
+Almost all of archivey's code, tests and documentation are written by AI coding agents,
+mostly Claude Code. The maintainer designed the library, sets the rules the agents
+follow and makes the decisions that matter to users, but doesn't read most changes
+before they are merged. Every change is reviewed by a separate AI session, and the
+riskiest ones get more passes, many of them with a model from another company. Code
+changes are tested on Linux, macOS and Windows, and agents regularly search the whole
+codebase for bugs. If you are wary of AI-written code, that is reasonable: [How it is
+built](https://archivey-dev.github.io/archivey/how-it-is-built/) says how changes are
+made and checked, and what the process does not promise.
 
 ## Contributing and security
 
