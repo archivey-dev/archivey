@@ -174,6 +174,13 @@ class EndRecord:
     #: Position of a second usable end record, which this one was preferred to
     #: (``ClassicRecord.other_offset``); the reader reports it.
     other_offset: int | None = None
+    #: Position of a second directory, at the stored offset (``cd_offset``) when
+    #: ``base`` puts the one used elsewhere; the reader reports it.
+    other_directory: int | None = None
+    #: Where the ZIP64 end record's values differ from those the classic record
+    #: stores without deferring to it: ``(field, classic value, ZIP64 value)``. The
+    #: ZIP64 values are used; the reader reports them.
+    zip64_differs: tuple[tuple[str, int, int], ...] = ()
 
     @property
     def cd_start(self) -> int:
@@ -329,6 +336,7 @@ def read_end_record(
         comment_declared,
     ) = _EOCD.unpack(record)
     zip64_damage = None
+    zip64_differs: tuple[tuple[str, int, int], ...] = ()
     records_start = eocd_offset
     locator = _read_locator(read_at, eocd_offset)
     zip64 = None
@@ -350,6 +358,9 @@ def read_end_record(
                 raise
             zip64_damage, records_start = raw_message_of(exc), start
     if zip64 is not None:
+        zip64_differs = _undeferred_differences(
+            (this_disk, cd_start_disk, entries_total, cd_size, cd_offset), zip64[1:]
+        )
         # The ZIP64 record's disk fields replace the classic ones, as stdlib's do.
         records_start, this_disk, cd_start_disk, entries_total, cd_size, cd_offset = (
             zip64
@@ -370,6 +381,13 @@ def read_end_record(
     if cd_size:
         records_start = _before_signature_record(read_at, records_start, cd_size)
     base = records_start - cd_size - cd_offset
+    # A stub or lost bytes move the directory, so the stored offset is wrong and
+    # points at no header but by design: a tool that trusts it lists that directory.
+    other_directory = (
+        cd_offset
+        if base and read_at(cd_offset, 4) == CENTRAL_HEADER_SIGNATURE
+        else None
+    )
     end = EndRecord(
         eocd_offset=eocd_offset,
         zip64=zip64 is not None,
@@ -383,6 +401,8 @@ def read_end_record(
         zip64_damage=zip64_damage,
         disk_starts=spanned,
         other_offset=other_offset,
+        other_directory=other_directory,
+        zip64_differs=zip64_differs,
     )
     if end.cd_start < 0:
         raise CorruptionError("Bad offset for central directory")
@@ -991,6 +1011,32 @@ def _read_zip64_records(
             f"locator counts {locator_disks} disk{'' if locator_disks == 1 else 's'}"
         )
     return adjacent - extensible, this_disk, cd_disk, entries_total, cd_size, cd_offset
+
+
+def _undeferred_differences(
+    classic: tuple[int, int, int, int, int], zip64: tuple[int, int, int, int, int]
+) -> tuple[tuple[str, int, int], ...]:
+    """The fields of the ``classic`` end record that hold a value of their own, not
+    the ZIP64 sentinel, and another one than the ``zip64`` record's: ``(field, classic
+    value, ZIP64 value)``. Both hold the record's disk, the directory's disk, the
+    entry count, and the directory's size and offset, as stored.
+
+    A writer that adds ZIP64 records stores the same value in both, or the sentinel in
+    the classic one. A tool that reads the ZIP64 record only for a deferred field
+    takes the classic values, and lists another directory.
+    """
+    names = (
+        ("disk number", _ZIP64_DISK_SENTINEL),
+        ("directory disk number", _ZIP64_DISK_SENTINEL),
+        ("entry count", _ZIP64_DISK_SENTINEL),
+        ("directory size", _U32_MAX),
+        ("directory offset", _U32_MAX),
+    )
+    return tuple(
+        (name, stored, value)
+        for (name, sentinel), stored, value in zip(names, classic, zip64, strict=True)
+        if stored not in (sentinel, value)
+    )
 
 
 def _directory_end_before_zip64(
