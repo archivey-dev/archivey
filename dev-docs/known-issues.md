@@ -17,17 +17,17 @@ member does not help. Debian's 1.10.1 SIGSEGVs and loses output it had buffered 
 earlier members; the XADMaster 1.10.8 lineage (the local build and Homebrew's bottle)
 exits 0 with empty output. RAR4 is unaffected.
 
-**What archivey does.** `unar` is the second RAR data program (used when no RARLAB program
-is found, under `auto` for a member `unrar` cannot name whose read needs no password, or
-with `RarOptions(decompressor="unar")`). `internal/backends/rar/unar.py` refuses,
-from the native listing, every RAR5 solid member with data that follows an empty file, a
-directory or a junction (other links are measured harmless), and names only the readable
-members to `unar`, so it never reaches the crash. The same module handles the six other
-`unar` failures found on the fixtures: it refuses RAR 1.5 compression, encrypted RAR 2.x
-to 4.x data (and compressed members after it in the same solid stream), non-ASCII
-passwords, header-encrypted RAR5 volume sets and prefixed volume sets, copies a prefixed
-single archive from where the RAR starts, and names stream volumes under the set's own
-scheme. Pinned by `tests/test_rar_unar.py`, which CI's macOS leg runs against the Homebrew
+**What archivey does.** `unar` is the second RAR data program (used under `auto` when no
+RARLAB program is found, or with `RarOptions(decompressor="unar")`).
+`internal/backends/rar/unar.py` refuses, from the native listing, every RAR5 solid
+member with data that follows an empty file, a directory or a junction (other links are
+measured harmless), and names only the readable members to `unar`, so it never reaches
+the crash. The same module handles the six other `unar` failures found on the fixtures:
+it refuses RAR 1.5 compression, encrypted RAR 2.x to 4.x data (and compressed members
+after it in the same solid stream), non-ASCII passwords, header-encrypted RAR5 volume
+sets and prefixed volume sets, copies a prefixed single archive from where the RAR
+starts, and names stream volumes under the set's own scheme. Pinned by
+`tests/test_rar_unar.py`, which CI's macOS leg runs against the Homebrew
 bottle.
 
 **What remains.** The gate is built from measured shapes, and ANTI members and
