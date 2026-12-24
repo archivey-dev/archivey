@@ -256,7 +256,7 @@ _HARDLINKS_DUP = (
     F("file1.txt", b"Newer contents!!"),
 )
 
-# Forward/chained links. A TAR hardlink refers to an earlier member only (format-tar,
+# Forward/chained links. A TAR hardlink refers to an earlier member only (tar.md,
 # as stdlib tarfile and tar(1) read it), so the forward hardlink `b` has no target in
 # either mode and reading it raises; the forward symlink `c` is a path and resolves
 # through `d` to `a_file`.

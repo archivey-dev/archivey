@@ -16,6 +16,7 @@ import functools
 import hashlib
 import hmac
 import struct
+from collections.abc import Callable
 from hashlib import pbkdf2_hmac
 from typing import BinaryIO
 
@@ -64,6 +65,32 @@ def _normalize_password_utf16le(password: str | bytes) -> bytes:
     except UnicodeError:
         raise wrong_password_error(_NO_UNICODE_FORM) from None
     return wstr[: _RAR_MAX_PASSWORD * 2]
+
+
+def _rar3_password_forms(password: str | bytes) -> tuple[bytes, ...]:
+    """The byte strings a RAR 2.9-4 writer may have hashed for ``password``.
+
+    RARLAB's programs hash one 16-bit unit for each ``wchar_t``. Where that is 32 bits
+    wide (Linux, macOS), a character above U+FFFF gives its low 16 bits; a program with
+    16-bit characters (Windows) gives its two UTF-16 units. The first was measured with
+    ``rar`` 6.23 and ``unrar`` 7.00 on Linux, the second was not. Every other password
+    has the one form.
+    """
+    utf16 = _normalize_password_utf16le(password)
+    text = password.decode("utf8") if isinstance(password, bytes) else password
+    if all(ord(char) <= 0xFFFF for char in text):
+        return (utf16,)
+    units = [ord(char) & 0xFFFF for char in text[:_RAR_MAX_PASSWORD]]
+    return utf16, struct.pack(f"<{len(units)}H", *units)
+
+
+def aes_cbc_decrypt(
+    ciphertext: bytes, key: bytes, iv: bytes, excluded: LibrariesOff
+) -> bytes:
+    """``ciphertext``, whole AES blocks, decrypted; the padding is left in."""
+    return open_aes_decrypt_stage(AesParams(key=key, iv=iv), excluded=excluded).update(
+        ciphertext
+    )
 
 
 class _HeaderDecryptStream:
@@ -312,7 +339,7 @@ class RarKdfCache:
     nothing. Without a budget the cache charges one built from the default limits.
     """
 
-    __slots__ = ("_rar3", "_rar5")
+    __slots__ = ("_rar3", "_rar3_form", "_rar5")
 
     def __init__(self, *, budget: KeyDerivationBudget | None = None) -> None:
         charge = budget if budget is not None else KeyDerivationBudget()
@@ -327,14 +354,46 @@ class RarKdfCache:
 
         self._rar5 = functools.cache(rar5)
         self._rar3 = functools.cache(rar3)
+        # The form a password with more than one was proven to have (:meth:`rar3_for`).
+        self._rar3_form: dict[tuple[bytes, ...], bytes] = {}
 
     def rar5(self, password: str | bytes, salt: bytes, iterations: int) -> bytes:
         """:func:`_rar5_s2k`, derived once per distinct input."""
         return self._rar5(_normalize_password_utf8(password), salt, iterations)
 
     def rar3(self, password: str | bytes, salt: bytes) -> tuple[bytes, bytes]:
-        """:func:`_rar3_s2k`, derived once per distinct input."""
-        return self._rar3(_normalize_password_utf16le(password), salt)
+        """:func:`_rar3_s2k`, derived once per distinct input. A password with more
+        than one form (:func:`_rar3_password_forms`) takes the one
+        :meth:`rar3_for` proved, or its UTF-16 one."""
+        forms = _rar3_password_forms(password)
+        return self._rar3(self._rar3_form.get(forms, forms[0]), salt)
+
+    def rar3_for(
+        self,
+        password: str | bytes,
+        salt: bytes,
+        reads: Callable[[bytes, bytes], bool],
+        *,
+        proof: bool,
+    ) -> tuple[bytes, bytes]:
+        """:meth:`rar3` with the form of ``password`` whose ``(key, iv)`` ``reads``
+        accepts; :meth:`rar3`'s own answer when it accepts none.
+
+        ``reads`` runs only for a password with more than one form. ``proof``: what it
+        accepts is no chance match, so :meth:`rar3` uses the first form proven so.
+        """
+        usual = self.rar3(password, salt)
+        forms = _rar3_password_forms(password)
+        if len(forms) == 1:
+            return usual
+        first = self._rar3_form.get(forms, forms[0])
+        for form in (first, *(form for form in forms if form != first)):
+            key, iv = self._rar3(form, salt)
+            if reads(key, iv):
+                if proof:
+                    self._rar3_form.setdefault(forms, form)
+                return key, iv
+        return usual
 
 
 def rar5_hash_key(
