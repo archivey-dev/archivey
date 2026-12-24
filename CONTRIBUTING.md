@@ -425,9 +425,9 @@ maintainer.
   needing something internal means the public API has a gap. That includes a private
   attribute of a library object it would read, or a library exception's message it
   would match (argparse's attributes and messages are not the library's). The same
-  test's second allowlist holds the two `ExtractionReport` dry-run fields, for the
-  reason [`dev-docs/topics/cli.md`](dev-docs/topics/cli.md) gives. Close the gap through
-  the ordinary `__all__` decision above, or in a public module that is not re-exported
+  test's second allowlist holds four `ExtractionReport` fields, for the reasons
+  [`dev-docs/topics/cli.md`](dev-docs/topics/cli.md) gives. Close the gap through the
+  ordinary `__all__` decision above, or in a public module that is not re-exported
   (`archivey.terminal` holds the display helpers any front end needs, and
   `archivey.paths` the `name (N)` rename spelling), or do without: the library's
   enum-spelling helpers are internal, so the CLI derives its option choices from the

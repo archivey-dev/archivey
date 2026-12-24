@@ -18,9 +18,9 @@ files.
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
 | `4` to `127` are not used | They stay free for later meanings |
-| A pattern that matches nothing is named on stderr. `test`, `extract` and `cat` then fail | A typo in a script would otherwise do nothing and look fine |
+| A pattern that matches nothing is named on stderr. When the patterns select no member at all, `test`, `extract` and `cat` exit with `1` | A typo in a script would otherwise do nothing and look fine |
 | An empty archive name or `-d ""` is a usage error | An unset variable must not mean the current directory |
-| `extract --dry-run` ends with the same exit code and the same lines per member as the real run | It is asked for to know what will happen |
+| `extract --dry-run` ends with the same exit code and the same lines per member as the real run, with two exceptions. When the files would move into a folder that exists, it does not list the renames that the move makes, and it does not check that it may write there: a real move that is refused exits with `1` | It is asked for to know what will happen |
 
 **For people**
 
@@ -29,8 +29,8 @@ files.
 | **Text from an archive never reaches the terminal as control codes.** Names, comments and error messages show them as `\x1b` and the like | An archive could erase the line that reports it |
 | Without `-d`, `extract` never replaces or deletes something in the current directory, whatever `--overwrite` says. The exception is a single compressed file: `--overwrite replace` on `notes.txt.gz` replaces `notes.txt`, as `gunzip -f` does | The user did not choose the place. For a compressed file the name comes from the one that was typed |
 | A folder that the command makes for the files is always new | Files from two archives must not mix because of a name |
-| `--password` is asked for without showing it, when there is a terminal to ask on | It would stay on the screen |
-| A URL is printed without its password, and an `http` one without its query | A signed address is a secret, and terminals are logged |
+| Without `--password`, the password of an encrypted archive is asked for without showing it, when there is a terminal to ask on | It would stay on the screen |
+| A URL is printed without its `user:password@` part, and an `http` or `https` one without its query and fragment | A signed address is a secret, and terminals are logged |
 | `archivey list FILE` and `archivey ./FILE` always reach a file, also when its name is a command | New commands may be added in a minor release |
 
 ## 1. Words, options and files
@@ -121,7 +121,9 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
 - **Only the public API.** Nothing in `src/archivey/cli/` imports from
   `archivey.internal`, reads a private attribute or decides by the text of an exception.
   `tests/test_cli_uses_public_api.py` holds the exceptions: `--track-io`, which measures
-  the library itself, and four fields of the `--dry-run` report. The command is what
+  the library itself, and four fields of the extraction report. A dry run
+  writes nothing that the command could look at instead, and the numbers on resource use
+  stay private until it is clear which ones deserve a public name. The command is what
   others copy, so a gap that it finds is a gap in the API.
 - **No extra package is needed.** Without `tqdm` there is no progress, and without
   fsspec no URLs.
