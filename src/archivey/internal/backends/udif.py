@@ -127,6 +127,18 @@ def panic_of(exc: BaseException) -> BaseException | None:
     return None
 
 
+def read_one_past(stream: BinaryIO, size: int) -> bytes:
+    """``stream`` to its end, or its first ``size + 1`` bytes when it holds more than
+    the ``size`` expected.
+
+    A codec reports a cut stream or a bad check value on the read after its data ends,
+    so this reads on until the stream ends or passes ``size``."""
+    data = stream.read(size + 1)
+    while len(data) <= size and (more := stream.read(size + 1 - len(data))):
+        data += more
+    return data
+
+
 def detail_of(exc: BaseException) -> str:
     """The text of a caught exception inside a new message: an archivey error's own
     message (unescaped, as written), a one-key ``KeyError``'s key, else ``str()``, or
@@ -366,7 +378,25 @@ def _shown_range(start: int, length: int) -> str:
     return f"{length} bytes at offset {start}"
 
 
-class DecryptedImageSource(ReaderSource):
+class RangeSource(ReaderSource):
+    """A :class:`~archivey.formats.ReaderSource` of ``length`` bytes over a function
+    that reads a range of them; ``read`` is asked for no byte past ``length``."""
+
+    def __init__(self, read: Callable[[int, int], bytes], length: int) -> None:
+        def read_at(offset: int, n: int) -> bytes:
+            if offset >= length or n <= 0:
+                return b""
+            return read(offset, min(n, length - offset))
+
+        def view(offset: int, n: int | None) -> BinaryIO:
+            span = length - offset if n is None else min(n, length - offset)
+            raw = DiskView(read_at, offset, max(0, span))
+            return io.BufferedReader(raw, buffer_size=64 << 10)
+
+        super().__init__(view, length, None, read_at)
+
+
+class DecryptedImageSource(RangeSource):
     """A :class:`~archivey.formats.ReaderSource` over a decrypted image: its offsets
     are the decrypted image's, not the file's, and messages say so."""
 
@@ -951,14 +981,7 @@ class UdifImage:
         limits, codec policy and process isolation apply; at most ``decoded + 1``
         bytes are pulled from it."""
         with self._context.decompress(io.BytesIO(raw), method) as stream:
-            data = stream.read(decoded + 1)
-            # A codec reports a cut stream or a bad check value on the read after its
-            # data ends, so read on until it ends or passes the run's size.
-            while len(data) <= decoded and (
-                more := stream.read(decoded + 1 - len(data))
-            ):
-                data += more
-        return data
+            return read_one_past(stream, decoded)
 
     def read(self, offset: int, n: int) -> bytes:
         """Up to ``n`` bytes of the disk from ``offset``; fewer only at its end. A gap
@@ -1175,27 +1198,15 @@ class _MemberRead:
         return mine or theirs
 
 
-class UdifSource(ReaderSource):
-    """A :class:`~archivey.formats.ReaderSource` over ``length`` bytes of a UDIF
-    image's disk from ``start``: a partition, read as a filesystem parser reads a
-    file."""
+class UdifSource(RangeSource):
+    """``length`` bytes of a UDIF image's disk from ``start``: a partition, read as a
+    filesystem parser reads a file."""
 
     def __init__(self, image: UdifImage, start: int, length: int) -> None:
         self.image = image
         self.start = start
         self.length = length
-
-        def read_at(offset: int, n: int) -> bytes:
-            if offset >= length or n <= 0:
-                return b""
-            return image.read(start + offset, min(n, length - offset))
-
-        def view(offset: int, n: int | None) -> BinaryIO:
-            span = length - offset if n is None else min(n, length - offset)
-            raw = DiskView(read_at, offset, max(0, span))
-            return io.BufferedReader(raw, buffer_size=64 << 10)
-
-        super().__init__(view, length, None, read_at)
+        super().__init__(lambda offset, n: image.read(start + offset, n), length)
 
     @override
     def read_exact(self, offset: int, n: int) -> bytes:
@@ -1209,7 +1220,7 @@ class UdifSource(ReaderSource):
 
 
 class DiskView(io.RawIOBase):
-    """A seekable stream over ``length`` bytes of a :class:`UdifSource` from
+    """A seekable stream over ``length`` bytes of a :class:`RangeSource` from
     ``start``."""
 
     def __init__(
