@@ -25,8 +25,9 @@ from archivey.internal.streams.streamtools.binaryio import read_exact
 # least distance between two points kept. 7-Zip's smallest LZMA2 block is 1 MiB.
 MIN_RESTART_DISTANCE = 1 << 20
 
-# What a chunk unpacks to is only its header's claim: seven bytes can claim 2 MiB. So the
-# work and the memory below are bounded by packed bytes, which the archive has to hold.
+# What a chunk unpacks to is only its header's claim: seven bytes can claim 2 MiB. So
+# the work and the memory below are bounded by packed bytes, which the archive has to
+# hold.
 #
 # The walk gives up on chunks far smaller than an encoder writes (up to 64 KiB packed or
 # 2 MiB unpacked; 2 MiB of zeros packs to 383 bytes): each is a Python step, which must

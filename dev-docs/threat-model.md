@@ -1390,44 +1390,45 @@ up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts 
 LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
 average under 256 packed bytes ([7z restart rules](formats/7z.md#restart-rules)), so it
 costs at most about 6 ns a packed byte, and an `open()` looks its restart up by
-bisection. A file cut into many tiny units costs
-calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
-round trip to the child. A plain decode makes about one call per 64 KiB of input. A
-concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
-decoder in the child for each unit and makes about three round trips a unit. One child
-serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
-one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
-3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
-zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
-s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
-Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
-standard library engine (the feed up to the block marker, which returns the block, and
-one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
-(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
-of the block magic inside block data costs the same feed and drain. All of these are
-linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
-demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
-Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
-walks a BGZF file's members. Both scans are linear but run one Python step per table
-entry or member, and the scan is paid before the table's final consistency check can
-raise. A table whose entries each name a one-byte frame, or a file of empty members,
-costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
-(36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
-Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`, and
-the walk for 7z restarts ends there
+bisection. A file cut into many tiny units costs calls, not bytes, under
+`ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a round trip to the
+child. A plain decode makes about one call per 64 KiB of input. A concatenated stream
+(gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new decoder in the child
+for each unit and makes about three round trips a unit. One child serves them all: a
+child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and one stream's
+decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython 3.11: gzip
+(126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB; zstd (60
+KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5 s; bzip2
+streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s. Inside
+one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the standard
+library engine (the feed up to the block marker, which returns the block, and one empty
+drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB)
+decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the
+block magic inside block data costs the same feed and drain. All of these are linear in
+the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek demand, a
+forward seek past the known points, a `SEEK_END` or a size query reads a Seekable
+Zstandard seek table, and a forward seek past the known points or a `SEEK_END` walks a
+BGZF file's members. Both scans are linear but run one Python step per table entry or
+member, and the scan is paid before the table's final consistency check can raise. A
+table whose entries each name a one-byte frame, or a file of empty members, costs about
+70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table (36 MB) parses in 3.36
+s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s. Memory stays bounded,
+because the seek-point table is thinned at `MAX_SEEK_POINTS`
 ([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
 §"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
-decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach
-about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
-instead (§"Snapshot points have a memory cap"). A ZIP read from a pipe
-consumes the stream once, and the entries its directory places in the bytes kept after
-its members consume those at most twice more, however many it names there
-([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
-for BCJ2 was considered and not added: no other codec has one, and `ExtractionLimits`
-still bounds the amount, only the rate is lower. Detection of an unrecognised file with
-no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
-back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
-([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
+decoding"), and the walk for 7z restarts ends at that many points ([7z restart
+rules](formats/7z.md#restart-rules)). A zlib snapshot point holds about 40 KiB, so those
+entries alone could reach about 10 GiB under that cap; they are thinned at
+`MAX_SNAPSHOT_BYTES`, 32 MiB a stream, instead (§"Snapshot points have a memory cap"). A
+ZIP read from a pipe consumes the stream once, and the entries its directory places in
+the bytes kept after its members consume those at most twice more, however many it names
+there ([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte"
+limit for BCJ2 was considered and not added: no other codec has one, and
+`ExtractionLimits` still bounds the amount, only the rate is lower. Detection of an
+unrecognised file with no known extension scans up to 2 MiB for an archive behind
+leading bytes, and 2 MiB of back-to-back ZIP local-header signatures costs about 2.4 s
+to reject, one validation each ([prefixed archives
+§3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
 In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
 runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
 `ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
