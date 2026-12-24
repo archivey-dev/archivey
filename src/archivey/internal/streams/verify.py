@@ -579,8 +579,9 @@ class MemberVerifier:
     def tell(self, inner: BinaryIO) -> int:
         """The caller's position: the seek target while a read-through is due, the
         caller's position while a conclusion owes its restore seek, and behind the
-        inner by the bytes held for a retry. The first two are known here, so the
-        inner is not asked."""
+        inner by the bytes held for a retry. With a verdict deferred to the next read,
+        the probe past the declared size may have moved the inner a byte further than
+        the caller read. The inner is not asked where the position is known here."""
         owed = self._owed
         if owed is None:
             return inner.tell()
@@ -589,6 +590,8 @@ class MemberVerifier:
         if owed.resume is not None:
             return owed.resume
         held = len(owed.held)
+        if owed.deferred is not None:
+            return self._pos - held
         del owed  # the record holds bytes: not bound while inner.tell() can raise
         return inner.tell() - held
 
@@ -599,6 +602,8 @@ class MemberVerifier:
             return self._pos
         if owed.resume is not None:
             return owed.resume
+        if owed.deferred is not None:
+            return self._pos - len(owed.held)
         return inner_at - len(owed.held)
 
     def _verify_digests(self) -> None:
@@ -1194,7 +1199,9 @@ class MemberVerifier:
         self._raised_seek_noted = False
         owed = self._owing()
         due = owed.read_through
-        caller_behind = bool(owed.held) or owed.resume is not None
+        caller_behind = (
+            bool(owed.held) or owed.resume is not None or owed.deferred is not None
+        )
         del owed  # a raise below must not pin the held bytes through this frame
         # Where the inner was, taken while anything is owed: what is owed goes once
         # the inner has moved (``note_seek``); a seek that raised without moving

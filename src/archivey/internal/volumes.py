@@ -1385,12 +1385,10 @@ class ZeroRun(io.RawIOBase):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._position, io.SEEK_END: self._length}
-        position = base[whence] + offset
-        if position < 0:
-            raise ValueError("negative seek position")
-        self._position = position
-        return position
+        self._position = resolve_seek(
+            offset, whence, pos=self._position, end=lambda: self._length
+        )
+        return self._position
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
