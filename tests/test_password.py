@@ -1125,9 +1125,12 @@ def test_what_a_provider_raises_ends_the_call_as_itself(
 
     def run(reader: ArchiveReader) -> None:
         if ask == "pass":
-            for _, stream in reader.stream_members():
-                if stream is not None:
-                    stream.read()
+            # Closed here: PyPy collects a pass that an error left later, and the
+            # pass keeps the reader busy until then.
+            with reader.stream_members() as members:
+                for _, stream in members:
+                    if stream is not None:
+                        stream.read()
         elif ask == "verify":
             reader.verify_all()
         elif ask == "list":
