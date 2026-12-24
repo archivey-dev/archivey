@@ -1355,9 +1355,7 @@ def test_the_error_does_not_list_a_probe_whose_package_is_turned_off() -> None:
     brotli = pytest.importorskip("brotli")
     data = brotli.compress(b"hello world " * 200)
     found = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
-    assert found.format == ArchiveFormat(
-        ContainerFormat.RAW_STREAM, StreamFormat("brotli")
-    )
+    assert found.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br"))
     config = ArchiveyConfig(
         always_probe_content=True, formats=FormatPolicy(only_libraries=set())
     )
