@@ -338,6 +338,8 @@ class Row:
     #: The loop's rounds in the current review phase (`_phase_rounds`), which the
     #: agent rounds (`LOOP_AGENT_ROUNDS`) count; ``None``: every round counts.
     phase_rounds: int | None = None
+    #: `ci` is pending only because of `mac_legs_owed`.
+    macs_owed: bool = False
 
     @property
     def agent_rounds_spent(self) -> bool:
@@ -872,7 +874,12 @@ def mac_legs_owed(rollup: dict | None) -> bool:
     a stacked pull request's run; once the base becomes main, a run with them starts
     (`edited`), and until it reports the older run's green checks are the only ones. Not
     decided on a head with more checks than `QUERY` reads: a macOS leg that ran could be
-    among those left out, and the pull request would wait for good."""
+    among those left out, and the pull request would wait for good.
+
+    Names alone decide, so a head can wait for legs that never come: when no run
+    started, or when the new run found nothing to build on macOS (`main` already had the
+    package's change). A push ends that wait, since the new head has only its own runs.
+    The CI cell says "no macOS run" meanwhile."""
     if len(_nodes(rollup, "contexts")) >= ROLLUP_LIMIT:
         return False
     latest = _latest_results(rollup)
@@ -935,12 +942,11 @@ def summarize(
         )
     )
     ci = ci_state(rollup)
-    if (
+    macs_owed = (
         ci == "success"
         and pr.get("baseRefName") == QUEUE_BRANCH
         and mac_legs_owed(rollup)
-    ):
-        ci = "pending"
+    )
     row = Row(
         number=pr["number"],
         title=pr.get("title", ""),
@@ -955,7 +961,8 @@ def summarize(
         ),
         approvals=_approvals(pr, commits),
         needed=needed,
-        ci=ci,
+        ci="pending" if macs_owed else ci,
+        macs_owed=macs_owed,
         conflict=pr.get("mergeable") == "CONFLICTING"
         or pr.get("mergeStateStatus") == "DIRTY",
         behind=pr.get("mergeStateStatus") == "BEHIND",
@@ -1548,7 +1555,7 @@ def _line(row: Row) -> str:
         rounds,
         str(row.open_threads or ""),
         _approval_cell(row),
-        _CI.get(row.ci, row.ci),
+        _CI.get(row.ci, row.ci) + (" no macOS run" if row.macs_owed else ""),
         ", ".join(state),
         row.stacked_on,
         waits,

@@ -474,6 +474,8 @@ def test_ci_keeps_the_latest_run_of_each_check_and_ignores_the_signal() -> None:
         {**check("lint", conclusion=None, status="QUEUED"), "startedAt": None},
     ]
     assert dash.summarize(node(checks=rerun)).ci == "pending"
+    only_neutral = [check("lint", conclusion="CANCELLED")]
+    assert dash.summarize(node(checks=only_neutral)).ci == "none"
 
 
 WHEEL_LEGS = (
@@ -515,7 +517,9 @@ def test_owed_mac_legs_keep_a_pull_request_out_of_the_queue() -> None:
     pr = node(**ok, checks=stacked)
     assert dash.next_step(pr, dash.summarize(pr)) == "ci"
     assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    assert "| ⏳ no macOS run |" in dash.render([dash.summarize(pr)], "now")
     pr = node(**ok, checks=[check(n) for n in WHEEL_LEGS])
+    assert "no macOS run" not in dash.render([dash.summarize(pr)], "now")
     assert dash.auto_merge_owed(pr, dash.summarize(pr))
 
 
@@ -538,8 +542,6 @@ def test_the_mac_legs_are_named_as_the_workflows_name_them() -> None:
     for leg, macs in dash.MAC_LEGS.items():
         for name in (leg, *macs):
             assert f'"{name.removeprefix("wheels / ")}"' in text, name
-    only_neutral = [check("lint", conclusion="CANCELLED")]
-    assert dash.summarize(node(checks=only_neutral)).ci == "none"
 
 
 def test_stacked_on_names_the_base_pr() -> None:
