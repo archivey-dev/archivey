@@ -234,10 +234,10 @@ built-in format does:
 A time no `datetime` can hold leaves the field unset and is reported as
 `MEMBER_TIMESTAMP_INVALID` on the member.
 
-When several members have the same name, the last one you yield is the current version: its
-`is_current` is `True`, and extraction writes only that one. If your format marks the current
-version some other way, or lists deleted files, yield the old and deleted ones before the current
-one, even where the archive stores them after it.
+A member is current (`is_current` is `True`) unless a later one has the same name, and extraction
+writes only current members. If your format marks old versions or deleted files itself, set
+`member.is_current = False` on those before you yield them. archivey keeps that, wherever they come
+in the archive and whether or not another member has the name, and callers can still read them.
 
 The locator is anything your reader needs to find the member's data again: an offset, a
 tuple, or an object from the library you wrap. archivey keeps it and hands it back to
@@ -594,7 +594,8 @@ What archivey does with the spans:
 holds those attributes and `translate_exception()`. The format's
 `archive.info.cost` says the listing needs a scan, and `format_availability()` reports
 that it can be read from a source that cannot seek: its `required_source` is
-`StreamCapability.FORWARD_ONLY`, where a format with an index has `SEEKABLE`.
+`StreamCapability.FORWARD_ONLY`, where a format read through an
+`IndexedFormatHandler` has `SEEKABLE`.
 
 ### Inside a compression stream
 

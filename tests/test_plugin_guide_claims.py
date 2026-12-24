@@ -162,6 +162,45 @@ def test_bounded_skips_a_decoders_check_after_the_last_byte(bounded: bool) -> No
                 stream.read(_SIZE)
 
 
+@pytest.mark.parametrize(
+    ("entries", "extracted"),
+    [
+        pytest.param([("a", b"old", True), ("a", b"new", True)], b"new", id="later"),
+        pytest.param([("a", b"live", True), ("a", b"x", False)], b"live", id="marked"),
+        pytest.param([("a", b"deleted", False)], None, id="marked-alone"),
+        pytest.param([("a", b"deleted", True)], b"deleted", id="unmarked-alone"),
+    ],
+)
+def test_extraction_writes_the_members_that_are_current(
+    tmp_path: Path, entries: list[tuple[str, bytes, bool]], extracted: bytes | None
+) -> None:
+    class Reader(IndexedReader[bytes]):
+        def iter_members(self) -> Iterator[MemberRecord[bytes]]:
+            for name, data, current in entries:
+                member = ArchiveMember(type=MemberType.FILE, name=name, size=len(data))
+                if not current:
+                    member.is_current = False
+                yield MemberRecord(member, data)
+
+        def open_member(self, member: ArchiveMember, locator: bytes) -> MemberData:
+            return MemberData(io.BytesIO(locator))
+
+    class Handler(IndexedFormatHandler):
+        format = ArchiveFormat("copies")
+        magic = (Magic(0, b"COPIES"),)
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> Reader:
+            return Reader()
+
+    register_format(Handler)
+    with open_archive(io.BytesIO(b"COPIES")) as archive:
+        members = archive.members()
+        assert [archive.read(member) for member in members] == [e[1] for e in entries]
+        archive.extract_all(tmp_path)
+    written = tmp_path / "a"
+    assert (written.read_bytes() if written.exists() else None) == extracted
+
+
 def test_the_guides_trailing_data_report_works_as_written() -> None:
     blocks = re.findall(r"^```python\n(.*?)^```$", _GUIDE, re.MULTILINE | re.DOTALL)
     (snippet,) = [block for block in blocks if "first_nonzero(" in block]
