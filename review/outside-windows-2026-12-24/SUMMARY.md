@@ -4,11 +4,11 @@ This report does not change the library. Packages were `0.7.0.dev2` from TestPyP
 
 Machine settings touched, then put back:
 
-- `LongPathsEnabled` was set to 0 for the earlier long-path findings and for the recheck of finding 3, then restored to 1.
+- `LongPathsEnabled` was set to 0 for the earlier long-path findings and for the recheck of this report's finding 3, then restored to 1.
 - Developer Mode stayed on. It was not changed.
 - Defender real-time protection stayed on.
 
-The earlier Windows round is `review/outside-windows-2026-12-15/SUMMARY.md`. Its cases were repeated only where this round asked for them.
+The earlier Windows round is `review/outside-windows-2026-12-15/SUMMARY.md`. Its cases were repeated only where this round asked for them. The six parts are named in [`brief.md`](brief.md). A row such as `3 finding 1` is finding 1 of that earlier report, not a finding of this one. A hang is a finding in this round.
 
 ## Environment
 
@@ -80,7 +80,7 @@ The earlier Windows round is `review/outside-windows-2026-12-15/SUMMARY.md`. Its
 | 5 start-up | OBSERVATION | Medians are in the speed section |
 | 5 RAR copy threshold | OBSERVATION | Both routes ran. The numbers are in the speed section |
 | 6 first loop, no cryptography | OBSERVATION | 12 runs, no crash. Each run failed `test_a_pipe_pass_over_many_volumes_reads_every_member[solid-hp]` with `PackageNotInstalledError`. Encrypted headers need `[recommended]`, which was not installed |
-| 6 second loop, with cryptography | FINDING | 4 runs passed, 676 passed and 1 xfailed. Run 5 took 44 minutes. Three workers died after the 60 second timeout. The named crash test `test_closing_does_not_wait_for_a_source_that_stopped_sending` passed when run alone |
+| 6 second loop, with cryptography | FINDING | 4 runs passed, 676 passed and 1 xfailed. Run 5 took 44 minutes. Three workers died after the 60 second timeout. The test named in the brief, `test_closing_does_not_wait_for_a_source_that_stopped_sending`, passed when run alone. The three ids that crashed were not run alone |
 
 ## Findings
 
@@ -88,8 +88,8 @@ Three differences from the docs, or a hang. This report does not change the libr
 
 ### 1. A RAR forward test run hung, then three workers died
 
-- What goes wrong: `tests/test_rar_forward.py` under `-n auto` on Python 3.15 usually finished in about 2.5 minutes. The fifth run of the second loop took 2645.39 s. pytest-timeout printed `Timeout (0:00:58)!` three times. The workers did not exit cleanly. pytest reported `node down: Not properly terminated` for three workers.
-- What the docs say: the user docs do not describe the test suite. A hang is a finding under the rules of this round. `docs/formats.md` says archivey reads RAR and runs `unrar` for compressed members.
+- What goes wrong: `tests/test_rar_forward.py` under `-n auto` on Python 3.15 usually finished in about 2.5 minutes. The fifth run of the second loop took 2645.39 s. The stack dump from `tests/timeout_stacks.py` printed `Timeout (0:00:58)!` three times. The workers did not exit cleanly. pytest reported `node down: Not properly terminated` for three workers.
+- What the docs say: the user docs do not describe the test suite. A hang is a finding in this round, as [`brief.md`](brief.md) says. `docs/formats.md` says archivey reads RAR and runs `unrar` for compressed members.
 - Exact output:
 
 ```
@@ -104,11 +104,11 @@ worker 'gw0' crashed while running 'tests/test_rar_forward.py::test_a_pipe_pass_
 3 failed, 673 passed, 1 xfailed in 2645.39s (0:44:05)
 ```
 
-The stack dump in the saved log stops at `src/archivey/internal/backends/rar/rolling.py`. The rest of the dump was not kept. While the run was still going, `UnRAR.exe` was running `p -vp -idq -cfg- -ver -p-` on a temporary volume. After the run, `%TEMP%\archivey-rar-gj1ono3y\v.part000001.rar` (96 bytes) and `%TEMP%\archivey-rar-msdzz66w\v.part000005.rar` (1974 bytes) were still there.
+The stack dump in the saved log stops at `src/archivey/internal/backends/rar/rolling.py`. The rest of the dump was not kept. The saved log has no times between the start and the end of run 5. Progress had reached 53% before the first `Timeout` line. After the three workers died, the same run continued to 100%. Where the other time went is unknown. While the run was still going, `UnRAR.exe` was running `p -vp -idq -cfg- -ver -p-` on a temporary volume. After the run, `%TEMP%\archivey-rar-gj1ono3y\v.part000001.rar` (96 bytes) and `%TEMP%\archivey-rar-msdzz66w\v.part000005.rar` (1974 bytes) were still there.
 
 - What it needs: Python 3.15.3, unrar 7.23, `cryptography` installed, four CPU workers busy, and `pytest tests/test_rar_forward.py -q --no-cov -n auto`.
 - How many times: once. The four runs before it passed. The run was not repeated after that, because the hang had already used 44 minutes and a further loop was stopped.
-- Repro: no small script reproduced this. The command that hung once is the pytest command above. `test_closing_does_not_wait_for_a_source_that_stopped_sending` passed on its own before the loop, in 2.49 s.
+- Repro: no small script reproduced this. The command that hung once is the pytest command above. The brief named `test_closing_does_not_wait_for_a_source_that_stopped_sending` as the earlier Windows crash. That test passed on its own before the loop, in 2.49 s. It is not one of the three tests that crashed in run 5. Those three ids were not run alone.
 
 ### 2. A dry run reports a symlink as extracted when a UNC destination cannot create it
 
@@ -122,7 +122,7 @@ real [('L', 'failed', "[WinError 5] Access is denied: 'real' -> '\\\\localhost\\
 ```
 
 - What it needs: Windows, Developer Mode on, a destination already holding a directory symlink `L`, and the destination passed as a `\\localhost\C$` path. The same mismatch happened on `main` and on 2239.
-- How many times: twice from a clean folder on `main` with the script below, and twice more in the earlier recheck on `main` and on 2239.
+- How many times: the first rechecks used an absolute symlink target, so `L` pointed at `real`. Those runs showed the mismatch twice on `main` and twice on 2239. The script first written in this report made a dangling link: `os.readlink` returned `repro-unc-dangling\out\real` and `(out / "L").exists()` was false. One run of that dangling setup showed the same mismatch. The script below uses `os.symlink("real", ...)`. Two runs from a clean folder showed the same mismatch. In those runs `os.readlink` returned `real` and `(out / "L").exists()` was true.
 - Repro:
 
 ```python
@@ -137,7 +137,7 @@ root = Path("repro-unc")
 out = root / "out"
 (out / "real").mkdir(parents=True)
 (out / "real" / "inside.txt").write_text("old\n", encoding="utf-8")
-os.symlink(str(out / "real"), str(out / "L"), target_is_directory=True)
+os.symlink("real", str(out / "L"), target_is_directory=True)
 archive = root / "a.tar"
 with tarfile.open(archive, "w") as tf:
     link = tarfile.TarInfo("L")
@@ -288,5 +288,6 @@ The first part 6 loop failed one header-encrypted test because `cryptography` wa
 - ReFS. The 64 MiB virtual disk was too small for `diskpart` to format as ReFS. A larger volume would make the extract runnable.
 - The 480 MiB RAR member after 20000 tiny members. The other RAR timings were run.
 - A second reproduction of the part 6 hang. The first hang took 44 minutes, and the loop was stopped after that.
+- The three test ids that crashed in that hang, run alone. The loop was stopped, and those ids were not run by themselves.
 - `.Z` in the benchmark harness. `ncompress` was not installed in the repo venv. Part 2 did list and extract a `.Z` fixture with the TestPyPI packages.
 - `fsutil fsinfo volumeinfo C:` needs elevation. `Get-Volume` reported NTFS.
