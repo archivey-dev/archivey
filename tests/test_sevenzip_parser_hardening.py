@@ -51,6 +51,7 @@ from archivey.internal.backends.sevenzip.pipeline import plan_folder
 from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from tests.conftest import requires_binary, run_7z
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.memory_util import collector_paused
 
 _COPY = b"\x00"
 _DELTA = b"\x03"
@@ -804,14 +805,15 @@ def _lines_run_by_parse(header: bytes) -> int:
             count += 1
         return trace
 
-    previous = sys.gettrace()
-    sys.settrace(trace)
-    try:
-        parse_header_block(header)
-    except CorruptionError:
-        pass  # refusing the header is as good an answer as reading it
-    finally:
-        sys.settrace(previous)
+    with collector_paused():
+        previous = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            parse_header_block(header)
+        except CorruptionError:
+            pass  # refusing the header is as good an answer as reading it
+        finally:
+            sys.settrace(previous)
     return count
 
 
@@ -1121,16 +1123,17 @@ def _python_calls_for_both_passes(count: int) -> int:
         members = reader.members()
         streamed = bytearray()
         opened = bytearray()
-        sys.setprofile(profile)
-        try:
-            for _, stream in reader.stream_members():
-                assert stream is not None
-                streamed += stream.read()
-            for member in members:
-                with reader.open(member) as stream:
-                    opened += stream.read()
-        finally:
-            sys.setprofile(None)
+        with collector_paused():
+            sys.setprofile(profile)
+            try:
+                for _, stream in reader.stream_members():
+                    assert stream is not None
+                    streamed += stream.read()
+                for member in members:
+                    with reader.open(member) as stream:
+                        opened += stream.read()
+            finally:
+                sys.setprofile(None)
     assert streamed == payload
     assert opened == payload
     return calls
