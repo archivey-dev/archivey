@@ -38,6 +38,7 @@ from archivey.internal.backends.rar.spool import RarSpool
 from archivey.internal.backends.rar.unrar import open_unrar_p
 from archivey.internal.streams.streamtools.solid import SolidBlockReader
 from tests.conftest import requires, requires_binary, requires_unrar_cli
+from tests.test_audit_rar_iso_dir import _rar5_build, _rar5_file_blocks, _rar5_parse
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
@@ -692,6 +693,119 @@ def test_a_read_further_in_while_the_stream_is_held_starts_a_new_generation(
     assert not new.exists()
 
 
+def _solid_with(
+    name: bytes, data: bytes, *, stored: bool, position: int
+) -> tuple[bytes, str]:
+    """``basic_solid__.rar`` with one more member before its ``position``-th file, and
+    that file's name.
+
+    A ``stored`` member has a clear solid flag, as ``rar`` 7.00 writes the first file
+    that ``-ms`` or ``-se`` stores. Any other one has the header ``rar -s`` writes for
+    an empty file: compressed, solid, with no packed data.
+    """
+    blocks = _rar5_parse((_FIXTURES / "basic_solid__.rar").read_bytes())
+    target = _rar5_file_blocks(blocks)[position]
+    assert target["cinfo"] & 0x40 and target["cinfo"] & 0x380  # solid, not stored
+    added = dict(
+        target,
+        name=name,
+        unpacked=len(data),
+        crc=struct.pack("<I", zlib.crc32(data)),
+        cinfo=0 if stored else target["cinfo"],
+        data=data if stored else b"",
+        flags=2 if stored else 0,
+        extra=b"",
+    )
+    blocks.insert(blocks.index(target), added)
+    return _rar5_build(blocks), target["name"].decode()
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize("stream_source", [False, True], ids=["path", "stream"])
+def test_a_stored_member_does_not_cut_the_solid_chain(
+    tmp_path: Path, stream_source: bool
+) -> None:
+    """A stored member with a clear solid flag does not restart the decoder: the
+    member after it still needs the compressed members before both."""
+    data, name = _solid_with(b"stored.bin", b"s" * 60, stored=True, position=3)
+    path = tmp_path / "solid.rar"
+    path.write_bytes(data)
+    subprocess.run(["unrar", "t", "-inul", str(path)], check=True, timeout=60)
+    with open_archive(BytesIO(data) if stream_source else path) as reader:
+        assert reader.read(name) == _expected("basic_solid__.rar")[name]
+
+
+@requires_unrar_cli()
+@requires_binary("rar")
+def test_every_member_reads_after_rar_deletes_one_behind_a_stored_file(
+    tmp_path: Path,
+) -> None:
+    """``rar d`` packs the member after the deleted one again. It keeps the stored
+    file's clear solid flag and sets the flag of the member after it."""
+    contents = {
+        name: (f"{name} line \n" * 400).encode() for name in ("a.txt", "b.txt", "c.txt")
+    }
+    contents["g.bin"] = bytes(range(256)) * 20
+    for name, data in contents.items():
+        (tmp_path / name).write_bytes(data)
+    order = ["a.txt", "g.bin", "b.txt", "c.txt"]
+    for command in (
+        ["a", "-se", "-msbin", "-ds", "m.rar", *order],
+        ["d", "m.rar", "b.txt"],
+    ):
+        subprocess.run(
+            ["rar", command[0], "-inul", *command[1:]],
+            cwd=tmp_path,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
+    del contents["b.txt"]
+    with open_archive(tmp_path / "m.rar") as reader:
+        raws = [m._raw for m in reader.members()]
+        assert [(r.is_stored, r.file_solid) for r in raws] == [  # type: ignore[union-attr]
+            (False, False),
+            (True, False),
+            (False, True),
+        ]
+        assert {m.name: reader.read(m) for m in reader.members()} == contents
+
+
+def test_a_stored_member_with_a_clear_flag_is_its_own_chain() -> None:
+    """Its data needs no decoder, so a read of it copies nothing before it."""
+    data, _ = _solid_with(b"stored.bin", b"s" * 60, stored=True, position=3)
+    with open_archive(BytesIO(data)) as reader:
+        assert isinstance(reader, RarReader)
+        members = reader._archive.members
+        assert [m.filename for m in members][3] == "stored.bin"
+        assert rs.solid_chain(members, 3) == range(3, 4)
+        assert rs.solid_chain(members, 4) == range(5)
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize("stream_source", [False, True], ids=["path", "stream"])
+@pytest.mark.parametrize("name", ["empty.txt", "st*r.txt"])
+def test_an_empty_solid_member_reads_with_no_program_and_no_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, stream_source: bool
+) -> None:
+    """``rar -s`` packs nothing for an empty file. Its read copies nothing, whatever
+    its name is, and refuses no later read under a spool limit the archive is over."""
+    data, last = _solid_with(name.encode(), b"", stored=False, position=1)
+    path = tmp_path / "solid.rar"
+    path.write_bytes(data)
+    _refuse_whole_copy(monkeypatch)
+
+    def no_program(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a program ran for a member with no packed data")
+
+    source = BytesIO(data) if stream_source else path
+    with open_archive(source, config=_limited(len(data) - 1)) as reader:
+        with monkeypatch.context() as patch:
+            patch.setattr(rr, "open_unrar_p", no_program)
+            assert reader.read(name) == b""
+        assert reader.read(last) == _expected("basic_solid__.rar")[last]
+
+
 @pytest.mark.usefixtures("no_rolling_volumes")
 def test_a_solid_stream_copy_over_the_spool_limit_is_refused_and_not_recorded() -> None:
     """A stream source cannot fall back: the copy up to the member raises, and a
@@ -1105,6 +1219,38 @@ def test_a_solid_pass_that_would_be_one_run_copies_the_archive(
     got = _pass_bytes(BytesIO(path.read_bytes()), password=password)
     assert got == expected
     assert live.made == 0
+
+
+def test_a_run_of_solid_streams_starts_where_no_later_member_needs_the_ones_before() -> (
+    None
+):
+    """A stored member with a clear solid flag starts a run only when the next
+    compressed member restarts the decoder."""
+    data, _ = _solid_with(b"stored.bin", b"s" * 60, stored=True, position=3)
+    with open_archive(BytesIO(data)) as reader:
+        assert isinstance(reader, RarReader)
+        members = reader._archive.members
+        stored, target = members[3], members[4]
+        assert rs.solid_run_starts(members[:5]) == {id(members[0])}
+        target.file_solid = False
+        assert rs.solid_run_starts(members[:5]) == {
+            id(members[0]),
+            id(stored),
+            id(target),
+        }
+
+
+@pytest.mark.usefixtures("no_rolling_volumes")
+@requires_unrar_cli()
+def test_a_solid_pass_over_a_stream_does_not_start_a_run_at_a_stored_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data, name = _solid_with(b"stored.bin", b"s" * 60, stored=True, position=3)
+    monkeypatch.setattr(rr, "_pass_run_bytes", lambda limits: 1)
+    got = _pass_bytes(BytesIO(data))
+    assert got.pop("stored.bin") == b"s" * 60
+    assert name in got
+    assert got == _pass_bytes(_FIXTURES / "basic_solid__.rar")
 
 
 def test_a_failed_run_ends_the_pass_pipe() -> None:

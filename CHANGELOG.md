@@ -84,6 +84,19 @@ line. How to write the entry: see
 
 ### Changed
 
+- **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
+  enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
+  constants keep their values and still work with `is`, `==`, `match`, `.name`,
+  `.value`, `str()` and `pickle`. What changes: `isinstance(x, enum.Enum)` is false,
+  `repr()` is `ContainerFormat.ZIP`, and a misspelled name is no longer refused when it
+  is built (`ContainerFormat("zpi")`, `ArchiveFormat("zpi")`) but by the call that uses
+  it, with `ArchiveyUsageError`, which is a `ValueError` too. Iterating over the types,
+  `len()`, `ContainerFormat["ZIP"]` and `__members__` work for this minor release with a
+  `DeprecationWarning`; `archivey.core.list_known_formats()` lists the formats.
+- **Breaking:** A `format=` or a `FormatPolicy` naming a format or codec no plugin has
+  registered raises `ArchiveyUsageError` when the call starts. `format=` raised
+  `UnsupportedFeatureError`, and the policy was accepted.
+- `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back
@@ -139,6 +152,10 @@ line. How to write the entry: see
 
 ### Removed
 
+- **Breaking:** The experimental `PluginContainer` and `PluginStream` are gone. A plugin
+  declares `format = ArchiveFormat("zoo")`, a codec `stream_format =
+  StreamFormat("lzham")`. A name a built-in or another plugin's container or
+  compression has, in any case, is refused at registration.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.
@@ -159,6 +176,9 @@ line. How to write the entry: see
 
 ### Performance
 
+- Files of a `.deb` or makeself archive opened out of order no longer decode everything
+  before them each time: 20 files of a 100 MB package in a random order went from 4 s to
+  0.1 s. A `--base64` or encrypted makeself payload reads as before.
 - `import archivey` no longer imports any format's reader: they load on the first call
   that needs the format list (an open, `detect_format`, `format_availability`). The
   import loads about 90 fewer modules and takes about a third less time. A format
