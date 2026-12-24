@@ -182,6 +182,54 @@ status checks today. If one is added, it must come from a workflow that runs on 
 pull request, because a filtered workflow reports no check at all and the PR would wait
 on it forever.
 
+## Pull request titles
+
+A title says what kind of change it is and which part it touches, so that a list of
+pull requests reads at a glance: `[type] Area: what changes`.
+
+```text
+[speed] Extraction: look up each file's folder once
+[feature] ZIP: salvage files past damage, and files the index leaves out
+[fix] CAB, XAR, CPIO: report trailing bytes, repeated names and inode collisions
+```
+
+| Type | The pull request |
+| --- | --- |
+| `fix` | corrects wrong behaviour |
+| `feature` | lets a user do or see something new, a public name included |
+| `speed` | makes something faster or lighter, with the same result |
+| `cleanup` | reworks code with no change a user can notice |
+| `move` | puts code, formats or files somewhere else |
+| `docs` | changes documentation, specs, reviews or design drafts only |
+| `test` | changes tests only |
+| `ci` | changes workflows, the merge queue or the review and repository tooling |
+| `deps` | changes a dependency or its version |
+| `release` | makes a release, or starts the next version; it names the version, no area |
+
+- **More than one type:** the change users notice wins.
+- **Breaking:** `!` after the type (`[fix!]`, `[move!]`) marks a change that can break a
+  caller's code or a plugin, the ones that get a **Breaking:** changelog line.
+- **Area:** the formats, up to three, or `Formats` for more. A change to no single
+  format names the part: Extraction, Streams, Salvage, Detection, Plugins, CLI, Remote,
+  Reviews, Merge queue, or another in one to three words.
+- **Words with a meaning:** a pull request that never merges says "do not merge" or
+  "never merge" in its title, because the dashboard reads that.
+
+**The type says nothing about the version number.** That is why this is not Conventional
+Commits, where `fix` means a patch and `feat` a minor. Here the public API file and the
+`needs-minor` label decide ([Cutting a release](#cutting-a-release)), and some features
+ship in a patch. (Maintainer, 2026-12-24.)
+
+The squash commit on `main` takes the title. When the pull request has a single commit,
+GitHub takes that commit's subject instead, so give that commit the same title. A new
+title does not reach a commit the merge queue has already built.
+
+The PR dashboard checks every open pull request (`scripts/review/pr_title.py`, which you
+can run on a title first). A bad title gets a failed `PR title` status and waits at
+`next: fixes`; edit the title to clear it. The check never takes a pull request out of
+the merge queue, and it skips a bot's pull request. Nobody asks an outside contributor
+to fix a title: whoever handles the pull request edits it.
+
 ## Cutting a release
 
 See [`dev-docs/release-checklist.md`](dev-docs/release-checklist.md)

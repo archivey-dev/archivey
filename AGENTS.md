@@ -18,10 +18,12 @@ session needs and points at the rest.
    [`dev-docs/design-rules.md`](dev-docs/design-rules.md) first — its index lists every
    rule in one line each. Most calls are yours to make and record (§Decide or ask); ask
    the maintainer only for the few that section keeps for them.
-4. **Get the PR reviewed.** Open it, push, then add the `review` label as the last action;
-   a separate Claude session reviews it ([`dev-docs/review-loop.md`](dev-docs/review-loop.md)).
-   Work through the findings with `address-review-findings`, push, and add the label again
-   when the review asked to see the fixes. Do not review your own diff or spawn a reviewer.
+4. **Get the PR reviewed.** Open it with a title in the form `[type] Area: what changes`
+   (`CONTRIBUTING.md` §Pull request titles; a check fails any other), push, then add the
+   `review` label as the last action; a separate Claude session reviews it
+   ([`dev-docs/review-loop.md`](dev-docs/review-loop.md)). Work through the findings
+   with `address-review-findings`, push, and add the label again when the review asked
+   to see the fixes. Do not review your own diff or spawn a reviewer.
    An agent merges the PR once its reviews approve and CI is green, unless it is one of
    the few the maintainer keeps (§Working with the maintainer).
 5. **Public-repo rules.** No internal-tracker URLs or keys anywhere in the repo, PR text or
