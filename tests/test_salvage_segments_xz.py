@@ -1268,7 +1268,12 @@ def test_a_trial_does_not_run_a_filter_the_policy_excludes(
     excludes: the search raises the policy's refusal, as a read of the block does, and
     no liblzma decoder is given its header."""
     x86 = [{"id": lzma.FILTER_X86}, {"id": lzma.FILTER_LZMA2}]
-    parts = [lzma.compress(DATA[:_BLOCK]), lzma.compress(DATA[:_BLOCK], filters=x86)]
+    # The check is named: PyPy raises "Internal error" for a chain with the default one.
+    crc64 = lzma.CHECK_CRC64
+    parts = [
+        lzma.compress(DATA[:_BLOCK]),
+        lzma.compress(DATA[:_BLOCK], check=crc64, filters=x86),
+    ]
     blob = _one_stream(parts[0], parts[0], parts[1])
     index_size = (int.from_bytes(parts[0][-8:-4], "little") + 1) * 4
     second = len(parts[0]) - 12 - index_size  # where the first block ends
