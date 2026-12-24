@@ -87,8 +87,10 @@ link. archivey does all of that, the same way as for TAR.
 
 Every reader gets a `ReaderContext`, its only door into archivey:
 
-- `decode_name(raw)` applies `fallback_encoding` and the UTF-8 rule; `normalize_name()` is
-  available too, though archivey normalizes what the reader yields anyway.
+- `decode_name_and_encoding(raw)` decodes a member's name or link target: the UTF-8
+  rule, then `fallback_encoding`, a guess included. `decode_name(raw)` is for other
+  text, which is never guessed. `normalize_name()` is available too, though archivey
+  normalizes what the reader yields anyway.
 - `report(...)` records a diagnostic, from a fixed set of codes (a plugin cannot invent
   new codes yet).
 - `charge_metadata(n, what=...)` counts bytes the reader keeps beyond its members (ar's

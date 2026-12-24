@@ -191,11 +191,14 @@ but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
 alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
 another member, so archivey normalizes it the same way, as in every format: give it as
 the archive stores it too.
-`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid
-UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost. For a
-member's name, `decode_name_and_encoding()` also returns the codec that decoded it
+`ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
+way the built-in formats do: valid UTF-8 wins, then the caller's `fallback_encoding`, then
+UTF-8 with no byte lost. It also returns the codec that decoded it
 (`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
-the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a
+the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. Under
+`fallback_encoding="auto"` it guesses the codec from the names it was given so far, so call
+it in the order you yield the members. For other text, such as a comment or a user name,
+`decode_name()` returns the text alone and never guesses. A reader that decodes a
 path one component at a time sets the codec of the deepest component that went through
 the fallback. Set `uses_encoding = True` on the handler when it decodes names this way.
 
@@ -220,9 +223,11 @@ tuple, or an object from the library you wrap. archivey keeps it and hands it ba
 `open_member()` without looking inside. `IndexedReader[Locator]` tells a type checker what
 it is, so `open_member()` gets a `tuple[int, int]` and not an `object`.
 
-Set `member_list_upfront = False` on the reader when `iter_members()` reads headers from
-all through the file, not from one index. archivey then reports the listing as needing a
-scan in `archive.cost`.
+Set `listing_cost` on the reader to the `archivey.cost.ListingCost` that says what
+`iter_members()` does, and archivey reports it in `archive.cost`. The default, `INDEXED`,
+means it reads one index. Use `REQUIRES_SCANNING` when it reads headers from all through
+the file, and `REQUIRES_DECOMPRESSION` when it has to decompress the archive's data to
+find the members, as a macOS package does.
 
 ## Reading member data
 
@@ -546,8 +551,9 @@ What archivey does with the spans:
   [What archivey checks](#what-archivey-checks)). A `HashAlgorithm` digest, such as the
   CRC-32 above, is also listed in `ArchiveMember.hashes`.
 - **Link targets stored as data.** With `link_target_in_data = True`, a symlink's data is
-  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8. A longer one
-  is reported with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
+  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8, and drops
+  NULs at its end. A longer one, or one that does not match the span's digests, is reported
+  with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
 - **Other members' data.** The data of a member that is not a file, a directory or such
   a symlink is skipped. A directory with data keeps it as its `size`: a read delivers
   the bytes, extraction creates the directory, and the listing reports
@@ -1348,8 +1354,9 @@ archivey raises `TruncatedError`.
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
 xz stream. It refuses a dictionary over `limits.max_decoder_memory` before allocating
-it, runs in a decoder child when the caller's process isolation asks for one, and raises
-archivey's own exceptions, so `translate_exception` need not know liblzma. Bytes fed
+it, refuses a block that runs a filter the caller's `FormatPolicy` excludes, runs in a
+decoder child when the caller's process isolation asks for one, and raises archivey's own
+exceptions, so `translate_exception` need not know liblzma. Bytes fed
 after the end of its stream are in its `unused_data`. It gives back its decoder child
 when its xz stream ends, and archivey gives back one it still holds when the stream
 closes. No other stream format is served yet.

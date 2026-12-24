@@ -16,12 +16,14 @@ from __future__ import annotations
 import bz2
 import functools
 import io
+import random
 import subprocess
 import sys
 import textwrap
 import time
 import zlib
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -31,6 +33,8 @@ from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams.codecs import (
     Codec,
     open_codec_stream,
+    rapidgzip_child,
+    rapidgzip_select,
     rapidgzip_worker,
 )
 from archivey.internal.streams.codecs.rapidgzip_child import (
@@ -260,6 +264,66 @@ def test_the_standard_library_reads_on_after_the_limit(
         assert takeover.switched, "the child was not stopped at its memory limit"
         assert stream.read(4) == bytes(4)
         assert _read_in_chunks(stream.read) == _OUTPUT_SIZE - 4
+
+
+# A child that reads the start of its source and then ends as ``check_memory`` ends one,
+# before it answers ``OPEN``.
+_STOPPED_IN_THE_OPEN = """
+import os, struct, sys
+sys.path.insert(0, {package!r})
+from archivey.internal.streams.codecs import rapidgzip_worker as worker
+header = os.read(0, worker.FRAME.size)
+tag, kind, size = worker.FRAME.unpack(header)
+os.read(0, size)
+if kind == worker.OPEN_STREAM:
+    os.write(1, worker.FRAME.pack(worker.SRC_READ, 1000, 0))
+    os.read(0, worker.FRAME.size + 1000)
+os._exit(worker.MEMORY_LIMIT_EXIT)
+"""
+
+
+@pytest.mark.parametrize("mode", [AcceleratorMode.ON, AcceleratorMode.AUTO])
+@pytest.mark.parametrize("kind", ["path", "stream"])
+@pytest.mark.parametrize("codec", ["gzip", "zlib", "deflate", "bzip2"])
+def test_the_standard_library_reads_a_stream_stopped_while_it_opened(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    codec: str,
+    kind: str,
+    mode: AcceleratorMode,
+) -> None:
+    """The memory check runs from the moment the child has the source open, so it can
+    end the child before the child answers the open. The standard library then reads
+    the whole stream, from its start, although the child had read some of it."""
+    worker = tmp_path / "worker.py"
+    package = str(Path(rapidgzip_worker.__file__).parents[4])
+    worker.write_text(_STOPPED_IN_THE_OPEN.format(package=package), encoding="utf-8")
+    monkeypatch.setattr(rapidgzip_child, "_WORKER", worker)
+    monkeypatch.setattr(
+        rapidgzip_select, "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE", 64 << 10
+    )
+    payload = random.Random(1).randbytes(200_000)
+    if codec == "bzip2":
+        data = bz2.compress(payload)
+    else:
+        wbits = {"gzip": 31, "zlib": 15, "deflate": -15}[codec]
+        compressor = zlib.compressobj(6, zlib.DEFLATED, wbits)
+        data = compressor.compress(payload) + compressor.flush()
+    config = StreamConfig(
+        seekable=True,
+        use_rapidgzip=mode,
+        use_indexed_bzip2=mode,
+        compressed_input_size=len(data),
+        expected_decompressed_size=len(payload),
+        decoder_limits=DecoderLimits(max_decoder_memory=_SMALL_LIMIT),
+    )
+    path = tmp_path / "data"
+    path.write_bytes(data)
+    source = str(path) if kind == "path" else io.BytesIO(data)
+    with open_codec_stream(Codec(codec), source, config=config) as stream:
+        assert stream.read() == payload
+        assert stream.seek(1000) == 1000
+        assert stream.read(100) == payload[1000:1100]
 
 
 @_CODECS

@@ -89,6 +89,7 @@ from typing import (
 )
 
 from archivey.config import ArchiveyConfig, DecoderLimits
+from archivey.cost import ListingCost
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -108,6 +109,7 @@ from archivey.internal.arg_checks import check_bool
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.manifest import API_VERSION
+from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
@@ -789,8 +791,11 @@ class ForwardStream:
         # or a decoded layer) and that source holds them (``_view_of_taken``).
         # ``None`` when the source ends first.
         self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
-        # Internal, set with ``_view_fn``: moves what the stream reads to an offset
-        # (``take_watched``).
+        # ``_pass_view_fn(offset)`` moves the stream to ``offset``, the end of such a
+        # view, in a streaming walk; ``None`` where ``skip`` seeks anyway.
+        self._pass_view_fn: Callable[[int], object] | None = None
+        # Internal, set with ``_view_fn`` on random access: moves what the stream reads
+        # to an offset (``take_watched``).
         self._seek_fn: Callable[[int], object] | None = None
 
     @property
@@ -878,6 +883,10 @@ class ForwardStream:
             # Nothing reads a view once the walk is past its bytes, also when the inner
             # reader stopped before its own close.
             taken.close()
+            if self._pass_view_fn is not None:
+                self._pass_view_fn(taken.end)
+                self._offset = taken.end
+                return
         if left:
             self._skip_fn(self._offset, left)
             self._offset += left
@@ -1061,6 +1070,9 @@ class _TakenBytes(io.RawIOBase):
         while got < want:
             data = forward._read_fn(want - got)
             if not data:
+                if got:
+                    # The bytes before the cut first: the next read raises.
+                    break
                 raise TruncatedError(
                     f"the archive ends at offset {forward._offset}, inside the "
                     f"{self.end - forward._offset} bytes up to offset {self.end}"
@@ -1337,7 +1349,9 @@ class ReaderContext:
         usage: ResourceUsageRecorder | None = None,
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
-        self._encoding = encoding
+        # Decodes stored paths that are not UTF-8. A built-in reader that decodes its
+        # names itself (ISO) uses it directly.
+        self._names = NameFallback(encoding)
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1364,8 +1378,10 @@ class ReaderContext:
     @property
     def encoding(self) -> str | None:
         """The caller's fallback encoding for names that declare none and are not
-        valid UTF-8 (``ArchiveyConfig.fallback_encoding``), or ``None``."""
-        return self._encoding
+        valid UTF-8 (``ArchiveyConfig.fallback_encoding``), or ``None``. ``None`` too
+        when the caller asked for a guess (``"auto"``): there is no codec to name, and
+        :meth:`decode_name_and_encoding` makes the guess."""
+        return self._names.codec
 
     @property
     def archive_name(self) -> str | None:
@@ -1957,7 +1973,9 @@ class ReaderContext:
         archivey normalizes every name a reader yields, and every hard link's
         ``link_target``, so a reader yields names as the archive stores them. It
         calls this only to match a name from elsewhere in the archive with the name
-        a member is listed by: a checksum list that names files, say.
+        a member is listed by: a checksum list that names files, say. Match names that
+        are not UTF-8 by their stored bytes (``raw_name``), decoded the same way on both
+        sides: with ``fallback_encoding="auto"`` a member's ``name`` is a guess.
         """
         return normalize_member_name(name, member_type, backslash_is_separator=False)
 
@@ -2029,31 +2047,45 @@ class ReaderContext:
         )
 
     def decode_name(self, raw: bytes) -> str:
-        """Decode a stored name the way built-in formats do.
+        """Decode stored text that is not a path (a comment, a user or group name) the
+        way built-in formats do.
 
         Valid UTF-8 wins. Other bytes decode with the caller's fallback encoding
         (:attr:`encoding`) when there is one, else as UTF-8 with ``surrogateescape``, so
-        no byte is lost. For a member's name, use :meth:`decode_name_and_encoding`,
-        which also returns the codec to set as the member's ``name_encoding``.
+        no byte is lost. For a member's name or a link's target, use
+        :meth:`decode_name_and_encoding`: it also guesses, when the caller asked for
+        that, and returns the codec to set as the member's ``name_encoding``.
         """
-        return self.decode_name_and_encoding(raw)[0]
-
-    def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
-        """``raw`` decoded as :meth:`decode_name` decodes it, and the codec that decoded
-        it: ``None`` for valid UTF-8, else the caller's fallback encoding when it
-        decodes ``raw``, else ``"surrogateescape"``. Set the codec of a member's name
-        as its :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports
-        as ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``."""
         try:
-            return raw.decode("utf-8"), None
+            return raw.decode("utf-8")
         except UnicodeDecodeError:
             pass
-        encoding = self._encoding
-        if encoding is not None:
-            try:
-                return raw.decode(encoding, errors="surrogateescape"), encoding
-            except UnicodeError:
-                pass
+        known = self._names.decode_text(raw)
+        if known is not None:
+            return known[0]
+        return raw.decode("utf-8", errors="surrogateescape")
+
+    def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
+        """Decode a member's name or a link's target, and say which codec decoded it:
+        ``None`` for valid UTF-8, else the caller's fallback encoding when it decodes
+        ``raw``, else ``"surrogateescape"``. Set the codec of a member's name as its
+        :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports as
+        ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``.
+
+        With ``fallback_encoding="auto"`` the codec is a guess from the names decoded
+        so far, or ``"surrogateescape"`` while they do not settle it. So decode the
+        names in the order the reader yields the members. The same bytes always get
+        the same answer."""
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            self._names.note_utf8(raw, text)
+            return text, None
+        known = self._names.decode_path(raw)
+        if known is not None:
+            return known
         return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     @_while_open
@@ -2248,9 +2280,13 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     :class:`FormatReader` for the thread rules).
     """
 
-    member_list_upfront: ClassVar[bool] = True
-    """``True`` when the member list is read from an index without a scan of the
-    archive; ``False`` when :meth:`iter_members` walks headers through the file."""
+    listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
+    """What :meth:`iter_members` does to find the members, for the cost receipt:
+    ``INDEXED`` reads an index, ``REQUIRES_SCANNING`` walks headers through the file,
+    and ``REQUIRES_DECOMPRESSION`` decompresses the archive's data (a macOS package,
+    whose files are inside compressed payloads). A reader that decompresses only the
+    index is ``INDEXED``. archivey takes the list as cheap to read only when this is
+    ``INDEXED``."""
 
     @abstractmethod
     def iter_members(
@@ -2291,8 +2327,9 @@ class SequentialReader(FormatReader):
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
-    walking, up to 4096 bytes, and decodes it as UTF-8, with
-    ``surrogateescape`` for other bytes. A longer one is reported and left unset."""
+    walking, up to 4096 bytes, drops NULs at its end, and decodes it as UTF-8, with
+    ``surrogateescape`` for other bytes. A longer one, or one that does not match the
+    span's digests, is reported and left unset."""
 
     data_on_demand: ClassVar[bool] = False
     """``True`` when the walk lists every member from a header at the start of the
@@ -2886,7 +2923,9 @@ class CodecCall:
         ``unused_data``. It runs under this call's :attr:`limits`, refusing a
         dictionary over ``max_decoder_memory`` before it allocates it, and under the
         caller's process isolation, and the dictionary each stream declares is
-        counted in the caller's resource usage, as for a ``.xz`` file. It raises
+        counted in the caller's resource usage, as for a ``.xz`` file. It refuses a
+        block that runs a filter the caller's ``FormatPolicy`` excludes, and reports a
+        check liblzma cannot compute as ``DIGEST_UNVERIFIABLE``. It raises
         archivey's own exceptions (``CorruptionError``, ``ResourceLimitError``,
         ``UnsupportedFeatureError``), so :meth:`CodecHandler.translate_exception`
         need not know the library behind it. It gives back its decoder child when

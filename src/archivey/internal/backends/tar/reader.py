@@ -66,7 +66,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, assert_never, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -127,6 +127,7 @@ from archivey.internal.logs import (
     backends as backends_logger,
     integrity as integrity_logger,
 )
+from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import (
     COMPRESSED_TAR_SHORT_SUFFIXES,
     emit_member_name_normalized,
@@ -166,7 +167,6 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
-    drop_spanning_ceiling,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -192,6 +192,9 @@ from archivey.types import (
     Verification,
     _ReadOnlyDict,
 )
+
+if TYPE_CHECKING:
+    from archivey.internal.backends.tar.multivolume import PendingJoins
 
 # Read size for the trailing-bytes scan. The tail past the trailer is unbounded (a
 # concatenated archive, a padded record, arbitrary junk), so it is consumed in chunks
@@ -612,8 +615,8 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     restart point past where it is, that seek decodes every byte in between anyway,
     but a seek clears the stream's "read from the start with no gap" proof, so the
     codec's whole-stream checksum (a gzip trailer) could no longer count for the
-    members (``TarReader._raise_members_the_codec_checked``). This handle reads those
-    bytes instead, at the same decoding cost, and keeps the proof. A skip that a
+    members (``BaseArchiveReader._raise_members_the_codec_checked``). This handle reads
+    those bytes instead, at the same decoding cost, and keeps the proof. A skip that a
     restart point can jump (an indexed codec: bgzip, Seekable Zstandard) still seeks,
     since its bytes are never decoded. A restart point of rapidgzip's index does not
     count: rapidgzip indexes only output its prefetch has decoded, so that seek would
@@ -962,10 +965,8 @@ class TarReader(BaseArchiveReader):
             member_streams=member_streams,
             open_site=open_site,
         )
-        self._encoding = encoding
-        # The codec for header and GNU name fields that are not valid UTF-8, and for
-        # PAX values that are not.
-        self._codec = encoding if encoding is not None else "utf-8"
+        # Decodes names and other text that is not valid UTF-8.
+        self._names = NameFallback(encoding)
         self._source = source
         # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
         # or a GNU ``tar -M`` set, joined before this reader sees it.
@@ -990,6 +991,10 @@ class TarReader(BaseArchiveReader):
         # volume there.
         self._stitched_tar = (
             joined.stitched_tar if joined is not None and not self._compressed else None
+        )
+        # The joins its walk has yet to compare with a later member.
+        self._pending_joins: PendingJoins | None = (
+            None if self._stitched_tar is None else self._stitched_tar.pending_joins()
         )
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
@@ -1226,12 +1231,15 @@ class TarReader(BaseArchiveReader):
             # A volume join inside the member, or among headers that do not parse,
             # may be a missing volume, and an end marker inside the first volume
             # makes the list two whole archives (``tar/multivolume.py``).
+            pending = self._pending_joins
+            assert pending is not None
+            pending.step(start, walker.position)
             if isinstance(entry, TarEntry):
-                stitched.check_member(entry)
+                stitched.check_member(entry, pending)
             elif entry.kind is TarEndKind.REJECTED:
                 stitched.check_rejected(start, entry.offset)
             else:
-                stitched.check_end(entry)
+                stitched.check_end(entry, pending)
         return entry
 
     def _first_entry(
@@ -2640,43 +2648,14 @@ class TarReader(BaseArchiveReader):
         del walker.followed[followed:]
         return not isinstance(entry, TarEntry)
 
-    def _raise_members_the_codec_checked(self) -> None:
-        """Raise every listed file to ``CHECKSUM`` when the codec's checksum covered it.
+    @override
+    def _outer_codec(self) -> BinaryIO | None:
+        return self._owned_codec_stream
 
-        Runs when a walk has ended. On a compressed tar the end-of-archive checks read
-        on to the codec's end, where its whole-stream checksum (a gzip trailer, a
-        bzip2 stream CRC) is checked. When the codec stream proves it matched over a
-        decode from its start with no gap, every member's bytes passed it, read or not
-        (``verification-level-redesign``, the spanning checks). A sparse member's holes
-        are not stored bytes, so it is left to its own reads. A walk cut short raises
-        nothing. When the walk ended without that proof because a frame has no
-        check, the members marked as covered fall to what their own reads reach
-        (``drop_spanning_ceiling``). When the check exists and the walk did not reach
-        it, most likely because the archive ends early, that is treated as damage:
-        they keep the ceiling and are failures of every later ``verify_all()``
-        (``_note_spanning_unreachable``).
-        """
-        codec = self._owned_codec_stream
-        if codec is None:
-            return
-        proofs = ask_verification_proofs(codec)
-        if not (proofs.ended and proofs.content):
-            if proofs.frame_unchecked or not proofs.content_possible:
-                # A frame with no check: no read of this archive can check every
-                # byte, so the members marked as covered fall to what their own
-                # reads reach. That is the format, not damage.
-                for member in self._listed:
-                    drop_spanning_ceiling(member, Verification.LENGTH)
-            else:
-                # The check exists but this walk did not reach it, most likely
-                # because the archive ends early. Treated as damage: the ceiling
-                # stays and the covered members are failures of verify_all().
-                self._note_spanning_unreachable("codec", self._listed, None)
-            return
-        self._spanning_check_ran("codec")
-        for member in self._listed:
-            if member.is_file and self._member_data_is_stream_bytes(member):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
+    @override
+    def _codec_covers(self, member: ArchiveMember) -> bool:
+        # A sparse member's holes are not stored bytes, so it is left to its own reads.
+        return member.is_file and self._member_data_is_stream_bytes(member)
 
     @override
     def _pass_reads_through_walk(self) -> bool:
@@ -2733,9 +2712,10 @@ class TarReader(BaseArchiveReader):
         A zero block ends the members. An ``x`` or ``L`` header right before it is
         left unused, as GNU tar 1.35 lists such an archive, with no diagnostic. Only
         the *second* marker block is checked: reading two here would demand a third
-        block of trailing zeros and wrongly flag a minimal ``tar -b1`` trailer. A short
-        or empty read is a truncated or absent trailer, reported as
-        ``ARCHIVE_EOF_MARKER_MISSING`` under the ordinary diagnostic policy.
+        block of trailing zeros and wrongly flag a minimal ``tar -b1`` trailer. A stream
+        that ends inside or before that block is a truncated or absent trailer, reported
+        as ``ARCHIVE_EOF_MARKER_MISSING`` under the ordinary diagnostic policy; a codec
+        that fails there raises its own error.
 
         A non-null block there, after a zero block with members listed, means the
         end-of-archive marker itself is damaged: every member before it is listed and
@@ -2777,7 +2757,15 @@ class TarReader(BaseArchiveReader):
             # streaming reader is (task 2.5). No member read runs here: the pass
             # closed its last stream (``_move_on``) before this end check.
             stream = walker.stream_after_end()
-            chunk = stream.read(BLOCKSIZE)
+            # A codec stream hands back the bytes before damage and raises on the next
+            # read (ADR 0014), so a short block is the archive's end only once a read
+            # returns nothing. Taking the first short read for the end would drop a
+            # failed checksum over the members already read.
+            chunk = b""
+            while len(chunk) < BLOCKSIZE and (
+                more := stream.read(BLOCKSIZE - len(chunk))
+            ):
+                chunk += more
         if len(chunk) == BLOCKSIZE and chunk == bytes(BLOCKSIZE):
             self._verify_nothing_but_zeros_to_eof(stream)
             return
@@ -3197,43 +3185,34 @@ class TarReader(BaseArchiveReader):
     def _decode_not_utf8(self, raw: bytes) -> str:
         """Bytes that are not valid UTF-8, decoded with the archive codec: the
         caller's ``fallback_encoding``, else UTF-8, with undecodable bytes kept as
-        surrogates.
-
-        ``surrogateescape`` can escape only a byte of 0x80 or more, so a codec that
-        does not read ASCII bytes as ASCII can still fail: ``utf-16`` on an odd byte
-        count, ``utf-32`` on a code point out of range, ``utf-7`` on a ``+`` shift
-        that ends badly; ``idna`` refuses the handler outright. Such a name decodes as
-        it would with no ``fallback_encoding``, as in ZIP, RAR and ISO.
-        """
-        try:
-            return raw.decode(self._codec, "surrogateescape")
-        except UnicodeError:
-            return raw.decode("utf-8", "surrogateescape")
+        surrogates."""
+        known = self._names.decode_text(raw)
+        return raw.decode("utf-8", "surrogateescape") if known is None else known[0]
 
     def _decode_name(self, raw: bytes) -> tuple[str, str | None]:
-        """A name, link name, user or group name as text, and the codec the fallback
-        decoded it with (``None`` when it is UTF-8): the caller's fallback encoding, or
-        ``"surrogateescape"``.
+        """A member's name or link name as text, and the codec the fallback decoded it
+        with (``None`` when it is UTF-8): the caller's fallback encoding, a guessed
+        codec, or ``"surrogateescape"``.
 
         A PAX value is UTF-8 unless its block says ``hdrcharset=BINARY``; one that is
         not valid UTF-8 falls back to the archive codec. A ustar or GNU field, or a
         ``BINARY`` PAX value, declares no encoding: it is UTF-8 when its bytes are
         valid UTF-8, else the caller's fallback encoding (UTF-8 with surrogateescape by
         default), the rule every format follows. Whether the field was PAX or a
-        header does not matter here: valid UTF-8 wins either way. This repeats
-        ``_decode_not_utf8``'s step because it also returns the codec it used.
+        header does not matter here: valid UTF-8 wins either way.
         """
         # UTF-8 is tried before the codec, ASCII included: ``fallback_encoding="cp037"``
         # would otherwise turn the ASCII name ``abc`` into ``/ÂÄ``.
         try:
-            return raw.decode("utf-8"), None
+            text = raw.decode("utf-8")
         except UnicodeDecodeError:
             pass
-        if self._encoding is not None:
-            try:
-                return raw.decode(self._encoding, "surrogateescape"), self._encoding
-            except UnicodeError:
-                pass
+        else:
+            self._names.note_utf8(raw, text)
+            return text, None
+        known = self._names.decode_path(raw)
+        if known is not None:
+            return known
         return raw.decode("utf-8", "surrogateescape"), "surrogateescape"
 
     def _to_member(self, entry: TarEntry, index: int) -> ArchiveMember:
@@ -3606,9 +3585,11 @@ class TarReader(BaseArchiveReader):
 
     def _owner_name(self, header: bytes, pax: PaxValue | None) -> str:
         """``uname`` or ``gname``: a PAX record of that name overrides the header's."""
-        if pax is not None:
-            return self._decode_name(pax.value)[0]
-        return self._decode_name(header)[0]
+        raw = header if pax is None else pax.value
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return self._decode_not_utf8(raw)
 
     @override
     def _translate_exception(self, exc: Exception) -> ArchiveyError | None:

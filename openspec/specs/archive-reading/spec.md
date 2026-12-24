@@ -224,7 +224,7 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | `stream_members()` handle with `seekable_members=True`, `streaming=False` or `True`, file source, every format | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | `extract_all()` with nothing declared | Completes; internal opens ungated |
 | `open_archive(p, member_streams=...)` | `TypeError` — the parameter no longer exists |
-| Seek before the start of a random `open()` stream with `seekable_members=True` | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
+| Seek before the start of a random `open()` stream with `seekable_members=True`, or of an `open_stream(seekable=True)` one | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
 | Seek back from the end (`seek(-n, SEEK_END)`) of a member with a declared size | Counts from the declared size, where the reads end, also when damaged data decodes to another length (DR-5; `compressed-streams`: a read stops at the declared size) |
 | Seek after a read or a seek that raised | Reads from the new position, up to the damage; the error comes again from the read that reaches it. A seek that raised at a limit: until the next seek, every read raises the limit again, or the member's content error if a read already raised one (`compressed-streams`: a seek re-decodes from the nearest seek point) |
 | `read(n)` on any member stream with a size that is neither an integer nor `None` (`read(1.5)`, `read("3")`), or an integer outside the `Py_ssize_t` range (`read(2**70)`) | `TypeError`, or `OverflowError` for the out-of-range integer, with `io.BytesIO`'s message, before anything is read; later reads return the member's bytes, never a translated archive error. `read(None)` reads to EOF |
@@ -296,28 +296,36 @@ the header chain of a member with no data. When the members are listed, each `M`
 header strictly inside a member SHALL be checked against it: inside a member with
 data, it names the member (cut to 100 bytes); in the member's data, its offset and
 size add up to the member's size and its size is the bytes left from there; among
-the member's headers, its offset is 0. A volume with no `M` header SHALL join on a
-member boundary, inside the header chain of a member with no data, or in the end of
-the archive; an unlabelled volume whose `M` header falls on a member boundary SHALL
-give offset 0; a volume join among headers that do not parse SHALL raise
-`TruncatedError`. A list with no `M` header and no label anywhere whose joins fail is
-no GNU set (a plain TAR cut by `split`), and SHALL raise `UnsupportedFeatureError`.
-A first volume that starts with an `M` header, a check that fails, a `V` label whose
-volume number ("LABEL Volume N") is not the volume's place in the set, and a last
-volume after which the archive has no end-of-archive marker SHALL raise
-`TruncatedError` naming the volume. A missing volume that both started and ended on a
-member boundary leaves the bytes around the gap whole, so it is not seen unless the
-volumes are labelled; GNU tar does not see it either. Nor is one that started inside
-the header chain of a member with no data, whose `M` header names a later member,
-nor one after which only members with no data follow. A member with data at or after
-a volume with no `M` header SHALL raise `TruncatedError` (or, in a list with no `M`
-header and no label anywhere, `UnsupportedFeatureError`); a set in GNU tar's POSIX
-format
-(`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
-other list of two or more sources that are not named parts of one byte-slice set
-SHALL be read only as a multi-volume format (7z, RAR, ZIP, ARJ), and any other detected
-format SHALL raise `UnsupportedFeatureError`, since nothing says the sources are one
-file. RAR parses self-describing volumes in order and stitches
+the member's headers, its offset is 0. For a sparse member the offset counts logical
+bytes and the size stored ones, so before its data the offset is its logical size less
+its stored size instead of 0. A volume with no `M` header SHALL join on a member
+boundary, inside the header chain of a member with no data, or in the end of the
+archive; an unlabelled volume whose `M` header falls on a member boundary SHALL give
+offset 0, or that sparse offset; an `M` header with the sparse offset at, or inside the
+header chain of, a member with no data SHALL be the one of the next member with data (or
+of a sparse member that is all hole before it), by its name, its size and its offset. GNU
+tar names a member with data in one `M` header only: a later volume that opens at that
+member's own header or among its headers SHALL also join with no `M` header, or with one
+that names the member after it. A volume join among headers that do not parse SHALL
+raise `TruncatedError`. A list with no
+`M` header and no label anywhere whose joins fail is no GNU set (a plain TAR cut by
+`split`), and SHALL raise `UnsupportedFeatureError`. A first volume that starts with an
+`M` header, a check that fails, a `V` label whose volume number ("LABEL Volume N") is
+not the volume's place in the set, and a last volume after which the archive has no
+end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing volume
+that both started and ended on a member boundary leaves the bytes around the gap whole,
+so it is not seen unless the volumes are labelled; GNU tar does not see it either. Nor
+is one that started inside the header chain of a member with no data, whose `M` header
+names a later member, nor one after which only members with no data follow. A member
+with data SHALL raise `TruncatedError` when a volume with no `M` header opens in its
+data, or, unless an earlier `M` header named the member, at its header or among its
+headers (in a list with no `M` header and no label anywhere it SHALL raise
+`UnsupportedFeatureError`); a set in GNU
+tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
+`UnsupportedFeatureError`. Any other list of two or more sources that are not named
+parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
+ARJ), and any other detected format SHALL raise `UnsupportedFeatureError`, since nothing says
+the sources are one file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
@@ -1279,7 +1287,10 @@ Backends SHALL apply the strongest signal reachable, in this order:
 
 1. **Cheap key check** — an O(1) test that confirms the *key* without decoding payload
    data. Confirms only at ≥ 2⁻³²; SHALL NOT reject on its own where a format permits
-   writers to vary the bytes it inspects.
+   writers to vary the bytes it inspects. Where the bytes are padding, which the format
+   gives no value, and another candidate may be tried, it SHALL run after rungs 2 and 3,
+   and only for a candidate they left `INCONCLUSIVE`: a crafted archive can make a wrong
+   candidate pass it.
 2. **Integrity anchor** — a stored checksum over a decodable prefix of the unit. The
    **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once
    checksum-verified bytes reach 4; a shorter verified prefix carries less than 32 bits
@@ -1514,13 +1525,14 @@ one differs.
 `fallback_encoding` SHALL name the codec for a member name that declares no encoding its
 bytes fit and whose bytes are not valid UTF-8, in every format that reads it (ZIP, TAR,
 ISO, RAR 1.5-4 and the formats whose readers decode names with
-`ReaderContext.decode_name`); `None` SHALL keep each format's own fallback. An unknown or
-text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader opened with
-`open_archive(parent=)` and no `config=` uses its parent's config, so it SHALL use the
-same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0, removed in
-0.7.0) SHALL warn at the caller's line, move its value into `fallback_encoding` and read
-back as unset; beside a different `fallback_encoding` it SHALL raise
-`ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
+`ReaderContext.decode_name_and_encoding`); `None` SHALL keep each format's own fallback,
+and `"auto"` SHALL guess the codec ("Guess an undeclared name encoding on request"). An
+unknown or text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader
+opened with `open_archive(parent=)` and no `config=` uses its parent's config, so it
+SHALL use the same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0,
+removed in 0.7.0) SHALL warn at the caller's line, move its value into
+`fallback_encoding` and read back as unset; beside a different `fallback_encoding` it
+SHALL raise `ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
 `ArchiveyFileSystem(encoding=)` SHALL warn at the caller's line and replace
 `fallback_encoding` for that call.
 
@@ -1634,6 +1646,56 @@ max_entries=10_000)` and `use_rapidgzip=OFF`. A caller adjusts it with
 | `ArchiveyConfig(process_isolation="none")` | Holds `ProcessIsolation.NONE` |
 | `ArchiveyConfig(process_isolation=ProcessIsolation.NONE, use_rapidgzip=AcceleratorMode.ON)` | `ArchiveyUsageError` at construction |
 | Password list `["wrong", right]`, budget covering only the right candidate's derivations | `ResourceLimitError`, not `EncryptionError`; the list does not continue |
+
+### Requirement: Guess an undeclared name encoding on request
+
+`ArchiveyConfig(fallback_encoding="auto")` SHALL guess, for each archive, the legacy
+code page of the member names that a caller-named codec would decode. It SHALL be
+opt-in: with any other setting no name is guessed. Whatever outranks a caller-named
+codec (a declared encoding, a valid UTF-8 name, a ZIP Unicode Path field) SHALL outrank
+the guess, and so SHALL the Joliet name of an ISO Rock Ridge record.
+
+The evidence SHALL be the stored bytes of the archive's member names, and of the link
+targets stored beside them, and nothing else, taken in an order the archive's bytes fix:
+the listing order, or the order the format stores them where a reader needs every name
+before it lists one (CAB). The answer for a name SHALL depend only on that name and
+those before it in that order, never on what the caller asks for or when. So a pipe and
+a file SHALL give the same names (except in a ZIP whose local and central headers
+disagree on a name's bytes or UTF-8 flag, where each read guesses from the header it
+reads), a `max_members` limit SHALL NOT change a name, and a second walk SHALL give the
+names the first gave. Until the evidence settles a codec, a name SHALL decode as with
+`fallback_encoding=None`, and so SHALL a name the settled codec cannot decode, except
+that a multi-byte character cut at the end of a name leaves its byte as a lone
+surrogate. The evidence kept SHALL be bounded, however many names the archive holds. The
+stored name of a ZIP member that a Unicode Path field names SHALL still count as
+evidence, since a pipe may meet the field last. A RAR 1.5-4 header that fails its CRC
+SHALL be neither evidence nor guessed.
+
+A guessed name SHALL be reported as a name decoded by a caller-named codec is:
+`name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the guessed codec, and
+`raw_name` holds the stored bytes. Text that is not a member name or link target (a
+comment, a user or group name, an ISO volume identifier) SHALL decode as with
+`fallback_encoding=None`. `ReaderContext.encoding` SHALL be `None` under `"auto"`. An
+archive opened with `open_archive(parent=)` and no `config=` SHALL make its own guess,
+from its own names.
+
+#### Scenario: guessed names matrix
+
+| Case (`fallback_encoding="auto"` unless said) | Expected |
+| --- | --- |
+| ZIP, TAR, RAR 1.5-4, ISO or CAB with Japanese names stored as cp932 | The Japanese names; `name_encoding == "cp932"`; one `MEMBER_NAME_FALLBACK_ENCODING` each |
+| The same, `fallback_encoding=None` | Each format's own fallback, as before |
+| `caf\xe9.txt` alone | Too little to settle it: cp437 in ZIP, `caf\udce9.txt` in TAR |
+| A folder with a two-character name, then files that settle the codec | The folder keeps the format's fallback; the files are guessed; the same from a pipe |
+| A ZIP with a Unicode Path field for its first name in the central directory only, then a short name | The short name is guessed alike from a pipe and from a file |
+| A RAR 1.5-4 header with a bad CRC before undamaged ones | The undamaged names are guessed without it |
+| cp1252 settled, then a name with the byte `0x81`, which cp1252 leaves undefined | The format's fallback for that name, wherever the byte is |
+| A `.deb` whose data files and `md5sums` name them in cp932 | Each file has its MD5, as with `fallback_encoding="cp932"` |
+| A name whose cp949 bytes are also valid UTF-8, among cp949 names | Read as UTF-8 |
+| UTF-8 names, one of them cut inside a character | No guess |
+| A ZIP comment stored as cp932 beside cp932 names | cp437, whether read before or after the listing |
+| A TAR symlink before the member it names | Its target decodes as the member's name does |
+| An ISO with Latin-1 Rock Ridge names and a Joliet tree that lines up | The Joliet names |
 
 ### Requirement: Reader-lifetime cumulative diagnostic snapshots
 
@@ -1753,7 +1815,7 @@ for itself. A backend that hands the file to an external program (`unrar`) appli
 to its own checks only.
 
 An explicit `format=` that bypasses detection retains each backend’s own
-start-offset / SFX rules (`format-rar`, 7z's handbook page). For a backend whose format
+start-offset / SFX rules (the RAR and 7z handbook pages). For a backend whose format
 can carry a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
 source's first 4096 bytes and, when they are a PE whose layout parses, SHALL pass the
 payload end derived from them with the PE layout helper detection uses. A volume set is
@@ -2457,15 +2519,16 @@ archivey started (the RAR volume feeder) SHALL NOT call it: the latest such repo
 be kept and delivered on the caller's next read of the archive or of the member being
 read. Reports in between are merged, so `requests` may skip numbers and a request may
 lack its pair of calls; the once-before, once-after rule and the calls as an HTTP answer
-comes in apply to requests sent from a caller's thread. Bytes that an external program
-(`unrar`) or the RAR backend reads from volume paths directly are outside this
-requirement. An exception it raises SHALL propagate out of the read that called it,
-unchanged; every later read of the file SHALL raise it again, bytes served from a cache
-or a replay included, and an extraction or verification that goes on past a member's
-error SHALL stop on it instead. A reader opened with `parent=` SHALL report to the
-callback its call passes, or else to its parent's, with or without a `config=` of its
-own, with `nest_level` one more than its parent's; a member stream opened without
-`parent=` is a source of its own and
+comes in apply to requests sent from a caller's thread. What a decoder process had read
+ahead when its member stream closed SHALL be reported with the next read of the archive,
+if there is one. Bytes that an external program (`unrar`) or the RAR backend reads from
+volume paths directly are outside this requirement. An exception it raises SHALL
+propagate out of the read that called it, unchanged; every later read of the file SHALL
+raise it again, bytes served from a cache or a replay included, and an extraction or
+verification that goes on past a member's error SHALL stop on it instead. A reader
+opened with `parent=` SHALL report to the callback its call passes, or else to its
+parent's, with or without a `config=` of its own, with `nest_level` one more than its
+parent's; a member stream opened without `parent=` is a source of its own and
 SHALL report at `nest_level` 0. A split set found beside a stub, and the track files of
 a `.cue` sheet, SHALL report as the file they stand in for. `position` and `read_start`
 SHALL count from the start of the file, also when a stream is opened where the caller

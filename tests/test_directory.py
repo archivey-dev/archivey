@@ -1377,6 +1377,15 @@ def test_an_identityless_member_is_checked_on_type_and_size_alone(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_names_its_kind(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    with open_archive(tmp_path) as reader:
+        [member] = reader.members()
+    assert member.type is MemberType.OTHER
+    assert member.extra["special_file_type"] == "fifo"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
 def test_a_file_swapped_for_a_fifo_after_listing_is_refused_without_blocking(
     tmp_path: Path,
 ) -> None:

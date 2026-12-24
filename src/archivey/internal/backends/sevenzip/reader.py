@@ -99,6 +99,7 @@ from archivey.internal.backends.sevenzip.pipeline import (
 )
 from archivey.internal.backends.sevenzip.salvage import (
     EndHeaderFind,
+    RefusedHeaders,
     TailBudget,
     header_parses_to_end,
     repair_one_byte,
@@ -110,10 +111,12 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     ContentStream,
     DecoderCap,
     ReadAt,
+    check_stream_count,
     content_archive,
     walk_packed_area,
 )
 from archivey.internal.base_reader import (
+    MAX_LINK_TARGET_BYTES,
     UNREADABLE_LINK_TARGET_ERRORS,
     BaseArchiveReader,
     ReadBackend,
@@ -197,7 +200,7 @@ from archivey.internal.unix_mode import (
     is_special_file_mode,
     special_file_type,
 )
-from archivey.internal.windows_reparse import parse_reparse_data
+from archivey.internal.windows_reparse import parse_reparse_data, shorten_reparse_data
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_IS_REPARSE_POINT,
@@ -1148,7 +1151,9 @@ class SevenZipReader(BaseArchiveReader):
         # the link; an abandoned pass leaves its entries for a later listing or pass.
         # Keyed by member id. A value that is an exception is the failed read,
         # raised again when the link resolves, so it gets the handling a direct read
-        # would have got.
+        # would have got. Bytes stay charged to ``max_metadata_bytes`` while they are
+        # here; a reparse point's are cut to what its parse uses. An error is kept
+        # without its traceback, whose frames would weigh three times the error itself.
         self._link_data: dict[int, bytes | ArchiveyError] = {}
         # The link member a data pass is on, and how to open it from that pass's own
         # folder decode. Valid only until the pass moves on; ``extract_all`` reads an
@@ -1319,6 +1324,7 @@ class SevenZipReader(BaseArchiveReader):
             return read_exact(view, size)
 
         outcome = _SalvageOutcome()
+        refused = RefusedHeaders()
         signature = read_at(0, SIGNATURE_HEADER_SIZE)
         if len(signature) < SIGNATURE_HEADER_SIZE:
             return outcome
@@ -1329,12 +1335,18 @@ class SevenZipReader(BaseArchiveReader):
         budget = TailBudget(self._salvage_mode)
         if fields.start_header_crc_ok:
             outcome.header_start = SIGNATURE_HEADER_SIZE + fields.next_header_offset
-            find = self._reused_next_header(fields, read_at, file_size)
+            find = self._reused_next_header(fields, read_at, file_size, refused)
             if find is not None:
                 self._try_salvage_load(view, signature, find, outcome)
         elif start_header_is_zero(signature):
             # The default's rule for a zeroed start header failed; R4 looks further.
-            for start, data in zeroed_start_candidates(read_at, file_size, budget):
+            for start, data in zeroed_start_candidates(
+                read_at,
+                file_size,
+                budget,
+                max_members=self._config.listing_limits.max_members,
+                refused=refused,
+            ):
                 find = EndHeaderFind(start, data, "R4", crc_checked=False)
                 if self._try_salvage_load(view, signature, find, outcome):
                     break
@@ -1352,7 +1364,13 @@ class SevenZipReader(BaseArchiveReader):
             budget.stopped(file_size)
             outcome.limit_reached = self._salvage_mode.limit_reached
         if outcome.archive is None and not outcome.limit_reached:
-            self._walk_packed_area(view, signature, read_at, file_size, budget, outcome)
+            self._walk_packed_area(
+                view, signature, read_at, file_size, budget, outcome, refused
+            )
+        if refused.first is not None and (outcome.archive is None or outcome.content):
+            # No header loaded, and one that may be real names more than
+            # ``max_members`` members.
+            raise refused.first
         return outcome
 
     def _walk_packed_area(
@@ -1363,6 +1381,7 @@ class SevenZipReader(BaseArchiveReader):
         file_size: int,
         budget: TailBudget,
         outcome: _SalvageOutcome,
+        refused: RefusedHeaders,
     ) -> None:
         """With no usable end header, walk the packed area. A header
         copy the walk finds is read as the end header; otherwise each stream found is
@@ -1410,8 +1429,16 @@ class SevenZipReader(BaseArchiveReader):
         if max_metadata is not None:
             max_header = min(max_header, max_metadata)
         cap = DecoderCap(self._config.decoder_limits, self._usage)
+        max_members = self._config.listing_limits.max_members
         walk = walk_packed_area(
-            read_at, end, search=search, claim=claim, cap=cap, max_header=max_header
+            read_at,
+            end,
+            search=search,
+            claim=claim,
+            cap=cap,
+            max_members=max_members,
+            refused=refused,
+            max_header=max_header,
         )
         outcome.limit_reached = state.limit_reached
         if walk.work_cut is not None:
@@ -1425,6 +1452,7 @@ class SevenZipReader(BaseArchiveReader):
                 return
         if not walk.streams:
             return
+        check_stream_count(len(walk.streams), max_members)
         outcome.content = walk.streams
         outcome.archive = content_archive(
             walk.streams,
@@ -1434,11 +1462,12 @@ class SevenZipReader(BaseArchiveReader):
             end_offset=end,
         )
 
-    @staticmethod
     def _reused_next_header(
+        self,
         fields: SignatureHeaderFields,
         read_at: Callable[[int, int], bytes],
         file_size: int,
+        refused: RefusedHeaders,
     ) -> EndHeaderFind | None:
         """A next header that fails its CRC, or is cut, parsed as it stands: an
         encoded one is then checked by its folder CRC. ``None`` when it passes its CRC
@@ -1451,7 +1480,11 @@ class SevenZipReader(BaseArchiveReader):
         data = read_at(start, min(size, file_size - start))
         if len(data) == size and zlib.crc32(data) == fields.next_header_crc:
             return None
-        consumed = header_parses_to_end(data)
+        consumed = header_parses_to_end(
+            data,
+            max_members=self._config.listing_limits.max_members,
+            refused=refused,
+        )
         if consumed is None:
             return None
         return EndHeaderFind(start, data[:consumed], "next_header", crc_checked=False)
@@ -1968,7 +2001,7 @@ class SevenZipReader(BaseArchiveReader):
         try:
             self._check_member_method(member)
         except UnsupportedFeatureError as exc:
-            self._link_data[member_id] = exc
+            self._link_data[member_id] = exc.with_traceback(None)
             return None
         with ExitStack() as owned:
             stream = owned.enter_context(opener())
@@ -1977,9 +2010,17 @@ class SevenZipReader(BaseArchiveReader):
                     stream, is_reparse_point=is_reparse_point
                 )
             except ArchiveyError as exc:
-                self._link_data[member_id] = exc
+                self._link_data[member_id] = exc.with_traceback(None)
                 return None
-            self._link_data[member_id] = data
+            # Every link of a folder, or of the archive, is read before the first one
+            # resolves, so what is kept is charged to the listing's metadata.
+            kept = (
+                shorten_reparse_data(data, MAX_LINK_TARGET_BYTES)
+                if is_reparse_point
+                else data
+            )
+            self._listing_tracker.keep(len(kept), "link targets read ahead")
+            self._link_data[member_id] = kept
             if not (
                 in_pass
                 and is_reparse_point
@@ -2059,6 +2100,7 @@ class SevenZipReader(BaseArchiveReader):
         if isinstance(kept, ArchiveyError):
             raise kept
         if kept is not None:
+            self._listing_tracker.release_kept(len(kept))
             return io.BytesIO(kept)
         pass_link = self._pass_link
         if pass_link is not None and pass_link[0] is member:
@@ -2157,7 +2199,10 @@ class SevenZipReader(BaseArchiveReader):
             create_system=CreateSystem.UNIX
             if unix_mode is not None
             else CreateSystem.WINDOWS_NTFS,
-            windows_attrs=attrs & 0xFFFF if attrs is not None else None,
+            # The high word is a Unix mode or more Windows attributes, never both.
+            windows_attrs=attrs
+            if attrs is None or unix_mode is None
+            else attrs & 0xFFFF,
             hashes=hashes,
             extra=extra,
             _raw=_MemberRaw(record, folder_index, record.file_in_folder, folder_prefix),

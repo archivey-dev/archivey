@@ -506,12 +506,14 @@ class DebReader(SequentialReader):
             position = self._data_position
             self._data_position += 1
             if member.type is MemberType.FILE:
-                digest = self._md5.get(member.name)
+                path = member.name
+                if member.name_encoding is not None and member.raw_name is not None:
+                    path = self._md5_path(member.raw_name)
+                digest = self._md5.get(path)
                 if digest is not None:
                     member.hashes = {**member.hashes, HashAlgorithm.MD5: digest}
                 elif (
-                    member.name in self._md5_unreadable
-                    and position not in self._md5_reported
+                    path in self._md5_unreadable and position not in self._md5_reported
                 ):
                     self._md5_reported.add(position)
                     self._report_unreadable(member)
@@ -550,14 +552,24 @@ class DebReader(SequentialReader):
         self._context.charge_metadata(size, what=f"the Debian package {what}")
 
     def _read_control(self, data: bytes) -> None:
-        """The first paragraph's Package, Version and Architecture fields."""
-        for line in data.split(b"\n"):
+        """The first paragraph's Package, Version and Architecture fields. As dpkg does,
+        skip blank lines before it."""
+        for line in data.lstrip().split(b"\n"):
             if not line.strip():
                 break
             field, colon, value = line.partition(b":")
             key = field.strip().lower()
             if colon and key in _FIELDS and not line[:1].isspace():
                 self._fields[key] = value.strip().decode("utf-8", "replace")
+
+    def _md5_path(self, raw: bytes) -> str:
+        """The key of a stored name in the ``md5sums`` maps: its bytes, normalized.
+
+        Not ``member.name``: under ``fallback_encoding="auto"`` the data tar guesses its
+        names' encoding from its own names, which ``md5sums`` is read before. For a
+        name that is valid UTF-8 the two are the same."""
+        text = raw.decode("utf-8", "surrogateescape")
+        return self._context.normalize_name(text, MemberType.FILE)
 
     def _read_md5sums(self, data: bytes) -> None:
         """``<32 hex digits> <name>`` per line, the name relative to the root.
@@ -570,7 +582,6 @@ class DebReader(SequentialReader):
         A line whose digest is not 32 hex digits keeps only its name, in
         ``_md5_unreadable``, to report the file as unchecked. That entry is charged
         too, once per name."""
-        context = self._context
         md5 = self._md5
         unreadable = self._md5_unreadable
         for line in io.BytesIO(data):
@@ -579,7 +590,7 @@ class DebReader(SequentialReader):
             name = name[1:] if name[:1] in (b" ", b"*") else name
             if not name:
                 continue
-            path = context.normalize_name(context.decode_name(name), MemberType.FILE)
+            path = self._md5_path(name)
             if len(digest) != 32 or not set(digest) <= _HEX:
                 # Kept only to report the file as unchecked, which a valid line for
                 # it, before or after, prevents. Charged as an entry, as a digest is.

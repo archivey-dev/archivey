@@ -14,11 +14,12 @@ This native-metadata/system-decompressor split follows the `archivey-dev`
 of scope because RAR compression is proprietary and `unrar` is the reference
 implementation.
 
-What an archive that is cut short or damaged gives, and what is reported about its end,
-is not in this spec: the Guarantees section of
-[`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract for them.
-A volume that is missing is here, and so is a header record of a service block (a
-comment or the quick-open index).
+An archive behind a program, encrypted headers, file versions, archives of old RAR
+versions, unknown compression methods and versions, what an archive that is cut short or
+damaged gives, and what is reported about its end are not in this spec: the Guarantees
+section of [`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract
+for them. A volume that is missing is here, and so is a header record of a service block
+(a comment or the quick-open index).
 
 ## Related specs
 
@@ -123,20 +124,22 @@ sequence; so is an overlong form, or a lead byte from `F8`, which it never write
 A RAR 1.5-4
 name stored only as 8-bit bytes records no code page. The system SHALL try strict UTF-8
 first, with or without the Unicode flag. When the bytes are not valid UTF-8 it SHALL
-decode them with the caller's `fallback_encoding` when one is set, and without one with
-cp437 (the OEM code page WinRAR writes) for a member whose host is MS-DOS, OS/2 or
-Win32, and windows-1252 for any other host, with `surrogateescape` for the bytes the
-codec leaves undefined. A member whose 8-bit name is not valid UTF-8, and so went through
-that fallback, SHALL carry `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used, as in
-ZIP and TAR. The system MUST NOT decode an 8-bit name as UTF-16LE. `raw_name` SHALL be the
-stored bytes in every case, and RAR SHALL NOT emit `ENCODING_ARGUMENT_UNUSED`. How a
-name is decoded SHALL NOT change which member a read returns: a read gives `unrar` the
-member through a synthetic archive under a placeholder name, or the stored name itself
-only when it is plain (`Keep the original archive for a large plainly named member of a
-path source`), never a mask built from the decoded text. A RAR 1.5-4
-UTF-16 field SHALL decode with `surrogatepass`: a surrogate without its partner stays in
-`name` as that code unit, and a valid pair decodes as one character. Extraction writes
-such a name by `safe-extraction` "Lone surrogates in a member name". A name with a lone
+decode them with the caller's `fallback_encoding` when one is set (under `"auto"`, with
+the guessed codec for the names it can decode: `archive-reading`, "Guess an undeclared
+name encoding on request"), and without one with cp437 (the OEM code page WinRAR writes)
+for a member whose host is MS-DOS, OS/2 or Win32, and windows-1252 for any other host,
+with `surrogateescape` for the bytes the codec leaves undefined. A member whose 8-bit
+name is not valid UTF-8, and so went through that fallback, SHALL carry
+`MEMBER_NAME_FALLBACK_ENCODING` naming the codec used, as in ZIP and TAR. The system
+MUST NOT decode an 8-bit name as UTF-16LE. `raw_name` SHALL be the stored bytes in every
+case, and RAR SHALL NOT emit `ENCODING_ARGUMENT_UNUSED`. How a name is decoded SHALL NOT
+change which member a read returns: a read gives `unrar` the member through a synthetic
+archive under a placeholder name, or the stored name itself only when it is plain
+(`Keep the original archive for a large plainly named member of a path source`), never a
+mask built from the decoded text. A RAR 1.5-4 UTF-16 field SHALL decode with
+`surrogatepass`: a surrogate without its partner stays in `name` as that code unit, and
+a valid pair decodes as one character. Extraction writes such a name by
+`safe-extraction` "Lone surrogates in a member name". A name with a lone
 surrogate is not plain, so the member reads through a synthetic archive like any other
 name that is not plain.
 
@@ -167,7 +170,8 @@ surrogate unit without its partner kept as that unit, as in a RAR3 Unicode name.
 other RAR 1.5-4 comment (an unflagged `CMT` or an old-style COMMENT subblock, each stored
 or compressed) records no code page. It SHALL be cut at the first NUL, as `unrar` reads
 it, and SHALL decode as strict UTF-8 when the bytes are valid UTF-8, else with the
-caller's `fallback_encoding` when one is set, else as windows-1252. A byte the chosen code
+caller's `fallback_encoding` when one is set, else as windows-1252, as under
+`fallback_encoding="auto"`, which never guesses a comment. A byte the chosen code
 page leaves undefined SHALL survive as a lone surrogate, as it does in a name. The system
 MUST NOT decode an 8-bit comment as UTF-16LE. A comment is not a name, so decoding it
 SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
@@ -183,43 +187,6 @@ SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
 - **WHEN** a RAR5 comment holds `b"caf\xe9 \xff ok"` and the archive is opened with
   `fallback_encoding="cp1252"`
 - **THEN** the comment is `"caf\udce9 \udcff ok"`, never U+FFFD
-
-### Requirement: Accept a non-zero archive start offset (SFX)
-
-The RAR reader SHALL accept an archive whose marker (`Rar!\x1a\x07\x00` for RAR4
-or `Rar!\x1a\x07\x01\x00` for RAR5) begins at a non-zero byte offset — whether
-supplied as an explicit start offset from detection (`payload_offset`) or
-discovered by a bounded forward scan when the marker is absent at the open
-position (forced `format=RAR` on an SFX stub).
-
-The forced-format scan bound SHALL be the shared `SFX_MAX` constant (same
-binding as the 7z parser and `detect_format`; today 2 MiB). The scan SHALL use
-the same hit validator the detector uses. It SHALL return the earliest VALID
-match, or if none validate the earliest identified candidate, so a damaged
-payload still reaches the parser. After `MAX_VALIDATED_CANDIDATES` (256)
-rejected candidates the scan SHALL stop and raise `CorruptionError` naming the
-cap. That bound is structural (a real SFX stub does not carry hundreds of
-format magics, and the parser has no `DetectionBudget`) and is not a
-`ListingLimits` knob. A miss with no candidate SHALL raise `CorruptionError`
-naming that there was no match.
-
-Scanning both markers rather than their shared `Rar!\x1a\x07` prefix SHALL
-resolve the version by which marker matched first.
-
-Member and header offsets SHALL be relative to the resolved origin. The system
-SHALL read in place and SHALL NOT copy the archive to a temporary file solely
-to strip a stub.
-
-#### Scenario: RAR SFX / start-offset matrix
-
-| Case | Expected |
-| --- | --- |
-| Marker at open origin (offset 0) | Unchanged success path; version from the marker read |
-| Forced `format=RAR`, marker at N within `SFX_MAX`, header validates | Scan finds N; members listed |
-| Forced `format=RAR`, marker at N, header does not validate, no later VALID hit | Scan falls back to N; the parser reports the damage |
-| Forced `format=RAR`, decoy magic then a VALID payload within `SFX_MAX` | Earliest VALID wins |
-| Forced `format=RAR`, no marker within `SFX_MAX` | `CorruptionError` naming that there was no match |
-| Forced `format=RAR`, `MAX_VALIDATED_CANDIDATES` (256) candidates rejected, none VALID | `CorruptionError` naming that the candidate cap was reached |
 
 ### Requirement: Bound RAR parser member tables at open
 
@@ -263,69 +230,6 @@ it. It recomputes the total rather than reusing the walk's, which is kept per li
 | RAR 1.5-4 member whose stored `CMT` comment, attached after the member was weighed, takes the total past `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` from the header walk at parse (`open_archive`); at exactly the total, opens and lists the comment |
 | RAR 1.5-4 or RAR5 `CMT` comment the walk reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or under encrypted headers) whose packed bytes alone are over `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse, before its bytes are read |
 | Solid compressed `CMT` comments that each declare 1 byte over up to 256 KiB of packed data | Weighed by their packed bytes: `ResourceLimitError` naming `max_metadata_bytes` at parse once their sum passes it |
-
-### Requirement: Expose RAR file-version history members
-
-The system SHALL include RAR file-version history FILE blocks in the member list
-instead of omitting them. RAR5 extra type `0x04` (and RAR3 `FILE_VERSION` when
-present) identifies a prior revision. History members SHALL use the WinRAR /
-`unrar` presented name `path;n` (version `n != 0`), set
-`extra["rar.file_version"] = n`, and set `is_current=False`. The live revision of
-the same archive path (no version extra, or version 0) SHALL keep the plain path
-name and `is_current=True`.
-
-`open` / `read` of a history `FILE` SHALL return that revision’s bytes. For
-`unrar`-backed reads the backend SHALL request the exact presented member name
-(`path;n`). Solid ALL-pipe demux SHALL pass `unrar`’s `-ver` switch when the
-member list contains any versioned payload FILE so the pipe includes history
-bytes in archive order; otherwise solid demux MAY omit `-ver`.
-
-Default `extract` / `extract_all` SHALL skip history rows through the existing
-`is_current=False` coordinator behavior (`safe-extraction`), recording each as
-`ExtractionStatus.SUPERSEDED`. History rows have unique `path;n` presentation
-names, so the shared last-entry-wins pass leaves their backend `is_current=False`
-untouched. History rows SHALL count toward listing / parser member ceilings like
-any other FILE.
-
-#### Scenario: file-version matrix
-
-| Case | Expected |
-| --- | --- |
-| RAR5 `-ver` archive with revisions 1..k then live path | Members include `path;1`…`path;k` (`is_current=False`) and `path` (`is_current=True`) |
-| `read("path;1")` / `open` that member | Bytes of revision 1 |
-| `read("path")` | Bytes of the live revision |
-| `extract_all` default | Writes live `path` only; history rows `SUPERSEDED` |
-| Solid archive that includes versioned payload FILEs | ALL-pipe demux uses `-ver`; stream order stays aligned |
-| Nonsolid named `unrar p` of `path;n` | Exact member name; `-ver` not required |
-| Hostile archive with many version rows | Rows count toward member caps |
-
-### Requirement: Map RAR method bytes and unpack version
-
-The RAR backend SHALL map the FILE-header method byte as follows:
-
-| Method | `member.compression` |
-| --- | --- |
-| M0 (`0x30`) | `(CompressionMethod(algo=CompressionAlgorithm.STORED),)` |
-| M1–M5 (`0x31`–`0x35`) | `(CompressionMethod(algo=CompressionAlgorithm.RAR, level=<1-5>),)` with `level` = method − `0x30` |
-| Any other byte | `(CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)` — `level` omitted |
-
-Ordinary RAR M1–M5 SHALL map to `CompressionAlgorithm.RAR`, not to any other
-algorithm name. An unrecognized method byte SHALL not abort listing.
-
-When the FILE header recorded an unpack version, every member — stored
-included — SHALL set `extra["rar.extract_version"]` to that value. RAR3
-copies the `UNP_VER` byte as stored, unvalidated. RAR5 members report `50`
-(RAR5 records no per-file unpack version).
-
-#### Scenario: RAR compression matrix
-
-| Case | Expected |
-| --- | --- |
-| Stored member (M0) | `STORED`; `extra["rar.extract_version"]` present |
-| Compressed member (M1–M5) | `RAR` with `level` 1–5; `extra["rar.extract_version"]` present |
-| Method byte outside M0–M5 | `UNKNOWN`; `level` is `None`; listing succeeds |
-| RAR3 FILE `UNP_VER` byte 200 | listing succeeds; `extra["rar.extract_version"]` is 200 |
-| RAR5 member | `extra["rar.extract_version"]` is 50 |
 
 ### Requirement: Use RARLAB unrar only for member data that needs it
 
@@ -673,66 +577,6 @@ targets stored as member data are read only when configured").
 | Encrypted stored RAR4 symlink, no `cryptography` | `link_target=None`; `reason="target_data_encrypted"` |
 | RAR4 stored symlink, `read_link_targets=False` | `link_target=None`; no member bytes read; RAR5 targets still set |
 
-### Requirement: Decrypt RAR5 header-encrypted archives natively
-
-The system SHALL decrypt RAR5 header-encrypted archives through the optional
-crypto backend when a valid password is supplied. The native parser derives the
-AES key and decrypts headers itself; `unrar` is not required for listing and
-remains required only for member data. Header-encrypted listing without a
-password SHALL raise `EncryptionError`; with a password but no `cryptography`
-backend (`[recommended]`), it SHALL raise `PackageNotInstalledError`.
-
-#### Scenario: header encryption matrix
-
-| Case | Expected |
-| --- | --- |
-| Header-encrypted RAR5, no password | `EncryptionError` |
-| Header-encrypted RAR5, password but no crypto backend | `PackageNotInstalledError` |
-| Header-encrypted RAR5, valid password + crypto | Headers decrypt natively; members list; `ArchiveInfo.is_encrypted` true |
-| Read member data from that archive | `unrar` is still required |
-
-### Requirement: Reject unsupported RAR variants clearly
-
-Multi-volume RAR sets SHALL be supported by the volume contract, not rejected as
-an unsupported variant. A later volume opened as a stream, with nothing to number
-it, SHALL raise `UnsupportedFeatureError` (or a truncated/out-of-order error) rather
-than silently mis-joining members; one opened by path is numbered by its name and
-read as a set with volumes missing (below). Legacy RAR 1.5 / 2.x archives MUST NOT be
-rejected solely for extract version ≤ 20. Truly unreadable layouts (corrupt
-headers, unknown required crypto without the extra) continue to raise typed
-errors from their existing requirements.
-
-A member compressed with a version `unrar` 7.00 does not decode SHALL list normally and
-SHALL raise `UnsupportedFeatureError` when its data is read, before any decompressor
-runs, with either decompressor and in a solid pass. The versions it decodes are RAR5
-compression-info versions 0 and 1 and RAR 1.5-4 `UNP_VER` 13 to 29; outside them
-`unrar` reports "Unknown method" and writes nothing, which is not a truncation. A stored
-member reads whatever version it declares, as in `unrar`. A later compressed member of
-the same solid stream (by the members' solid flags) SHALL raise `UnsupportedFeatureError`
-naming the unknown member, in the same way and with either decompressor, since decoding it
-means decoding that member first. A member of a later solid stream read through a
-synthetic archive, which starts at that member's own stream, SHALL be read. When `unrar`
-reads the original archive through an include mask instead (a large plainly named member
-of a path source, or a member no synthetic archive can hold), in an archive whose main
-header has the solid bit, every later member SHALL raise it too, a later solid stream
-included: with a mask, `unrar` decodes the archive from its start. That message SHALL say
-so, and SHALL NOT say the archive needs the unknown member decoded. With `unar`, which
-reads a later stream on its own, a member of a later stream SHALL be read.
-
-#### Scenario: unsupported variant matrix
-
-| Case | Expected |
-| --- | --- |
-| Multi-volume RAR4/RAR5 set is opened from volume 1 | Handled by the multi-volume requirement |
-| Multi-volume set opened from a later volume, by path | Same listing as from volume 1 |
-| Lone later volume opened as a stream | `UnsupportedFeatureError` or truncated/out-of-order error |
-| RAR 1.5 / 2.x archive is opened | Listing succeeds; not rejected for extract version |
-| Compressed RAR5 member with compression-info version 2 or more | Listing succeeds; read raises `UnsupportedFeatureError` |
-| Compressed RAR 1.5-4 member with `UNP_VER` below 13 or above 29 | Listing succeeds; read raises `UnsupportedFeatureError` |
-| Stored member declaring an unknown version | Reads normally |
-| Solid archive, compressed member after one with an unknown version, same solid stream | Read raises `UnsupportedFeatureError` naming that member, with either decompressor |
-| Solid archive, member of a later solid stream after one with an unknown version | `unrar` through a synthetic archive and `unar`: reads normally; `unrar` on the original archive through a mask: `UnsupportedFeatureError` naming that member and the include mask |
-
 ### Requirement: Support multi-volume RAR sets
 
 The system SHALL support multi-volume RAR archives named `name.partN.rar`
@@ -804,8 +648,11 @@ can and raise at the first that cannot. This matches `unrar` 7.00: from before a
 `t` passes every complete member and stops at the gap with "Cannot find volume"; from
 after it, it skips the member continued from the gap ("You need to start extraction
 from a previous volume") and tests the rest. A lone volume 1, as a stream or a path, is
-such a set, and so is a lone later volume opened by path. Archive-level data only
-volume 1 carries (the archive comment, an SFX stub) is absent when volume 1 is.
+such a set, and so is a lone later volume opened by path. A later volume opened as a
+stream has no name to number it: alone, when its headers mark it as a later volume, it
+SHALL raise `UnsupportedFeatureError`. Its members SHALL never be joined to anything.
+Archive-level data only volume 1 carries (the archive comment, an SFX stub) is absent
+when volume 1 is.
 
 #### Scenario: Missing middle or first volume
 
