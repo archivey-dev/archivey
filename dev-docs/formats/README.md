@@ -60,6 +60,8 @@ Topics:
 - [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
+- [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
+  caller's own functions.
 - [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
   in a child process, how the children are reused, and what a caller sees when one dies.
 - [`verification.md`](../topics/verification.md) — what `verified` and `verifiable` mean,

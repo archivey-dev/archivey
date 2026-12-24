@@ -763,8 +763,9 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 
 ## 9. References
 
-- Pages and specs: [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
-  · [`seeking.md`](../topics/seeking.md) ·
+- Pages and specs:
+  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
+  [`seeking.md`](../topics/seeking.md) ·
   [`format-detection`](../../openspec/specs/format-detection/spec.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
   (codec descriptors, accelerators, probes) · `internal/streams/decompressor_stream.py`
