@@ -16,10 +16,13 @@ uncut, and the library reports what is wrong with it.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from archivey.formats import Decompressor
 from archivey.internal.streams.codecs.zstd_framing import FRAME_MAGIC as ZSTD_MAGIC
+
+if TYPE_CHECKING:
+    # Under the check: ``archivey.formats`` imports the codec modules.
+    from archivey.formats import Decompressor
 
 _LZ4_MAGIC = b"\x04\x22\x4d\x18"
 _MAGIC_SIZE = 4
