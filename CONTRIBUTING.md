@@ -199,7 +199,7 @@ conflict on it. The release PR does the final
 pass (triage, order, wording), so each entry is an organized list at release time.
 
 Whether a release can be a patch follows
-[`docs/how-it-is-built.md`](docs/how-it-is-built.md) §Versioning and stability, and
+[`docs/versioning.md`](docs/versioning.md), and
 `scripts/release/release.py notes` answers it from two sources:
 
 - **`dev-docs/api-surface.txt`** lists the public API one line per item: the public
