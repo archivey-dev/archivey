@@ -2,9 +2,9 @@
 
 Almost all of archivey's code, tests and documentation are written by AI coding agents, and agents
 review it too. Claude Code does most of the work today, Cursor did a good part of it earlier, and
-OpenAI's Codex and Google's Antigravity give second opinions. The maintainer designed the library,
-sets the rules the agents follow and makes the decisions that matter to users, but doesn't read
-most changes before they're merged.
+OpenAI's Codex and Google's Antigravity give most of the second opinions. The maintainer designed
+the library, sets the rules the agents follow and makes the decisions that matter to users, but
+doesn't read most changes before they're merged.
 
 If you're deciding whether to trust a library built this way, this page explains who decides what,
 how a change gets made and tested, and what that does and doesn't promise. Archivey is a work in
@@ -25,8 +25,9 @@ exists, the agents can settle the next similar question without asking.
 
 Agents make most of the day-to-day decisions and list them in the pull request, where the maintainer
 can reverse them. The maintainer used to be asked about far more. After they had taken the agents'
-recommendation on about 85% of some 120 decisions, the routine ones moved to the agents. These still
-go to the maintainer:
+recommendation on about 85% of some 120 decisions ([counted in the design
+rules](https://github.com/archivey-dev/archivey/blob/main/dev-docs/design-rules.md)), the routine
+ones moved to the agents. These still go to the maintainer:
 
 - **What users see.** Adding, removing or renaming something in the public API, changing a default
   or a limit, or making a common operation noticeably slower.
@@ -35,7 +36,7 @@ go to the maintainer:
   archives, neither wins automatically. Device files that store no data are one case where being the
   same won: they are listed as "other" in every format.
 - **Scope and risk.** New features and formats, what goes in a release, accepting a known security
-  limit, and reversing an earlier decision.
+  limit, removing a reviewer or a check from the review process, and reversing an earlier decision.
 
 Decisions are recorded in the repository, in the design rules, the [architecture decision
 records](https://github.com/archivey-dev/archivey/tree/main/dev-docs/decisions), the [behaviour
@@ -59,8 +60,9 @@ on what it touches. The public API and the code every format shares get the most
    same kind miss the same things. In a study of 123 pull requests that got this kind of read, it
    found at least one real bug in 72 of them.
 5. The change is merged once its reviews approve it and the automated tests pass. An agent does
-   that, except for releases, most changes to the public API or to defaults, and changes to what the
-   automation itself may do, which the maintainer merges.
+   that, except for changes the maintainer wants to see: releases, changes users would notice (such
+   as a public name removed or a default changed), a weaker security guarantee, a new required
+   dependency, and changes to what the automation itself may do.
 
 The [review workflow](https://github.com/archivey-dev/archivey/blob/main/dev-docs/review-loop.md),
 the
@@ -74,8 +76,11 @@ are in the repository.
 Bugs still get through. So agents also review the whole codebase rather than one change, each time
 with one goal, such as finding bugs, finding dead, redundant or unclear code, or evaluating the
 public API. One full review ([PR 315](https://github.com/archivey-dev/archivey/pull/315)) produced
-nearly 700 comments. A later bug hunt split the code into 30 areas and found more than 130 bugs that
-every earlier review and test had missed.
+nearly 700 comments. A bug hunt ([PR 512](https://github.com/archivey-dev/archivey/pull/512)) found
+about 40 bugs, each reproduced with a test and later fixed. A later one split the code into 30 areas
+and found more than 130 more. Its fixes are in a series of pull requests, such as [the RAR
+ones](https://github.com/archivey-dev/archivey/pull/2227) and [the disk image
+ones](https://github.com/archivey-dev/archivey/pull/2244).
 
 ## How it is tested
 
@@ -111,7 +116,8 @@ others miss.
 - **Rules checked on random archives.** Some tests generate archives, damage them and make random
   sequences of calls, and check that [rules that must always
   hold](https://github.com/archivey-dev/archivey/blob/main/dev-docs/invariants.md) do hold. For
-  example, reading from a file and from a pipe must give the same members and the same bytes.
+  example, reading from a file and from a pipe must give the same members and the same bytes. Others
+  check name handling, extraction safety and link resolution on random input.
 - **Benchmarks.** Code changes are checked against numbers that shouldn't change by accident, such
   as how many seeks a read takes and that a solid archive is decoded only once. A nightly run
   measures time and fails if things get noticeably slower.
