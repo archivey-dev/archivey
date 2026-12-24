@@ -236,7 +236,8 @@ section with a one-line reason; the maintainer may reverse one in review.
   behave the same); internal design, refactors and where code lives (the better end
   state wins, unless it costs speed); PR mechanics (splits, tier, tests, follow-ups,
   closing a superseded PR); docs wording; the details inside a design already ruled.
-  When unsure whether to keep a promise a handbook row makes, keep it.
+  When unsure whether to keep a promise a handbook row or a remaining spec makes, keep
+  it.
 - **Lean the way the maintainer does:** remove a mechanism rather than keep two; one
   behaviour across formats over matching each format's own tool; no up-front or
   common-path cost (pick the lazy or bounded variant); the stricter option for crafted

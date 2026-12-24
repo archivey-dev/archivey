@@ -627,7 +627,9 @@ to make a progress report look tidy.
 
 **The open changes that still have delta specs** name `schema: library` in their
 `.openspec.yaml`. When one finishes, write the rules of its deltas on the handbook
-pages, then archive it with `--skip-specs`, so no rule returns to `openspec/specs/`.
+pages, then archive it with `--skip-specs`, so no rule returns to `openspec/specs/`. If
+a MODIFIED, REMOVED or RENAMED requirement is still in a spec there, delete it from that
+spec in the same PR, because the archive no longer replaces it.
 
 ## Working with the contract (please read)
 

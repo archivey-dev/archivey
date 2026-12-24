@@ -62,6 +62,11 @@ Archive a completed change in the experimental workflow.
    is missing, name it and stop: writing it is part of finishing the change
    (`CONTRIBUTING.md` §"Archiving an OpenSpec change").
 
+   Then look at each MODIFIED, REMOVED or RENAMED requirement of those deltas. If its
+   old text is still in `openspec/specs/`, delete it there in the same PR, because its
+   rule now lives on the page (`dev-docs/formats/README.md` §"Moving spec requirements
+   to a page"). An archive with `--skip-specs` leaves it in place.
+
 5. **Perform the archive**
 
    ```bash
