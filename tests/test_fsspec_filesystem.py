@@ -1003,6 +1003,7 @@ def test_close_closes_the_reader(hostile: str) -> None:
     fs.close()  # a second close does nothing
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_dropped_urls_leave_no_reader_open(memfs: Any) -> None:
     """``cachable = False`` and the finalizer: fsspec's instance cache would otherwise
     keep every reader for the life of the process (design D3, DR-9a)."""
@@ -1548,6 +1549,7 @@ def test_a_callbacks_own_raise_of_its_diagnostic_is_not_replaced(memfs: Any) -> 
     assert caught.value is mine[0]
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collected(
     memfs: Any,
 ) -> None:
@@ -1595,6 +1597,7 @@ def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collecte
     assert fs_ref() is None
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> None:
     """A file system whose ``on_diagnostic`` callback refers to it, closed, then
     dropped: collection frees it. The close leaves nothing that keeps it alive."""
@@ -1613,6 +1616,7 @@ def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> N
     assert fs_ref() is None
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_an_interrupted_close_still_closes_the_reader_on_collection(
     memfs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1641,6 +1645,7 @@ def test_an_interrupted_close_still_closes_the_reader_on_collection(
         reader.members()
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_close_beside_a_peers_unfinished_close_keeps_the_finalizer(
     memfs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1688,6 +1693,7 @@ def test_a_close_beside_a_peers_unfinished_close_keeps_the_finalizer(
         stream.read(1)
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
     memfs: Any,
 ) -> None:
