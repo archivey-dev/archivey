@@ -203,11 +203,11 @@ line. How to write the entry: see
   whose members' data alone is encrypted it was `True` and is now `False`: use
   `any(member.is_encrypted for member in archive.members())`. The line of
   `archivey info` that shows it is now `enc_headers`.
-- **Breaking:** On a disk that ignores letter case or accents' two Unicode forms, as Windows and macOS
-  disks do, an extraction writes and reports each file and folder under the first
-  spelling the archive used: `docs/b` after `Docs/a` is reported at `Docs/b`. With
-  `policy="trusted"` and `overwrite="replace"`, the first of two files such a disk holds
-  as one is now reported as `overwritten`, not `extracted`.
+- **Breaking:** On a disk that ignores letter case or accents' two Unicode forms, as
+  Windows and macOS disks do, an extraction writes and reports each file and folder
+  under the first spelling the archive used: `docs/b` after `Docs/a` is reported at
+  `Docs/b`. With `policy="trusted"` and `overwrite="replace"`, the first of two files
+  such a disk holds as one is now reported as `overwritten`, not `extracted`.
 
 ### Deprecated
 

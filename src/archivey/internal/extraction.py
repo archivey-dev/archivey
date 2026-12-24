@@ -36,12 +36,12 @@ comments mark its sections):
 3. **One member.** ``_transform`` applies the policy, the caller's filter and the
    universal safety check. ``_write_member`` puts the path in the one spelling the run
    uses for each entry the disk keeps under several (``_settle_spelling``), so every
-   record below, all kept by path, is asked about one path per entry. It then resolves
-   a name collision (``_resolve_collision``) and writes the entry for its type (``_dispatch_write``),
-   where ``_make_room`` / ``_prepare_destination`` apply the overwrite policy first.
-   The writers report what they did to the entry already there (``_OldEntry``) at the
-   filesystem call that did it, and ``_old_entry_gone`` updates the run's hardlink
-   sources and placeholders from that in one place.
+   record below, all kept by path, is asked about one path per entry. It then resolves a
+   name collision (``_resolve_collision``) and writes the entry for its type
+   (``_dispatch_write``), where ``_make_room`` / ``_prepare_destination`` apply the
+   overwrite policy first. The writers report what they did to the entry already there
+   (``_OldEntry``) at the filesystem call that did it, and ``_old_entry_gone`` updates
+   the run's hardlink sources and placeholders from that in one place.
    ``_settle_placement`` records the collision and revises an earlier result that a
    REPLACE overwrote. ``_handling`` turns a failure into a FAILED or BLOCKED result,
    applies ``OnError`` and ``AbortOn.BLOCKED_MEMBER``, and rechecks the run's symlinks
