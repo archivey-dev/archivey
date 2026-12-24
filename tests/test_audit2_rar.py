@@ -560,6 +560,63 @@ def test_externally_killed_decompressor_is_not_reported_as_truncation(
         assert isinstance(info.value, ResourceUnavailableError), repr(info.value)
 
 
+@requires_binary("unrar")
+@pytest.mark.parametrize("streaming", [False, True])
+def test_unrar_out_of_memory_is_not_reported_as_truncation(
+    streaming: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unrar`` exits 8 (``RARX_MEMORY``) when it cannot allocate the dictionary. That
+    says nothing about the data, so it is no verdict on the archive."""
+    from archivey.internal.backends.rar import unrar as rar_unrar
+
+    real_spawn = rar_unrar.spawn_for_stdout
+
+    def out_of_memory(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        return real_spawn(
+            [sys.executable, "-c", "raise SystemExit(8)"], *args, **kwargs
+        )
+
+    monkeypatch.setattr(rar_unrar, "spawn_for_stdout", out_of_memory)
+    with (
+        open_archive(
+            _fixture("seek_respawn_solid__.rar"),
+            config=_UNRAR_ONLY,
+            streaming=streaming,
+        ) as archive,
+        pytest.raises(ResourceUnavailableError, match="memory"),
+    ):
+        for _, stream in archive.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+@requires_binary("unrar")
+def test_unrar_out_of_memory_raises_from_close_after_a_partial_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``unrar`` gave some bytes and exited 8 by itself before the caller closed the
+    stream: archivey did not stop it, so the close reports it."""
+    from archivey.internal.backends.rar import unrar as rar_unrar
+
+    real_spawn = rar_unrar.spawn_for_stdout
+    started: list[Any] = []
+
+    def partial(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        script = "import os; os.write(1, b'x'); os._exit(8)"
+        spawned = real_spawn([sys.executable, "-c", script], *args, **kwargs)
+        started.append(spawned[0])
+        return spawned
+
+    monkeypatch.setattr(rar_unrar, "spawn_for_stdout", partial)
+    with open_archive(_fixture("seek_respawn_solid__.rar"), config=_UNRAR_ONLY) as ar:
+        member = next(m for m in ar if m.is_file and m.size)
+        stream = ar.open(member)
+        assert stream.read(1) == b"x"
+        started[0].wait(timeout=30)
+        with pytest.raises(ResourceUnavailableError, match="memory"):
+            stream.close()
+
+
 # --- R23: the RAR5 archive comment is read by its unpacked size ----------------
 
 

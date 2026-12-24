@@ -289,6 +289,7 @@ class UdfEntry:
     spans: tuple[Span, ...]
     inline: bytes | None
     partition: int
+    set_id_bits: int = 0  # setuid, setgid and sticky, as POSIX places them
     # The image offset of the first recorded byte of the data, or ``None`` when no
     # extent is recorded (no data, or zeros only). Worked out once here: the listing
     # reads it once per name, and an entry can hold thousands of unrecorded spans
@@ -318,11 +319,11 @@ class UdfEntry:
     def mode(self) -> int:
         """The POSIX mode: the file type's bits, and UDF's permissions for owner,
         group and others (ECMA-167 4/14.9.5: execute 1, write 2, read 4 per class, in
-        the same order as POSIX). UDF keeps setuid, setgid and sticky in an extended
-        attribute that is not read."""
+        the same order as POSIX), with setuid, setgid and sticky from the ICB tag's
+        flags."""
         perms = self.permissions
         bits = (perms & 0o7) | ((perms >> 5) & 0o7) << 3 | ((perms >> 10) & 0o7) << 6
-        return _FILE_TYPE_MODE.get(self.file_type, 0) | bits
+        return _FILE_TYPE_MODE.get(self.file_type, 0) | self.set_id_bits | bits
 
 
 @dataclass(slots=True)
@@ -841,6 +842,10 @@ class UdfVolume:
             spans=spans,
             inline=inline,
             partition=partition,
+            # ECMA-167 4/14.6.8: flag bits 6, 7 and 8.
+            set_id_bits=(
+                (flags & 0x40) << 5 | (flags & 0x80) << 3 | (flags & 0x100) << 1
+            ),
         )
 
     def _allocation(

@@ -41,7 +41,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import carried
+from archivey.internal.caller_stop import carried, without_stop_iteration
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import SourceProgress
 
@@ -242,6 +242,9 @@ class SourceReadReporter:
         except BaseException as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own exception: carried past every recovery to the public
             # call (``caller_stop``).
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame
+            # alive.
+            exc = without_stop_iteration(exc)
             mark_source_callback(exc)
             self._stopped = exc
             self._stopped_traceback = exc.__traceback__

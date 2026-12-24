@@ -431,12 +431,36 @@ def test_a_missing_track_file_is_truncation(tmp_path: Path) -> None:
         open_archive(cue)
 
 
+@pytest.mark.parametrize("held", [0, 100])
+def test_a_data_track_with_no_sector_is_truncation(tmp_path: Path, held: int) -> None:
+    """The sheet names a data track, so an empty or short file is not an audio CD."""
+    (tmp_path / "cd.bin").write_bytes(bytes(held))
+    cue = tmp_path / "cd.cue"
+    cue.write_text(
+        'FILE "cd.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
+    )
+    with pytest.raises(TruncatedError, match="data track 1 has no whole sector in"):
+        open_archive(cue)
+
+
 def test_an_audio_cd_has_no_filesystem(tmp_path: Path) -> None:
     (tmp_path / "cd.bin").write_bytes(_audio(10))
     cue = tmp_path / "cd.cue"
     cue.write_text('FILE "cd.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n')
     with pytest.raises(UnsupportedFeatureError, match="no data track"):
         open_archive(cue)
+
+
+@pytest.mark.parametrize("mode", ["MODE2/2336", "CDI/2352"])
+def test_a_disc_of_unreadable_data_tracks_is_not_called_an_audio_cd(
+    tmp_path: Path, mode: str
+) -> None:
+    (tmp_path / "cd.bin").write_bytes(bytes(2352 * 336))
+    cue = tmp_path / "cd.cue"
+    cue.write_text(f'FILE "cd.bin" BINARY\n  TRACK 01 {mode}\n    INDEX 01 00:00:00\n')
+    with pytest.raises(UnsupportedFeatureError, match=mode) as caught:
+        open_archive(cue)
+    assert "audio" not in str(caught.value)
 
 
 def test_an_oversized_sheet_is_refused(tmp_path: Path) -> None:

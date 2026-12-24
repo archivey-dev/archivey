@@ -1186,6 +1186,12 @@ allowed and is the way to cancel that call: the call stops at the checkpoint aft
 callback returns and raises `ArchiveyUsageError`. A member stream's own `close()` from
 such a callback raises `ArchiveyUsageError`.
 
+A `StopIteration` that `on_source_read`, `on_diagnostic` or a password provider raises
+SHALL reach the caller as a `RuntimeError` whose cause it is: raised out of a member
+iterator, it would end the caller's loop as if there were no more members (DR-1: such an
+end is silent loss; the shape follows PEP 479). `on_progress` and `filter=` are left
+out: only extraction calls them, and it is no iterator.
+
 Lease/token/teardown once-guards and dual-failure `ExceptionGroup` rules:
 `dev-docs/topics/concurrency.md`.
 

@@ -816,6 +816,31 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
         self._tally = tally
         self._key = key
         self._nest = nest
+        # Decoded bytes the rule leaves out (:meth:`leave_out_padding`).
+        self._padding = 0
+
+    def leave_out_padding(self, nbytes: int) -> None:
+        """Judge the decode without up to ``nbytes`` bytes of it from now on: a reader's
+        bounded look at the padding past an archive's end. Zeros compress about 1000:1,
+        so the padding of an intact archive could pass the ratio its members do not.
+        A second call does not add to the first."""
+        self._padding = max(self._padding, nbytes)
+
+    def ahead_limit(self) -> float:
+        """The offset a buffer over this stream may read ahead to with no refusal.
+        Bytes past it are only for a caller that needs them, so that what is refused
+        does not depend on how far a buffer reads."""
+        limits = self._limits
+        limit = self._limit()
+        if not self._static_size and self._consumed is not None:
+            # ``_limit`` is where the live rule starts; past it, what was read counts.
+            consumed = self._consumed()
+            if consumed and limits.max_ratio is not None:
+                live = limits.max_ratio * consumed + self._padding
+                if self._tally is not None:
+                    live -= self._tally.others(self._key)
+                limit = max(limit, live)
+        return max(limit, self._decoded)
 
     # ``_RatioCheck`` is not a stream and knows nothing of ``closed``: the stream
     # refuses a closed call here, before the checks run. The ty ignore: ty reports
@@ -857,11 +882,13 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
     @override
     def _limit(self) -> float:
         others = 0 if self._tally is None else self._tally.others(self._key)
-        return _archive_limit(self._limits, self._static_size, self._consumed) - others
+        limit = _archive_limit(self._limits, self._static_size, self._consumed)
+        return limit - others + self._padding
 
     @override
     def _judge(self, position: int) -> None:
         limits = self._limits
+        position = max(0, position - self._padding)
         if self._tally is not None:
             position = self._tally.advance(self._key, position)
         refuse_past_archive_ratio(

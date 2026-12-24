@@ -177,13 +177,14 @@ with `FileNotFoundError` (a path past `MAX_PATH` without long-path support), the
 the cached data and lists as `FILE`, not as vanished.
 
 **Races.** `FileNotFoundError` from `scandir` skips that directory with
-`SCAN_ENTRY_VANISHED`; from `lstat` or `readlink` it skips that entry with
-`SCAN_ENTRY_VANISHED`. A subdirectory swapped for something else before its scan
-fails the listing instead (§4). The diagnostic carries the relative path and the entry kind, never
-a `DirEntry`, `Path` or exception, and attaches to the reader, not to a member. Under a
-`RAISE` policy the diagnostic halts the walk. Every other `OSError` propagates unchanged.
-On Windows the cached stat means an entry replaced (not removed) in the window can still
-fail the listing; the code comment says so.
+`SCAN_ENTRY_VANISHED`, except at the root, where it raises: the archive itself is gone,
+and an empty listing would say it holds nothing. From `lstat` or `readlink` it skips
+that entry with `SCAN_ENTRY_VANISHED`. A subdirectory swapped for something else before
+its scan fails the listing instead (§4). The diagnostic carries the relative path and
+the entry kind, never a `DirEntry`, `Path` or exception, and attaches to the reader, not
+to a member. Under a `RAISE` policy the diagnostic halts the walk. Every other `OSError`
+propagates unchanged. On Windows the cached stat means an entry replaced (not removed)
+in the window can still fail the listing; the code comment says so.
 
 **Metadata mapping.**
 

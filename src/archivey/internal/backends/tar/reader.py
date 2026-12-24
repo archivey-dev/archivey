@@ -30,8 +30,9 @@ After a full walk, :meth:`TarReader._verify_tar_eof` checks the end, from the
   member → ``ARCHIVE_EOF_MARKER_MISSING`` (``expected_marker="second_zero_block"``).
   With no member before the zero block it is ``CorruptionError``, so a file that is
   not a tar does not open as an empty one.
-- A non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of a complete trailer, or of a
-  damaged second trailer block → ``ARCHIVE_TRAILING_DATA``. Zero padding passes.
+- A non-zero byte within ``_MAX_TRAILING_SCAN`` bytes (``_MAX_CHECKSUM_SCAN`` inside a
+  compressor that can carry a checksum) of a complete trailer, or of a damaged second
+  trailer block → ``ARCHIVE_TRAILING_DATA``. Zero padding passes.
 - A ``DIRTYPE`` header with a size as the last member, the walk stopped on a zero block
   inside the span that size declares → ``MEMBER_DATA_IGNORED`` naming the directory:
   the declared blocks, if there, were read as the marker and hid the members behind
@@ -59,6 +60,7 @@ from __future__ import annotations
 
 import bisect
 import io
+import math
 import re
 import threading
 from collections.abc import Callable, Iterator, Mapping
@@ -209,10 +211,17 @@ _TRAILING_SCAN_CHUNK = 64 * 1024
 # ``ListingLimits`` a ``None`` would have to mean "scan to EOF", inverting what ``None``
 # means on every other field there.
 _MAX_TRAILING_SCAN = MAX_TRAILING_SCAN
+# The bound where a checksum over the members may wait past the padding: tapes are
+# written in records of up to a few MiB (``tar -b 4096`` is 2 MiB), and stopping short
+# of the checksum makes ``verify_all()`` fail every member of an intact archive. The
+# scan's bytes do not count toward the decompression ratio
+# (``DecodeRatioGuard.leave_out_padding``), so this bound is also the most output a
+# crafted archive gets past that check.
+_MAX_CHECKSUM_SCAN = 4 * MAX_TRAILING_SCAN
 
 # Stream formats that carry, or can carry, a checksum over the whole decoded stream
 # or its last block, which is checked only when the stream's end is read. For these a
-# trailing scan that stops at ``_MAX_TRAILING_SCAN`` leaves that checksum unchecked, and
+# trailing scan that stops at ``_MAX_CHECKSUM_SCAN`` leaves that checksum unchecked, and
 # says so.
 _STREAMS_WITH_CHECKSUM = frozenset(
     (
@@ -1134,6 +1143,7 @@ class TarReader(BaseArchiveReader):
                 # (_codec_input), and so does this buffer: a short tar on a pipe
                 # whose writer keeps it open opens, and its members read, at once.
                 fill_arrived=not source.seekable(),
+                ahead_limit=self._ahead_limit,
             )
             return self._owned_stream
         if streaming:
@@ -1186,6 +1196,7 @@ class TarReader(BaseArchiveReader):
             SharedView(handle, 0, lock=self._io_guard()),
             _WALK_BUFFER,
             rewind_oversize=not self._compressed,
+            ahead_limit=self._ahead_limit if self._compressed else None,
             holds_errors=self._compressed,
         )
         # Only one walk runs at a time, and a pass's member streams are closed when it
@@ -1206,6 +1217,12 @@ class TarReader(BaseArchiveReader):
         if self._segments is not None:
             walker.spaces = self._space_of
         return walker
+
+    def _ahead_limit(self) -> float:
+        """How far the walk's buffer may read the codec stream ahead of the walk: not
+        into a refusal of padding that is past the members."""
+        guard = None if self._codec_guard is None else self._codec_guard()
+        return math.inf if guard is None else guard.ahead_limit()
 
     def _io_guard(self) -> AbstractContextManager[object]:
         return self._handle_lock if self._handle_lock is not None else nullcontext()
@@ -2846,7 +2863,8 @@ class TarReader(BaseArchiveReader):
         )
 
     def _verify_nothing_but_zeros_to_eof(self, stream: BinaryIO) -> None:
-        """Report a non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of the trailer.
+        """Report a non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of the trailer, or
+        ``_MAX_CHECKSUM_SCAN`` inside a stream that can carry a checksum.
 
         Without this, a complete trailer asserted only that the two trailer blocks were
         present — 4 KiB of arbitrary appended bytes passed silently. Zeros still pass,
@@ -2906,9 +2924,19 @@ class TarReader(BaseArchiveReader):
         that checksum was never checked, and ``DIGEST_UNVERIFIABLE`` says so.
         """
         offset = 0
-        while offset <= _MAX_TRAILING_SCAN:
+        limit = (
+            _MAX_CHECKSUM_SCAN
+            if self._format.stream in _STREAMS_WITH_CHECKSUM
+            else _MAX_TRAILING_SCAN
+        )
+        guard = None if self._codec_guard is None else self._codec_guard()
+        if guard is not None:
+            # The members were judged as they decoded, and this look is bounded. One
+            # chunk more, for the byte past the bound and a decoder's read-ahead.
+            guard.leave_out_padding(limit + _TRAILING_SCAN_CHUNK)
+        while offset <= limit:
             # One byte past the bound, to learn whether the stream ended there.
-            want = min(_TRAILING_SCAN_CHUNK, _MAX_TRAILING_SCAN - offset) or 1
+            want = min(_TRAILING_SCAN_CHUNK, limit - offset) or 1
             try:
                 with self._translated_errors(), self._walk_guard():
                     chunk = stream.read(want)
@@ -2939,7 +2967,7 @@ class TarReader(BaseArchiveReader):
                 return
             if not chunk:
                 return
-            if offset == _MAX_TRAILING_SCAN:
+            if offset == limit:
                 self._emit_stream_checksum_unverified(reason="trailing_scan_limit")
                 return
             stripped = chunk.lstrip(b"\x00")
@@ -2966,7 +2994,7 @@ class TarReader(BaseArchiveReader):
             return
         if reason == "trailing_scan_limit":
             what = (
-                f"continues more than {_MAX_TRAILING_SCAN} bytes past the "
+                f"continues more than {_MAX_CHECKSUM_SCAN} bytes past the "
                 "end-of-archive marker, and the scan stopped there: the stream's "
                 "checksum, if it carries one, was not checked"
             )

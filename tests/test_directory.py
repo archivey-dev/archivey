@@ -798,6 +798,20 @@ def test_subdirectory_vanishing_mid_walk_is_skipped(
     assert any("vanished" in r.message for r in caplog.records)
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_root_removed_after_open_raises(tmp_path: Path, streaming: bool) -> None:
+    """A subdirectory that vanished is skipped, but the archive itself is gone here:
+    an empty listing would say it holds nothing."""
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    with open_archive(root, streaming=streaming) as ar:
+        (root / "a.txt").unlink()
+        root.rmdir()
+        with pytest.raises(FileNotFoundError):
+            list(ar)
+
+
 def test_symlink_vanishing_before_readlink_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

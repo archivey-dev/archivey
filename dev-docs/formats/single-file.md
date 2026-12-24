@@ -729,7 +729,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 - **Whether to report the content size zstd and LZ4 frames declare.** It changes `size`
   from `None` to a number for most `.zst` files written from a file. A frame's declared
-  size is checked by the library on decode, but a multi-frame file needs every frame's
+  size is checked by the library on decode (libzstd skips the check when the frame ends
+  in an empty block, as `zstd -d` does), but a multi-frame file needs every frame's
   header read, and a frame written from a pipe has none.
 
 ## 8. Verify

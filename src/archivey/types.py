@@ -889,8 +889,10 @@ class CreateSystem(Enum):
     The values are ZIP's "version made by" host numbers. Other formats map their own
     host field onto them:
 
-    - ZIP: any of these values, and ``UNKNOWN`` for a number not listed here. A pass
-      over a pipe leaves it ``None`` until it reaches the central directory.
+    - ZIP: any of these values except ``MVS``, and ``UNKNOWN`` for a number not listed
+      here. Info-ZIP on Windows writes MVS's number, 11, for NTFS, so it is reported as
+      ``WINDOWS_NTFS``. A pass over a pipe leaves it ``None`` until it reaches the
+      central directory.
     - RAR 1.5 to 4: ``FAT`` (MS-DOS), ``OS2_HPFS``, ``WINDOWS_NTFS``, ``UNIX``,
       ``MACINTOSH`` or ``BEOS``; ``UNKNOWN`` for any other host byte.
     - RAR5: ``WINDOWS_NTFS`` or ``UNIX``.

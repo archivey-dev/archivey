@@ -158,6 +158,17 @@ def test_udf_metadata_maps_to_posix() -> None:
         assert all(m.created is None for m in reader.members())
 
 
+@pytest.mark.parametrize(
+    ("flag", "bit"), [(0x40, 0o4000), (0x80, 0o2000), (0x100, 0o1000)]
+)
+def test_setuid_setgid_and_sticky_come_from_the_icb_flags(flag: int, bit: int) -> None:
+    """ECMA-167 4/14.6.8: bits 6, 7 and 8 of the ICB tag's flags, as Linux writes and
+    reads them (``ICBTAG_FLAG_SETUID`` and its neighbours)."""
+    image = build_udf(directory("", Node("tool", b"x", icb_flags=flag)))
+    with open_archive(io.BytesIO(image)) as reader:
+        assert reader.get("tool").mode == 0o555 | bit
+
+
 def test_a_udf_member_reads_with_seeks() -> None:
     """A file joined from a recorded extent and zeros seeks like any member."""
     with open_archive(io.BytesIO(_udf_only()), seekable_members=True) as reader:

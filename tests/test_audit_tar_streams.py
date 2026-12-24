@@ -736,7 +736,9 @@ _CODEC_FORMATS = {
 
 
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("padding", [64 * 1024, 2 * 2**20], ids=["64KiB", "2MiB"])
+@pytest.mark.parametrize(
+    "padding", [64 * 1024, 2 * 2**20, 5 * 2**20], ids=["64KiB", "2MiB", "5MiB"]
+)
 @pytest.mark.parametrize(
     "codec",
     [
@@ -753,7 +755,8 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
     checksum can see it. With a ``tar -b128`` record (64 KiB of zero padding after
     the trailer) the checksum is reached inside the trailing scan, which must raise
     it (StreamChecksumError) rather than take it for a tail that failed to decode.
-    Past the scan's 1 MiB bound it is never reached, and DIGEST_UNVERIFIABLE says so;
+    2 MiB is a ``tar -b 4096`` record, as tape writers use.
+    Past the scan's 4 MiB bound it is never reached, and DIGEST_UNVERIFIABLE says so;
     the same archive without the flipped byte reports the same, and raises nothing."""
     import random
 
@@ -776,7 +779,7 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
                     reasons.append(d.context.reason)
             return reasons
 
-    if padding <= 1 * 2**20:
+    if padding <= 4 * 2**20:
         with pytest.raises(CorruptionError):
             _drained(bytes(compressed))
         assert _drained(clean) == []
@@ -851,7 +854,7 @@ def test_concatenated_tar_gz_claims_nothing_about_the_checksum(
     over the listed members, was checked on the way into it, so a
     ``DIGEST_UNVERIFIABLE`` here would be false; and the second member's checksum
     covers no listed member. The scan stops at the first non-zero byte, so a second
-    archive larger than the 1 MiB bound adds no ``trailing_scan_limit`` report, and
+    archive larger than a 1 MiB bound adds no ``trailing_scan_limit`` report, and
     random access does not rewind across a megabyte of it either. The second archive
     is intact here; a damaged one is the next test.
     """

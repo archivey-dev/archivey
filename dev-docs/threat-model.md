@@ -1676,7 +1676,8 @@ from a pipe, or the furthest offset a seekable stream of unknown size has reache
 live rule waits for `live_ratio_activation_threshold` (256 MiB), so before that only the
 per-member rule holds reads from such a source. A container inside a compression stream
 (a `.tar.gz`) holds its whole decode, listing included, to the archive-wide ratio
-(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything; the stream
+(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything, all but the
+bounded look at a TAR's padding (`leave_out_padding`, about 4 MiB once); the stream
 `open_stream()` returns gets the same guard against its source's size
 (`core._hold_stream_to_ratio`: the size hint; else, when seeks are cheap, a seek to the
 end; else the bytes the codec has taken, the furthest offset on a source whose seek may
