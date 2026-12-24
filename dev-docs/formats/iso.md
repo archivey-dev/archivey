@@ -66,9 +66,7 @@ extraction writes a lone surrogate, concurrent member streams) is not repeated h
 | Each directory record is one member. A name that holds `/`, or that another record has too, costs no other member ([Record rules](#record-rules)) | A lookup by name would lose the files with odd names (DR-2) |
 | A stored name reads as UTF-8 when it can, and decoding never raises ([Name rules](#name-rules)) | Rock Ridge names have no declared encoding, and one name must not cost the image |
 | The older versions of a file (`;1` beside `;2`) are listed and are not current | Extraction writes the newest, and nothing is missing from the listing |
-| `created` holds only a Rock Ridge creation time; the attribute-change time is in `ctime` | The two are different facts, and `created` must not hold a guess |
 | A file compressed with zisofs lists its real size and reads as its content ([zisofs rules](#zisofs-rules)) | On Linux the mounted disc shows the content |
-| `ArchiveInfo.comment` is the volume identifier of the primary descriptor, without its trailing spaces, in every namespace | The Joliet copy is shorter, and xorriso writes `_` for each letter outside ASCII there |
 
 **Damaged and cut images**
 
@@ -195,13 +193,10 @@ a promise.
    descriptors are all in data sectors. With no such volume, addresses that go
    backwards, more than 256 runs or no later session, the image is read from its first
    track.
-6. The search does not read every sector. When the last data sector near the end of the
-   file has the offset of sector 0, it stops after two reads of headers.
-7. Read from its first track, only the data sectors that continue the track count as
+6. Read from its first track, only the data sectors that continue the track count as
    bytes after the image, so the audio of a mixed disc is not reported. When one of them
    starts another volume, `ARCHIVE_UNREAD_SESSION` names that sector, in place of
    `ARCHIVE_TRAILING_DATA`, and the first track stays the listing.
-8. Read hints name the raw sectors that hold a member. A span over two runs has none.
 
 #### Cue sheet rules
 
@@ -212,7 +207,8 @@ promise.
    `REM SESSION` lines. The data modes are `MODE1/2352`, `MODE2/2352` and `MODE1/2048`.
    Files follow each other on the disc, and a later session starts after the gap that
    recorders leave: 11 400 sectors after the first session, 6 900 after the others.
-2. The first data track of the last session that has one is listed. When the root
+2. The first data track of the last session that has one is listed, with its volume
+   descriptors read from that track's start plus 16 sectors. When the root
    directory is not at the sector it names, the first 4096 sectors of the track are
    searched for it, and the session moves there.
 3. A read of a sector in no data track raises `CorruptionError`. A track file that ends
@@ -223,21 +219,22 @@ promise.
    `UnsupportedFeatureError`. A malformed `TRACK`, `INDEX` or time, a track with no
    `INDEX 01`, a `FILE` with no `TRACK` after it, track numbers that do not increase,
    and more than 99 tracks raise `CorruptionError`. Both come before any file is opened.
-6. `FILE` lines that name one file, by device and inode, share one handle.
-7. The files are looked for on local disk only. A sheet with no local path (a file
+6. The files are looked for on local disk only. A sheet with no local path (a file
    object, `fsspec`, `file://` too) raises `UnsupportedFeatureError`, unless it holds
-   `CD001` or `BEA01` at offset 32 769 and so is an image.
-8. When a later data track's sector addresses jump by a session gap that the sheet does
+   `CD001` or `BEA01` at offset 32 769 and so is an image. Its data track file, opened
+   by itself, still reads as a raw image without a sheet.
+7. When a later data track's sector addresses jump by a session gap that the sheet does
    not have, and a volume there passes Raw sector rule 5, `ARCHIVE_UNREAD_SESSION` names
    the address of its descriptor. The listing follows the sheet. With no such volume
    nothing is reported.
-9. Members have no read hints, since the opened file is the sheet.
+8. The search for trailing data covers only the rest of the chosen track.
 
 #### How raw images and sheets are read
 
 `cd_sectors.cooked_source` is a `ReaderSource` that strips each sector and maps read
 hints back to raw sectors; the backend wraps the source at open, so the parser sees a
-plain image.
+plain image. The hints name the raw sectors that hold a member, and a span over two runs
+has none.
 
 The sessions of an image with no sheet come from `cd_sessions.py` (davitf 2026-11-17: a
 stream lists what the path with its sheet lists). Each data sector names its address
@@ -257,6 +254,8 @@ restart at 0.
 
 A sheet is read through `cue_sheet.disc_source`. The `DiscSource` places every data
 track's sectors at its absolute address, and the chosen track is the one a mount picks.
+`FILE` lines that name one file, by device and inode, share one handle. Members have no
+read hints, since the opened file is the sheet.
 A 64 KiB sheet of bare `FILE` lines held about 5 000 files open at once, which is why
 such a line is refused. The chosen track is found by number, so a repeated number picked
 the first session's track, which is why numbers must increase.
@@ -280,14 +279,14 @@ a promise.
 3. An image with UDF only, as most Blu-ray discs are, is an ISO image too.
 4. A tree is Rock Ridge when its records carry System Use entries and an `ER` entry
    names RRIP (`RRIP_1991A` or `IEEE_P1282`).
-5. Rock Ridge gives `mode`, `uid`, `gid` and symlinks, and so does UDF. Joliet and plain
-   ISO 9660 have none of these, and the fields are `None`.
-6. A UDF extent that is allocated and not recorded reads as zeros.
+5. A UDF tree in a metadata partition (UDF 2.50 and later) lists and reads, and so do
+   Extended File Entries, data inside the File Entry, continued allocation extents and
+   unrecorded extents. An unrecorded extent reads as zeros.
 
 #### Parsing rules
 
 These rules are part of the guarantee about damaged images: each numbered rule is a
-promise. All of it is `CorruptionError` at open unless [Cut image
+promise. What they call damaged is `CorruptionError` at open unless [Cut image
 rules](#cut-image-rules) make it `TruncatedError`.
 
 1. The volume descriptors are read from sector 16 up to the first sector that is not
@@ -297,10 +296,8 @@ rules](#cut-image-rules) make it `TruncatedError`.
    not hold, or whose logical block is not 512, 1024 or 2048 bytes.
 3. So is a directory record that is shorter than its fixed fields or runs past its
    directory, and one whose extent or volume sequence number differs between its two
-   byte orders. Its data length is read little-endian only.
+   byte orders.
 4. So is a directory tree that loops, in any of the trees.
-5. A second primary or Joliet descriptor is ignored. Path tables are not needed: an
-   image lists when they are damaged.
 
 #### Listing limit rules
 
@@ -383,9 +380,10 @@ rule is a promise.
 1. A malformed entry ends the System Use area of its record. The member lists from the
    entries before it, and reports `MEMBER_HEADER_RECORD_SKIPPED` with
    `list_truncated=True` and an empty `record`. The other members are not affected.
-2. Malformed is: a length under 4 or past the area; a version other than 1; an `NM` with
-   more than one of CONTINUE, CURRENT and PARENT; a `PX` that is not 36 or 44 bytes or
-   whose byte orders disagree; an `SL` component with bad flags or cut short; a `TF`
+2. Malformed is: a length under 4 or past the area; a version other than 1 on a SUSP or
+   RRIP entry (a `ZF` of version 2 is zisofs2, [zisofs rule](#zisofs-rules) 4); an `NM`
+   with more than one of CONTINUE, CURRENT and PARENT; a `PX` that is not 36 or 44 bytes
+   or whose byte orders disagree; an `SL` component with bad flags or cut short; a `TF`
    with fewer times than its flags say; a short `CE`, `CL` or `PL`; an `SP` without its
    check bytes; and a `CE` whose area runs past its logical block or past the end of a
    full-length image. A chain of `CE` entries is followed at most 32 times.
@@ -438,12 +436,13 @@ source's lock. The volume reads the volume descriptors from sector 16 (at most 2
 sectors, to the terminator), checks the fixed fields of the primary and Joliet
 descriptors (version, zero fields, both-endian copies, a block size of 512, 1024 or
 2048), and walks the primary tree and then the first Joliet tree, breadth first, each
-directory extent once. Rock Ridge is parsed in the primary tree only; a Joliet record's
-System Use area is not read. Path tables are not read to list, as Linux's isofs and
-7-Zip do not: only a source that takes read hints (a URL) reads the little-endian table
-of each tree, once, to hint where the directories are (`directory_hints`), and that
-read never raises. `udf.UdfVolume` parses the UDF tree right after, whole, under the
-same budget (§2.6).
+directory extent once. A second primary or Joliet descriptor is ignored, and a record's
+data length is read little-endian only. Rock Ridge is parsed in the primary tree only; a
+Joliet record's System Use area is not read. Path tables are not read to list, as
+Linux's isofs and 7-Zip do not, so an image lists when they are damaged: only a source
+that takes read hints (a URL) reads the little-endian table of each tree, once, to hint
+where the directories are (`directory_hints`), and that read never raises.
+`udf.UdfVolume` parses the UDF tree right after, whole, under the same budget (§2.6).
 
 That is where the cost is, so `ListingLimits` are checked there, as the parser reads,
 rather than only when members are registered (`IsoBudget`, implemented by the reader's
@@ -610,14 +609,16 @@ What is ISO-specific in turning a record into a member:
   attribute-change time (POSIX `st_ctime`) goes to `ctime` and never to `created`. That
   is the rule after PR #470; before it, `created` fell back to the attribute-change time.
 - **POSIX fields.** `mode` (permission bits only), `uid` and `gid` come from `PX`, and
-  are `None` outside Rock Ridge. `link_target` is the `SL` path. genisoimage and xorriso
+  `link_target` is the `SL` path. A UDF tree has all of them too (§2.6). In Joliet and
+  plain ISO 9660 they are `None`. genisoimage and xorriso
   store the empty component of a `//` as a ROOT component, so one that is not the first
   adds a `/` and drops nothing, as in Linux.
-- **Archive info.** The standard allows only d-characters there, but xorriso 1.5.6
-  stores `-V` as UTF-8. The Joliet descriptor's copy is not read, because xorriso writes
-  each non-ASCII byte of it as `_` and it holds 16 characters to the primary's 32 bytes.
-  `format_version` is `None`: ISO 9660 stores no interchange level.
-  `member_count` is `None`.
+- **Archive info.** `comment` is the volume identifier of the primary descriptor,
+  without its trailing spaces, in every namespace. The standard allows only d-characters
+  there, but xorriso 1.5.6 stores `-V` as UTF-8. The Joliet descriptor's copy is not
+  read, because xorriso writes each non-ASCII byte of it as `_` and it holds 16
+  characters to the primary's 32 bytes. `format_version` is `None`: ISO 9660 stores no
+  interchange level. `member_count` is `None`.
 
 A bootable image's **El Torito boot catalog** (`boot.catalog`, `BOOT.CAT`) is listed as
 an ordinary 2048-byte file, as 7-Zip lists it. archivey does not add 7-Zip's synthetic
