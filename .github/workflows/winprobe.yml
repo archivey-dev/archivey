@@ -1,0 +1,35 @@
+name: Windows probe (throwaway)
+on:
+  push:
+    branches: [claude/project-thread-2q0yuh-winprobe2]
+permissions:
+  contents: read
+env: { PYTHONUTF8: "1" }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: red, py: "3.15" }
+          - { what: green, py: "3.15" }
+          - { what: green, py: "3.11" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rarlab-unrar
+          key: rarlab-unrar-${{ hashFiles('scripts/ci/install-rarlab-unrar.ps1') }}-${{ runner.os }}-${{ runner.arch }}
+      - shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'rarlab-unrar'
+          ./scripts/ci/install-rarlab-unrar.ps1 -Dest $dest
+          echo $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: uv sync --python ${{ matrix.py }} --group dev --extra all
+      - if: matrix.what == 'red'
+        run: git checkout d9b8a08a -- src/archivey/internal/extraction.py src/archivey/internal/dry_run.py
+      - run: uv run --python ${{ matrix.py }} --no-sync pytest tests/test_cross_os_extraction.py tests/test_extraction.py tests/test_extraction_dry_run.py tests/test_extraction_deep_tree.py tests/test_windows_reparse.py tests/test_directory.py tests/test_link_target_portability.py -q --no-cov -n auto --tb=short
