@@ -2596,15 +2596,14 @@ class SevenZipReader(BaseArchiveReader):
         byte: the kept decoder when it can still reach the member and no restart lies
         between them, else a fresh one from the last restart before the member."""
         prefix = self._member_prefix(member)
-        kept = self._take_kept_folder(
-            folder_index, prefix, self._folder_start(folder_index, prefix)
-        )
+        restart = self._restart_before(folder_index, prefix)
+        kept = self._take_kept_folder(folder_index, prefix, restart)
         if kept is not None:
             stream, position = kept.stream, kept.position
         else:
-            position = self._restart_before(folder_index, prefix)
+            position = restart
             stream = self._open_folder_stream(
-                folder_index, member, track_output=True, start=position
+                folder_index, member, track_output=True, start=restart
             )
 
         end = prefix + _member_stream_size(member)
