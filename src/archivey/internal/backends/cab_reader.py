@@ -1219,6 +1219,12 @@ class _FolderStream:
         # LZX: the decoder knows the folder's size, and its input has ended.
         self._lzx_sized = False
         self._lzx_ended = False
+        # LZX: the output length the decoder was last told, while the folder's size is
+        # not known.
+        self._lzx_told = -1
+        # LZX: the decoder's own error. It decodes nothing after one, so a read after a
+        # retry or a seek raises this again.
+        self._lzx_error: CorruptionError | None = None
         if folder.method == _LZX:
             make: LzxFactory = reader._context.speedup("lzx") or PythonLzx
             # The decoder sets the last frame's length from the folder's size.
@@ -1270,17 +1276,20 @@ class _FolderStream:
         through ``_lzx_more``. A damaged block raises from the frame that reads it."""
         d = self._lzx
         assert d is not None
+        if self._lzx_error is not None:
+            kept = self._lzx_error
+            raise type(kept)(kept.raw_message) from kept
         if not self._lzx_sized:
             # Without an output size the decoder ends the stream where its input
             # does, at a frame boundary; a frame asked for past that is cut short,
-            # so the decoder is told this frame is wanted.
-            d.set_output_size(d.total_out + frame_size)
+            # so the decoder is told this frame is wanted. Told once for each frame: a
+            # read repeated after the source failed goes on inside the same frame.
+            wanted = d.total_out + frame_size
+            if wanted != self._lzx_told:
+                d.set_output_size(wanted)
+                self._lzx_told = wanted
         while True:
-            out = (
-                d.flush(frame_size)
-                if self._lzx_ended
-                else d.decompress(b"", frame_size)
-            )
+            out = self._lzx_step(b"", frame_size)
             if out:
                 return out
             if self._lzx_ended or d.eof:
@@ -1289,7 +1298,7 @@ class _FolderStream:
             if data is None:
                 self._lzx_ended = True
                 continue
-            out = d.decompress(data, frame_size)
+            out = self._lzx_step(data, frame_size)
             if out:
                 return out
 
@@ -1307,6 +1316,18 @@ class _FolderStream:
         else:
             message = f"the cabinet ends inside folder {self.index}"
         return TruncatedError(message)
+
+    def _lzx_step(self, data: bytes, frame_size: int) -> bytes:
+        """One call of the LZX decoder, whose error is kept (``_lzx_error``)."""
+        d = self._lzx
+        assert d is not None
+        try:
+            if self._lzx_ended:
+                return d.flush(frame_size)
+            return d.decompress(data, frame_size)
+        except CorruptionError as exc:
+            self._lzx_error = type(exc)(exc.raw_message)
+            raise
 
     def _decode_next(self) -> bytes:
         """The next block's output (for LZX, the next 32 KiB frame)."""
@@ -1332,8 +1353,15 @@ class _FolderStream:
         number = self._next
         if number >= len(table.blocks):
             raise self._ended()
-        block = table.blocks[number]
-        self._next += 1
+        out = self._decode_block(number)
+        # Counted only now: a read repeated after the source failed, or after a seek,
+        # decodes this block again, never the one after it.
+        self._next = number + 1
+        return out
+
+    def _decode_block(self, number: int) -> bytes:
+        """The output of block ``number`` of a stored or MSZIP folder."""
+        block = self._table.blocks[number]
         method = self._folder.method
         data = self._payload(number)
         if method == _STORED:
@@ -1380,6 +1408,11 @@ class _FolderStream:
         self._pending = self._pending[n:]
         self.position += len(data)
         return data
+
+    def unread(self, data: bytes) -> None:
+        """Take back ``data``, the last bytes :meth:`read` returned."""
+        self._pending = data + self._pending
+        self.position -= len(data)
 
     def skip(self, n: int) -> None:
         """Pass ``n`` bytes of output. A compressed folder decodes them, and draws
@@ -1432,7 +1465,14 @@ class _MemberStream(io.RawIOBase):
         with memoryview(b) as outer, outer.cast("B") as view:
             n = 0
             while n < len(view) and self._left > 0 and self._folder is not None:
-                data = self._folder.read(min(len(view) - n, self._left))
+                try:
+                    data = self._folder.read(min(len(view) - n, self._left))
+                except BaseException:
+                    # The caller gets none of this call's bytes: the next read starts
+                    # with them again.
+                    self._folder.unread(bytes(view[:n]))
+                    self._left += n
+                    raise
                 if not data:
                     break
                 view[n : n + len(data)] = data

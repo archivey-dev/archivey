@@ -179,7 +179,7 @@
 
 ## 2. Open names (breaking)
 
-- [ ] 2.0 Usage audit, written into the pull request: every use of enum iteration, enum
+- [x] 2.0 Usage audit, written into the pull request: every use of enum iteration, enum
   attributes, the `Literal` aliases and persisted values in `src/`, `tests/`, `docs/`
   and the CLI; which names get a deprecation window under DR-12a (the stable ones) and
   which go at once (the experimental ones)
@@ -195,23 +195,30 @@
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
   when a call resolves the name, before I/O
+  (done: `ContainerFormat` and `StreamFormat`; left: the library and method types)
 - [ ] 2.1a Tests: a known name whose package is missing, a typo at resolution, and a
   value built from a stored string before any discovery
-- [ ] 2.1f Role and display name without enums (review AG8): `ArchiveFormat` refuses
+  (done: the typo and the stored string, in `tests/test_open_names.py`; the missing
+  package needs the hint table of step 3)
+- [x] 2.1f Role and display name without enums (review AG8): `ArchiveFormat` refuses
   a typed name in the wrong position at construction; `ArchiveFormat("gz")` and
   `FormatPolicy(exclude={ContainerFormat("xz")})` raise `ArchiveyUsageError` at
   resolution; `display_name` from the entries, with every pair name of today pinned
 - [ ] 2.1b `FormatPolicy` stores containers, streams and methods by role;
   `only_libraries` by membership; a test that `exclude={StreamFormat("xz")}` still
   reads an xz member of a ZIP
-- [ ] 2.1d One namespace for container and stream names (R10): the registry refuses a
+  (done for containers and streams, with the test. They stay in the public sets as
+  given: one namespace and the check at the start of a call leave a name one role)
+- [x] 2.1d One namespace for container and stream names (R10): the registry refuses a
   name the other role owns, and a test pins that core's two lists do not overlap
   (the hint table's reservation across roles is task 3.6)
 - [ ] 2.1e Every core constant of the four types passes the spelling rule; names are
   case-sensitive and two names differing only in case are refused
-- [ ] 2.1g `format="ZIP"`, a mixed-case extension and a spelling alias still resolve,
+  (done: containers and streams)
+- [x] 2.1g `format="ZIP"`, a mixed-case extension and a spelling alias still resolve,
   on an explicit open and in `format_availability()`
 - [ ] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
+  (done; left: `OptionalLibraryStr`)
 - [x] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
   `ArchiveInfoExtra`; key constants for every format; the 62 per-key overloads
   removed; the conformance check that a reader sets only declared keys (R3); the two

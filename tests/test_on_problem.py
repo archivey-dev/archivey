@@ -14,6 +14,7 @@ import io
 import os
 import pickle
 import tarfile
+import threading
 import zipfile
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -29,7 +30,7 @@ from archivey import (
     open_archive,
 )
 from archivey.exceptions import ExtractionError, FilterRejectionError
-from archivey.types import ExtractionStatus, OnProblem
+from archivey.types import ArchiveMember, ExtractionStatus, MemberType, OnProblem
 
 _PAYLOAD = bytes(range(256)) * 40
 
@@ -289,11 +290,38 @@ def _tar_gz(data: bytes) -> bytes:
     return buf.getvalue()
 
 
+class _NamedMember(ArchiveMember):
+    """A plugin's member: an attribute of its own in the instance's ``__dict__``."""
+
+
+class _SlottedMember(ArchiveMember):
+    __slots__ = ("display_name",)
+
+
 def _stored_zip(data: bytes) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr("a.txt", data)
     return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy, copy.copy],
+    ids=["pickle", "deepcopy", "copy"],
+)
+@pytest.mark.parametrize("base", [ArchiveMember, _SlottedMember, _NamedMember])
+def test_a_copied_member_keeps_the_attributes_of_its_subclass(
+    base: type[ArchiveMember], duplicate: Callable[[Any], Any]
+) -> None:
+    member = base(type=MemberType.FILE, name="a.txt", _raw=threading.Lock())
+    if base is not ArchiveMember:
+        member.display_name = "A"  # type: ignore[attr-defined]
+    again = duplicate(member)
+    assert type(again) is base
+    assert again == member
+    assert again._raw is None and member._raw is not None
+    assert getattr(again, "display_name", None) == getattr(member, "display_name", None)
 
 
 @pytest.mark.parametrize(

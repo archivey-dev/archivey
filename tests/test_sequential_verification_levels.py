@@ -22,14 +22,13 @@ import pytest
 from archivey import ArchiveFormat, ArchiveyUsageError, StreamFormat, open_archive
 from archivey.formats import ForwardStream, MemberDigest, MemberSpan, SequentialReader
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import ArchiveMember, Verification
+from archivey.types import ArchiveMember, ContainerFormat, Verification
 from tests.test_ar import _ar
 from tests.test_format_api_sequential import (
     _DECODED_ENTRIES,
     _HEADER,
     _MAGIC,
     _TYPES,
-    ToysContainer,
     _DecodedReader,
     _pad,
     _RpmishReader,
@@ -182,7 +181,7 @@ _DRAIN = 64 * 1024
 
 def _report(
     reader_type: type[SequentialReader],
-    container: ToysContainer,
+    container: ContainerFormat,
     data: bytes,
     *,
     streaming: bool,
@@ -201,7 +200,7 @@ def _report(
 
 def test_a_layer_the_reader_decompresses_is_left_to_its_own_reads() -> None:
     members = _report(
-        _DrainedRpmish, ToysContainer.RPMISH, build_rpmish(), streaming=True
+        _DrainedRpmish, ContainerFormat("toys-rpmish"), build_rpmish(), streaming=True
     )
     files = {m.name: (m.verified, m.verifiable) for m in members if m.is_file}
     # docs/a.txt is stored before the switch; b.bin and empty sit in the inner stream,
@@ -213,7 +212,9 @@ def test_a_layer_the_reader_decompresses_is_left_to_its_own_reads() -> None:
 @pytest.mark.parametrize("streaming", [False, True])
 def test_data_the_reader_decodes_is_left_to_its_own_reads(streaming: bool) -> None:
     data = build_decoded(_DECODED_ENTRIES)
-    members = _report(_DrainedDecoded, ToysContainer.DECODED, data, streaming=streaming)
+    members = _report(
+        _DrainedDecoded, ContainerFormat("toys-decoded"), data, streaming=streaming
+    )
     files = {m.name: m.verified for m in members if m.is_file}
     assert files == dict.fromkeys(files, Verification.UNLOCKED)
     assert len(files) == 4
