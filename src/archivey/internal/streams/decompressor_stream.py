@@ -614,6 +614,13 @@ class BaseDecoder:
         state cheaply hands back every byte it decodes before an error, and raises the
         error from its next call. A no-op here; the deflate decoders override it."""
 
+    def stop_at_units(self) -> None:
+        """This decoder decodes again up to an error
+        (:meth:`DecompressorStream._redecode_to_error`), and has been fed nothing yet:
+        a decoder whose library reads past the end of a checked unit in the call that
+        writes the unit's last byte, and loses the byte when what follows is damaged,
+        gives it the input a unit at a time. A no-op here; xz, zstd and LZ4 override it."""
+
     def build_index(
         self, inner: BinaryIO, last_known: SeekPoint
     ) -> tuple[list[SeekPoint], int | None]:
@@ -1753,6 +1760,18 @@ class DecompressorStream(ReadOnlyIOStream):
         kept = self._failed_unit
         return None if kept is None else kept[1]
 
+    def clean_end(self) -> int | None:
+        """The decoded size, once a decode reached the end without an error; ``None``
+        otherwise. A seek to a size the index gives sets an end no decoder reached. For
+        a stream read forward only: a seek may have passed over damage."""
+        if not self._eof or self._spent is not None:
+            return None
+        decoder = self._decoder
+        ended = decoder.finished or decoder.trailing_bytes is not None
+        if not ended or self._end_error() is not None:
+            return None
+        return self._decoder_pos
+
     def _frames_unchecked_now(self) -> bool:
         """Whether a frame seen so far carries no check (``find_frame_watch``)."""
         if self._frame_checks.unchecked:
@@ -2048,11 +2067,12 @@ class DecompressorStream(ReadOnlyIOStream):
         all its bytes moves the search past them on the same decoder, and one that
         raises bounds where the error is and costs a restart from the seek point.
         It hands back what came before the error: the bytes a decode that asked for
-        one output byte per call would give, given that a decoder call raises if and
-        only if it asks past the failing byte, whatever sizes the calls before it asked
-        for (``test_probes_find_the_byte_one_byte_calls_find`` checks that for each
-        codec family). A decoder whose failing byte moved with the call sizes would
-        break it. The new decoder replaces the one that
+        one output byte per call would give (and an intact block's last byte, which
+        such a decode can lose: :meth:`BaseDecoder.stop_at_units`), given that a decoder
+        call raises if and only if it asks past the failing byte, whatever sizes the
+        calls before it asked for (``test_probes_find_the_byte_one_byte_calls_find``
+        checks that for each codec family). A decoder whose failing byte moved with the
+        call sizes would break it. The new decoder replaces the one that
         raised; the stream is spent either way, and a seek restarts it.
 
         Only on a source that can seek back, not in a probe's stream
@@ -2141,6 +2161,9 @@ class DecompressorStream(ReadOnlyIOStream):
         old.close()
         self._frame_checks.merge(getattr(old, "frame_checks", None))
         decoder = self._decoder = old.recreate(point, self._inner)
+        stop_at_units = getattr(decoder, "stop_at_units", None)
+        if stop_at_units is not None:
+            stop_at_units()
         self._decode_from_index = point.from_index
         self._compressed_read = self._feed_origin = point.compressed_offset
         pos = point.decompressed_offset

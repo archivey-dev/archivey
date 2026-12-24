@@ -3,14 +3,12 @@
 A public enum whose members are strings is a ``StrEnum``. ``str()`` and
 f-strings then return the value, and the member still compares equal to that
 value. An enum that does not subclass ``str`` stays a plain ``Enum``, and
-``str()`` of a member is ``Class.NAME``. ``MemberType`` and
-``CompressionAlgorithm`` are that case. On Python 3.11 and later a
-``(str, Enum)`` base also renders as ``Class.NAME``, so the source scan
+``str()`` of a member is ``Class.NAME``. ``MemberType`` is that case. On Python 3.11 and
+later a ``(str, Enum)`` base also renders as ``Class.NAME``, so the source scan
 rejects it.
 
-The ``StrEnum`` classes are ``HashAlgorithm``, ``ContainerFormat``,
-``StreamFormat``, ``DiagnosticCode``, ``AbortOn``, ``ExtractionStatus``,
-``NameRewrite``, ``LinkTargetNotFoundReason`` and ``OptionalLibrary``.
+The ``StrEnum`` classes are ``HashAlgorithm``, ``DiagnosticCode``, ``AbortOn``,
+``ExtractionStatus``, ``NameRewrite`` and ``LinkTargetNotFoundReason``.
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ContainerFormat, DiagnosticCode, StreamFormat
+from archivey import DiagnosticCode
 from archivey.diagnostics import DiagnosticGroup
 from archivey.exceptions import LinkTargetNotFoundReason
 from archivey.types import (
@@ -33,7 +31,6 @@ from archivey.types import (
     NameRewrite,
     OnBlocked,
     OnProblem,
-    OptionalLibrary,
 )
 
 _SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
@@ -42,15 +39,12 @@ _SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
 # mapping keyed by the member still accepts the value string.
 STR_VALUE_ENUMS: tuple[type[StrEnum], ...] = (
     HashAlgorithm,
-    ContainerFormat,
-    StreamFormat,
     DiagnosticCode,
     DiagnosticGroup,
     AbortOn,
     ExtractionStatus,
     NameRewrite,
     LinkTargetNotFoundReason,
-    OptionalLibrary,
     OnBlocked,
     OnProblem,
 )
@@ -121,13 +115,7 @@ def test_source_uses_strenum_for_string_enums() -> None:
         "returns the value. (str, Enum) renders as Class.NAME on Python 3.11 "
         "and later. Found:\n" + "\n".join(mixin)
     )
-    # PluginContainer and PluginStream have no members: each is the base a plugin's
-    # enum subclasses (``archivey.formats``), so the value checks above cannot run on
-    # them.
-    expected = {cls.__name__ for cls in STR_VALUE_ENUMS} | {
-        "PluginContainer",
-        "PluginStream",
-    }
+    expected = {cls.__name__ for cls in STR_VALUE_ENUMS}
     assert strenums == expected, (
         "StrEnum is for an enum whose members are strings, so str() returns "
         "the value. An enum that does not subclass str stays a plain Enum, "

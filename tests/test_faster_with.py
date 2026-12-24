@@ -8,6 +8,7 @@ from archivey import ArchiveFormat, ArchiveyConfig, format_availability
 from archivey.core import list_known_formats
 from archivey.format_policy import FormatPolicy
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
+from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
@@ -141,7 +142,7 @@ def test_excluded_speedup_carries_the_policy_reason(
 
 
 def test_unreadable_formats_have_no_speedups(monkeypatch: pytest.MonkeyPatch) -> None:
-    _absent(monkeypatch, *OptionalLibrary)
+    _absent(monkeypatch, *core_names(OptionalLibrary))
     for fmt in list_known_formats():
         availability = format_availability(fmt)
         if availability.support is FormatSupport.NONE:

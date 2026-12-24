@@ -43,7 +43,7 @@ def _module_file(name: str) -> Path:
 
 # The calls that put a format in the registry.
 _REGISTRATION_CALLS = frozenset(
-    {"register_builtin_format", "register_reader", "register_format", "register_plugin"}
+    {"register_entry", "register_reader", "register_format", "register_plugin"}
 )
 
 
@@ -60,7 +60,7 @@ def _uses_a_registration_call(path: Path) -> bool:
 
 def test_no_backend_module_registers_itself() -> None:
     """Every module under ``backends/``, subpackages included, so that a new reader needs
-    its entry in the table: one that called ``register_builtin_format`` or
+    its entry in the table: one that called ``register_entry`` or
     ``register_reader`` itself would fail here, and would register out of table order
     whenever something imported it before the registry's first use."""
     backends = _module_file("ar_reader").parent

@@ -2,7 +2,8 @@
 
 ## Purpose
 
-TBD - created by archiving change fsspec-integration. Update Purpose after archive.
+Reading archives through fsspec: a remote source is read in planned, bounded requests,
+and `ArchiveyFileSystem` shows an archive as a read-only fsspec file system.
 
 ## Requirements
 
@@ -74,33 +75,41 @@ baseline against its row here, gated or not. Counts not listed are held by the b
 ### Requirement: A changed remote object is caught or reported
 
 When the source's file system can pin a version of the object, the planner SHALL pin the
-version seen at open. When it forwards request headers and the object has an `ETag`, the
-planner SHALL send `If-Match` with it on every fetch. When neither is possible, the
-reader SHALL record `SOURCE_CHANGE_UNDETECTABLE` (`diagnostics`) at open, saying that a
+version seen at open. Over HTTP, the planner SHALL compare the `ETag` (a weak tag as the
+strong one) and `Last-Modified` of each answer with the first ones from the same
+address, after redirects and without the query, and SHALL raise `SourceChangedError`
+when every one that both answers have differs. It SHALL remember the first answers of
+at most 32 addresses, and answers from later ones are not compared. A redirect can lead
+the next request to an address with nothing to compare against, so the comparison counts
+as possible only when every answer up to the open named a version and came from the
+address asked for. When neither is possible, the reader
+SHALL record `SOURCE_CHANGE_UNDETECTABLE` (`diagnostics`) at open, saying that a
 replacement of the same length cannot be detected, nor a longer one on a store whose
-answers name no size, and the planner
-SHALL raise on each fetch that returns fewer bytes than the range it asked for, inside
-the size read at open. A fetch that returns more bytes than it asked for SHALL raise
-`OSError`: the file system ignores range requests, which is not a change of the object.
-A file system for which archivey does not implement version pinning or header forwarding
-SHALL be treated as offering neither. A change that is detected SHALL raise; it MUST NOT
-return bytes of the new object as bytes of the archive. Once detected, every later read
-of the source SHALL raise it again, and detection, the open and a walk over the members
-SHALL end with `SourceChangedError` rather than an answer or another error, even where a
-handler for damage to the archive caught the first one and recorded a diagnostic for it.
-An `OpenFile` read through fsspec's decompressing file (`compression=`) is not checked
-for a change at all; the reader SHALL record `SOURCE_CHANGE_UNDETECTABLE` for it, naming
-that file in the reason.
+answers name no size, and the planner SHALL raise on each fetch that returns fewer bytes
+than the range it asked for, inside the size read at open. A fetch that returns more
+bytes than it asked for SHALL raise `OSError`: the file system ignores range requests,
+which is not a change of the object. A file system for which archivey does not implement
+version pinning or this comparison SHALL be treated as offering neither. A change that
+is detected SHALL raise; it MUST NOT return bytes of the new object as bytes of the
+archive. Once detected, every later read of the source SHALL raise it again, and
+detection, the open and a walk over the members SHALL end with `SourceChangedError`
+rather than an answer or another error, even where a handler for damage to the archive
+caught the first one and recorded a diagnostic for it. An `OpenFile` read through
+fsspec's decompressing file (`compression=`) is not checked for a change at all; the
+reader SHALL record `SOURCE_CHANGE_UNDETECTABLE` for it, naming that file in the reason.
 
 #### Scenario: changed object
 
 | Case | Expected |
 | --- | --- |
 | Versioned store, object replaced mid-read | Reads continue from the pinned version |
-| HTTP with `ETag`, object replaced mid-read | The next fetch raises |
-| No version, no `ETag` | `SOURCE_CHANGE_UNDETECTABLE` at open; a shorter object raises `SourceChangedError` on the next fetch past its end; a longer one raises it over HTTP when an answer names the new size (`Content-Range`, `Content-Length`), and is not detected on a store whose answers name no size |
+| HTTP with `ETag` or `Last-Modified`, object replaced mid-read at the same length | The next fetch raises `SourceChangedError`; no `SOURCE_CHANGE_UNDETECTABLE` at open |
+| HTTP, another `ETag` with the same `Last-Modified`, or an answer from another mirror | Reads continue: servers of one file can name it differently |
+| HTTP server that redirects, to one address or to a new one each time | `SOURCE_CHANGE_UNDETECTABLE` at open; answers from an address seen before are still compared |
+| The answer that gives the size names a version with no redirect, and later answers name none or are redirected | No `SOURCE_CHANGE_UNDETECTABLE`: it is decided from the size answer, before any data is read. An answer that names a version is compared with the earlier ones from its address |
+| No version, no `ETag`, no `Last-Modified` | `SOURCE_CHANGE_UNDETECTABLE` at open; a shorter object raises `SourceChangedError` on the next fetch past its end; a longer one raises it over HTTP when an answer names the new size (`Content-Range`, `Content-Length`), and is not detected on a store whose answers name no size |
 | A file system that ignores ranges and returns the whole object | `OSError` on the first fetch, not `SourceChangedError` |
-| `DiagnosticPolicy.STRICT`, no version, no `ETag` | Opens; the diagnostic is collected, not raised |
+| `DiagnosticPolicy.STRICT`, no version, no `ETag`, no `Last-Modified` | Opens; the diagnostic is collected, not raised |
 | A shorter object while detection probes, or while TAR scans past its end marker | The call raises `SourceChangedError`; it does not return another format or end with only a diagnostic |
 | `OpenFile` with `compression=` | `SOURCE_CHANGE_UNDETECTABLE` at open, its reason naming fsspec's decompressing file |
 
@@ -179,12 +188,13 @@ member under one of the archive's own symlinks SHALL be listed where extraction 
 it, through the link, and SHALL be absent when the link leads to no directory. Paths
 SHALL compare as on a case-sensitive disk, with only files and links colliding by the
 policy's collision key. On Windows the tree SHALL drop a trailing dot or space from each
-name segment and symlink target, as extraction writes them there. Behaviour that depends
-on a destination (`overwrite=`, existing files, other names its file system cannot hold,
-a disk that folds case, a link Windows keeps because it collapses `..` first), a link a
-later member makes lead out, and `filter=` are outside the tree. A hard link to a
-symlink SHALL be listed as that symlink, with its target read from the hard link's own
-directory, as extraction writes it.
+name segment and symlink target, and SHALL read a `\` in either as a separator, as
+extraction writes them there. Behaviour that depends on a destination (`overwrite=`,
+existing files, other names its file system cannot hold, a disk that folds case, a link
+Windows keeps because it collapses `..` first), a link a later member makes lead out,
+and `filter=` are outside the tree. A hard link to a symlink SHALL be listed as that
+symlink, with its target read from the hard link's own directory, as extraction writes
+it.
 
 | Operation | Behaviour |
 | --- | --- |

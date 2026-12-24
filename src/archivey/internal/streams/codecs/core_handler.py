@@ -10,7 +10,7 @@ is loaded on the first decode. ``tests/test_core_handler_entries.py`` checks tha
 every entry declares what its handler does.
 
 A handler here keeps a built-in stream format and codec id, so detection, the format
-lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
+lists and ``FormatInfo.provider`` do not change; ``register_codec`` would refuse
 both. Its decoder runs as a registered codec's does (``codec_adapter``): through
 ``CodecCall``, with the speedups it takes given back when the stream ends, and its
 block states checked as plain values.
@@ -26,7 +26,7 @@ from archivey.config import ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
@@ -35,6 +35,9 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     MetadataContext,
     StreamCodec,
+)
+from archivey.internal.streams.codecs.skippable_frames import (
+    magic_behind_skippable_frames,
 )
 from archivey.types import (
     ArchiveFormat,
@@ -104,12 +107,12 @@ class CoreHandlerCodec(StreamCodec):
         return handler
 
     @override
-    def available(self, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS) -> bool:
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
         # Whether the installed archivey-speedups has the decoder, wherever it would
         # run; ``open`` checks that it can run there.
         return super().available(excluded) or self._speedup(excluded, isolated=False)
 
-    def _speedup(self, excluded: frozenset[OptionalLibrary], *, isolated: bool) -> bool:
+    def _speedup(self, excluded: LibrariesOff, *, isolated: bool) -> bool:
         runs = type(self).speedup_runs
         return runs is not None and runs(excluded, isolated=isolated)
 
@@ -221,13 +224,12 @@ def core_handler_codec(
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
     checks_content: bool = False,
-    missing_speedups: Callable[
-        [frozenset[OptionalLibrary]], tuple[MissingComponent, ...]
-    ]
+    missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]]
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
     probe: bool = False,
     speedup_runs: Callable[..., bool] | None = None,
+    skippable_frames: bool = False,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
     read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
@@ -239,9 +241,10 @@ def core_handler_codec(
     codec's test for a payload inside a shell script (LZ4). ``probe`` says the handler
     has a content probe, for a stream with no magic (Brotli): detection then runs it,
     loading the handler. ``speedup_runs`` is the ``kernels`` function that says whether
-    archivey-speedups decodes the format too, without the ``requirement``. A member
-    method that is no file format (raw LZO1X) has no ``stream_format`` and no
-    ``magic``."""
+    archivey-speedups decodes the format too, without the ``requirement``.
+    ``skippable_frames`` says skippable frames may come before the first ``magic``, so
+    detection looks behind a run of them (LZ4). A member method that is no file format
+    (raw LZO1X) has no ``stream_format`` and no ``magic``."""
     signatures: tuple[MagicSignature, ...] = ()
     if stream_format is not None:
         fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
@@ -274,6 +277,10 @@ def core_handler_codec(
         attrs["speedup_runs"] = staticmethod(speedup_runs)
     if probe:
         attrs["content_probe"] = _handler_probe
+    if skippable_frames:
+        attrs["magic_behind_prefix"] = lambda self, prefix: (
+            magic_behind_skippable_frames(prefix, magic)
+        )
     name = handler.rpartition(":")[2]
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
@@ -322,6 +329,7 @@ def lz4() -> CoreHandlerCodec:
         ),
         checks_frames=True,
         script_payload_check=check_lz4,
+        skippable_frames=True,
     )
 
 
@@ -329,7 +337,7 @@ def brotli() -> CoreHandlerCodec:
     """Raw Brotli streams, which need brotli or archivey-speedups and have no magic: a
     probe finds them."""
 
-    def speedup_runs(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> bool:
+    def speedup_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
         # Imported here: the kernels import the codecs package.
         from archivey.internal import kernels
 

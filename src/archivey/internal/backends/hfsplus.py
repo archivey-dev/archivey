@@ -25,6 +25,7 @@ fork is read in pieces through its extents, never as a whole.
 from __future__ import annotations
 
 import io
+import stat
 import struct
 from bisect import bisect_right
 from collections.abc import Callable, Iterator
@@ -42,6 +43,7 @@ from archivey.internal.backends.udif import (
     apple_decoder,
     detail_of,
     panic_of,
+    read_one_past,
 )
 from archivey.types import CompressionAlgorithm, StreamFormat
 
@@ -97,15 +99,17 @@ _THREAD_CHARGE = 208
 # The block a fork read gathers at a time through the extents.
 READ_PIECE = 1 << 20
 
-_S_IFMT = 0o170000
-_S_IFREG = 0o100000
-_S_IFDIR = 0o040000
-_S_IFLNK = 0o120000
+# The catalog record types, as the two bytes a record starts with.
+_FOLDER_TYPE = b"\x00\x01"
+_FILE_TYPE = b"\x00\x02"
+_FOLDER_THREAD_TYPE = b"\x00\x03"
+_FILE_THREAD_TYPE = b"\x00\x04"
+
 SPECIAL_FILES = {
-    0o010000: "fifo",
-    0o020000: "char_device",
-    0o060000: "block_device",
-    0o140000: "socket",
+    stat.S_IFIFO: "fifo",
+    stat.S_IFCHR: "char_device",
+    stat.S_IFBLK: "block_device",
+    stat.S_IFSOCK: "socket",
 }
 
 
@@ -413,7 +417,7 @@ class HfsVolume:
             name = ""
             for key, data in self.catalog().leaf_records(limit=1):
                 parent, raw = _catalog_key(key)
-                if parent == _ROOT_PARENT and data[:2] == b"\x00\x01":
+                if parent == _ROOT_PARENT and data[:2] == _FOLDER_TYPE:
                     name = _decode_name(raw)
             self._name = name
         return self._name
@@ -614,7 +618,7 @@ class Entry(NamedTuple):
 
 
 def is_folder(entry: Entry) -> bool:
-    return entry.record[:2] == b"\x00\x01"
+    return entry.record[:2] == _FOLDER_TYPE
 
 
 class FileInfo(NamedTuple):
@@ -671,15 +675,15 @@ def file_kind(info: FileInfo) -> tuple[str, str | None]:
         return FILE_LINK, None
     if info.file_type == b"fdrp" and info.creator == b"MACS":
         return DIRECTORY_LINK, None
-    kind = info.mode & _S_IFMT
+    kind = stat.S_IFMT(info.mode)
     if info.mode:
-        if kind == _S_IFLNK:
+        if kind == stat.S_IFLNK:
             return SYMLINK, None
         if kind in SPECIAL_FILES:
             return SPECIAL, SPECIAL_FILES[kind]
-        if kind in (_S_IFREG, 0):
+        if kind in (stat.S_IFREG, 0):
             return REGULAR, None
-        if kind == _S_IFDIR:
+        if kind == stat.S_IFDIR:
             # A file record with a directory mode: the record decides.
             return REGULAR, None
         return SPECIAL, "unknown"
@@ -692,7 +696,7 @@ def finder_symlink_disagrees(info: FileInfo) -> bool:
     """Whether the BSD mode and the Finder ``slnk``/``rhap`` tags disagree on a
     symlink (both set, one says symlink and the other does not)."""
     finder = info.file_type == b"slnk" and info.creator == b"rhap"
-    mode_link = info.mode & _S_IFMT == _S_IFLNK
+    mode_link = stat.S_IFMT(info.mode) == stat.S_IFLNK
     return bool(info.mode) and finder != mode_link
 
 
@@ -706,6 +710,9 @@ class Catalog(NamedTuple):
     # or name, by folder id. Paths come from the folder records; a thread only
     # cross-checks them.
     bad_threads: tuple[int, ...] = ()
+    # The folder ids that more than one folder record carries. The first record is the
+    # folder; the later ones are damage.
+    repeated: frozenset[int] = frozenset()
 
 
 def read_catalog(
@@ -718,12 +725,13 @@ def read_catalog(
     folders: dict[int, tuple[int, str]] = {}
     private_files: int | None = None
     hidden: set[int] = set()
+    repeated: set[int] = set()
     inode_records: list[Entry] = []
     failure: ArchiveyError | None = None
     threads: dict[int, tuple[int, bytes] | None] = {}
     try:
         for key, data in volume.catalog().leaf_records():
-            if data[:2] == b"\x00\x03":
+            if data[:2] == _FOLDER_THREAD_TYPE:
                 # A folder thread: keyed by the folder's id with an empty name, it
                 # holds the folder's parent id and name (TN1150 "Catalog File").
                 cnid, _ = _catalog_key(key)
@@ -736,15 +744,18 @@ def read_catalog(
                 )
                 threads[cnid] = thread
                 continue
-            if data[:2] != b"\x00\x01" and data[:2] != b"\x00\x02":
+            if data[:2] not in (_FOLDER_TYPE, _FILE_TYPE):
                 continue  # file threads; pass 2 refuses an unknown type
             parent, raw = _catalog_key(key)
-            if data[:2] == b"\x00\x01":
+            if data[:2] == _FOLDER_TYPE:
                 if len(data) < _FOLDER_RECORD:
                     raise CorruptionError("an HFS+ folder record is short")
                 (cnid,) = struct.unpack_from(">I", data, 8)
                 name = _decode_name(raw)
                 charge(len(raw) + 64, "the HFS+ folder names")
+                if cnid in folders:
+                    repeated.add(cnid)
+                    continue
                 folders[cnid] = (parent, name)
                 if parent == ROOT_FOLDER and name == PRIVATE_DATA:
                     private_files = cnid
@@ -777,7 +788,9 @@ def read_catalog(
             or thread[0] != parent
             or _decode_name(thread[1]) != name
         )
-    return Catalog(folders, inodes, frozenset(hidden), bad_threads), failure
+    return Catalog(
+        folders, inodes, frozenset(hidden), bad_threads, frozenset(repeated)
+    ), failure
 
 
 def _thread_record(data: bytes) -> tuple[int, bytes] | None:
@@ -803,16 +816,16 @@ def catalog_entries(volume: HfsVolume) -> Iterator[Entry]:
     """The second pass: every folder and file record, in catalog order."""
     for key, data in volume.catalog().leaf_records():
         kind = data[:2]
-        if kind == b"\x00\x01":
+        if kind == _FOLDER_TYPE:
             if len(data) < _FOLDER_RECORD:
                 raise CorruptionError("an HFS+ folder record is short")
             parent, raw = _catalog_key(key)
             (cnid,) = struct.unpack_from(">I", data, 8)
             yield Entry(cnid, parent, _decode_name(raw), data[:_FOLDER_RECORD])
-        elif kind == b"\x00\x02":
+        elif kind == _FILE_TYPE:
             parent, raw = _catalog_key(key)
             yield _file_entry(parent, raw, data)
-        elif kind not in (b"\x00\x03", b"\x00\x04"):
+        elif kind not in (_FOLDER_THREAD_TYPE, _FILE_THREAD_TYPE):
             (record_type,) = struct.unpack_from(">h", data) if len(data) >= 2 else (0,)
             raise CorruptionError(f"unknown HFS+ catalog record type {record_type}")
 
@@ -1160,11 +1173,7 @@ def _decode_chunk(
                 out = data[1:]
             else:
                 with context.decompress(io.BytesIO(data), StreamFormat.ZLIB) as stream:
-                    out = stream.read(want + 1)
-                    while len(out) <= want and (
-                        more := stream.read(want + 1 - len(out))
-                    ):
-                        out += more
+                    out = read_one_past(stream, want)
         # The LZVN and LZFSE decoders refuse any output past ``want`` themselves, and
         # their message names ``want``.
         elif kind in _LZVN_KINDS:

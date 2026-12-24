@@ -37,6 +37,9 @@ from archivey.internal.backends.rar.crypto import (
     RarKdfCache,
     _HeaderDecryptStream,
     _rar5_s2k,
+    aes_cbc_decrypt,
+    rar5_data_key,
+    rar5_hash_key,
 )
 from archivey.internal.backends.rar.headers import (
     _MAX_DAMAGED_HEADER_CHAIN,
@@ -65,6 +68,7 @@ from archivey.internal.backends.rar.headers import (
     _append_damaged_service_header,
     _append_member,
     _archive_offset,
+    _comment_digest_matches,
     _crc32,
     _crc_damaged_service_header,
     _damaged_header,
@@ -86,11 +90,11 @@ from archivey.internal.backends.rar.headers import (
     _RarEndBlockCrcError,
     _RarHeaderCrcError,
     _RarHeaderCutError,
+    _RarHeaderSizeError,
     _RarSalvage,
     _read_comment,
     _Readable,
     _require_exact,
-    _restarts_solid,
     _salvaged_damage,
     _scan_after_end_block,
     _seek_after_packed,
@@ -100,7 +104,8 @@ from archivey.internal.backends.rar.headers import (
     _solid_damage_after,
     _span_in_file,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.backends.rar.unar import walk_solid_start
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
 from archivey.internal.timestamps import (
@@ -108,7 +113,6 @@ from archivey.internal.timestamps import (
     filetime_to_datetime,
     unix32_to_datetime,
 )
-from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import HeaderSearch
@@ -205,6 +209,8 @@ _RAR5_XENC_CHECKVAL = 0x01
 
 
 _RAR5_XENC_AES256 = 0
+# The record's digests are keyed with the password (``ConvertHashToMAC``).
+RAR5_XENC_TWEAKED = 0x02
 
 
 _RAR5_XFILE_ENCRYPTION = 1
@@ -464,18 +470,17 @@ def _rar5_locator_qopen_abs(
 
 
 def _is_stored_rar5_cmt(member: RarMemberInfo) -> bool:
-    # ``encryption_unknown`` refuses for the same reason ``is_encrypted`` does:
-    # this gate slices the payload straight out of the archive and decodes it as
-    # text, so a header that stopped before it could rule encryption out would
-    # put ciphertext in ``ArchiveInfo.comment``. Losing the comment is a missing
-    # answer; that would be a wrong one.
+    # ``encryption_unknown`` refuses: the payload is sliced straight out of the
+    # archive and decoded as text, so a header that stopped before it could rule
+    # encryption out would put ciphertext in ``ArchiveInfo.comment``. Losing the
+    # comment is a missing answer; that would be a wrong one. An encrypted one is
+    # for :meth:`_Rar5Walk._comment_text`.
     return (
         member.filename == _RAR5_CMT_NAME
         and member.is_stored
         and not member.split_before
         and not member.split_after
         and member.compress_size > 0
-        and not member.is_encrypted
         and not member.encryption_unknown
     )
 
@@ -762,7 +767,7 @@ def _parse_rar5(
     *,
     password: str | bytes | None,
     kdf_cache: RarKdfCache,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     sfx_offset: int,
     volume_index: int = 0,
     use_qo: bool = True,
@@ -832,7 +837,7 @@ class _Rar5Walk:
         *,
         password: str | bytes | None,
         kdf_cache: RarKdfCache,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         sfx_offset: int,
         volume_index: int,
         use_qo: bool,
@@ -1254,15 +1259,15 @@ class _Rar5Walk:
                         header_start,
                     )
                 return None
+            if self._main_passed and (
+                isinstance(exc, _RarHeaderSizeError) or self._can_salvage()
+            ):
+                # No size to follow, so the walk stops; salvage searches on.
+                self._stop_at_damage(self._damage_text(exc, header_start), header_start)
+                return None
             if self._can_salvage():
-                # An invalid header size, or a MAIN that fails: by default these
-                # refuse the archive at open. Salvage searches on past them.
-                if not self._main_passed:
-                    self._lose_damaged_main(exc, header_start)
-                else:
-                    self._stop_at_damage(
-                        self._damage_text(exc, header_start), header_start
-                    )
+                # A MAIN that fails: by default it refuses the archive at open.
+                self._lose_damaged_main(exc, header_start)
                 return None
             raise
         if block is None:
@@ -1476,12 +1481,12 @@ class _Rar5Walk:
         """
         source = self.source
         member = self._parse_file_block(block)
-        restarts = block.block_type == _RAR5_FILE and _restarts_solid(
-            member, damaged=damaged
-        )
+        starts = restarts = False
+        if block.block_type == _RAR5_FILE:
+            starts, restarts = walk_solid_start(member, damaged=damaged)
         if restarts:
             self.solid_damage = None
-        member.after_damaged_header = self.solid_damage
+        member.after_damaged_header = None if starts else self.solid_damage
         if damaged:
             member.damaged_header = (self.volume_index, block.header_offset)
             if self._may_be_solid:
@@ -1546,6 +1551,7 @@ class _Rar5Walk:
             if (
                 _is_stored_rar5_cmt(member)
                 and self._own_comment
+                and (not member.is_encrypted or self._comment_decryptable(member))
                 and _span_in_file(source, block.data_offset, member.compress_size)
             ):
                 source.seek(block.data_offset)
@@ -1558,8 +1564,45 @@ class _Rar5Walk:
                     "RAR5 comment",
                     self.max_metadata_bytes,
                 )
-                self.comment = _decode_rar5_cmt_bytes(raw)
+                text = self._comment_text(member, raw)
+                if text is not None:
+                    self.comment = text
         _seek_after_packed(source, block.data_offset, block.add_size)
+
+    def _comment_decryptable(self, member: RarMemberInfo) -> bool:
+        """Whether an encrypted ``CMT`` can be decrypted with the header password.
+
+        Only that one: with plain headers nothing has proven a password, and a comment
+        is not worth asking for one."""
+        enc = member.file_encryption
+        return (
+            self.hdr_enc is not None
+            and enc is not None
+            and enc.algo == _RAR5_XENC_AES256
+            and enc.kdf_count <= _RAR_MAX_KDF_SHIFT
+            and enc.iv is not None
+            and len(enc.iv) == 16
+            and member.compress_size % 16 == 0
+        )
+
+    def _comment_text(self, member: RarMemberInfo, raw: bytes) -> str | None:
+        """The text of a stored ``CMT`` whose data is ``raw``, or ``None`` when its
+        digest does not match, as ``unrar`` then shows no comment."""
+        hash_key: bytes | None = None
+        if member.is_encrypted:
+            enc = member.file_encryption
+            assert enc is not None and enc.iv is not None and self.password is not None
+            key = rar5_data_key(
+                self.password, enc.salt, enc.kdf_count, kdf_cache=self.kdf_cache
+            )
+            raw = aes_cbc_decrypt(raw, key, enc.iv, self.excluded)[: member.file_size]
+            if enc.flags & RAR5_XENC_TWEAKED:
+                hash_key = rar5_hash_key(
+                    self.password, enc.salt, enc.kdf_count, kdf_cache=self.kdf_cache
+                )
+        if not _comment_digest_matches(member, raw, hash_key):
+            return None
+        return _decode_rar5_cmt_bytes(raw)
 
     def _report_unmatched_qo_copies(self) -> None:
         """Report QO copies a clean walk never reached (:func:`_qo_unmatched_copies`)."""
@@ -1647,7 +1690,7 @@ def _read_rar5_block(fd: _Readable) -> _Rar5Block | None:
     # also keeps a crafted run of 0x80 bytes from driving a long byte-at-a-time read.
     while head[-1] & 0x80:
         if len(head) - 4 >= RAR5_HEADER_SIZE_VINT_MAX_BYTES:
-            raise CorruptionError(
+            raise _RarHeaderSizeError(
                 "Invalid RAR5 header size (variable-length integer longer than "
                 f"{RAR5_HEADER_SIZE_VINT_MAX_BYTES} bytes)"
             )
@@ -1722,7 +1765,7 @@ def _rar5_decrypt_header(
     password: str | bytes,
     kdf_cache: RarKdfCache,
     *,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> _HeaderDecryptStream:
     if hdr_enc.kdf_count > _RAR_MAX_KDF_SHIFT:
         raise CorruptionError(f"RAR5 kdf_count too large: {hdr_enc.kdf_count}")

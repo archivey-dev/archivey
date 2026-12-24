@@ -124,10 +124,11 @@ disagree with the backend about what the format's magic is.
 ### 2.1 Near magic
 
 The first 4 KiB is compared against every signature that ends inside it. TAR's `ustar` at
-257 is in this set, so a plain tar is `CERTAIN`. zstd has a structural walk as well: it steps
-over skippable frames by their declared sizes, but only inside the bytes already peeked, and
-matches the regular frame behind them. A walk never triggers a larger read, so a skippable
-frame bigger than the window is a decline, not a new read.
+257 is in this set, so a plain tar is `CERTAIN`. zstd and LZ4 have a structural walk as
+well: it steps over skippable frames by their declared sizes, but only inside the bytes
+already peeked, and matches the zstd frame, LZ4 frame or LZ4 legacy stream behind them.
+A walk never triggers a larger read, so a skippable frame bigger than the window is a
+decline, not a new read.
 
 A near match is final, with one exception. A bzip2 or xz header can be the first block of
 a UDIF image, and the trailer step outranks those two hits (§2.4). Everything else the
@@ -544,7 +545,7 @@ A backward seek puts the handle back. It does not re-read the prefix:
 | Seekable stream | Reads forward from the caller's position, restores it; the archive is taken to start where the caller positioned it | With no cheap size (`source_byte_size` is `None`), no tail past the prefix, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE`, §2.4) |
 | Non-seekable, through `open_archive` / `open_stream` | Peeks through the `ArchiveSource` replay prefix; the backend reads the same object and drains the prefix first | No tail, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE` when detection reaches that step and the source is 512 bytes or more). Length is unknown unless the source ends inside the peek, so the probes' length-based checks do not run |
 | Non-seekable, raw, to `detect_format` | Reads what it peeks | The caller loses those bytes unless it buffers the stream itself |
-| Remote (fsspec `OpenFile`) | Reads forward through the fetch planner; reads the `koly` block and the PE tail at one range request each, as on a path (`fsspec-integration` design D1) | Probe reads at an offset grow the prefix (§4.2): each seek would be a request |
+| Remote (fsspec `OpenFile`) | Reads forward through the fetch planner; reads the `koly` block and the PE tail at one range request each, as on a path (`fsspec-integration` design D1), and one more for each of the two records the PE tail names outside itself | Probe reads at an offset grow the prefix (§4.2): each seek would be a request |
 | Member stream (`ArchiveStream`): bare, under a buffer, through `open_archive`, or one volume of a list | Reads forward from the caller's position and restores it, like any seekable stream. A stored ZIP entry or an uncompressed TAR member, whose seek is a slice, has its tail read too (`seeks_to_end_are_cheap`) | No tail on a member that decodes, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE` when the source is 512 bytes or more), and probe reads at an offset grow the prefix (§4.2): a seek would re-decode. `seek_is_expensive` in `internal/source.py` looks through pass-through layers, an `ArchiveSource` keeps the answer for the stream it borrows, and a joined set answers for its volumes |
 | Directory | Nothing | Nothing to do |
 
@@ -634,7 +635,7 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 | The bytes win over the extension, with a conflict that names the winning evidence (§3.3) |
 | Extension-only detection is `GUESS` (§2.7) |
 | An empty source says it is empty (§2.7) |
-| zstd skippable frames are walked inside the peek only (§2.1) |
+| Skippable frames (zstd, LZ4) are walked inside the peek only (§2.1) |
 | Far magic runs before the probes, and a short source never pays for it (§2.3) |
 | The probe sample is the whole window, and small hits are re-checked whole (§2.6) |
 | Probe-only and extension-only failures are stamped; corroborated ones, and self-checking header hits, are not (§2.5, §2.6, §2.7) |

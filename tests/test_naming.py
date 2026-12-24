@@ -289,6 +289,30 @@ def test_dots_only_stem_extracts_under_every_policy(
     assert (dest / "....gz.uncompressed").read_bytes() == b"payload"
 
 
+@pytest.mark.parametrize(
+    ("link", "target", "resolved"),
+    [
+        ("/a/l", "b", "/a/b"),
+        ("/l", "b", "/b"),
+        ("/a/l", "../b", "/b"),
+        ("/a/l", "./b/", "/a/b"),
+        ("/a/l/", "b", "/a/b"),
+        ("/a/l", "../../b", None),
+        ("/a/l", "..", None),
+        ("/a/l", "/a/b", None),
+        ("a/l", "/a/b", None),
+    ],
+)
+def test_a_symlink_under_an_absolute_name_resolves_beside_itself(
+    link: str, target: str, resolved: str | None
+) -> None:
+    """``tar -P`` stores ``/a/l``. Its relative target names ``/a/b``, spelled as that
+    member is; an absolute target, or one that climbs past the root, names none."""
+    from archivey.internal.naming import resolve_link_target_name
+
+    assert resolve_link_target_name(link, target, MemberType.SYMLINK) == resolved
+
+
 def test_hardlink_target_retains_dot_dot_like_member_names() -> None:
     """A hardlink target is a stored member name: ``a/../b`` names the member stored
     as ``a/../b``, never the unrelated ``b``, and one that climbs out of the root

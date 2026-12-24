@@ -29,6 +29,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import ListingLimits
+from archivey.cost import AccessCost, ListingCost
 from archivey.exceptions import StreamNotSeekableError
 from archivey.internal.backends import squashfs_reader
 from archivey.internal.backends.squashfs_reader import SquashfsReader
@@ -84,6 +85,17 @@ IMAGES = [
     "tail-ends",
 ]
 
+# The compressor the superblock names, for the images not made with gzip.
+COMPRESSORS = {
+    "xz": "xz",
+    "xz-bcj": "xz",
+    "lzma": "lzma",
+    "lz4": "lz4",
+    "zstd": "zstd",
+    "lzo": "lzo",
+    "lzo1x-1": "lzo",
+}
+
 
 def _image(tmp_path: Path, data: bytes, name: str = "t.sqfs") -> Path:
     path = tmp_path / name
@@ -113,6 +125,11 @@ def test_lists_and_reads_every_member(image: str) -> None:
         assert archive.info.format == SQUASHFS
         assert archive.info.format_version == "4.0"
         assert archive.info.extra["squashfs.block_size"] == 4096
+        assert archive.info.extra["squashfs.compressor"] == COMPRESSORS.get(
+            image, "gzip"
+        )
+        assert archive.info.cost.listing_cost is ListingCost.INDEXED
+        assert archive.info.cost.access_cost is AccessCost.DIRECT
 
 
 @pytest.fixture(
@@ -147,7 +164,7 @@ def test_a_damaged_lzo_block(tmp_path: Path, lzo_decoder: str) -> None:
 def test_detected_by_magic_and_by_name(tmp_path: Path) -> None:
     info = detect_format(DATA / "gzip.sqfs")
     assert info.format == SQUASHFS
-    assert not info.from_plugin
+    assert info.provider == "archivey"
     renamed = _image(tmp_path, (DATA / "gzip.sqfs").read_bytes(), "image.bin")
     assert detect_format(renamed).format == SQUASHFS
 
@@ -829,10 +846,12 @@ def test_a_directory_listed_inside_itself(tmp_path: Path) -> None:
         archive.members()
 
 
-def test_a_name_with_a_slash(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", [b"a/txt", b"..", b"."])
+def test_a_name_that_is_not_one_path_part(tmp_path: Path, name: bytes) -> None:
     data = _uncompressed()
     entry = _entry_offset(data, b"a.txt")
-    data[entry + 8 : entry + 13] = b"a/txt"
+    data[entry + 6 : entry + 8] = struct.pack("<H", len(name) - 1)
+    data[entry + 8 : entry + 8 + len(name)] = name
     with (
         open_archive(_image(tmp_path, bytes(data))) as archive,
         pytest.raises(CorruptionError, match="named"),
@@ -927,6 +946,106 @@ def test_inodes_that_fail_to_read_are_not_held(tmp_path: Path) -> None:
     assert traced_peak(action) < 3 * 2**20
 
 
+def _bad_inode(number: int) -> bytes:
+    """An inode of a type no image has, the length of :func:`_empty_file`'s."""
+    return _inode_header(99, number) + bytes(16)
+
+
+@pytest.mark.parametrize("which", [0, 2, 4])
+def test_the_listing_goes_on_past_an_inode_that_does_not_read(
+    tmp_path: Path, which: int
+) -> None:
+    names = [b"a", b"b", b"c", b"d", b"e"]
+    inodes = b"".join(
+        (_bad_inode if i == which else _empty_file)(i + 2) for i in range(5)
+    )
+    entries = [(name, 2, 0, i * 32) for i, name in enumerate(names)]
+    image = _flat_image(_metadata(inodes), entries)
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+        left = [n.decode() for i, n in enumerate(names) if i != which]
+        assert [m.name for m in report.members] == left
+        assert type(report.error) is CorruptionError
+        assert "unknown SquashFS inode type 99" in str(report.error)
+        assert repr(names[which].decode()) in str(report.error)
+        assert archive.read("b") == b""
+
+
+def test_a_second_name_of_an_inode_that_does_not_read_is_left_out_too(
+    tmp_path: Path,
+) -> None:
+    """The later entry would be a hard link to a member that is not there."""
+    inodes = _metadata(_bad_inode(2) + _empty_file(3))
+    entries = [(b"a", 2, 0, 0), (b"b", 2, 0, 0), (b"c", 2, 0, 32)]
+    with open_archive(_image(tmp_path, _flat_image(inodes, entries))) as archive:
+        report = archive.members_report()
+        assert [m.name for m in report.members] == ["c"]
+        assert type(report.error) is CorruptionError
+
+
+def test_a_name_left_out_for_its_type_is_no_hard_link_target(tmp_path: Path) -> None:
+    """Of two names of one inode, the first gives it a wrong type: the second is the
+    file, not a link to a member that is not there."""
+    inodes = _metadata(_empty_file(2))
+    entries = [(b"a", 3, 0, 0), (b"b", 2, 0, 0), (b"c", 2, 0, 0)]
+    with open_archive(_image(tmp_path, _flat_image(inodes, entries))) as archive:
+        report = archive.members_report()
+        assert [(m.name, m.type) for m in report.members] == [
+            ("b", MemberType.FILE),
+            ("c", MemberType.HARDLINK),
+        ]
+        assert report.members[1].link_target == "b"
+        assert "listed as type 3" in str(report.error)
+
+
+def test_a_damaged_directory_inode_takes_only_what_is_under_it(tmp_path: Path) -> None:
+    data = _uncompressed()
+    struct.pack_into("<H", data, _inode_offset(data, b"sub"), 99)
+    with open_archive(_image(tmp_path, bytes(data))) as archive:
+        report = archive.members_report()
+        assert {m.name for m in report.members} == {
+            name for name in TYPES if not name.startswith("dir/sub/")
+        }
+        assert "inode type 99" in str(report.error)
+        assert "dir/sub" in str(report.error)
+        assert archive.read("a.txt") == CONTENT["a.txt"]
+
+
+def test_a_damaged_directory_listing_ends_there_only(tmp_path: Path) -> None:
+    """What the directory lists before the damage stays, and so does the rest of the
+    tree."""
+    data = _uncompressed()
+    entry = _entry_offset(data, b"hard.txt")
+    data[entry + 8 : entry + 16] = b"har/.txt"
+    with open_archive(_image(tmp_path, bytes(data))) as archive:
+        report = archive.members_report()
+        names = {m.name for m in report.members}
+        assert {n for n in TYPES if not n.startswith("dir/")} <= names
+        assert "dir/blocks.bin" in names
+        assert "dir/link" not in names
+        assert "is named" in str(report.error)
+
+
+def test_damage_in_the_root_listing_names_the_root(tmp_path: Path) -> None:
+    image = _flat_image(_metadata(_bad_inode(2)), [(b"b/c", 2, 0, 0)])
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+    assert not report.members
+    assert "(at the root directory)" in str(report.error)
+
+
+def test_directories_left_out_count_toward_max_members(tmp_path: Path) -> None:
+    """A tree of nothing but damaged directories is still refused past the limit."""
+    entries = [(b"d%03d" % i, 1, 0, 0) for i in range(50)]
+    image = _flat_image(_metadata(_bad_inode(2)), entries)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=10))
+    with (
+        open_archive(_image(tmp_path, image), config=config) as archive,
+        pytest.raises(ResourceLimitError, match="max_members=10"),
+    ):
+        archive.members()
+
+
 def test_a_block_list_that_does_not_read_raises_at_its_member(tmp_path: Path) -> None:
     """A file whose 16 000-byte block list fits in what the inode table holds but runs
     past the image's end. The first pass keeps only that it failed; its member scans
@@ -942,15 +1061,19 @@ def test_a_block_list_that_does_not_read_raises_at_its_member(tmp_path: Path) ->
 
 
 def test_a_block_list_longer_than_the_inode_table(tmp_path: Path) -> None:
-    """A size that needs more blocks than the table holds is refused before the scan."""
+    """A size that needs more blocks than the table holds is refused before the scan,
+    and only its own file is: the names of ``a.txt`` are left out."""
     data = _uncompressed()
     inode = _inode_offset(data, b"a.txt")  # extended: the size follows the start
     data[inode + 24 : inode + 32] = struct.pack("<Q", 1 << 40)
-    with (
-        open_archive(_image(tmp_path, bytes(data))) as archive,
-        pytest.raises(CorruptionError, match="block lists"),
-    ):
-        archive.members()
+    with open_archive(_image(tmp_path, bytes(data))) as archive:
+        report = archive.members_report()
+        assert {m.name for m in report.members} == set(TYPES) - {
+            "a.txt",
+            "dir/hard.txt",
+        }
+        assert type(report.error) is CorruptionError
+        assert "block lists" in str(report.error)
 
 
 def test_a_fragment_past_the_table(tmp_path: Path) -> None:
@@ -965,6 +1088,17 @@ def test_a_fragment_past_the_table(tmp_path: Path) -> None:
     with (
         open_archive(_image(tmp_path, bytes(data))) as archive,
         pytest.raises(CorruptionError, match="fragment 1000"),
+    ):
+        archive.read("a.txt")
+
+
+def test_a_fragment_table_past_the_image_end(tmp_path: Path) -> None:
+    """A wrong offset, not a cut: every byte the image declares is there."""
+    data = _uncompressed()
+    data[80:88] = struct.pack("<Q", _superblock_field(data, 40, "<Q") + 4096)
+    with (
+        open_archive(_image(tmp_path, bytes(data))) as archive,
+        pytest.raises(CorruptionError, match="fragment table starts past"),
     ):
         archive.read("a.txt")
 

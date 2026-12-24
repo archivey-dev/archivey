@@ -115,9 +115,9 @@ def _sparse_seeds() -> list[bytes]:
         + [("GNU.sparse.name", "s"), ("GNU.sparse.realsize", _SIZE)],
         map_text + b"abcdexyz",
     )
-    # Old GNU: two slots in the header, an extension block with two more.
-    header = _header("s", 16, b"S", tarfile.GNU_FORMAT)
-    for i, (offset, length) in enumerate(((0, 4), (100, 4))):
+    # Old GNU: the header's four slots, an extension block with two more.
+    header = _header("s", 24, b"S", tarfile.GNU_FORMAT)
+    for i, (offset, length) in enumerate(((0, 4), (100, 4), (120, 4), (140, 4))):
         header[386 + 24 * i : 398 + 24 * i] = f"{offset:011o}\x00".encode()
         header[398 + 24 * i : 410 + 24 * i] = f"{length:011o}\x00".encode()
     header[482] = 1
@@ -126,7 +126,7 @@ def _sparse_seeds() -> list[bytes]:
     for i, (offset, length) in enumerate(((200, 4), (296, 4))):
         extension[24 * i : 24 * i + 12] = f"{offset:011o}\x00".encode()
         extension[24 * i + 12 : 24 * i + 24] = f"{length:011o}\x00".encode()
-    old_gnu = _resum(header) + bytes(extension) + _padded(b"a" * 16)
+    old_gnu = _resum(header) + bytes(extension) + _padded(b"a" * 24)
     return [seed + end for seed in (pax_0_0, pax_0_1, pax_1_0, old_gnu)]
 
 
