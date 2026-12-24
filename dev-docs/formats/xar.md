@@ -175,7 +175,8 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   TOC checksum, a `<signature>` or `<x-signature>`, a file's data or an extended
   attribute. Two things may follow. `xcrun stapler` appends a notarization ticket
   between two 16-byte trailers that start with `t8lr` (layout from apple-codesign's
-  `stapling.rs`, checked on a python.org installer); up to 16 tickets are skipped.
+  `stapling.rs`, checked on a python.org installer); up to 16 tickets of up to 1 MiB
+  each are skipped, and so is zero padding after the last one.
   libarchive's writer copies as many bytes too many as the TOC checksum has (16 for MD5,
   20 for SHA-1), and they are the first bytes of the compressed TOC; exactly those are
   skipped. Seen with bsdtar 3.7.2, and in every archive of

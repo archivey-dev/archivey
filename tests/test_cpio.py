@@ -567,6 +567,54 @@ def test_a_later_odc_name_in_one_inode_links_by_its_size(tmp_path: Path) -> None
     ]
 
 
+@pytest.mark.parametrize("order", ["<", ">"], ids=["bin", "bin-be"])
+def test_an_empty_binary_file_is_not_a_link_to_one_with_data(
+    tmp_path: Path, order: str
+) -> None:
+    """binary stores the data with every name, and no writer leaves it out as afio does
+    in odc, so an empty file is another file, whose later empty links name it."""
+
+    def member(name: bytes, data: bytes, nlink: int = 2) -> bytes:
+        stored = name + b"\0"
+        # magic, dev, ino, mode, uid, gid, nlink, rdev, mtime (2), namesize, size (2)
+        fields = (
+            0o070707,
+            0,
+            7,
+            _FILE,
+            0,
+            0,
+            nlink,
+            0,
+            0,
+            0,
+            len(stored),
+            0,
+            len(data),
+        )
+        header = struct.pack(order + "13H", *fields)
+        return b"".join(part + bytes(len(part) & 1) for part in (header, stored, data))
+
+    raw = b"".join(
+        (
+            member(b"first", b"FIRST"),
+            member(b"empty", b""),
+            member(b"first-link", b"FIRST"),
+            member(b"empty-link", b""),
+            member(TRAILER, b"", nlink=1),
+        )
+    )
+    with open_archive(_archive(tmp_path, raw)) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("first", None),
+            ("empty", None),
+            ("first-link", "first"),
+            ("empty-link", "empty"),
+        ]
+        assert reader.read("empty") == reader.read("empty-link") == b""
+        assert reader.read("first-link") == b"FIRST"
+
+
 @pytest.mark.parametrize("data", [b"", b"OTHER"], ids=["empty", "same-size"])
 @pytest.mark.parametrize(
     "other",
