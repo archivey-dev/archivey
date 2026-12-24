@@ -145,8 +145,8 @@ odc they also share mode, owner, group, link count and modification time.
 
 1. **binary and odc** store the data with every name. The first name of each data size
    in the group is a `FILE`. A later name of the same size is a `HARDLINK` to it, and
-   its own copy of the data is skipped. A later name with no data is a `HARDLINK` to the
-   group's latest `FILE`.
+   its own copy of the data is skipped. In odc, a later name with no data is a
+   `HARDLINK` to the group's latest `FILE`, unless the group's first name had none.
 2. **newc and crc** store the data with one name, normally the last. The empty names
    before it are held back, the name with the data is listed as the `FILE`, and the held
    names follow it as `HARDLINK` members to it.
@@ -159,10 +159,10 @@ The variants of rule 1 keep only 16 or 18 bits of the inode number, so unrelated
 can carry one number. GNU cpio links them all to the first, which loses the others'
 data. Two names of one file have one inode, so a name whose size (maintainer,
 2026-12-23) or other inode field differs is another file. Two unrelated files alike in
-all of them still look like links (§5). afio leaves the data out of later links, hence
-the last sentence. GNU cpio and 7-Zip both extract the second data name of rule 3 with
-its own bytes. The reader holds a name with `ReaderContext.hold()`, which counts it as
-the Limits row says.
+all of them still look like links (§5). afio, which writes only odc, leaves the data out
+of later links, hence the last sentence of rule 1. GNU cpio and 7-Zip both extract the
+second data name of rule 3 with its own bytes. The reader holds a name with
+`ReaderContext.hold()`, which counts it as the Limits row says.
 
 #### Salvage rules
 
