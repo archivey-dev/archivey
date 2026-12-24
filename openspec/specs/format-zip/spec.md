@@ -641,26 +641,52 @@ SHALL emit one `ARCHIVE_TRAILING_DATA` with `format="zip"`,
 `expected_marker="zeros_to_eof"`, `observed_kind="nonzero"` and `observed_bytes` the
 offset of that byte past the end. It is a warning by default and raises under
 `DiagnosticPolicy.STRICT` (DR-3). Zero bytes after the end SHALL be silent. Bytes inside
-the declared comment are the comment, whatever they hold. The end record is searched for
-in the last 65 558 bytes before the payload end (`archive-reading`, *Honour detection
-payload_offset at open*), which is the end of the file when there is none. A forced
-`format=ZIP` is passed the same end (`archive-reading`), so it searches the same span and
-reports the same bytes as auto-detect. Bytes at or past
-the payload end are the executable's certificate, not data after the archive, and SHALL
-raise no diagnostic; a non-zero byte between the archive's end and the payload end is
-reported as above. When a longer tail hides the end record, the reader SHALL walk
-the local headers from the start, without decoding any member, to where the members end,
-and step over the directory and the ZIP64 end records there to the end record, which is
-then read as one the search found. Each local header the walk meets SHALL count toward
-`max_members` before its data is passed. A read from a pipe steps over the same records
-after its pass. A stub before the archive moves nothing. 7-Zip 23.01 warns on any tail;
-Info-ZIP `unzip` says nothing.
+the declared comment are the comment, whatever they hold, also when the comment runs
+past the end of the file: an end record inside the comment of an earlier end record that
+names a directory SHALL NOT be taken as the archive's, unless the archive the later
+record claims would hold the earlier one. When both could be read, the reader SHALL
+report `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"`
+and as `offset` the one not used, also when the later record names no directory but its
+own comment ends where the file does. Where the bytes do not show whether a covered
+record is in a comment or is the archive's own, damaged, the end record SHALL be found
+from the members. An end record inside a member's data SHALL NOT decide which one is
+taken, except one that claims an archive from the start of the file while the archive's
+own record names no directory and declares a comment that does not end where the file
+does; a read from a file SHALL report it too when it names a directory and its declared
+comment would hold the record taken. A comment-less end record at the end of the file
+whose archive fills the file is taken without that check. The search SHALL spend at most
+32 reads on checking earlier records against the directories they name (a structural
+bound, not policy: the archive is still read past it), and then find the end record from
+the members, as when a longer tail hides it, checking at most 32 records of its comment
+and reporting a comment that holds more. The end record is searched for in the last 65
+558 bytes before the payload end (`archive-reading`, *Honour detection payload_offset at
+open*), which is the end of the file when there is none. A forced `format=ZIP` is passed
+the same end (`archive-reading`), so it searches the same span and reports the same
+bytes as auto-detect. Bytes at or past the payload end are the executable's certificate,
+not data after the archive, and SHALL raise no diagnostic; a non-zero byte between the
+archive's end and the payload end is reported as above. When a longer tail hides the end
+record, the reader SHALL walk the local headers from the start, without decoding any
+member, to where the members end, and step over the directory and the ZIP64 end records
+there to the end record, which is then read as one the search found. Each local header
+the walk meets SHALL count toward `max_members` before its data is passed. A read from a
+pipe steps over the same records after its pass. A stub before the archive moves
+nothing. 7-Zip 23.01 warns on any tail; Info-ZIP `unzip` says nothing.
+
+A digital signature record (`PK\x05\x05`) between the directory and the end record SHALL
+be passed over, whether or not the end record's directory size counts it. With ZIP64 end
+records it is passed over only when that size counts it.
 
 #### Scenario: ZIP trailing bytes
 
 | Archive | Expected |
 | --- | --- |
 | Ends at its end record, with or without a comment | No diagnostic |
+| A comment that holds an end record, or a whole ZIP | The outer archive's members; one `ARCHIVE_STRUCTURE_INCONSISTENT`; `STRICT` refuses |
+| The same, with a stored member that holds end records declaring the rest of the file as their comment, or with 500 records in the comment | Same |
+| Those records in the member, and a comment that holds none | The archive's members; no diagnostic |
+| A comment that holds `PK\x05\x06` in a text | The members; no diagnostic |
+| A digital signature record before the end record | The members; no diagnostic |
+| The same in an archive with no members | An empty archive |
 | 4096 zero bytes after the end record | No diagnostic; `STRICT` opens it |
 | 0, 100 or 60 000 zero bytes then `JUNK` after the end record or its comment | One `ARCHIVE_TRAILING_DATA`, `observed_bytes` 0, 100 or 60 000; members list and read |
 | A 1000-byte stub before the archive, 7 zero bytes and `JUNK` after it | `observed_bytes` 7 |
