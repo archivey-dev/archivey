@@ -15,15 +15,15 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
-  Salvage mode also reads a 7z whose first bytes are damaged or gone, under a `.7z` name
-  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
-  file and directory.
 - Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
   part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
   `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
