@@ -10,7 +10,7 @@ is loaded on the first decode. ``tests/test_core_handler_entries.py`` checks tha
 every entry declares what its handler does.
 
 A handler here keeps a built-in stream format and codec id, so detection, the format
-lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
+lists and ``FormatInfo.provider`` do not change; ``register_codec`` would refuse
 both. Its decoder runs as a registered codec's does (``codec_adapter``): through
 ``CodecCall``, with the speedups it takes given back when the stream ends, and its
 block states checked as plain values.
@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
@@ -32,6 +33,9 @@ from archivey.internal.streams.codecs.base import (
     CodecParams,
     MetadataContext,
     StreamCodec,
+)
+from archivey.internal.streams.codecs.skippable_frames import (
+    magic_behind_skippable_frames,
 )
 from archivey.types import (
     ArchiveFormat,
@@ -175,12 +179,11 @@ def core_handler_codec(
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
     checks_content: bool = False,
-    missing_speedups: Callable[
-        [frozenset[OptionalLibrary]], tuple[MissingComponent, ...]
-    ]
+    missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]]
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
     probe: bool = False,
+    skippable_frames: bool = False,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
     read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
@@ -191,7 +194,9 @@ def core_handler_codec(
     core's own install hints; ``script_payload_check`` is the
     codec's test for a payload inside a shell script (LZ4). ``probe`` says the handler
     has a content probe, for a stream with no magic (Brotli): detection then runs it,
-    loading the handler. A member method that is no file format (raw LZO1X) has no
+    loading the handler. ``skippable_frames`` says skippable frames may come before the
+    first ``magic``, so detection looks behind a run of them (LZ4). A member method that
+    is no file format (raw LZO1X) has no
     ``stream_format`` and no ``magic``."""
     signatures: tuple[MagicSignature, ...] = ()
     if stream_format is not None:
@@ -223,6 +228,10 @@ def core_handler_codec(
         attrs["_backend_present"] = lambda self: backend_present()
     if probe:
         attrs["content_probe"] = _handler_probe
+    if skippable_frames:
+        attrs["magic_behind_prefix"] = lambda self, prefix: (
+            magic_behind_skippable_frames(prefix, magic)
+        )
     name = handler.rpartition(":")[2]
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
@@ -271,6 +280,7 @@ def lz4() -> CoreHandlerCodec:
         ),
         checks_frames=True,
         script_payload_check=check_lz4,
+        skippable_frames=True,
     )
 
 

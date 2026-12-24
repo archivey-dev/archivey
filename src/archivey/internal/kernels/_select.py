@@ -37,6 +37,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import logs
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import child
 from archivey.internal.kernels.child import ChildCodecs, ChildPanic
 from archivey.internal.streams.codecs import deps
@@ -71,7 +72,7 @@ Kernels = ModuleType | ChildCodecs
 child."""
 
 
-def kernels(name: str, excluded: frozenset[OptionalLibrary]) -> ModuleType | None:
+def kernels(name: str, excluded: LibrariesOff) -> ModuleType | None:
     """The ``archivey_speedups`` module when its ``name`` kernel is to be used in this
     process for a call whose policy turns off ``excluded``, else ``None``."""
     if OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded:
@@ -83,7 +84,7 @@ def kernels(name: str, excluded: frozenset[OptionalLibrary]) -> ModuleType | Non
 
 
 def decoding_kernels(
-    name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+    name: str, excluded: LibrariesOff, *, isolated: bool
 ) -> Kernels | None:
     """:func:`kernels` for a decoding kernel. ``isolated``: the call's
     ``process_isolation`` is ``NATIVE_DECODERS``, and the module's stand-in that runs

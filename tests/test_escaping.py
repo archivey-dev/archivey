@@ -245,10 +245,16 @@ _ARCHIVE_WORDS = {
 # ``reader_state`` is the concurrency state machine: its ``name`` is an
 # ``OperationToken.name`` — an API operation such as ``"members"`` or ``"open"`` — so
 # ``!r`` there is correct and ``quoted()`` would be actively misleading.
+# ``manifest`` and ``discovery`` read installed packages: their names are a plugin's,
+# and their two exceptions are plain ``Exception``s, which escape nothing of their own.
 #
 # Keys are POSIX-spelled, and the scans below compare against ``as_posix()``: comparing
 # against ``str(path)`` matched nothing on Windows, where the separator is a backslash.
-_NON_ARCHIVE_MODULES = {"internal/reader_state.py"}
+_NON_ARCHIVE_MODULES = {
+    "internal/reader_state.py",
+    "internal/manifest.py",
+    "internal/discovery.py",
+}
 
 
 def test_module_exemptions_name_real_files() -> None:
@@ -656,19 +662,21 @@ _CLI_PRINT_ALLOWED = {
     "common.py: stats.remote_bytes_fetched": "int counter",
     "common.py: stats.remote_size": "int size",
     "extract_cmd.py: ', '.join(parts)": "counts, built two lines above",
-    "extract_cmd.py: '; '.join(parts)": (
+    "extract_report.py: '; '.join(parts)": (
         "_usage_line: int counts, and the declaring text through escape_member_name"
     ),
     "extract_cmd.py: ' '.join(advice)": (
         "_problem_handling: fixed sentences about --abort-on, no archive text"
     ),
-    "extract_cmd.py: result.kept_mode": "int mode, printed as octal",
-    "extract_cmd.py: stat.S_IMODE(os.stat(dest).st_mode)": (
+    "extract_report.py: result.kept_mode": "int mode, printed as octal",
+    "hoist.py: stat.S_IMODE(os.stat(dest).st_mode)": (
         "int mode of the operator's directory, printed as octal"
     ),
-    "extract_cmd.py: dest_label": (
+    "extract_report.py: dest_label": (
         "the hoist's label, built with escape_path in maybe_hoist_single_root"
     ),
+    "info_cmd.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
+    "main.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
     "info_cmd.py: key": "_field's key; its call sites are checked here",
     "info_cmd.py: text": "_field's text; its call sites are checked here",
     "test_cmd.py: max(members_total - ok - failed, 0)": (

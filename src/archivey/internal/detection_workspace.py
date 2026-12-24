@@ -32,7 +32,10 @@ from archivey.detection_cost import (
 )
 from archivey.internal.caller_stop import as_raised_to_caller
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.source import (
     ArchiveSource,
     seek_is_expensive,
@@ -44,7 +47,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
-from archivey.types import CompressionAlgorithm, OptionalLibrary
+from archivey.types import CompressionAlgorithm
 
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -93,11 +96,12 @@ class PrefixWorkspace:
         receipt: MutableDetectionCostReceipt | None = None,
         *,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
-        excluded_libraries: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded_libraries: LibrariesOff = NO_EXCLUSIONS,
         excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
         decoder_limits: DecoderLimits = DecoderLimits(),
         collector: DiagnosticCollector | None = None,
         name: str | None = None,
+        salvage: bool = False,
     ) -> None:
         self._budget = budget
         # The caller's ``process_isolation``: where the probes' trial decodes run.
@@ -108,6 +112,10 @@ class PrefixWorkspace:
         # and the source's display name for it. ``None``: only logged.
         self.collector = collector
         self.name = name
+        # Whether the config asks for salvage mode, and whether the inner-container
+        # probe then met damage in a compressed stream's first decoded bytes.
+        self.salvage = salvage
+        self.inner_head_damaged = False
         # The (tier, stream format) pairs already reported, so a step that refuses
         # once per candidate reports once per pass.
         self.cap_refusals_reported: set[tuple[str, str]] = set()

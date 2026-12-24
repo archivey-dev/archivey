@@ -117,10 +117,7 @@ def test_experimental_names_are_pinned() -> None:
     # A change to these never needs a minor. Adding one takes away a promise to callers.
     assert api_surface.EXPERIMENTAL == (
         "archivey.formats",
-        "archivey.types.PluginContainer",
-        "archivey.types.PluginStream",
         "archivey.FormatPolicy.replace",
-        "archivey.detection.FormatInfo.from_plugin",
         "archivey.types.Verification",
         "archivey.ArchiveStream.verified",
         "archivey.ArchiveStream.verifiable",
@@ -157,7 +154,7 @@ def test_a_change_to_an_experimental_name_fits_a_patch() -> None:
         *_OLD,
         "module archivey.formats",
         "function archivey.formats.register_format(handler: type, *, x: int) -> None",
-        "class archivey.types.PluginContainer(StrEnum)",
+        "class archivey.formats.IndexedFormatHandler(FormatHandler)",
     ]
     minor, patch = api_surface.classify(old, new)
     assert minor == []
@@ -288,7 +285,7 @@ def test_a_type_checking_init_matches_the_generated_one(cls: type) -> None:
     kind and whether it has a default (the declaration writes every default as
     ``...``), and its annotation must be the field's own, optionally followed by
     ``| X`` for further accepted input types. Those must be a ``Literal`` alias or an
-    enum, never a bare ``str``, so a misspelling stays a type error.
+    enum, so a misspelling stays a type error; ``str`` is for the open name types only.
     """
     assert dataclasses.is_dataclass(cls)
     stub = api_surface.type_checking_inits(cls.__module__)[cls.__qualname__]
@@ -338,6 +335,9 @@ def test_a_type_checking_init_matches_the_generated_one(cls: type) -> None:
             accepted = getattr(module, extra, None)
             is_literal = typing.get_origin(accepted) is typing.Literal
             is_enum = isinstance(accepted, type) and issubclass(accepted, Enum)
+            if extra == "str" and field_type in ("ContainerFormat", "StreamFormat"):
+                # An open name takes any string, so there is no list to write.
+                continue
             assert is_literal or is_enum, (
                 f"{where}: {extra!r} is not a Literal alias or an enum"
             )

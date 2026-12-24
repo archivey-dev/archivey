@@ -319,7 +319,7 @@ def test_hoist_moves_a_tree_whose_links_start_at_the_filesystem_root(
 def test_hoist_walk_counts_only_a_link_s_own_rooted_target_as_inside(
     links: tuple[tuple[str, str], ...], inside: bool
 ) -> None:
-    from archivey.cli.extract_cmd import _recorded_links_stay_inside
+    from archivey.cli.hoist import _recorded_links_stay_inside
 
     assert _recorded_links_stay_inside("top", links) is inside
 

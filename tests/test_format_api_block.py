@@ -26,7 +26,6 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     OptionalLibrary,
-    PluginStream,
     StreamFormat,
 )
 from tests.test_format_api import ToyHandler, ToyReader, _compressed_archive
@@ -36,7 +35,7 @@ _PLAIN = b"block of plugin member data " * 40
 
 
 def _block_plugin(
-    method: CompressionAlgorithm | StreamFormat | PluginStream,
+    method: CompressionAlgorithm | StreamFormat,
     size: int,
     one_stream: bool = False,
 ) -> type[ToyHandler]:
@@ -64,7 +63,7 @@ def _block_plugin(
 
 def _read(
     tmp_path: Path,
-    method: CompressionAlgorithm | StreamFormat | PluginStream,
+    method: CompressionAlgorithm | StreamFormat,
     stored: bytes,
     size: int,
     config: ArchiveyConfig | None = None,
@@ -166,12 +165,12 @@ def test_a_registered_stream_codec_decodes_in_a_block_call(tmp_path: Path) -> No
     """A codec added with ``register_codec`` is a method the block call takes, as
     ``decompress`` takes it."""
     from archivey.formats import register_codec
-    from tests.test_codec_api import ToyHandler as ToyCodec, ToyStream, toy_compress
+    from tests.test_codec_api import ToyHandler as ToyCodec, toy_compress
 
     with registration_scope():
         register_codec(ToyCodec)
         stored = toy_compress(_PLAIN)
-        assert _read(tmp_path, ToyStream.TOY, stored, len(_PLAIN)) == _PLAIN
+        assert _read(tmp_path, StreamFormat("toy"), stored, len(_PLAIN)) == _PLAIN
 
 
 def test_lz4_turned_off_by_the_policy_is_not_installed(tmp_path: Path) -> None:

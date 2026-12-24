@@ -45,6 +45,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.hashing import crc32_digest
+from archivey.internal.open_names import core_names
 from archivey.internal.streams import codecs as codecs_module, crypto
 from archivey.internal.streams.callers_source import mark_callers_source
 from archivey.internal.streams.codecs import (
@@ -3358,7 +3359,7 @@ def test_archivey_names_its_own_packages_by_the_member() -> None:
     """The maintainer's rule (2026-10-28): a ``MissingComponent`` for one of
     archivey's optional packages names it by its ``OptionalLibrary`` member, not a
     string, so the name cannot drift from what ``exclude_libraries`` accepts."""
-    values = set(OptionalLibrary)
+    values = set(core_names(OptionalLibrary))
     offenders = [
         f"{where}: {node.args[0].value!r}"
         for where, node in _missing_component_calls()
@@ -3380,7 +3381,7 @@ _NOT_OPTIONAL_LIBRARIES = {
 
 def _optional_library_of(module: str) -> OptionalLibrary | None:
     """The member whose package ``module`` is, or is part of."""
-    for library in OptionalLibrary:
+    for library in core_names(OptionalLibrary):
         if module == library or module.startswith(f"{library}."):
             return library
     return None
@@ -3409,7 +3410,7 @@ def _imported_modules(path: Path) -> Iterator[tuple[int, str]]:
             ):
                 # ``LazyOptional(OptionalLibrary.BROTLI)``: how ``deps.py`` names
                 # every optional library it loads lazily.
-                modules = [OptionalLibrary[first.attr].value]
+                modules = [getattr(OptionalLibrary, first.attr).value]
         for module in modules:
             if module.split(".")[0] != "archivey":
                 yield node.lineno, module
@@ -3445,7 +3446,7 @@ def test_every_optional_package_archivey_imports_is_an_optional_library() -> Non
     assert not offenders, "imported but not an OptionalLibrary:\n" + "\n".join(
         offenders
     )
-    expected = set(OptionalLibrary)
+    expected = set(core_names(OptionalLibrary))
     assert imported == expected, f"never imported: {sorted(expected - imported)}"
 
 

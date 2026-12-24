@@ -649,7 +649,8 @@ PINNED = archivey.ArchiveyConfig(
         # that a later archivey release starts using. zstd counts as one, even on
         # Python 3.14 where it's in the standard library.
         only_libraries={L.CRYPTOGRAPHY, L.BACKPORTS_ZSTD, L.COMPRESSION_ZSTD},
-        plugins=False,
+        # No plugin's code: archivey's own formats only.
+        providers={"archivey"},
     ),
     # The one RAR program to run. PATH isn't searched.
     format_options=[archivey.config.RarOptions(unrar_path="/usr/bin/unrar")],
