@@ -112,10 +112,10 @@ class PluginPackage:
         """The object that ``target`` (``"module:name"``) names in this package.
 
         Raises:
-            PluginRefusedError: A part of the path is not the distribution's own file,
-                or the module has no such name.
-            Exception: Whatever a module raises while it runs, unchanged. Nothing is
-                kept then, so a later call tries again.
+            PluginRefusedError: A part of the path is not the distribution's own file, or
+                the module has no such name.
+            Exception: Whatever a module raises while it runs, unchanged. Nothing is kept
+                then, so a later call tries again.
         """
         if target not in self._loaded:
             self._loaded.setdefault(target, self._load(target))

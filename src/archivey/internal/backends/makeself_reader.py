@@ -134,11 +134,11 @@ _BARE = re.compile(
 )
 # What a word can start after, outside quotes.
 _WORD_START = b" \t;&|()"
-# Bare text's part of the word it goes on, and what comes after that word. The shell
-# sets the variable when only blanks, then a ``;`` or a comment, follow the word. Most
-# often a command does, and the shell sets the variable for that command alone: it is
-# not kept then, nor in the rare case of a redirection, ``&&``, ``||`` or another
-# assignment (``label="a" b=c``), though the shell keeps it there.
+# Bare text's part of the word it goes on, and what comes after that word. The shell sets
+# the variable when only blanks, then a ``;`` or a comment, follow the word. Most often a
+# command does, and the shell sets the variable for that command alone: it is not kept
+# then, nor in the rare case of a redirection, ``&&``, ``||`` or another assignment
+# (``label="a" b=c``), though the shell keeps it there.
 _WORD_REST = re.compile(rb"((?:[^ \t;&|<>()\\]++|\\.)*+)(.*)", re.DOTALL)
 _WORD_GAP = re.compile(rb"(?:[ \t]|\\\n)*+")
 # What may follow a value's closing quote on its line for the value to be the whole of
