@@ -660,10 +660,10 @@ lost bytes) and a central header is there too, the file has a second directory, 
 (`structure="directory"`), so `STRICT` refuses. The check reads 4 bytes at the stored
 offset, counted from the start of the file as such a tool counts it, also when detection
 found a stub and the rest of the reader sees the archive alone. An archive whose offset
-matches costs no read. An offset that points inside the directory used is not reported:
-an archive that lost its first bytes has an offset too large by as many. A pipe has
-passed the stub and the members when it reads the end record, so it does not report a
-directory that starts before the members end (§2.2.2).
+matches costs no read. An offset that names a later entry of the directory used is not
+reported: an archive that lost its first bytes has an offset too large by as many. A
+pipe has passed the stub and the members when it reads the end record, so it does not
+report a directory that starts before the members end (§2.2.2).
 
 **ZIP64 records win, and a contradiction is reported.** The ZIP64 end record's values
 are used whenever it is there. The classic record defers to it with all ones in a field,

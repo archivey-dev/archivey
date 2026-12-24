@@ -370,6 +370,24 @@ def test_a_directory_inside_a_member_is_reported_from_a_file() -> None:
 
 
 @pytest.mark.parametrize("pipe", [False, True])
+def test_a_header_inside_an_entry_of_the_directory_is_reported(pipe: bool) -> None:
+    hidden = _Entry(b"evil.exe", b"3").directory_bytes(0)
+    extra = struct.pack("<2H", 0xCAFE, len(hidden)) + hidden
+    first, second = _Entry(b"b", b"2"), _Entry(b"a", b"1", extra=extra)
+    body = first.local_bytes() + second.local_bytes()
+    over = len(first.directory_bytes(0)) + 46 + 1 + 4
+    directory = first.directory_bytes(over)
+    directory += second.directory_bytes(over + len(first.local_bytes()))
+    at = len(body) + over
+    data = body + directory + _end(2, len(directory), at)
+    assert data[at:].startswith(hidden)
+    found, reports = _read(data, pipe=pipe)
+    assert found == {"a": b"1", "b": b"2"}
+    assert [_structure(r) for r in reports] == [("directory", at)]
+    _refused_when_strict(data, reports[0].code, pipe=pipe)
+
+
+@pytest.mark.parametrize("pipe", [False, True])
 @pytest.mark.parametrize("entries_over", [1, 2])
 def test_an_offset_too_large_by_whole_entries_is_silent(
     entries_over: int, pipe: bool

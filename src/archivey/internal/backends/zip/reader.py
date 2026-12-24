@@ -212,6 +212,7 @@ from archivey.internal.backends.zip.parser import (
     read_end_record,
     read_local_header,
     spanned_parts_missing,
+    starts_a_later_entry,
     step_over_directory,
     unused_zip64_values,
     written_by_archive_utility,
@@ -1400,15 +1401,18 @@ class ZipReader(BaseArchiveReader):
         directory, so the stored offset no longer points at it. A central header there
         anyway was put there on purpose, or belongs to another archive in the stub.
 
-        Not one inside the directory used: an archive that lost its first bytes has an
-        offset too large by as many, which can meet the start of a later entry. A tool
-        that starts there meets fewer entries than the end record declares."""
+        Not the start of a later entry of the directory used: an archive that lost its
+        first bytes has an offset too large by as many, which can meet one. A tool that
+        starts there meets fewer entries than the end record declares."""
         end = self._end
         used, other = self._at(end.cd_start), end.cd_offset
         if (
             other != used
-            and not used < other < used + end.cd_size
             and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE
+            and not (
+                used < other < used + end.cd_size
+                and starts_a_later_entry(read_file_at, used, other)
+            )
         ):
             self._emit_structure(
                 "directory",

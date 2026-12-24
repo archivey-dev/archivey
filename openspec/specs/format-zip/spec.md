@@ -823,9 +823,10 @@ reader SHALL use one, the same from a file and from a pipe, and SHALL report the
   `MEMBER_LOCAL_HEADER_DIFFERS` with `field="size"` on the first open of a file or link;
   a pipe fails the member with `CorruptionError`;
 - a central header at the offset the end record stores, counted from the start of the
-  file, when that is outside the directory used (from a pipe, only one after the
-  members, not one inside a stub or a member's data): `ARCHIVE_STRUCTURE_INCONSISTENT`
-  with `format="zip"`, `structure="directory"` and `offset` that position;
+  file, when no entry of the directory used starts there (from a pipe, only one after
+  the members, not one inside a stub or a member's data):
+  `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="directory"` and
+  `offset` that position;
 - a disk number, entry count, directory size or directory offset in the end record that
   is not all ones and differs from the ZIP64 end record's: the ZIP64 values are used,
   and `ARCHIVE_STRUCTURE_INCONSISTENT` has `structure="zip64_end_record"` and `offset`

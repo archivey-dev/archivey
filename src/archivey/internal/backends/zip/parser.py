@@ -1002,6 +1002,25 @@ def _read_zip64_records(
     return adjacent - extensible, this_disk, cd_disk, entries_total, cd_size, cd_offset
 
 
+def starts_a_later_entry(read_at: ReadAt, start: int, offset: int) -> bool:
+    """Whether a directory entry starts at ``offset``, by the lengths of the entries
+    from the directory's ``start`` on. A header inside an entry's name, extra field or
+    comment is none."""
+    data, data_at, pos = b"", start, start
+    while pos < offset:
+        if pos - data_at + CENTRAL_HEADER_SIZE > len(data):
+            # Up to ``offset`` at most: past it nothing decides.
+            wanted = min(max(offset - pos, CENTRAL_HEADER_SIZE), _WALK_CHUNK)
+            data, data_at = read_at(pos, wanted), pos
+        at = pos - data_at
+        if len(data) - at < CENTRAL_HEADER_SIZE or not data.startswith(
+            CENTRAL_HEADER_SIGNATURE, at
+        ):
+            return False
+        pos += _central_entry_size(data, at)
+    return pos == offset
+
+
 def _undeferred_differences(
     classic: tuple[int, int, int, int, int], zip64: tuple[int, int, int, int, int]
 ) -> tuple[tuple[str, int, int], ...]:
