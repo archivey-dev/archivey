@@ -1060,7 +1060,7 @@ it holds.
 No decompression beyond today's bounded prefix is required for the first-block check.
 
 This requirement is about *soundness*, not tuning: it MUST NOT reject any complete valid
-stream, so the real-stream corpus in `dev-docs/topics/testing.md` is the binding
+stream, so the real streams in `tests/test_brotli_chain_decode.py` are the binding
 constraint. Probe-parameter tuning (larger prefix, minimum decoded output, WBITS
 whitelists) SHALL NOT be used in its place — each was measured to trade false positives
 for false negatives roughly one-for-one, or to reject real `.br` files.

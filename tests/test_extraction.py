@@ -1,8 +1,8 @@
 """Safe-extraction tests: universal filters, policy transforms, BombTracker, and the
 ExtractionCoordinator across ZIP / TAR / directory backends.
 
-Covers the ``safe-extraction`` capability and the ``topics/testing.md`` adversarial
-scenarios (path traversal, symlink escape, zip bomb, entry-count bomb).
+Covers the ``safe-extraction`` capability and the hostile archives of
+``topics/testing.md`` (path traversal, symlink escape, zip bomb, entry-count bomb).
 """
 
 from __future__ import annotations
