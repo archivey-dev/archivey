@@ -2508,7 +2508,11 @@ class SevenZipReader(BaseArchiveReader):
         if start:
             # Below the counters: the bytes before it are never decoded. It decodes
             # nothing itself, since the codec has a seek point there.
-            stream.seek(start)
+            try:
+                stream.seek(start)
+            except BaseException:
+                stream.close()
+                raise
         stream = self._watch_folder_checks(folder_index, stream)
         # Random ``open()`` passes track_output=True so each from-start folder decode
         # counts; sequential ``_iter_with_data`` already wraps once around SolidBlockReader.
@@ -2520,8 +2524,10 @@ class SevenZipReader(BaseArchiveReader):
         """Where else the folder's decode can start than at its first byte, or ``None``.
 
         Only a folder of one LZMA2 coder and no other has restarts (its chunk headers
-        show them), and only one that a decode may enter in the middle: a CRC over the
-        whole folder hashes from its first byte. An encrypted folder has a second coder.
+        show them); an encrypted folder has a second coder. And only one whose members
+        each have a CRC: a damaged chunk size before a restart moves the restart's
+        offset, and nothing else would see that the bytes read there are the wrong ones.
+        (So no folder in ``_folder_crc_only``, whose CRC needs a decode from the start.)
         Not on a source whose seeks cost a request or a decode: the walk hops through
         the packed bytes, which one fetch from the start would bring in at once.
         """
@@ -2532,10 +2538,13 @@ class SevenZipReader(BaseArchiveReader):
         restarts: Lzma2Restarts | None = None
         source = self._source
         if (
-            folder_index not in self._folder_crc_only
-            and source is not None
+            source is not None
             and not source.seek_is_expensive
             and is_plain_lzma2(self._archive.folders[folder_index])
+            and all(
+                _member_crc(member) is not None
+                for member in self._folder_members.get(folder_index, ())
+            )
         ):
             restarts = Lzma2Restarts()
         # Two threads may both build one: the walk is repeated, nothing else.
