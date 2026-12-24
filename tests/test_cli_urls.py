@@ -24,8 +24,8 @@ import pytest
 
 from archivey.cli import sources
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
-from archivey.cli.extract_cmd import UrlName, _archive_stem
 from archivey.cli.main import main
+from archivey.cli.smart_dest import UrlName, _archive_stem
 from archivey.types import ArchiveFormat, SourceProgress
 
 # --- fixtures -------------------------------------------------------------------------

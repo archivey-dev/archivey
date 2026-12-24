@@ -219,7 +219,7 @@ def test_detection() -> None:
         info = detect_format(io.BytesIO((DATA / f"{name}.cpio").read_bytes()))
         assert info.format == CPIO, name
         assert info.detected_by == "magic"
-        assert not info.from_plugin
+        assert info.provider == "archivey"
     # The binary variant has no ASCII magic: the probe finds it where probes run.
     probing = archivey.ArchiveyConfig(always_probe_content=True)
     data = (DATA / "gnu-bin.cpio").read_bytes()

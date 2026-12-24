@@ -748,7 +748,8 @@ def test_rolling_volumes_need_unrar_7(
 
     found = rar_unrar.find_rarlab_unrar()
     probe = rar_unrar._cached_unrar[found]
+    banner = dataclasses.replace(probe.banner, version=version)
     monkeypatch.setitem(
-        rar_unrar._cached_unrar, found, dataclasses.replace(probe, version=version)
+        rar_unrar._cached_unrar, found, dataclasses.replace(probe, banner=banner)
     )
     assert rar_unrar.unrar_reads_rolling_volumes() is (version >= (7, 0))

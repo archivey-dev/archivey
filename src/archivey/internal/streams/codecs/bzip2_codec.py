@@ -25,6 +25,7 @@ from archivey.internal.config import (
     StreamConfig,
 )
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -88,7 +89,6 @@ from archivey.types import (
     ArchiveFormat,
     MagicSignature,
     MissingComponent,
-    OptionalLibrary,
     StreamFormat,
 )
 
@@ -942,7 +942,7 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         mode = (
             config.use_rapidgzip

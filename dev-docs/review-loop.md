@@ -114,7 +114,9 @@ touches a release or review-loop file, or whose format or codec code the templat
 script's `merge:` line names a decision of the maintainer's, and takes it off when a
 push removes the last one. That label reports too: a fork's pull request gets none, a
 cancelled run leaves it stale, and a label can be removed by hand, so the merging agent
-runs the base branch's script itself (`address-review-findings` §7).
+runs the base branch's script itself (`address-review-findings` §7). While a pull request
+has no `risk:` label, its `approvals` status fails and the dashboard does not queue it,
+since nothing says whether it needs a second model.
 
 **Opus reviews standard and deep pull requests, first look and fixes; Sonnet reviews
 light ones.** The round installs the project at the pull request's own lockfile (`uv

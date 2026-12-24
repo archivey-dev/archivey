@@ -40,6 +40,7 @@ from archivey.internal.config import (
 from archivey.internal.excluded_libraries import (
     EXCLUDED_REASON,
     NO_EXCLUSIONS,
+    LibrariesOff,
     as_reported,
 )
 from archivey.internal.overrides import override
@@ -77,7 +78,7 @@ from archivey.types import MissingComponent, OptionalLibrary
 # is an *accelerator* they only demand when random access was explicitly requested. It still
 # needs one install hint, shared with the rewind diagnostic that suggests the same package.
 def rapidgzip_requirement(
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> MissingComponent:
     """rapidgzip as a missing component, with the reason archivey does not use it on this
     interpreter (``deps.unused_reason``) read when the error is raised, not at import,

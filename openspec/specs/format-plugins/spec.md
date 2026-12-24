@@ -458,7 +458,8 @@ SHALL receive the caller's `password=` through `NeedsPassword` like any plugin.
 The system SHALL let a package outside archivey add a read-only format by subclassing
 `archivey.formats.FormatHandler` and one of `archivey.formats.IndexedReader` or
 `archivey.formats.SequentialReader`, and calling
-`archivey.formats.register_format()`. A plugin reader SHALL NOT subclass or see
+`archivey.formats.register_format()`, or being installed with a manifest that names the
+handler (`format-manifest`). A plugin reader SHALL NOT subclass or see
 `BaseArchiveReader`. An internal adapter SHALL present it as an ordinary
 `ArchiveReader`.
 
@@ -600,17 +601,24 @@ is set.
 | A sequential LHA plugin with a probe and no magic; gzip of an archive it matches, named `x.lha.gz` | `ArchiveFormat("lha", StreamFormat.GZIP)` |
 | The same bytes named `x.gz`, default config | `GZ`: the name does not let the probe run |
 
-### Requirement: FormatInfo marks plugin formats
+### Requirement: FormatInfo names a format's provider
 
-`FormatInfo` SHALL carry `from_plugin`, true for a format added by `register_format()`
-and false for every built-in format.
+`register_format()` and `register_codec()` SHALL take `provider=`, the name of the
+distribution that ships the handler, `None` by default. A value that is not a
+distribution name, archivey's own name, and the name of an installed plugin package
+SHALL be refused with `ArchiveyUsageError`, with nothing registered.
+`FormatInfo.provider` SHALL be that name in its normalized form (PEP 503), of the
+container's plugin or else the compression's, and `"archivey"` for a built-in format.
 
-#### Scenario: from_plugin
+#### Scenario: provider
 
 | Case | Expected |
 | --- | --- |
-| `format_availability` / `FormatInfo` for a registered plugin | `from_plugin` is `True` |
-| The same for `ArchiveFormat.ZIP` | `from_plugin` is `False` |
+| `FormatInfo` for a format registered with `provider="Other_Dist"` | `provider` is `"other-dist"` |
+| The same, registered without `provider=` | `provider` is `None` |
+| A tarball inside a codec registered with `provider="toy-dist"` | `provider` is `"toy-dist"` |
+| `ArchiveFormat.ZIP` | `provider` is `"archivey"` |
+| `register_format(handler, provider="archivey")` | `ArchiveyUsageError` |
 
 ### Requirement: A package adds a compression format through register_codec
 
@@ -626,8 +634,8 @@ around a TAR, around each sequential plugin format registered before or after it
 `format_availability`, the format lists and `format=` SHALL know it. The decoder's
 output SHALL be held to the decoder limits and the ratio guard, and its end of data
 SHALL follow the rules of the built-in one-stream codecs (truncation, zero padding,
-further streams by magic, trailing data). `FormatPolicy(plugins=False)` SHALL turn the
-codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
+further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar the codec
+unless it lists its provider.
 
 #### Scenario: a registered codec
 
