@@ -1147,7 +1147,7 @@ class SevenZipReader(BaseArchiveReader):
         self._folders_unconfirmed: set[int] = set()
         # A symlink's target is its member data, usually mid-way through a solid
         # folder, so link bytes are read ahead of resolution, a folder at a time
-        # (``format-7z``, "A 7z folder is decoded at most once for its link targets"):
+        # (``dev-docs/formats/7z.md``, "Link target rules"):
         # by listing's folder sweep, or by a pass in either mode as its cursor reaches
         # the link; an abandoned pass leaves its entries for a later listing or pass.
         # Keyed by member id. A value that is an exception is the failed read,
