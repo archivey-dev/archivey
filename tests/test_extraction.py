@@ -1539,6 +1539,30 @@ def test_error_when_dest_is_a_dangling_symlink_never_deletes_it(
     assert not target.exists()  # never created behind the link
 
 
+def test_dest_created_by_another_writer_during_the_check_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readers extracting into one new folder: the second one uses it.
+
+    The other writer creates the folder after this run saw no directory there and
+    before it asks whether anything else is, which used to be reported as a dest that
+    is not a directory.
+    """
+    src = tmp_path / "a.zip"
+    _write_zip(src, {"a.txt": b"new"})
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_meanwhile(path: str | os.PathLike[str]) -> bool:
+        dest.mkdir(exist_ok=True)
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", created_meanwhile)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+
+
 def test_dest_symlink_to_dir_is_followed_into_target(tmp_path: Path) -> None:
     """A dest symlink pointing at a real directory is followed (tar -C / unzip -d).
 
