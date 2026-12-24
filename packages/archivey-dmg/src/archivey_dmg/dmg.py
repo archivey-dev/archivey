@@ -212,12 +212,25 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         self._scheme = layout.scheme
         candidates = layout.candidates or [partitions.whole_disk(image)]
         found: list[tuple[partitions.Candidate, str | None]] = []
+        # A partition whose first bytes cannot be read, or an APFS container or HFS+
+        # volume that is damaged or refused, does not stop the open when other volumes
+        # can be listed: a refused one is reported, and the first damage is raised after
+        # the others are listed (DR-2).
+        self._open_failure: ArchiveyError | None = None
+        first_error: ArchiveyError | None = None
         for candidate in candidates:
-            filesystem = partitions.probe(image, candidate)
+            try:
+                filesystem = partitions.probe(image, candidate)
+            except (CorruptionError, UnsupportedFeatureError) as exc:
+                first_error = first_error or exc
+                self._set_aside(candidate, "a partition", exc)
+                continue
             found.append((candidate, filesystem))
             self._check_name(candidate, filesystem)
         readable = [(c, fs) for c, fs in found if fs in _READABLE]
         if not readable:
+            if first_error is not None:
+                raise first_error
             _refuse_unreadable(found)
         if layout.source == "map":
             for candidate, filesystem in readable:
@@ -239,31 +252,28 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             )
             self._report_unlisted(candidate, candidate.label, what)
         self._parts: list[_Volume | _Container] = []
-        # A damaged APFS container beside other volumes does not stop the open: the
-        # other volumes are listed, then its error is raised (DR-2).
-        self._open_failure: ArchiveyError | None = None
-        first_error: ArchiveyError | None = None
         for candidate, filesystem in readable:
             view = UdifSource(image, candidate.start, candidate.length)
             if filesystem != partitions.APFS:
-                self._parts.append(_Volume(hfsplus.HfsVolume(view, context), candidate))
+                try:
+                    volume = hfsplus.HfsVolume(view, context)
+                except (CorruptionError, UnsupportedFeatureError) as exc:
+                    if len(readable) == 1:
+                        raise
+                    first_error = first_error or exc
+                    self._set_aside(candidate, "an HFS+ volume", exc)
+                    continue
+                self._parts.append(_Volume(volume, candidate))
                 continue
             try:
                 container = apfs.ApfsContainer(
                     view, context, self._apfs_report(candidate)
                 )
-            except (CorruptionError, TruncatedError, UnsupportedFeatureError) as exc:
+            except (CorruptionError, UnsupportedFeatureError) as exc:
                 if len(readable) == 1:
                     raise
                 first_error = first_error or exc
-                if isinstance(exc, UnsupportedFeatureError):
-                    self._report_unlisted(
-                        candidate,
-                        candidate.label,
-                        f"an APFS container archivey does not read ({detail_of(exc)})",
-                    )
-                else:
-                    self._open_failure = self._open_failure or exc
+                self._set_aside(candidate, "an APFS container", exc)
                 continue
             self._parts.append(_Container(container, candidate))
         if not self._parts:
@@ -294,6 +304,20 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         )
 
     # ── Open ─────────────────────────────────────────────────────────────────────────
+
+    def _set_aside(
+        self, candidate: partitions.Candidate, what: str, exc: ArchiveyError
+    ) -> None:
+        """Leave out a partition the open cannot read: a refused one is reported, a
+        damaged one is the error the listing ends with."""
+        if isinstance(exc, UnsupportedFeatureError):
+            self._report_unlisted(
+                candidate,
+                candidate.label,
+                f"{what} archivey does not read ({detail_of(exc)})",
+            )
+        else:
+            self._open_failure = self._open_failure or exc
 
     def _report_unlisted(
         self, candidate: partitions.Candidate, name: str, what: str
@@ -457,17 +481,23 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             if len(units) == 1:
                 self._names = [""]
             else:
-                self._names = volume_names([self._label(u) for u in units])
+                self._names = volume_names(
+                    [self._label(u, listing=True) for u in units]
+                )
         return self._names
 
-    @staticmethod
-    def _label(unit: _Unit) -> str:
+    def _label(self, unit: _Unit, *, listing: bool = False) -> str:
+        """The volume's name, or ``""`` for one that cannot be read. A ``listing`` that
+        has crossed its limit raises instead; ``archive_info()`` runs outside one, where
+        ``listing_refused`` is what an earlier listing left."""
         if unit.apfs is not None:
             return unit.apfs.name
         assert unit.hfs is not None
         try:
             return unit.hfs.volume_name()
         except ArchiveyError:
+            if listing and self._image.listing_refused:
+                raise
             return ""  # the listing reaches the same damage and raises it
 
     @override
@@ -482,6 +512,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         (:meth:`_in_data_order`), as CAB sorts its file table: each run is then
         decoded once. Each locator carries its member's place in the order, which
         tells ``UdifImage.member_reads`` which reads make a pass in listing order."""
+        self._image.listing_refused = False
         units = self._load()
         names = self._volume_names()
         failure = self._load_failure
@@ -490,11 +521,18 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         for index, unit in enumerate(units):
             walk: _VolumeWalk | _ApfsWalk
             if unit.hfs is not None:
-                walk = _VolumeWalk(self._context, unit.hfs, index, names[index])
+                walk = _VolumeWalk(
+                    self._context, self._image, unit.hfs, index, names[index]
+                )
             else:
                 assert unit.apfs is not None
                 walk = _ApfsWalk(
-                    self._context, unit.apfs, self._tree(index), index, names[index]
+                    self._context,
+                    self._image,
+                    unit.apfs,
+                    self._tree(index),
+                    index,
+                    names[index],
                 )
             # One check per partition, made at its first volume: the volumes of an
             # APFS container share it.
@@ -969,9 +1007,15 @@ class _VolumeWalk:
     attributes, and the members made from them."""
 
     def __init__(
-        self, context: ReaderContext, volume: hfsplus.HfsVolume, index: int, top: str
+        self,
+        context: ReaderContext,
+        image: UdifImage,
+        volume: hfsplus.HfsVolume,
+        index: int,
+        top: str,
     ) -> None:
         self._context = context
+        self._image = image
         self._volume = volume
         self._index = index
         self._top = top
@@ -1012,6 +1056,10 @@ class _VolumeWalk:
         self._bad_names: list[tuple[str, str]] = []
         self._inside_bad = 0
         self._bad_above: dict[int, bool] = {hfsplus.ROOT_FOLDER: False}
+        # The repeated folder ids whose first record has been listed, and the later
+        # records, left out.
+        self._listed_repeats: set[int] = set()
+        self._repeats: list[hfsplus.Entry] = []
         orphans = 0
         try:
             for entry in hfsplus.catalog_entries(volume):
@@ -1048,6 +1096,17 @@ class _VolumeWalk:
                 f"{records} of the HFS+ catalog {has} a name that cannot be a path "
                 f"component ({first}{quoted(bad)} in the folder "
                 f"{quoted(where or '/')}) and {are} not listed{below}"
+            )
+        elif failure is None and self._repeats:
+            first = self._repeats[0]
+            count = len(self._repeats)
+            records = "1 folder record" if count == 1 else f"{count} folder records"
+            has, are = ("has", "is") if count == 1 else ("have", "are")
+            failure = CorruptionError(
+                f"{records} of the HFS+ catalog {has} the id of a folder before "
+                f"{'it' if count == 1 else 'them'} and {are} not listed: the folder "
+                f"{first.cnid} is reached twice, the second time as "
+                f"{quoted(first.name)}"
             )
         elif failure is None and orphans:
             failure = CorruptionError(
@@ -1092,6 +1151,11 @@ class _VolumeWalk:
 
     def _member(self, entry: hfsplus.Entry) -> MemberRecord[Locator] | None | _Orphan:
         folder = hfsplus.is_folder(entry)
+        if folder and entry.cnid in self._catalog.repeated:
+            if entry.cnid in self._listed_repeats:
+                self._repeats.append(entry)
+                return None
+            self._listed_repeats.add(entry.cnid)
         if folder and entry.cnid == hfsplus.ROOT_FOLDER:
             if not self._top:
                 return None
@@ -1266,6 +1330,8 @@ class _VolumeWalk:
                 try:
                     head = hfsplus.attribute_value(self._volume, entry.cnid, attribute)
                 except ArchiveyError as exc:
+                    if self._image.listing_refused:
+                        raise
                     problem = (
                         "has a com.apple.decmpfs attribute that cannot be read "
                         f"({detail_of(exc)})"
@@ -1303,6 +1369,8 @@ class _VolumeWalk:
             read = self._volume.fork_reader(entry.cnid, hfsplus.DATA_FORK, fork)
             raw = read(0, fork.size)
         except ArchiveyError as exc:
+            if self._image.listing_refused:
+                raise
             self._context.link_target_unavailable(
                 member,
                 reason="damaged",
@@ -1358,12 +1426,14 @@ class _ApfsWalk:
     def __init__(
         self,
         context: ReaderContext,
+        image: UdifImage,
         volume: apfs.ApfsVolume,
         tree: apfs.FsTree,
         index: int,
         top: str,
     ) -> None:
         self._context = context
+        self._image = image
         self._volume = volume
         self._tree = tree
         self._index = index
@@ -1615,6 +1685,8 @@ class _ApfsWalk:
             )
             member.size = hfsplus.parse_decmpfs(value).size
         except ArchiveyError as exc:
+            if self._image.listing_refused:
+                raise
             member.size = 0
             return ApfsData(
                 self._index,
@@ -1668,6 +1740,8 @@ class _ApfsWalk:
                 f"the target of {quoted(member.name)}",
             )
         except ArchiveyError as exc:
+            if self._image.listing_refused:
+                raise
             self._context.link_target_unavailable(
                 member,
                 reason="damaged",

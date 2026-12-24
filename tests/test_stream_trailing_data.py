@@ -189,18 +189,24 @@ def test_brotli_on_a_pipe_cannot_tell_appended_bytes_from_damage() -> None:
 
 
 def _brotli_rejects_before_ending(data: bytes) -> bool:
-    """Whether a byte-at-a-time decode fails before the stream says it ended."""
+    """Whether a byte-at-a-time decode fails before the stream says it ended.
+
+    A decode in larger pieces goes first. It fails wherever the byte-at-a-time one
+    does, so the slow decode runs only on data that can answer yes: callers try many
+    flips, and most of them decode without an error."""
     import brotli
 
-    decompressor = brotli.Decompressor()
-    try:
-        for index in range(len(data)):
-            decompressor.process(data[index : index + 1])
-            if decompressor.is_finished():
-                return False
-    except brotli.error:
-        return True
-    return False
+    for step in (4096, 1):
+        decompressor = brotli.Decompressor()
+        try:
+            for index in range(0, len(data), step):
+                decompressor.process(data[index : index + step])
+                if decompressor.is_finished():
+                    return False
+        except brotli.error:
+            continue
+        return False
+    return True
 
 
 @requires("brotli")

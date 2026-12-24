@@ -3,10 +3,11 @@
 Current maintainer truth for makeself archives, the `.run` installers. A makeself
 archive is a shell script that states where its payloads start, followed by those
 payloads: one or more compressed TARs. archivey parses the script and never runs it,
-then reads each TAR in one forward pass, from a pipe too. The reader is written against
-`archivey.formats` and ships in
+then reads each TAR in one forward pass, from a pipe too, or with random access on a
+file. The reader is written against `archivey.formats` and ships in
 [`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
-RPM's does ([RPM](rpm.md) says what archivey itself keeps).
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal hook,
+for the payload digests over bytes read with random access (§3).
 
 ## At a glance
 
@@ -95,12 +96,19 @@ than archivey does: §4, first row.
 
 ### 2.3 Read the payloads
 
-Each payload is a `_Payload` stream (left-over header bytes, then `ForwardStream.take`),
-which feeds the digests as it is read, base64-decoded by `_Base64Reader` when the header
-says so (text after a padded group decodes on, as GNU `base64 -d -i` does), and handed
-to `ReaderContext.open_nested` as a TAR in the payload's compressor. After the TAR's
-last member the rest of the payload is read for the digests. Bytes after the last
-payload that are not zero are `ARCHIVE_TRAILING_DATA`.
+On a seekable source, a payload that is neither base64 nor encrypted is a `take()` of
+the file's own bytes, stepping back over what the header read took of it. `open_nested`
+gives the TAR reader a seekable view of them, so a salvage search can go back, and a
+member opened out of order is reached through the compression's restart points
+(`_DataWalk`). The first open after a listing still decodes up to its member, as in a
+`.deb` ([deb.md](deb.md) says why).
+
+Otherwise a payload is a `_Payload` stream (left-over header bytes, then
+`ForwardStream.take`), which feeds the digests as it is read, base64-decoded by
+`_Base64Reader` when the header says so (text after a padded group decodes on, as GNU
+`base64 -d -i` does), and handed to `ReaderContext.open_nested` as a TAR in the
+payload's compressor. After the TAR's last member the rest of the payload is read for
+the digests. Bytes after the last payload that are not zero are `ARCHIVE_TRAILING_DATA`.
 
 ## 3. The payload digests
 
@@ -116,6 +124,21 @@ walk passes the check. An encrypted payload's files are covered with
 `INCONCLUSIVE`, so a mismatch still makes them failures, but a pass sets no
 `CHECKSUM` level. The POSIX `cksum` CRC is CRC-32 MSB first, computed with
 `binascii.crc32` over bit-reversed bytes (`_Cksum`).
+
+With random access the TAR reader may read the stored bytes in any order, or not all of
+them. `internal/watched_take.py` gives the digests each byte once, in order, as reads
+reach it, and reads what is left once the TAR is listed. Each byte reaches the digests
+once, but the source can be read more than once:
+
+- **Compressed payload, read front to back:** the listing reads it about once.
+- **Stored TAR:** the listing skips file data, so what it read past the first skipped file
+  is read again for the digests. Measured: 1.9 times the payload with 1 KB files, 1.4
+  with 20 KB, 1.01 with 1 MB.
+- **rapidgzip:** it reads in its own order. Measured: 1.6 times a 17 MB payload.
+
+Reading the skipped data in passing would avoid the second case, but every later jump to
+a member would then read all the data before it. It is internal because a public `take()`
+that reports its reads would be a new API.
 
 ## 4. Sharp edges
 

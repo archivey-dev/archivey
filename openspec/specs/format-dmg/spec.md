@@ -31,24 +31,26 @@ length, runs that overlap or leave their table's sector range, and stored ranges
 the data fork SHALL raise `CorruptionError`; a file that ends inside a run or the
 property list SHALL raise `TruncatedError`. An unknown run type, and a compressed run
 that declares more than 16 MiB decoded, SHALL raise `UnsupportedFeatureError` from the
-read that needs it, leaving other members readable. Every member read, on `open()` and
-on extraction, SHALL count in the archive-wide ratio (`DecoderLimits.max_ratio` times
-the image's size), as for ISO, whatever runs serve it, zero fill and the in-house
-decoders included. The format SHALL require a seekable source. A run's stored range
-SHALL be `data fork offset + mish data offset + compressed offset` for its compressed
-length, inside the data fork. A code-signature blob declared in the `koly` block SHALL
-be allowed and not verified; file bytes outside the declared structures SHALL be
-reported as trailing data. Opening SHALL read only a fixed envelope: the `koly` block,
-the property list and run tables, the partition map (a GPT entry array of at most 64
-KiB, or an Apple Partition Map of at most 64 entries, each size checked from its header
-before the read; a larger valid map SHALL be reported and the `blkx` ranges used
-instead), and for each of at most 128 candidate partitions (a 129th candidate from any
-source SHALL raise `ResourceLimitError` at open, so no volume is silently skipped) a 4
-KiB probe, the HFS+ volume header and, when journaled, the journal info block and
-journal header (512 bytes each), or the APFS block 0 at its declared size (at most 64
-KiB). Beyond the property list, the physical bytes read and the bytes decoded at open
-SHALL together stay within 64 MiB; more SHALL raise `ResourceLimitError` at open. No
-work SHALL be proportional to the image.
+read that needs it, leaving other members readable; so does one in a partition's first
+bytes beside another volume, whose partition SHALL be reported as not listed. Every
+member read, on `open()` and on extraction, SHALL count in the archive-wide ratio
+(`DecoderLimits.max_ratio` times the image's size), as for ISO, whatever runs serve it,
+zero fill and the in-house decoders included. The format SHALL require a seekable
+source. A run's stored range SHALL be
+`data fork offset + mish data offset + compressed offset` for its compressed length,
+inside the data fork. A code-signature blob declared in the `koly` block SHALL be
+allowed and not verified; file bytes outside the declared structures SHALL be reported
+as trailing data. Opening SHALL read only a fixed envelope: the `koly` block, the
+property list and run tables, the partition map (a GPT entry array of at most 64 KiB, or
+an Apple Partition Map of at most 64 entries, each size checked from its header before
+the read; a larger valid map SHALL be reported and the `blkx` ranges used instead), and
+for each of at most 128 candidate partitions (a 129th candidate from any source SHALL
+raise `ResourceLimitError` at open, so no volume is silently skipped) a 4 KiB probe, the
+HFS+ volume header and, when journaled, the journal info block and journal header (512
+bytes each), or the APFS block 0 at its declared size (at most 64 KiB). Beyond the
+property list, the physical bytes read and the bytes decoded at open SHALL together stay
+within 64 MiB; more SHALL raise `ResourceLimitError` at open. No work SHALL be
+proportional to the image.
 
 #### Scenario: UDIF runs
 
@@ -112,15 +114,16 @@ devices, FIFOs and sockets as `OTHER`. A `/` stored in a name SHALL be listed as
 and names SHALL keep their stored Unicode form. The private hard-link folders
 (`\0\0\0\0HFS+ Private Data`, `.HFS+ Private Directory Data\r`) and the journal files of
 a journaled volume SHALL NOT be listed. A journaled volume with pending transactions or
-an external journal SHALL raise `UnsupportedFeatureError` at open; a clean journal SHALL
-be read. A file hard link SHALL list its first path in listing order as `FILE` with the
-data, and each later path as `HARDLINK` to it. A directory hard link SHALL raise
-`UnsupportedFeatureError` for that member. Mode, owner, modification time and birth time
-SHALL come from the catalog record. A B-tree node or a folder reached twice, an extent
-outside the volume, and a record outside its node SHALL raise `CorruptionError`; members
-listed before the damage SHALL be delivered first. Extended attribute names, and values
-up to 1 KiB, SHALL be listed in `ArchiveMember.extra` and SHALL NOT be written on
-extraction.
+an external journal SHALL raise `UnsupportedFeatureError` at open, or, when another
+volume of the image can be listed, SHALL be reported as `ARCHIVE_UNLISTED_DATA` and left
+out; a clean journal SHALL be read. A file hard link SHALL list its first path in
+listing order as `FILE` with the data, and each later path as `HARDLINK` to it. A
+directory hard link SHALL raise `UnsupportedFeatureError` for that member. Mode, owner,
+modification time and birth time SHALL come from the catalog record. A B-tree node or a
+folder reached twice, an extent outside the volume, and a record outside its node SHALL
+raise `CorruptionError`; members listed before the damage SHALL be delivered first.
+Extended attribute names, and values up to 1 KiB, SHALL be listed in
+`ArchiveMember.extra` and SHALL NOT be written on extraction.
 
 #### Scenario: HFS+ listing
 
@@ -130,9 +133,11 @@ extraction.
 | The private hard-link folders | Not listed |
 | `hello.txt` | `extra` lists `com.example.test` |
 | A catalog leaf whose next link points back | `CorruptionError` after the members before it |
+| Two folder records with one folder id | The first is the folder and holds the contents; `CorruptionError` after the other members |
 | A `/` in a stored name | Listed with `:` |
 | A symlink set only in the BSD mode | `SYMLINK` |
 | A journal with `start != end` | `UnsupportedFeatureError` naming the unreplayed journal |
+| The same volume beside one that can be read | The other volume's members; `ARCHIVE_UNLISTED_DATA` naming the partition and the unreplayed journal |
 
 ### Requirement: Decode transparently compressed files
 

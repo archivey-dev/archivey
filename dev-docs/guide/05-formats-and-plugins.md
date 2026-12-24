@@ -160,7 +160,7 @@ Most of them then moved to packages of archivey's own, such as
 `archivey-package-formats`. Writing archivey's own formats against the public interface
 keeps the interface honest: if something is missing, one of them notices first. Their
 readers import only public names, and `tests/test_plugin_modules_use_public_api.py`
-checks that. One exception holds for 0.7: a few salvage names, which `OUR_PACKAGES_USE`
+checks that. One exception holds for 0.7: a few internal names, which `OUR_PACKAGES_USE`
 in `tests/public_names.py` lists.
 
 The formats that stay internal are the ones whose features are outside the interface's

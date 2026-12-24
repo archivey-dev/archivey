@@ -24,10 +24,13 @@ def header(
     modified: int = 0x5A6E_5000,  # a DOS time in 2025
     mode: int = 0x20,
     part_start: int | None = None,
+    times: bytes = b"",  # after ``part_start``, in a header of 46 bytes or more
 ) -> bytes:
+    optional = b"" if part_start is None else struct.pack("<I", part_start)
+    optional += times
     fixed = struct.pack(
         "<BBBBBBBBIIIIHHBB",
-        30 if part_start is None else 34,
+        30 + len(optional),
         11,
         1,
         host,
@@ -44,9 +47,7 @@ def header(
         0,
         0,
     )
-    if part_start is not None:
-        fixed += struct.pack("<I", part_start)
-    out = b"\x60\xea" + block(fixed + name + b"\0" + b"\0")
+    out = b"\x60\xea" + block(fixed + optional + name + b"\0" + b"\0")
     for ext in extended:
         out += block(ext)
     return out + b"\0\0"

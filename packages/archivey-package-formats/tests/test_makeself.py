@@ -42,6 +42,7 @@ from tests.makeself_samples import (
     DATA,
     rebuilt as _rebuilt,
     split as _split,
+    with_payload as _with_payload,
     with_payloads as _with_payloads,
 )
 from tests.memory_util import traced_peak
@@ -615,30 +616,6 @@ def _tar(name: str, data: bytes) -> bytes:
         info.size = len(data)
         tar.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
-
-
-def _with_payload(name: str, payload: bytes) -> bytes:
-    """``name``'s header over ``payload``, its CRC, MD5 and sizes recomputed."""
-    header, _ = _split((DATA / name).read_bytes())
-    crc = makeself._Cksum()
-    crc.update(payload)
-    header = re.sub(
-        rb'^CRCsum="[0-9]+"$', b'CRCsum="%d"' % crc.value(), header, flags=re.MULTILINE
-    )
-    header = re.sub(
-        rb'^MD5="[0-9a-f]+"$',
-        b'MD5="%s"' % hashlib.md5(payload).hexdigest().encode(),
-        header,
-        flags=re.MULTILINE,
-    )
-    for variable in (b"filesizes", b"totalsize"):
-        header = re.sub(
-            rb"^%s=\"[0-9]+\"$" % variable,
-            b'%s="%d"' % (variable, len(payload)),
-            header,
-            flags=re.MULTILINE,
-        )
-    return header + payload
 
 
 def test_a_payload_built_here_reads() -> None:
