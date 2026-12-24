@@ -20,7 +20,9 @@ import archivey
 from archivey import (
     ArchiveFormat,
     ArchiveMember,
+    ArchiveyConfig,
     MemberType,
+    detect_format,
     open_archive,
 )
 from archivey.cost import AccessCost, ListingCost, StreamCapability
@@ -92,6 +94,45 @@ def test_conflicting_format_on_directory_raises(simple_dir: Path) -> None:
     # the wrong data.
     with pytest.raises(archivey.ArchiveyUsageError, match="is a directory"):
         open_archive(simple_dir, format=ArchiveFormat.ZIP)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["backup.part2", "photos.zip.002", "photos.zip.001", "a.7z.003", "a.z01", "x.r00"],
+)
+@pytest.mark.parametrize("discover", [True, False])
+def test_a_directory_named_like_a_volume_opens(
+    tmp_path: Path, name: str, discover: bool
+) -> None:
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "f.txt").write_bytes(b"x")
+    config = ArchiveyConfig(discover_volumes=discover)
+    assert detect_format(folder, config=config).format == ArchiveFormat.DIRECTORY
+    with open_archive(folder, config=config) as reader:
+        assert [m.name for m in reader.members()] == ["f.txt"]
+
+
+def test_a_directory_named_like_a_volume_still_conflicts_with_a_file_format(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "a.zip.002"
+    folder.mkdir()
+    with pytest.raises(archivey.ArchiveyUsageError, match="is a directory"):
+        open_archive(folder, format=ArchiveFormat.ZIP)
+
+
+def test_a_relative_directory_is_the_one_opened_after_a_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("one", "two"):
+        (tmp_path / name / "tree").mkdir(parents=True)
+        (tmp_path / name / "tree" / "f").write_text(name, encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "one")
+    with open_archive("tree") as reader:
+        monkeypatch.chdir(tmp_path / "two")
+        [member] = reader.members()
+        assert reader.read(member) == b"one"
 
 
 @pytest.mark.parametrize("form", ["path", "str", "stream"])

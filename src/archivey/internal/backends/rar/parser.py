@@ -61,10 +61,12 @@ from archivey.internal.backends.rar.rar5 import (
     _parse_rar5,
     _Rar5Walk,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
-from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import SalvageState
@@ -83,7 +85,7 @@ def parse_rar_archive(
     max_members: int | None = _DEFAULT_MAX_MEMBERS,
     max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES,
     kdf_cache: RarKdfCache | None = None,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     name_fallback: NameFallback = NO_NAME_FALLBACK,
     salvage: SalvageState | None = None,
 ) -> RarArchive:
@@ -139,7 +141,7 @@ def parse_rar_volumes(
     max_members: int | None = _DEFAULT_MAX_MEMBERS,
     max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES,
     kdf_cache: RarKdfCache | None = None,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     name_fallback: NameFallback = NO_NAME_FALLBACK,
     volume_numbers: Sequence[int] | None = None,
     salvage: SalvageState | None = None,
@@ -537,7 +539,7 @@ def _parse_rar_volume(
     *,
     password: str | bytes | None,
     kdf_cache: RarKdfCache,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     volume_index: int,
     use_qo: bool = True,
     max_members: int | None,
@@ -649,7 +651,7 @@ def _parse_lost_start(
     start: int,
     password: str | bytes | None,
     kdf_cache: RarKdfCache,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     volume_index: int,
     max_members: int | None,
     max_metadata_bytes: int | None,
@@ -770,7 +772,7 @@ def open_forward_walk(
     *,
     password: str | bytes | None,
     kdf_cache: RarKdfCache,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     max_members: int | None,
     max_metadata_bytes: int | None,
     name_fallback: NameFallback = NO_NAME_FALLBACK,

@@ -260,7 +260,7 @@ def test_the_common_preset_is_pinned() -> None:
     assert FormatPolicy.COMMON.exclude == frozenset(
         {A.SHRINK, A.IMPLODE, A.REDUCE, A.DCL_IMPLODE}
     )
-    assert FormatPolicy.COMMON.plugins
+    assert FormatPolicy.COMMON.providers == {"archivey"}
     assert not FormatPolicy.COMMON.replace
     assert not FormatPolicy.COMMON.exclude_libraries
 

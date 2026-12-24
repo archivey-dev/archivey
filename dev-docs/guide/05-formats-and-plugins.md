@@ -140,14 +140,14 @@ The adapter also translates exceptions (the reader's `translate_exception`, then
 handler's), wraps a member stream that cannot seek in a `RespawnStream`, and declares
 the backend flags (`SUPPORTS_STREAMING_NON_SEEKABLE` is true for a sequential format).
 
-`register_builtin_format(entry)` builds a `ReadBackend` subclass for a built-in format,
-in the built-in group, from an entry of core's format table (`internal/format_table.py`).
-The entry carries everything the registry and detection need (magic, extensions,
-sequential, encoding, why it cannot stream, a trailer, a refinement check, a stub scan),
-so the handler module is imported only on the first open, probe or check of its format.
-A reader module never registers itself.
-`register_format(Handler)`, the public function, calls `register_plugin`, which builds
-the same kind of class and registers it **after** all built-in backends.
+`register_entry(registry, entry, provider=)` builds a `ReadBackend` subclass for a
+format from an entry like those of core's format table (`internal/format_table.py`). The
+entry carries everything the registry and detection need (magic, extensions, sequential,
+encoding, why it cannot stream, a trailer, a refinement check, a stub scan), so the
+handler module is imported only on the first open, probe or check of its format. A
+reader module never registers itself. `register_format(Handler)`, the public function,
+makes such an entry from what the handler declares and registers it with the same
+function, which puts any provider but archivey **after** all built-in backends.
 
 ### Why some built-in formats use the public interface
 
@@ -184,7 +184,8 @@ A plugin's format is a name like any other: `ContainerFormat` and `StreamFormat`
 open string types with a constant for each name archivey ships, and
 `ArchiveFormat("zoo")` is a plugin's. Building a name checks its spelling only;
 `open_archive` and the other calls refuse one no format goes by.
-`FormatInfo.from_plugin` says whether a format is a plugin's.
+`FormatInfo.provider` names the package that ships a format's code: `"archivey"`, or the
+`provider=` its registration gave.
 
 Three safety rules apply to plugins:
 
@@ -194,8 +195,8 @@ Three safety rules apply to plugins:
   extension.
 - **Plugin code is trusted code.** It runs in the caller's process. archivey's limits
   cover what the reader hands over (members, names, bytes), not the reader's own parser.
-- **No stability promise.** The interface, `FormatPolicy.replace` and
-  `FormatInfo.from_plugin` may change in any release, a patch release included. Pin the
+- **No stability promise.** The interface and `FormatPolicy.replace`
+  may change in any release, a patch release included. Pin the
   exact version.
 
 ### Codecs from outside
@@ -215,11 +216,12 @@ limits and end-of-stream checks as the built-in codecs.
 (2026-10-27). It can:
 
 - **`only=` / `exclude=`** restrict which containers and stream formats may open.
-  Detection still reports the true built-in format; the policy then refuses it, with a
-  message that names the setting.
-- **`plugins=False`** turns plugin formats off. An off plugin is left out of detection
-  altogether (magic, extensions, probe), so its code does not run and its signals cannot
-  shadow another plugin's (maintainer, 2026-10-28).
+  Detection still reports the true format, a plugin's included; the policy then refuses
+  it, with a message that names the setting. So a file does not read as one format under
+  one policy and as another under the next.
+- **`providers=`** lists the packages whose code may run, `"archivey"` among them. A
+  format of any other provider is left out of detection altogether (magic, extensions,
+  probe), so its code does not run. `FormatPolicy.COMMON` allows archivey's own only.
 - **`replace=`** swaps a built-in reader (ZIP, 7z, RAR, ISO, SquashFS, CAB or XAR) for an indexed plugin
   handler. The replacement gets the archive from its start in one file: no volumes, no
   stub.
