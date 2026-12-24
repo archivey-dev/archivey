@@ -1203,9 +1203,20 @@ def _decide_format(
             if followed is None:
                 raise
             resolved = followed
-            detected = detect_format_into(
-                slot.current, config=config, collector=collector
-            )
+            try:
+                detected = detect_format_into(
+                    slot.current, config=config, collector=collector
+                )
+            except FormatDetectionError as volume_exc:
+                if not from_source_callback(volume_exc):
+                    # Both passes missed. The error lists what either one left out, as
+                    # ``detect_format``'s does, which shares one receipt between them.
+                    volume_exc.unavailable_tiers = tuple(
+                        dict.fromkeys(
+                            exc.unavailable_tiers + volume_exc.unavailable_tiers
+                        )
+                    )
+                raise
         return _FormatDecision(
             resolved=resolved,
             format=detected.format,
@@ -1560,7 +1571,7 @@ def _open_resolved(
     try:
         # A backend that reads its index while it is built can take a change of a
         # remote object for damage it salvages or reports; the open ends with the
-        # change instead (``fsspec-integration`` design D7).
+        # change instead (``dev-docs/topics/remote-archives.md``).
         with raising_source_change(archive_source.remote_sources):
             # Only the backend's build sees the parent and the salvage request, so
             # detection's callbacks cannot join the nest; the first reader built

@@ -195,6 +195,9 @@ can use an accelerator and a static ratio. A random-access walk reads through a 
 with Python's default buffer size. The view seeks the shared stream before a read when
 the handle is not already there, so a member read never moves the walk. A streaming walk
 is the only reader of the forward stream, buffered, and member data is read through it.
+The buffer is a `ReadAheadStream` too (`BaseArchiveReader._buffered_forward_source`): an
+`io.BufferedReader` drops the bytes it took when a later read of the source raises, and
+the caller's next read would then start past them.
 On a plain tar from a pipe, that buffer fills from what has arrived
 (`ArchiveSource.arrived_view`), while its own reads still gather a whole block. So a
 short tar whose writer keeps the pipe open opens at once, and its members can be read.

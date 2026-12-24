@@ -882,7 +882,12 @@ class _FolderChecks(DelegatingStream):
             self._gap_target = None
             if whence == io.SEEK_CUR:
                 offset, whence = max(0, due + offset), io.SEEK_SET
-        pos = self._inner.seek(offset, whence)
+        try:
+            pos = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved part of the way, so nothing more is in order.
+            self._pos = None
+            raise
         if pos == 0:
             self._restart()
         elif pos != self._pos:

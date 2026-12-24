@@ -1,8 +1,8 @@
 """fsspec ``OpenFile`` sources and the remote fetch planner (``archivey.internal.remote``).
 
 The planner tests drive a :class:`RangeSource` over a recording file system, so each
-rule of ``fsspec-integration`` design D2 is checked on the exact ranges fetched,
-independent of any format. The source tests then open real archives from
+rule of ``dev-docs/topics/remote-archives.md`` §1 is checked on the exact ranges
+fetched, independent of any format. The source tests then open real archives from
 ``memory://``: the same listings and bytes as a ``BytesIO`` of the same data, the
 refused ``OpenFile`` fields, and the facts the source settles at open.
 """

@@ -35,6 +35,7 @@ The encoded header stays linear-only: no writer puts BCJ2 there.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import lzma
 import zlib
@@ -965,11 +966,25 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._checkClosed()
         if whence == io.SEEK_CUR and self._held:
             offset, whence = self.tell() + offset, io.SEEK_SET
-        self._position = self._inner.seek(offset, whence)
+        try:
+            position = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved the decoder part of the way, which only the decoder
+            # knows. The count goes on from there; the held bytes and the verdict
+            # belong to the place it left.
+            with contextlib.suppress(Exception):
+                position = self._inner.tell()
+                if position != self._position:
+                    self._moved_to(position)
+            raise
+        self._moved_to(position)
+        return position
+
+    def _moved_to(self, position: int) -> None:
+        self._position = position
         self._checked = False
         self._held = b""
         self._verdict = None
-        return self._position
 
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)

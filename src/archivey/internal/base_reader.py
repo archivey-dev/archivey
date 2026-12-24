@@ -267,6 +267,7 @@ from archivey.internal.streams.kept_errors import (
     drop_frames,
     without_frames,
 )
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     OverReadError,
@@ -276,6 +277,7 @@ from archivey.internal.streams.streamtools import (
     source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
+from archivey.internal.streams.streamtools.slice import SharedView
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
@@ -2417,6 +2419,33 @@ class BaseArchiveReader(ArchiveReader):
             return source
         return SeekCountingStream(source, counter)
 
+    def _buffered_forward_source(
+        self, source: ArchiveSource, buffer_size: int
+    ) -> ReadAheadStream:
+        """The buffer a streaming walk reads an uncompressed archive through, front to
+        back from where ``source`` is. It does not own ``source``.
+
+        A source error raises from the read that meets it and loses no bytes: that read
+        can be made again.
+        """
+        if not source.seekable():
+            # Each fill takes what has arrived, not a full buffer, so a short archive on
+            # a pipe whose writer keeps it open opens at once.
+            return ReadAheadStream(
+                cast("BinaryIO", source.arrived_view()),
+                buffer_size,
+                fill_arrived=True,
+                holds_errors=False,
+            )
+        # A view goes back to its own place after a read that raised.
+        return ReadAheadStream(
+            SharedView(self._track_source_seeks(source), lock=nullcontext()),
+            buffer_size,
+            # No ``rewind_oversize``: a pass reads each byte of its source once, which
+            # on a remote one is a range request saved per large member.
+            holds_errors=False,
+        )
+
     @property
     def bytes_decompressed(self) -> int:
         """Total decoded/output bytes counted while measurement was enabled, else 0.
@@ -3205,7 +3234,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _raise_source_change(self, cause: BaseException | None = None) -> None:
         """Raise ``SourceChangedError`` when the remote object this reader reads has
-        changed (``fsspec-integration`` design D7), with ``cause`` as its cause.
+        changed (``dev-docs/topics/remote-archives.md``), with ``cause`` as its cause.
 
         The walk ends here, in place of a clean end, an incomplete listing or another
         error. A backend handler built for damage (TAR's scan past the end-of-archive
@@ -5314,11 +5343,13 @@ class BaseArchiveReader(ArchiveReader):
             key=key,
         )
 
-    def _draw_stage_bytes(self, count: int, tally: ReadRatioTally, key: int) -> None:
+    def _draw_stage_bytes(
+        self, count: int, tally: ReadRatioTally, key: int, *, position: int
+    ) -> None:
         """Count ``count`` bytes a listing decode produced outside any stream (a
         salvage search's trial decode) as :meth:`_codec_stage` counts a stream's:
         toward ``ListingLimits.max_decoded_bytes`` and, under ``tally`` and ``key``,
-        the archive-wide ratio."""
+        which they bring to ``position``, the archive-wide ratio."""
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
 
         budget = self._stage_draws
@@ -5331,7 +5362,7 @@ class BaseArchiveReader(ArchiveReader):
         if limits.max_ratio is None:
             return
         refuse_past_archive_ratio(
-            tally.advance(key, count),
+            tally.advance(key, position),
             limits=limits,
             static_size=self._trusted_source_size(),
             consumed=self._live_consumed(),

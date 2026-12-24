@@ -98,8 +98,9 @@ Grouped by job, the rest:
 - **Passwords:** `password.py` (the candidate list and provider), `password_confirm.py`
   (the shared "is this really the right password?" ladder).
 - **Safety on the way out:** `filters.py` (the path checks every member passes), `link_watch.py`
-  (rechecking symlinks when a later member changes the tree), `bomb_tracker.py` (size,
-  ratio and count limits), `dry_run.py`, `long_paths.py`, `file_copy_pass.py`.
+  (rechecking symlinks when a later member changes the tree), `spellings.py` (which
+  names the disk makes one entry), `bomb_tracker.py` (size, ratio and count limits),
+  `dry_run.py`, `long_paths.py`, `file_copy_pass.py`.
 - **Diagnostics and errors:** `diagnostics_collector.py` (emission, counting, the policy,
   bounded retention), `logs.py` (logger names).
 - **External programs:** `external/` finds and runs command-line decompressors that are

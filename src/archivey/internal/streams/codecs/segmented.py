@@ -35,11 +35,16 @@ import bisect
 import io
 from typing import BinaryIO
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
-from archivey.internal.streams.codecs.segments import StreamSegment
+from archivey.internal.streams.child_process import is_no_verdict
+from archivey.internal.streams.codecs.segments import (
+    StreamSegment,
+    later_unit_damage,
+)
+from archivey.internal.streams.codecs.stdlib_takeover import _StdlibOnAcceleratorError
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
@@ -79,10 +84,14 @@ def engine_of(stream: object) -> DecompressorStream | None:
 
 def _keep_failed_units(stream: object) -> None:
     """Have the :class:`DecompressorStream` under ``stream`` keep the unit that failed
-    across a decoder swap, which :meth:`SegmentedStream.failed_bit` asks for."""
-    engine = engine_of(stream)
-    if engine is not None:
-        engine.keep_failed_units()
+    across a decoder swap, which :meth:`SegmentedStream.failed_bit` asks for; or the
+    one that takes over from an accelerator when the accelerator meets the damage."""
+    for _ in range(MAX_WRAPPER_DEPTH):
+        if stream is None:
+            return
+        if isinstance(stream, (DecompressorStream, _StdlibOnAcceleratorError)):
+            stream.keep_failed_units()
+        stream = getattr(stream, "_inner", None)
 
 
 def _caused_by(exc: BaseException, cause: BaseException) -> bool:
@@ -313,18 +322,28 @@ class SegmentedStream(ReadOnlyIOStream):
         if stream.tell() != offset:
             stream.seek(offset)
         try:
-            data = stream.read(n)
+            try:
+                data = stream.read(n)
+            except UnsupportedFeatureError as exc:
+                if number == 1 or from_source_callback(exc) or is_no_verdict(exc):
+                    # The first segment, the caller's own error, or a refusal by the
+                    # format policy: none of them says that this unit is damaged.
+                    raise
+                raise later_unit_damage(exc) from exc
         except CorruptionError as exc:
             # TruncatedError included: a segment's decode that ends on damage.
             if not from_source_callback(exc):
+                # A later read can raise the kept error again, from a decoder
+                # already given back: the bit is the first raise's. Finding it may
+                # read the source, and a read that raises there keeps nothing here:
+                # the next read meets the failure again and looks again.
+                if number not in self._failed_bits:
+                    bit, decoded = self._unit_bit(number), self._unit_decoded(number)
+                    self._failed_decoded[number] = decoded
+                    self._failed_bits[number] = bit
                 self._failure = (number, exc)
                 if number not in self._failed_at or offset < self._failed_at[number][0]:
                     self._failed_at[number] = (offset, KeptError.of(exc))
-                # A later read can raise the kept error again, from a decoder
-                # already given back: the bit is the first raise's.
-                if number not in self._failed_bits:
-                    self._failed_bits[number] = self._unit_bit(number)
-                    self._failed_decoded[number] = self._unit_decoded(number)
                 if number > 1:
                     # Its decoder is spent: nothing feeds it again, and a read that
                     # comes back restarts from a seek point (module docstring).
