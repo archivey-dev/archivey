@@ -40,9 +40,9 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import StreamNotSeekableError
-from archivey.formats import ReaderContext
 from archivey.internal.backends import apfs, dmg_encrypted, udif
 from archivey.internal.backends.dmg_reader import volume_names
+from archivey.internal.listing_limits import ListingDecodeCount
 from archivey.types import Verification
 from tests import apfs_build as a, dmg_build as d
 from tests.conftest import requires
@@ -2738,14 +2738,14 @@ def test_a_listing_over_max_decoded_bytes_is_refused_wherever_it_crosses(
     attribute. That is the listing's limit, not damage to the
     member, so a listing that ends is a whole one."""
     image = _CAPPED[name]()
-    steps: list[int] = []  # what each step of a whole listing has decoded so far
+    steps: list[int] = []  # the count after each step, the open's included
 
     def listed(
         cap: int | None, *, refused: bool = False
     ) -> list[tuple[str, int | None, str | None]]:
         config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
         with _open(image, config=config) as reader:
-            steps.clear()  # what the open decodes does not count
+            steps.clear()  # keeps the counts the listing reaches
             if refused:
                 with pytest.raises(ResourceLimitError, match="max_decoded_bytes"):
                     reader.members()
@@ -2754,15 +2754,15 @@ def test_a_listing_over_max_decoded_bytes_is_refused_wherever_it_crosses(
             assert not _codes(reader)
             return [(m.name, m.size, m.link_target) for m in members]
 
-    charge = ReaderContext.charge_listing_decoded
+    draw = ListingDecodeCount.draw
 
-    def recorded(self: ReaderContext, nbytes: int) -> None:
-        charge(self, nbytes)
-        steps.append(nbytes + (steps[-1] if steps else 0))
+    def recorded(self: ListingDecodeCount, n: int, inner: int | None = None) -> None:
+        draw(self, n, inner)
+        steps.append(self.drawn)
 
     with monkeypatch.context() as patched:
-        patched.setattr(ReaderContext, "charge_listing_decoded", recorded)
-        whole = listed(None)
+        patched.setattr(ListingDecodeCount, "draw", recorded)
+        whole = listed(1 << 40)
     assert steps
     totals = list(steps)
     for total in totals:
@@ -2802,6 +2802,8 @@ def test_a_volume_name_past_max_decoded_bytes_is_not_an_unnamed_volume() -> None
             limits = ListingLimits(max_decoded_bytes=cap)
             try:
                 reader = _open_source(source, limits)
+            except ResourceLimitError:
+                continue  # the open's own reads count with the first listing
             except OSError:
                 break  # the open itself needed that read
             with reader:
@@ -2829,7 +2831,8 @@ def test_a_refused_listing_leaves_the_archive_info_as_it_was() -> None:
     image = d.write_udif(
         disk.segments, tables=disk.tables, codec=d.ZLIB, run_sectors=8
     ).image
-    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=4095))
+    # Enough for what the open decodes, which counts with the first listing.
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=16_383))
     with _open(image, config=config) as reader:
         assert reader.info.extra["dmg.volumes"] == ["Good", ""]
         with pytest.raises(ResourceLimitError, match="max_decoded_bytes"):
