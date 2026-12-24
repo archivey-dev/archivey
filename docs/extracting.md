@@ -158,7 +158,8 @@ is written to `out/`. What's already in `out/` is looked at, though: the tempora
 empty copy of each file, folder and symlink there that a member's path runs into. That costs a
 listing of each folder of `out/` the extraction goes into, not a copy of everything in it. So the
 report shows what extracting into `out/` as it is now would do, with the path each member would be
-written to.
+written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
+drive or network share that doesn't take links: there the real run can still fail a member.
 A member that would clash with a file already in `out/` fails under the default `overwrite="error"`,
 as it would for real, and is skipped, replaced or renamed under the other policies.
 
@@ -333,6 +334,12 @@ symlinks apart. Archivey makes a directory link when the target is already a dir
 archive lists its members up front (ZIP, 7z, RAR and ISO do). Otherwise, as with a TAR archive or a
 pipe, a link starts as a file link, and when the run ends archivey remakes any link whose target
 turned out to be a directory.
+
+A junction already in the destination counts as a symlink to a folder. With `overwrite="replace"` a
+member of the same name replaces the junction, and the folder it points to stays as it is. A folder
+in the archive with the junction's name is a clash too, as it is with a symlink. A member that only
+has the junction in its path is written through it, if the junction leads to a folder inside the
+destination.
 
 Windows normally refuses paths of 260 characters or more unless its `LongPathsEnabled` setting is
 on. Archivey gets around the limit by handing Windows long paths in its extended form

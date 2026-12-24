@@ -8570,6 +8570,94 @@ def test_hardlink_write_is_atomic_over_an_existing_destination(
     assert not [p for p in dest.iterdir() if p.name.startswith(".archivey-tmp-")]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("kind", ["file", "hardlink"])
+def test_a_failed_replace_keeps_the_junction_it_would_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    dest = tmp_path / "out"
+    (dest / "full").mkdir(parents=True)
+    (dest / "full" / "keep.txt").write_bytes(b"mine")
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(dest / "ln"), str(dest / "full")],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    buf = io.BytesIO()
+    if kind == "file":
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("ln", b"PAYLOAD")
+        buf = io.BytesIO(buf.getvalue().replace(b"PAYLOAD", b"PAYLOAX", 1))
+    else:
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            tf.addfile(tarfile.TarInfo("f"))
+            link = tarfile.TarInfo("ln")
+            link.type, link.linkname = tarfile.LNKTYPE, "f"
+            tf.addfile(link)
+        buf.seek(0)
+
+        def no_space(*_args: object, **_kwargs: object) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(os, "link", no_space)
+    with open_archive(buf) as reader:
+        report = reader.extract_all(dest, overwrite="replace", on_problem="continue")
+    assert report.results[-1].status is ExtractionStatus.FAILED
+    assert (dest / "ln" / "keep.txt").read_bytes() == b"mine"
+    assert os.readlink(dest / "ln").endswith("full")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("target", ["full", "empty"])
+@pytest.mark.parametrize("kind", ["file", "dir", "symlink", "hardlink"])
+def test_replace_removes_a_junction_and_keeps_what_it_points_to(
+    tmp_path: Path, kind: str, target: str
+) -> None:
+    # ``lstat`` calls a junction a directory. A member that lands on one replaced it
+    # only when its target was empty, and a directory member merged into the target.
+    dest = tmp_path / "out"
+    (dest / "full").mkdir(parents=True)
+    (dest / "full" / "keep.txt").write_bytes(b"mine")
+    (dest / "empty").mkdir()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(dest / "ln"), str(dest / target)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        source = tarfile.TarInfo("f")
+        source.size = 1
+        tf.addfile(source, io.BytesIO(b"f"))
+        link = tarfile.TarInfo("ln")
+        if kind == "file":
+            link.size = 1
+            tf.addfile(link, io.BytesIO(b"f"))
+        else:
+            link.type, link.linkname = {
+                "dir": (tarfile.DIRTYPE, ""),
+                "symlink": (tarfile.SYMTYPE, "f"),
+                "hardlink": (tarfile.LNKTYPE, "f"),
+            }[kind]
+            tf.addfile(link)
+        if kind == "dir":
+            inside = tarfile.TarInfo("ln/new")
+            inside.size = 1
+            tf.addfile(inside, io.BytesIO(b"n"))
+    buf.seek(0)
+    with open_archive(buf) as reader:
+        report = reader.extract_all(dest, overwrite="replace")
+    assert all(r.status is ExtractionStatus.EXTRACTED for r in report.results)
+    if kind == "dir":
+        assert (dest / "ln" / "new").read_bytes() == b"n"
+    else:
+        assert (dest / "ln").read_bytes() == b"f"
+    # What the junction led to is as it was, with nothing written into it.
+    assert (dest / "full" / "keep.txt").read_bytes() == b"mine"
+    assert os.listdir(dest / "full") == ["keep.txt"]
+    assert os.listdir(dest / "empty") == []
+
+
 def test_hardlink_replaces_a_destination_symlink_without_following_it(
     tmp_path: Path,
 ) -> None:
