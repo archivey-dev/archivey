@@ -6434,7 +6434,13 @@ class ExtractionCoordinator:
             if (
                 self._overwrite is not OverwritePolicy.REPLACE
                 and dest not in self._current.parked
-            ) or not _is_windows_directory_link(dest, os.lstat(long_path(dest))):
+            ):
+                raise
+            in_the_way = False
+            # A name with nothing to look at leaves the move's own error.
+            with contextlib.suppress(OSError):
+                in_the_way = _is_windows_directory_link(dest, os.lstat(long_path(dest)))
+            if not in_the_way:
                 raise
         else:
             self._old_entry_gone(dest, _OldEntry.REPLACED)

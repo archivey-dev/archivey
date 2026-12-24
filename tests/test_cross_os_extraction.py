@@ -2576,6 +2576,32 @@ def test_a_directory_link_goes_only_once_the_new_entry_is_complete(
     assert os.listdir(dest / "d") == []
 
 
+def test_a_refused_move_onto_a_free_name_keeps_its_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PermissionError`` from the landing's move asks whether a Windows directory link
+    is in the way. With nothing at the name, that question fails with "not found",
+    which must not replace the refusal."""
+
+    def refuse(src: str, dst: str) -> None:
+        raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+
+    monkeypatch.setattr(os, "replace", refuse)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "a", b"x")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    (result,) = report.results
+    assert result.status is ExtractionStatus.FAILED
+    assert result.error is not None
+    cause = result.error.__cause__ or result.error
+    assert isinstance(cause, PermissionError)
+    assert os.listdir(dest) == []
+
+
 def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

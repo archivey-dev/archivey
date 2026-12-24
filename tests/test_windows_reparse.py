@@ -117,7 +117,9 @@ def test_a_junction_buffer_is_the_one_windows_lays_out() -> None:
         "\\\\server\\share\\dir",
         "\\\\?\\Volume{b75e2c83-0000-0000-0000-602f00000000}\\",
         "C:\\out\\..\\real",
-        "C:\\" + "x" * 9000,
+        pytest.param("C:\\" + "x" * 9000, id="past-the-buffer-limit"),
+        # Past the 16-bit fields that hold the names' lengths.
+        pytest.param("C:\\" + "x" * 40000, id="past-16-bits"),
     ],
 )
 def test_a_target_no_junction_can_have_is_refused(target: str) -> None:

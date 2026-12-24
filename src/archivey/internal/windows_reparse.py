@@ -185,11 +185,13 @@ def junction_reparse_data(target: str) -> bytes:
         raise OSError(errno.EINVAL, "Not a target a junction can have", target)
     substitute = f"\\??\\{target}".encode("utf-16-le", errors="surrogatepass")
     printed = target.encode("utf-16-le", errors="surrogatepass")
+    paths = substitute + b"\0\0" + printed + b"\0\0"
+    # Before the names' lengths are packed, which must fit in 16 bits.
+    if _HEADER.size + _NAMES.size + len(paths) > _MAX_REPARSE_BYTES:
+        raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), target)
     # The lengths leave out the NUL that ends each name; Windows requires both NULs.
     names = _NAMES.pack(0, len(substitute), len(substitute) + 2, len(printed))
-    payload = names + substitute + b"\0\0" + printed + b"\0\0"
-    if _HEADER.size + len(payload) > _MAX_REPARSE_BYTES:
-        raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), target)
+    payload = names + paths
     return _HEADER.pack(IO_REPARSE_TAG_MOUNT_POINT, len(payload), 0) + payload
 
 

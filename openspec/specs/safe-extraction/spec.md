@@ -2125,11 +2125,11 @@ permissions MAY appear only in a real extraction; a link that `dest`'s filesyste
 not create (exFAT, a network share that refuses symlinks) MAY fail only in a real
 extraction, as nothing is created there to find out; a symlink of `dest` that the OS
 will not create in the scratch directory is copied as an empty file (a junction whose
-target is a path on a drive is copied as a junction, which needs no privilege; any
-other junction is copied as a symlink, with the same exemption); an entry that cannot be copied (the
-scratch filesystem is full, or the name is too long there) is left out; and a path
-whose links expand past `PATH_MAX` cannot be resolved and is refused, so where the
-scratch directory's path and `dest`'s differ in length, a member whose resolution
+target is a path on a drive is copied as a junction, which needs no privilege; any other
+junction is copied as a symlink, with the same exemption); an entry that cannot be
+copied (the scratch filesystem is full, or the name is too long there) is left out; and
+a path whose links expand past `PATH_MAX` cannot be resolved and is refused, so where
+the scratch directory's path and `dest`'s differ in length, a member whose resolution
 passes that limit in only one of them MAY be refused in only one of the two runs. The
 scratch directory is on the temp directory's filesystem, so where that filesystem folds
 case and `dest`'s does not, or the other way round, a name in another case MAY meet a
