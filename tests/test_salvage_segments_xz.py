@@ -1334,7 +1334,11 @@ def test_a_filter_the_policy_excludes_is_no_damage_in_a_later_segment() -> None:
     lzma2: list[dict[str, Any]] = [{"id": lzma.FILTER_LZMA2}]
     x86: list[dict[str, Any]] = [{"id": lzma.FILTER_X86}, *lzma2]
     streams = [
-        bytearray(lzma.compress(raw[at : at + 20_000], filters=chain))
+        # The check is named: PyPy's lzma raises "Internal error" for a filter chain with
+        # the default -1.
+        bytearray(
+            lzma.compress(raw[at : at + 20_000], check=lzma.CHECK_CRC64, filters=chain)
+        )
         for at, chain in zip(
             range(0, len(raw), 20_000), [lzma2, lzma2, lzma2, x86, *[lzma2] * 9]
         )
