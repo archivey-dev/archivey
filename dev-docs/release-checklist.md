@@ -30,8 +30,9 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
       Do a TestPyPI dry run first (§6).
 - [ ] First release of a new package only (next: `archivey-package-formats`): you
       own its name on PyPI and TestPyPI since before `main` asked for the package (a
-      placeholder upload; a "pending publisher" reserves no name), and each has a trusted
-      publisher (the top of `publish.yml` lists the fields). The upload of archivey waits for it.
+      placeholder upload; a "pending publisher" reserves no name), and each has a
+      trusted publisher (the top of `publish.yml` lists the fields). The upload of
+      archivey waits for it.
 
 ---
 

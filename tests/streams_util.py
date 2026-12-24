@@ -635,6 +635,9 @@ def assert_seek_underflow_matches_bytesio(stream: BinaryIO) -> None:
     ``ValueError("Invalid offset")`` on the relative case, which a backend translator
     (ZIP) then reported as ``CorruptionError`` on an undamaged archive.
     """
+    # Before any read, where a forward seek may be deferred to the next read.
+    stream.seek(1)
+    assert stream.seek(-(1 << 30), io.SEEK_END) == 0
     content = stream.read()
     # A seek inside the member: a seek past the end is not what this test is about.
     start = min(5, len(content))
