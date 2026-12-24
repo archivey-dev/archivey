@@ -146,8 +146,8 @@ open, by the scan TAR, 7z, RAR and ISO share (`internal/trailing_scan.py`); a pi
 them at the end of the pass. A signed PE self-extractor's certificate table is not
 reported ([`7z.md`](7z.md) §6): with a payload end, from detection or, under a forced
 `format=ZIP`, read by `open_archive` from the same headers, the search and the scan stop
-before the table. Nor is anything after the end of a PE program resource that holds the
-archive ([`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §7). A tail
+before the table. Nor is the rest of a PE program that holds the archive as a resource
+([`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §7). A tail
 longer than the search window hides the end record from the search; the reader then
 walks the local headers from the start (the pipe's walk, seeking over sized members and
 scanning bit-3 ones for their descriptor, decoding nothing) and steps over the directory
