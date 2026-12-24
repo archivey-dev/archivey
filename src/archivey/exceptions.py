@@ -283,10 +283,11 @@ class SourceChangedError(ReadError):
     A fetch inside the size read at open came back short: the object is now shorter,
     so the bytes after that point belong to another object, or to none. Over HTTP an
     answer that names another size (a ``206`` or ``416`` ``Content-Range``, a whole
-    answer's ``Content-Length``) raises it too, for a longer object as well. It is not
+    answer's ``Content-Length``) raises it too, for a longer object as well, and so
+    does one that names another version (``ETag``, ``Last-Modified``). It is not
     damage, so it is not a :class:`CorruptionError`: reopen the archive and retry. A
-    replacement of the same length is not detected, nor a longer one on a store whose
-    answers name no size (``SOURCE_CHANGE_UNDETECTABLE``).
+    replacement of the same length is not detected where answers name no version, nor
+    a longer one where they name no size (``SOURCE_CHANGE_UNDETECTABLE``).
     """
 
 
@@ -412,11 +413,11 @@ class ResourceUnavailableError(ResourceLimitError):
     :class:`~archivey.config.ProcessIsolation` runs only in a child process cannot
     have one (a frozen application, a refused spawn), when a helper program such as
     ``unrar`` or ``unar`` cannot start because the system has no file descriptor,
-    memory or process slot for it, when a PPMd decoder process
-    cannot allocate the member's model (a container memory limit), and when a volume
-    file cannot be opened because the process is out of file descriptors. The data may
-    be valid: read it again with more memory, more descriptors, or where child
-    processes can start. Raising a limit in the config does not help.
+    memory or process slot for it, when no thread can start to run one, when a PPMd
+    decoder process cannot allocate the member's model (a container memory limit), and
+    when a volume file cannot be opened because the process is out of file descriptors.
+    The data may be valid: read it again with more memory, more descriptors, or where
+    child processes can start. Raising a limit in the config does not help.
 
     A subclass of :class:`ResourceLimitError`, so code that catches that type catches
     this one too.

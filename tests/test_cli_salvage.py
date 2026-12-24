@@ -93,6 +93,21 @@ def test_list_details_salvage_marks_found_members(
     assert line.split(None, 1)[1] == "by salvage (header_search)"
 
 
+def test_list_salvage_marks_a_zip_member_its_directory_leaves_out(
+    tmp_path: Path,
+) -> None:
+    from tests.test_zip_salvage import _make
+
+    path = tmp_path / "two.zip"
+    path.write_bytes(_make({"first.txt": b"1"}) + _make({"second.txt": b"2"}))
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_OK
+    assert [FOUND in line for line in out.splitlines() if ".txt" in line] == [
+        True,
+        False,
+    ]
+
+
 def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "intact.tar"
     path.write_bytes(_build(5).data)
@@ -201,3 +216,23 @@ def test_a_reserved_verb_with_salvage_stays_reserved(tmp_path: Path) -> None:
     code, _, err = _run(["hash", str(path), "--salvage"])
     assert code == EXIT_USAGE
     assert "--salvage" not in err
+
+
+def test_salvage_lists_and_extracts_the_segments_of_a_damaged_bz2(
+    tmp_path: Path,
+) -> None:
+    from tests.test_single_file_salvage import DATA, _bz2_damaged
+
+    path = tmp_path / "data.txt.bz2"
+    path.write_bytes(_bz2_damaged(3))
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    first, second = [line for line in out.splitlines() if "data.txt" in line][-2:]
+    assert FOUND not in first
+    assert "data.txt.segment-0002" in second and FOUND in second
+
+    dest = tmp_path / "out"
+    code, _, _ = _run(["extract", str(path), "--salvage", "-d", str(dest)])
+    assert code == EXIT_FAIL
+    [segment] = dest.rglob("data.txt.segment-0002")
+    assert DATA.endswith(segment.read_bytes())

@@ -114,7 +114,9 @@ touches a release or review-loop file, or whose format or codec code the templat
 script's `merge:` line names a decision of the maintainer's, and takes it off when a
 push removes the last one. That label reports too: a fork's pull request gets none, a
 cancelled run leaves it stale, and a label can be removed by hand, so the merging agent
-runs the base branch's script itself (`address-review-findings` §7).
+runs the base branch's script itself (`address-review-findings` §7). While a pull request
+has no `risk:` label, its `approvals` status fails and the dashboard does not queue it,
+since nothing says whether it needs a second model.
 
 **Opus reviews standard and deep pull requests, first look and fixes; Sonnet reviews
 light ones.** The round installs the project at the pull request's own lockfile (`uv
@@ -454,12 +456,12 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | Label | Waits for |
 | --- | --- |
 | `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's agent rounds of the current review phase (or 15 in all) spent with an Opus round owed (before its approval, or for the fixes of a proof pass or of a second model's findings), or a `merge: maintainer` pull request that is ready |
-| `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
+| `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or, on an approved head, threads left open or a title off the format (`CONTRIBUTING.md` §Pull request titles) |
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner) |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed, or the description edited with no thread open; until then, `next: fixes`) |
-| `next: ci` | CI, pending or red, on an approved head |
+| `next: ci` | CI, pending or red, on an approved head; when the dashboard's CI cell says "no macOS run", the head ran only as a stacked pull request: if no run with the macOS jobs starts, push (merge `main` in) |
 | `next: merge` | the merge queue: the dashboard enables squash auto-merge with the merge-queue App's token (once per head; not on a stacked pull request, and not again after a person turned it off or a queue run failed), or an agent does |
 | `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it and the `approvals` status fails while it is on. Put on a queued pull request, the dashboard's run on that label event takes it out of the queue (`release_held`, with the merge-queue App's token; without it, dequeue by hand), and the queue's own `approvals` job fails a held pull request whenever it builds a group. Those two `approvals` failures stop a merge only while `approvals` is a required check in the `main` ruleset (not yet, 2026-12-17); until then the dashboard alone enforces the hold, so never enable auto-merge on a held pull request by hand. Once the label comes off, the dashboard queues the head again |
 

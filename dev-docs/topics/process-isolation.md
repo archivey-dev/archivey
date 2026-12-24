@@ -127,7 +127,10 @@ children are reused across archives.
 - The pool keeps at most `MAX_IDLE` idle children. More are ended.
 - A child is ended after `MAX_DECODERS_PER_CHILD` decoders. A fault that corrupts memory
   without crashing at once could surface on a later decoder; the bound limits how long
-  such a state can live.
+  such a state can live. The decoders of one stream count as one
+  (`StreamConfig.child_stream`): they decode the same input, and a file of many tiny
+  gzip members would otherwise start a process for every 64. The re-run below still
+  covers each of them.
 - Idle children end at interpreter exit. A process made by `fork` forgets its parent's
   pool. A decoder used across a `fork` raises `ArchiveyUsageError`.
 

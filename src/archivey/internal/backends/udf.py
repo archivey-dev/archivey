@@ -37,11 +37,10 @@ import bisect
 import dataclasses
 import stat
 import struct
-import typing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from archivey.exceptions import (
     CorruptionError,
@@ -50,22 +49,15 @@ from archivey.exceptions import (
 )
 from archivey.types import ArchiveFormat
 
-# ``typing.override`` (Python 3.12) where there is one. A format written outside
-# archivey carries the same lines, so the module imports no internal name for it.
-if TYPE_CHECKING:
-    from typing_extensions import override
-else:
-    override = getattr(typing, "override", lambda method: method)
-
-
-# ECMA-167 2/9.1: the Volume Recognition Sequence starts at byte 32 768 and holds one
-# descriptor per 2048 bytes, whatever the block size.
+# ECMA-167 2/9.1: the Volume Recognition Sequence starts at byte 32 768.
 VRS_START = 32768
-_VRS_STRIDE = 2048
+# A recognition descriptor starts a new 2048-byte sector, or a new block where blocks
+# are larger (ECMA-167 2/8.4): 4096 is the only larger size ``_BLOCK_SIZES`` holds.
+_VRS_STRIDES = (2048, 4096)
 # How many Volume Recognition descriptors are looked at before giving up: the ISO 9660
 # descriptors come first on a bridge image, and real images have fewer than ten. A
 # structural bound, not a policy limit (format-iso spec): a scan guard far past what
-# any writer produces, and each step is one 2048-byte read.
+# any writer produces, and each step is one 6-byte read.
 _VRS_MAX = 64
 # Block sizes tried for the anchor at block 256 (ECMA-167 3/8.4.2.1). 2048 first:
 # every optical disc and every image writer uses it.
@@ -166,18 +158,32 @@ class UdfBudget(Protocol):
 def has_volume_recognition(read_at: _ReadAt) -> bool:
     """Whether the image's Volume Recognition Sequence names a UDF volume: a ``BEA01``
     followed by ``NSR02`` or ``NSR03``, after any ISO 9660 descriptors."""
-    extended = False
-    for index in range(_VRS_MAX):
-        data = read_at(VRS_START + index * _VRS_STRIDE, 6)
-        ident = data[1:6]
-        if ident == b"BEA01":
-            extended = True
-        elif ident in (b"NSR02", b"NSR03"):
-            if extended:
-                return True
-        elif ident == b"TEA01":
-            extended = False
-        elif ident not in (b"CD001", b"CDW02", b"BOOT2"):
+    for stride in _VRS_STRIDES:
+        begun = extended = False
+        for index in range(_VRS_MAX):
+            try:
+                data = read_at(VRS_START + index * stride, 6)
+            except CorruptionError:
+                if stride == _VRS_STRIDES[0]:
+                    raise
+                # A place only the wider step looks at. ``cue_sheet.DiscSource`` reads
+                # a sector past the session's descriptors at its address on the whole
+                # disc, which can be in another session's audio track: an error there.
+                break
+            ident = data[1:6]
+            if ident == b"BEA01":
+                begun = extended = True
+            elif ident in (b"NSR02", b"NSR03"):
+                if extended:
+                    return True
+            elif ident == b"TEA01":
+                extended = False
+            elif ident not in (b"CD001", b"CDW02", b"BOOT2"):
+                break
+        if not begun and index % 2 == 0:
+            # A plain ISO 9660 image: the wider step meets this place too, and stops.
+            # At an odd one, a UDF volume of 4096-byte blocks may start at the next
+            # block, after an odd number of 2048-byte ISO 9660 descriptors.
             return False
     return False
 
@@ -356,18 +362,13 @@ class UdfVolume:
         self._image_length = image_length
         self._archive_name = archive_name
         self._budget = budget
-        # The end the volume declares, once known; reads before it that come back
-        # short are a cut image.
-        self._declared_end = 0
-        self._integrity_end = 0
+        self._forget_sequence()
         self.block_size, anchor = self._find_anchor()
-        self._partitions: list[_Partition] = []
         # Every File Entry parsed, by each ICB (partition, block) that led to it,
         # with how many indirect entries lie between: many File Identifiers can name
         # one ICB, or ICBs of one indirect chain, and each block is then read,
         # checked and weighed once. Every such name shares the one frozen entry.
         self._entries: dict[tuple[int, int], tuple[UdfEntry, int]] = {}
-        self.volume_identifier = ""
         fsd_location = self._read_volume_descriptors(anchor)
         self.end = self._volume_end(anchor)
         self._root_icb = self._read_file_set(fsd_location)
@@ -498,6 +499,16 @@ class UdfVolume:
             return False
         return True
 
+    def _forget_sequence(self) -> None:
+        """Clear what a Volume Descriptor Sequence sets, before one is read: the reserve
+        sequence must not add its partitions to those of a main one that failed."""
+        # The end the volume declares, once known; reads before it that come back
+        # short are a cut image.
+        self._declared_end = 0
+        self._integrity_end = 0
+        self._partitions: list[_Partition] = []
+        self.volume_identifier = ""
+
     def _read_volume_descriptors(self, anchor: bytes) -> tuple[int, int, int]:
         """Parse the main Volume Descriptor Sequence (the reserve one when the main
         one does not parse), and return where the File Set Descriptor is."""
@@ -508,6 +519,7 @@ class UdfVolume:
         except CorruptionError:
             if not reserve[0]:
                 raise
+            self._forget_sequence()
             return self._read_sequence(*reserve)
 
     def _read_sequence(self, length: int, location: int) -> tuple[int, int, int]:

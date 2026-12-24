@@ -22,6 +22,9 @@ states the behaviour and links the row.
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
 
+How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
+[`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
+
 ## Guarantees
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
@@ -42,7 +45,7 @@ streaming read of a file, and a read from a pipe.
 | A read of a file yields each copy from `stream_members()` already marked current or not | A caller that acts on each member as it comes (writes it, indexes it) never acts on a copy the archive replaced. A file read has the whole directory before its first member, so it can mark each copy before it is yielded. From a pipe, `is_current` can change until the pass ends, as for every forward pass |
 | When a file read stops listing early (at a listing limit or a failure) before it keeps the directory's current copy of a name, the kept copy that the directory lists last is current | Each name the caller received has exactly one current copy. A copy the caller never received cannot replace one it did |
 | Every read weighs the central directory text it holds (names, extra fields, comments) against `max_metadata_bytes` as it arrives: a file read before it lists the first member, a pipe at the end of its pass | To list in data order, a file read holds the whole directory before the first member, and a pipe holds it to match each entry to a member it met. Without the weight, an archive could make archivey hold text that no limit counts (DR-9) |
-| A local header that stores another name: the member reads and keeps the central directory's name. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once archivey reads that header; a directory entry reports nothing, since extraction never reads its data | Real archives have this shape (another code page, or `\` where the directory has `/`), and unzip reads them. Every listed field comes from the directory (the CRC-32 below aside), so the local name changes nothing that archivey gives. `STRICT` refuses because a tool that trusts the local header shows another name (§6) |
+| A local header that stores another name: the member reads and keeps the central directory's name. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once archivey reads that header; a directory entry reports nothing, since extraction never reads its data. From a pipe, a member whose local name ends in `/` and holds no data comes from `stream_members()` as a directory with no stream; when the directory gives it a file's name and type, it is an empty file by the end of the pass, with this report | Real archives have this shape (another code page, or `\` where the directory has `/`), and unzip reads them. Every listed field comes from the directory (the CRC-32 below aside), so the local name changes nothing that archivey gives. `STRICT` refuses because a tool that trusts the local header shows another name (§6) |
 | A local header that names another compression method: the member is decoded by the local method in every read. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once its local header passes archivey's checks; a member another check refuses first may report from a pipe and not from a file (§2.2.2). The listing (`compression`, `extra["zip.compress_type"]`) keeps the directory's method | The local header is next to the data, and it is all that a pipe has, so decoding by it gives one result from every read. The CRC-32 still checks the bytes. `STRICT` refuses because a tool that trusts the directory decodes other bytes or fails. Every listed field comes from the directory (the CRC-32 below aside), and the report carries both methods (§6) |
 | Two headers that disagree on the encryption refuse the member, in every read: WinZip AES (method 99) in one header only, two AES records that differ in any field or one that is missing or unparseable, or the encryption bit in one header only | The AES record and the encryption bit decide how the bytes are decrypted. If the headers disagree, a file read and a pipe would decrypt different data. The error type can differ between a file and a pipe (§2.2.2) |
 | A file or link whose central CRC-32 is 0 over data, with a non-zero local CRC-32 and no data descriptor: the member reads, its digest and every check of its data use the local value, and it reports `MEMBER_LOCAL_CRC_USED`, which `STRICT` reads. A WinZip AE-2 member keeps its own check | Every Adobe AIR package stores `META-INF/AIR/hash` this way, and unzip reads it. The data is still checked, against the local value, so `STRICT` has nothing to refuse (§6) |
@@ -578,7 +581,10 @@ Windows path, so the parser normalizes it (`normalize_windows_link_target`, shar
 7z and with RAR5 redirect types 2 and 3): every `\` becomes `/`, a leading `\??\` or
 `\\?\` is dropped, and `UNC\` after it becomes `//`. So `\??\C:\Windows` lists as
 `C:/Windows`, `\??\UNC\srv\share` as `//srv/share` and `..\up\x` as `../up/x`, in
-all three formats. Extraction refuses a symlink target with a drive letter or a UNC root
+all three formats. A name that is neither a drive path nor `UNC\` after the prefix keeps
+it, spelled `//?/`: a junction to a mounted volume, `\??\Volume{guid}\`, lists as
+`//?/Volume{guid}/`, as `Volume{guid}/` alone would be a relative path the archive never
+stored (DR-1). Extraction refuses a symlink target with a drive letter or a UNC root
 at every policy and on every OS (maintainer ruling 2026-10-06, `safe-extraction`): on
 POSIX `C:/Windows` would otherwise be created as a relative link into a directory named
 `C:`, and on Windows the same archive is refused, so one archive would extract two ways.
@@ -818,7 +824,10 @@ ordinary archive can reach:
   writes it.
 - The bomb limits count what the pass stages while it is staged, so a member staged and
   then not placed, a member the `filter` drops included, can still stop a run under
-  `max_entries` or `max_extracted_bytes` that the file read completes.
+  `max_entries` or `max_extracted_bytes` that the file read completes. A member whose
+  name the destination already holds under `SKIP` or `ERROR` is staged without an entry
+  counted, for at most `max_entries` such members. So extracting into the same folder
+  again counts only what is missing, unless the folder already holds more than that.
 - A run stopped before placement (`on_problem="stop"`, `abort_on`, a limit, a `STRICT`
   refusal at the directory) leaves nothing of its own in the destination, where the
   file read keeps every member it wrote before the stop, links made.
@@ -1102,6 +1111,32 @@ streaming write via data descriptors and no longer does — the requirement went
 `2026-09-02-drop-unshipped-write-claims`, to be restored with the writing phase rather
 than edited around. The format-level fact it rested on survives in §1: a ZIP records late
 sizes in a DD, which is why bit 3 exists at all.
+
+### 2.6 Salvage mode
+
+With `ArchiveyConfig(salvage=SalvageLimits())` the reader works out which bytes the
+listed members, the directory and the end records take, and searches the rest for local
+headers (`zip/salvage.py`; the claims are `ZipReader._entry_claim` and
+`_walked_claims`). The default already lists what the directory holds, and with no
+usable directory what a walk over the local headers reaches (§2.2), so the search adds
+only:
+
+- members past the place where that walk stops: a destroyed local header, a last member
+  whose damaged size stepped over others, a start lost further than the walk scans;
+- members the directory of an intact archive leaves out: an archive with another one
+  appended, an entry deleted from the directory alone, members after the end record.
+
+The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`. An archive
+with an entry whose local header cannot be read counts as damaged. Bytes searched with
+no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact archive too, so
+an APK's signing block gives one.
+
+A local header has no checksum. What follows the data confirms it: a ZIP record, the end
+of the searched bytes, or for stored data its CRC-32. Only stored data is worth a CRC
+pass: an inner ZIP's headers are visible in it, and would be listed as members. A bit-3
+member's end is found by its descriptor, whose compressed size must be the distance from
+the data's start with a ZIP record after it. So a member whose descriptor or next header
+is destroyed is listed with no size and does not read.
 
 ## 3. In the wild
 
@@ -1471,7 +1506,7 @@ move.
 ./scripts/test.sh tests/test_zip.py tests/test_zip_aes.py \
     tests/test_zip_native_codecs.py tests/test_zip_multipassword.py \
     tests/test_volumes.py tests/test_volume_missing_part.py \
-    tests/test_zip_extra_fields.py
+    tests/test_zip_extra_fields.py tests/test_zip_salvage.py
 ```
 
 | Claim |
@@ -1488,6 +1523,7 @@ move.
 | Spanned set with a part missing names it; its last part alone, an explicit list of the wrong length or out of order (the archive starting inside the join, or the end record not in the last part), and an unjoinable segment are `TruncatedError`; the message for parts out of order says so |
 | A numbered part that is not on disk is `FileNotFoundError`, not an incomplete set |
 | Split checks do not fire on single-volume archives |
+| Salvage: intact archives read the same, hidden and past-damage members are listed and read, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
 | `7z -v` set joined, read across a part boundary, opened from any part |
 | Numbered-part discovery, ordering and gap rejection, `.zNN` left alone |
 | Joiner caches a few Path handles, cursor on sequential read |

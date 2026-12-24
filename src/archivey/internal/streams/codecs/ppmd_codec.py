@@ -27,7 +27,7 @@ from archivey.internal.config import (
     StreamConfig,
     check_decoder_memory,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
@@ -136,7 +136,7 @@ class PpmdCodec(StreamCodec):
         return deps.pyppmd.available()
 
     @override
-    def available(self, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS) -> bool:
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
         if super().available(excluded):
             return True
         from archivey.internal import kernels

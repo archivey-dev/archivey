@@ -61,6 +61,29 @@ Three other pages own parts of this, and this page links them rather than repeat
   - Any check that a magic hit is more than its bytes: two bytes `1f 8b` are `GZ` /
     `CERTAIN`, and the open fails.
 
+## Guarantees
+
+What callers may rely on about **what detection costs and what it left out**, with why
+each rule is worth keeping. The other rules of detection (which evidence wins, the tie
+rule, provenance) are in the
+[`format-detection`](../../openspec/specs/format-detection/spec.md) spec until they move
+here. Everything else on this page describes how detection works today and may change.
+
+| Guarantee | Why |
+| --- | --- |
+| **One budget covers every way in.** `ArchiveyConfig.detection_budget` bounds what `detect_format`, `open_archive` and `open_stream` read and decode before they answer. It takes a `DetectionBudget`, a preset or the preset's name | The same file cannot get two answers from two entry points under one config, and a service that opens untrusted files has one place to cap the work |
+| **Each field is an upper limit on the work it names**, plus the small fixed reads §4.1 names. `max_decode_output` bounds only the search for a TAR inside a compressed file; what another trial decode produces is bounded by fixed sizes (§4.1). When a call follows a self-extractor to its split volume, both files are detected, each under the full budget | A caller sizes the budget for its slowest store or its most hostile input. A limit that some step ignored would be no limit |
+| `BALANCED` is the default. `FAST` scans and decodes less, and `THOROUGH` checks a decoder's answer against more of the source. No preset searches a whole source, and detection never copies a pipe to disk | The three names cover the choice callers have without setting seven numbers. The cost of asking "what is this?" must not grow with the size of the file |
+| **A smaller budget can give a weaker answer, and the answer says so.** `FormatInfo.unavailable_tiers` lists each step that was skipped or cut short, with a reason. `BUDGET_EXHAUSTED`: a larger budget may change the answer. `CAPABILITY_UNAVAILABLE`: the step could not run here. A source that can seek, or a missing optional package, may change that; some inputs no decoder here can try, and then nothing does. `NOT_ENABLED_BY_POLICY`: a setting turns the step off, and the search is complete for what the settings ask. An empty list means nothing was skipped | This is what a caller branches on: whether to try again with more budget or a local copy, or to take the answer as final. Example: a `.tar.bz2` whose first block is larger than `FAST` decodes is reported as plain bzip2, with the budget named as the reason |
+| Branch on the `reason`, not on the `tier` name: the set of steps is open | A new detection step must not break a caller |
+| Two `FormatInfo` that differ only in `cost_receipt` and `unavailable_tiers` compare equal, and neither field shows in `repr` | Equality is about what the file is, not what it took to find out |
+| A budget field that is not a non-negative `int` raises `ArchiveyUsageError` naming the field | A wrong limit found at construction is cheaper than one that silently bounds nothing |
+
+`FormatInfo.cost_receipt` is always filled by detection and covers the whole call. Its
+counters are measurements for logging and tests, and follow the steps detection has
+today, so nothing in archivey or its docs asks a caller to branch on one. It is separate
+from the reader's `ArchiveInfo.cost`.
+
 ## 1. Shape
 
 Four facts about the problem produce most of the design.
@@ -124,10 +147,11 @@ disagree with the backend about what the format's magic is.
 ### 2.1 Near magic
 
 The first 4 KiB is compared against every signature that ends inside it. TAR's `ustar` at
-257 is in this set, so a plain tar is `CERTAIN`. zstd has a structural walk as well: it steps
-over skippable frames by their declared sizes, but only inside the bytes already peeked, and
-matches the regular frame behind them. A walk never triggers a larger read, so a skippable
-frame bigger than the window is a decline, not a new read.
+257 is in this set, so a plain tar is `CERTAIN`. zstd and LZ4 have a structural walk as
+well: it steps over skippable frames by their declared sizes, but only inside the bytes
+already peeked, and matches the zstd frame, LZ4 frame or LZ4 legacy stream behind them.
+A walk never triggers a larger read, so a skippable frame bigger than the window is a
+decline, not a new read.
 
 A near match is final, with one exception. A bzip2 or xz header can be the first block of
 a UDIF image, and the trailer step outranks those two hits (§2.4). Everything else the
@@ -501,6 +525,20 @@ When `detect_format` follows a stub to its volume, one receipt sums both passes 
 `passes` is 2. The stub's pass is usually the expensive one, a full SFX scan. A receipt
 from the second pass alone would hide most of the cost.
 
+**What a receipt may add up to.** Each counter stays within the field of its name, times
+`passes`. `unique_bytes_read` stays within the largest of the prefix, far and scan
+fields, plus the fixed reads that have no field: the eight chain headers and the end
+check, the 4 KiB executable header, the 512-byte trailer, and, after a scan, the
+validator allowance and the 65 634 bytes of the PE tail probe
+([`prefixed-archives.md`](prefixed-archives.md) §3). `prefix_bytes` is not compared,
+because it counts overlapping requests in full. Two charges are ceilings and not
+measurements: a content probe is charged the sample it was handed even when a header
+check turned it away, and a Brotli chain decode is charged its whole target.
+
+**A length is measured, never estimated.** A step is skipped as pointless only when the
+source is provably too short for it, counted from the caller's position and not from
+offset 0. The length of a pipe that has not ended is unknown.
+
 The receipt is separate from `ArchiveInfo.cost`, and the two are never summed. Detection
 runs before the reader, and a caller comparing sources wants each number on its own.
 
@@ -544,7 +582,7 @@ A backward seek puts the handle back. It does not re-read the prefix:
 | Seekable stream | Reads forward from the caller's position, restores it; the archive is taken to start where the caller positioned it | With no cheap size (`source_byte_size` is `None`), no tail past the prefix, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE`, §2.4) |
 | Non-seekable, through `open_archive` / `open_stream` | Peeks through the `ArchiveSource` replay prefix; the backend reads the same object and drains the prefix first | No tail, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE` when detection reaches that step and the source is 512 bytes or more). Length is unknown unless the source ends inside the peek, so the probes' length-based checks do not run |
 | Non-seekable, raw, to `detect_format` | Reads what it peeks | The caller loses those bytes unless it buffers the stream itself |
-| Remote (fsspec `OpenFile`) | Reads forward through the fetch planner; reads the `koly` block and the PE tail at one range request each, as on a path (`fsspec-integration` design D1) | Probe reads at an offset grow the prefix (§4.2): each seek would be a request |
+| Remote (fsspec `OpenFile`) | Reads forward through the fetch planner; reads the `koly` block and the PE tail at one range request each, as on a path (`fsspec-integration` design D1), and one more for each of the two records the PE tail names outside itself | Probe reads at an offset grow the prefix (§4.2): each seek would be a request |
 | Member stream (`ArchiveStream`): bare, under a buffer, through `open_archive`, or one volume of a list | Reads forward from the caller's position and restores it, like any seekable stream. A stored ZIP entry or an uncompressed TAR member, whose seek is a slice, has its tail read too (`seeks_to_end_are_cheap`) | No tail on a member that decodes, including the `koly` block (`trailer` is recorded as `CAPABILITY_UNAVAILABLE` when the source is 512 bytes or more), and probe reads at an offset grow the prefix (§4.2): a seek would re-decode. `seek_is_expensive` in `internal/source.py` looks through pass-through layers, an `ArchiveSource` keeps the answer for the stream it borrows, and a joined set answers for its volumes |
 | Directory | Nothing | Nothing to do |
 
@@ -634,7 +672,7 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 | The bytes win over the extension, with a conflict that names the winning evidence (§3.3) |
 | Extension-only detection is `GUESS` (§2.7) |
 | An empty source says it is empty (§2.7) |
-| zstd skippable frames are walked inside the peek only (§2.1) |
+| Skippable frames (zstd, LZ4) are walked inside the peek only (§2.1) |
 | Far magic runs before the probes, and a short source never pays for it (§2.3) |
 | The probe sample is the whole window, and small hits are re-checked whole (§2.6) |
 | Probe-only and extension-only failures are stamped; corroborated ones, and self-checking header hits, are not (§2.5, §2.6, §2.7) |
@@ -659,9 +697,7 @@ To see what a detection spent, print `info.cost_receipt` and `info.unavailable_t
 ## 9. References
 
 - Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) (the step
-  order, the tie rule, the probe guards, provenance) ·
-  [`detection-cost`](../../openspec/specs/detection-cost/spec.md) (budget, receipt,
-  skips)
+  order, the tie rule, the probe guards, provenance)
 - User docs: `docs/formats.md` §Detection
 - Decided against: `openspec/changes/archive/2026-09-25-detection-evidence-ledger/`
 - Related pages: [`prefixed-archives.md`](prefixed-archives.md) ·

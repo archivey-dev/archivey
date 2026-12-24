@@ -4,13 +4,13 @@ A :class:`~archivey.formats.FormatHandler` (a plugin's, or a built-in format wri
 against the public API, such as ar or CPIO) becomes a reader in three steps:
 
 1. **Registration.** :func:`register_plugin` (``archivey.formats.register_format``)
-   checks the handler (:func:`_check_plugin`) and builds one :class:`ReadBackend`
-   subclass for it (:func:`_backend_class`), whose class attributes carry the
-   handler's format, extensions, magic and probe. It registers that class after the
-   built-in backends, so a built-in signal always wins detection.
-   :func:`register_builtin_format` builds the same class for a built-in format and
-   registers it among the built-in backends. A ``FormatPolicy(replace=…)`` entry gets
-   its class from :func:`replacement_backend`, which is never registered.
+   checks the handler (:func:`_check_plugin`) and turns what it declares into an entry
+   (:func:`entry_of`) like those of core's format table. :func:`register_entry` takes
+   either one. It builds one :class:`ReadBackend` subclass (:func:`_backend_class`),
+   whose class attributes carry the format, extensions, magic and probe, and registers
+   it among the built-in backends for a format of archivey's own, and after them for
+   any other, so a built-in signal always wins detection. A ``FormatPolicy(replace=…)``
+   entry gets its class from :func:`replacement_backend`, which is never registered.
 2. **Selection.** Detection names the format from the registered classes' magic,
    extensions and probes. ``open_archive`` (and ``ReaderContext.open_nested``) then
    get the class from ``registry.BackendRegistry.reader_for_format``, which returns
@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import inspect
 import io
 import logging
 import lzma
@@ -57,6 +58,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -102,6 +104,7 @@ from archivey.internal.config import (
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
 from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
     add_plugin_spellings,
     plugin_spelling_clash,
@@ -110,6 +113,7 @@ from archivey.internal.format_table import HandlerEntry, load, replaceable_conta
 from archivey.internal.logs import detection as detection_logger
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
 from archivey.internal.nesting import MAX_NESTED_DEPTH, reading_inside
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates, unverified_data_error
@@ -120,6 +124,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
+from archivey.internal.providers import CORE_PROVIDER, check_new_provider, provider_name
 from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
@@ -137,7 +142,6 @@ from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWa
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
-    AnyStreamFormat,
     Codec,
     CodecId,
     CodecParams,
@@ -161,6 +165,7 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadOnlyIOStream,
     SharedSource,
+    SharedView,
     SlicingStream,
     check_read_size,
     ensure_bufferedio,
@@ -178,7 +183,6 @@ from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
-    drop_spanning_ceiling,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -196,8 +200,7 @@ from archivey.types import (
     MagicSignature,
     MemberStreams,
     MemberType,
-    PluginContainer,
-    PluginStream,
+    MissingComponent,
     StreamFormat,
     Verification,
 )
@@ -634,7 +637,7 @@ class _PluginAdapter(BaseArchiveReader):
 
     def _refuse_codec_off_by_policy(self, method: object) -> None:
         """Refuse a codec ``config.formats`` turns off, before its code runs."""
-        if not isinstance(method, (StreamFormat, PluginStream, CompressionAlgorithm)):
+        if not isinstance(method, (StreamFormat, CompressionAlgorithm)):
             return
         refusal = self._config.formats._codec_refusal(method)
         if refusal is not None:
@@ -645,7 +648,7 @@ class _PluginAdapter(BaseArchiveReader):
     def _decompress(
         self,
         data: BinaryIO,
-        method: CompressionAlgorithm | AnyStreamFormat,
+        method: CompressionAlgorithm | StreamFormat,
         size: int | None,
         properties: bytes | None,
         one_stream: bool = False,
@@ -663,7 +666,7 @@ class _PluginAdapter(BaseArchiveReader):
         whole_file = not one_stream
         call = "decompress_block" if block else "decompress"
         self._refuse_codec_off_by_policy(method)
-        is_stream = isinstance(method, (StreamFormat, PluginStream))
+        is_stream = isinstance(method, StreamFormat)
         if one_stream and is_stream and method not in _ONE_STREAM_FORMATS:
             raise UnsupportedFeatureError(
                 f"ReaderContext.{call}(one_stream=True) does not decode "
@@ -747,7 +750,7 @@ class _PluginAdapter(BaseArchiveReader):
     def _decompress_block(
         self,
         data: bytes,
-        method: CompressionAlgorithm | AnyStreamFormat,
+        method: CompressionAlgorithm | StreamFormat,
         size: int,
         one_stream: bool,
     ) -> bytes:
@@ -795,7 +798,7 @@ class _PluginAdapter(BaseArchiveReader):
     def _codec_params(
         self,
         codec: CodecId,
-        method: CompressionAlgorithm | AnyStreamFormat,
+        method: CompressionAlgorithm | StreamFormat,
         size: int | None,
         properties: bytes | None,
         *,
@@ -816,7 +819,7 @@ class _PluginAdapter(BaseArchiveReader):
         params = CodecParams(
             single_stream=not is_stream and codec in (Codec.BZIP2, Codec.LZMA_ALONE)
         )
-        if isinstance(method, PluginStream):
+        if is_plugin_name(method):
             # A registered codec parses its own properties (``CodecCall``).
             params = CodecParams(unpack_size=size, properties=properties)
         if codec is Codec.LZMA or codec is Codec.LZMA2:
@@ -1404,6 +1407,11 @@ class _PluginAdapter(BaseArchiveReader):
         # The inner archive's reader and packages are listed in the outer reader's
         # ``backends_used``, which is the only one the caller holds.
         reader._usage.report_backends_to(self._usage)
+        random_access = (
+            _OpenNest(reader, data, collector, first)
+            if isinstance(data, _TakenView)
+            else None
+        )
         try:
             pairs = iter(reader.stream_members())
             place = 0
@@ -1427,7 +1435,7 @@ class _PluginAdapter(BaseArchiveReader):
                         first,
                         member,
                         outer,
-                        on_demand=seekable,
+                        nest=random_access,
                     ),
                 )
         finally:
@@ -1694,20 +1702,57 @@ class IndexedReaderAdapter(_PluginAdapter):
         plugin_source._progress_reporter = source.progress_reporter
         plugin = self._plugin
         assert isinstance(plugin, IndexedFormatHandler)
-        with self._translated_errors(), self._handle_guard():
-            reader = plugin.open(plugin_source, context)
-            reader = self._resolve_returned(
-                reader,
-                key=("open",),
-                run=_call,
-                allow_provider=True,
-                method=f"{type(plugin).__name__}.open()",
+        opened: IndexedReader[Any] | None = None
+        try:
+            with self._translated_errors(), self._handle_guard():
+                reader = plugin.open(plugin_source, context)
+                reader = self._resolve_returned(
+                    reader,
+                    key=("open",),
+                    run=_call,
+                    allow_provider=True,
+                    method=f"{type(plugin).__name__}.open()",
+                )
+                if not isinstance(reader, IndexedReader):
+                    self._wrong_reader(reader, "open", "an IndexedReader")
+                opened = reader
+                self._listing_cost = self._declared_listing_cost(reader)
+        except BaseException:
+            # As _close_archive closes: reader, then source. A failing close() must not
+            # replace the error being raised.
+            try:
+                if opened is not None:
+                    with suppress(Exception), self._handle_guard():
+                        opened.close()
+            finally:
+                shared.close()
+            raise
+        self._indexed = opened
+        self._MEMBER_LIST_UPFRONT = self._listing_cost is ListingCost.INDEXED
+        return opened
+
+    def _declared_listing_cost(self, reader: IndexedReader[Any]) -> ListingCost:
+        """The reader's ``listing_cost``, checked: it goes into the public receipt, and
+        decides whether a peek may list the members."""
+        name = type(reader).__name__
+        # A reader written for archivey 0.6 may still say ``False`` here. Ignoring it
+        # would report the default, ``INDEXED``, and let a peek run its whole scan.
+        # Looked up without the reader's own ``__getattr__``, which may answer any name.
+        if inspect.getattr_static(reader, "member_list_upfront", None) is not None:
+            raise _plugin_bug(
+                TypeError(
+                    f"{name} sets member_list_upfront, which archivey no longer reads: "
+                    f"set listing_cost to a ListingCost instead"
+                )
             )
-        if not isinstance(reader, IndexedReader):
-            self._wrong_reader(reader, "open", "an IndexedReader")
-        self._indexed = reader
-        self._MEMBER_LIST_UPFRONT = reader.member_list_upfront
-        return reader
+        cost: object = reader.listing_cost
+        if not isinstance(cost, ListingCost):
+            raise _plugin_bug(
+                TypeError(
+                    f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
+                )
+            )
+        return cost
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
         """``ReaderSource.view``: a view of the shared source, marked with its span
@@ -1725,11 +1770,7 @@ class IndexedReaderAdapter(_PluginAdapter):
     @override
     def _cost(self, info: ReaderArchiveInfo) -> CostReceipt:
         return CostReceipt(
-            listing_cost=(
-                ListingCost.INDEXED
-                if self._indexed.member_list_upfront
-                else ListingCost.REQUIRES_SCANNING
-            ),
+            listing_cost=self._listing_cost,
             access_cost=AccessCost.SOLID if info.is_solid else AccessCost.DIRECT,
             stream_capability=StreamCapability.SEEKABLE,
             solid_block_count=None,
@@ -2021,6 +2062,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     # The inner listing settled the target (an empty one it reported): the outer
     # listing does not look for it in the data, nor report it again.
     copy._link_target_resolved = member._link_target_resolved
+    copy._link_target_absent = member._link_target_absent
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     return copy
@@ -2161,13 +2203,18 @@ class _NestedData(io.RawIOBase):
         inner: ArchiveMember,
         outer: ArchiveMember,
         *,
-        on_demand: bool = False,
+        nest: _OpenNest | None = None,
+        repeat: bool = False,
     ) -> None:
         self._stream = stream
-        # The inner reader reads with random access (a view of a seekable source):
-        # the data reads the inner archive only when read, so the outer walk moves
-        # past it without draining it, as a ``data_on_demand`` reader's.
-        self.on_demand = on_demand
+        # The listing read this archive, so what a read finds about the archive as a
+        # whole (bytes after its compressed stream, say) was reported then.
+        self._quiet = collector.archive_reports_muted if repeat else nullcontext
+        # The inner archive, when its reader reads with random access (a view of a
+        # seekable source): it can open the member again while the walk is inside it,
+        # and a walk that passes the data decodes nothing for it. ``None`` when the
+        # inner reader reads forward through the data.
+        self.nest = nest
         self._collector = collector
         self._first = first
         # What the inner reader attaches to its member while the data is read is
@@ -2180,6 +2227,11 @@ class _NestedData(io.RawIOBase):
         """Attach what the inner reader attaches from now on to ``member`` instead:
         the listed member, for data read again (``_reopen_nested``)."""
         self._outer = member
+
+    @property
+    def inner(self) -> ArchiveMember:
+        """The member as the inner reader listed it."""
+        return self._inner
 
     def _pass_on_diagnostics(self) -> None:
         attached = self._inner._diagnostics
@@ -2198,7 +2250,7 @@ class _NestedData(io.RawIOBase):
         stream = self._stream
         assert stream is not None
         try:
-            with self._collector.member_ids_from(self._first):
+            with self._collector.member_ids_from(self._first), self._quiet():
                 data = stream.read(len(buffer))
         finally:
             self._pass_on_diagnostics()
@@ -2211,7 +2263,7 @@ class _NestedData(io.RawIOBase):
             try:
                 stream = self._stream
                 if stream is not None:
-                    with self._collector.member_ids_from(self._first):
+                    with self._collector.member_ids_from(self._first), self._quiet():
                         stream.close()
                     self._pass_on_diagnostics()
             finally:
@@ -2219,9 +2271,58 @@ class _NestedData(io.RawIOBase):
 
 
 def _on_demand(data: object) -> bool:
-    """Whether a span's ``data`` reads its archive only when read
-    (:attr:`_NestedData.on_demand`)."""
-    return isinstance(data, _NestedData) and data.on_demand
+    """Whether the outer walk moves past a span's ``data`` without draining it, as past
+    a ``data_on_demand`` reader's: an inner reader gets past its own members, from a
+    pipe too, also past one it cannot decode."""
+    return isinstance(data, _NestedData)
+
+
+class _OpenNest:
+    """An inner archive a walk is inside, whose reader reads it with random access
+    (``view``, over the outer archive's source)."""
+
+    __slots__ = ("_collector", "_first", "_reader", "_view")
+
+    def __init__(
+        self,
+        reader: BaseArchiveReader,
+        view: _TakenView,
+        collector: DiagnosticCollector,
+        first: int,
+    ) -> None:
+        self._reader = reader
+        self._view = view
+        self._collector = collector
+        self._first = first
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the walk is still inside it: its view is closed with its reader, or
+        ended by a walk that moved on without reading the inner archive to its end."""
+        return not (self._view.ended or self._view.closed)
+
+    def open(self, inner: ArchiveMember, listed: ArchiveMember) -> _NestedData:
+        """The data of ``inner``, a member the inner reader has listed, from its
+        start. What that reader reports while it is read is attached to ``listed``.
+
+        Opened as the inner reader's own pass opens it, lazily and held to the ratio,
+        but beside that pass, which is suspended at a member whose stream is closed:
+        a data walk serves one stream at a time."""
+        reader = self._reader
+        stream = reader._lazy_member_stream(inner, register=False)
+        reader._apply_recovery_level(stream)
+        if reader._reports_member_read(inner):
+            stream = reader._reporting_stream(inner, stream)
+        reader._hold_to_ratio(stream, inner, counted_as=inner)
+        return _NestedData(
+            cast(BinaryIO, stream),
+            self._collector,
+            self._first,
+            inner,
+            listed,
+            nest=self,
+            repeat=True,
+        )
 
 
 class _Nest:
@@ -2429,6 +2530,7 @@ class _Decoded:
         "index",
         "name",
         "on_demand",
+        "opens_again",
         "prefix",
         "size",
         "stream",
@@ -2448,9 +2550,11 @@ class _Decoded:
         on_demand: bool = False,
     ) -> None:
         self.stream = stream
-        # The data reads its archive only when read (an inner reader with random
-        # access, ``_NestedData.on_demand``): the walk moves past it undrained.
+        # The walk moves past the data undrained (``_on_demand``).
         self.on_demand = on_demand
+        # The member is in an inner archive whose reader has random access
+        # (``_OpenNest``): a seek back opens it again there.
+        self.opens_again = False
         self.checked = checked
         # The span's digests as (name, expected): a rewalk must state the same ones.
         self.digests = _digest_values(digests)
@@ -2654,20 +2758,51 @@ class _DecodedWindow(ReadOnlyIOStream):
         return data
 
 
+# How many idle data walks an archive keeps (``_return_data_walk``).
+_IDLE_DATA_WALKS = 2
+
+
 class _DataWalk:
     """A walk started over to reach a member's decoded data again (random access):
     its views, the reader's walk, the next member's index and the data it handed out
-    last, which the next step drains."""
+    last, which the next step drains.
 
-    __slots__ = ("current", "next_index", "spans", "walk")
+    ``nest`` is the inner archive it is inside, when that one reads with random
+    access, and ``passed`` the members of it the walk has reached, by index: the walk
+    opens one of them again without starting over (``reopen``)."""
+
+    __slots__ = ("current", "nest", "next_index", "passed", "spans", "walk")
 
     def __init__(self, walk: _Walk, spans: Iterator[MemberSpan]) -> None:
         self.walk = walk
         self.spans = spans
         self.next_index = 0
         self.current: _Decoded | None = None
+        self.nest: _OpenNest | None = None
+        self.passed: dict[int, ArchiveMember] = {}
+
+    def reached(self, index: int, data: object) -> None:
+        """The walk is at the member ``index``, and its span carries ``data``. Data
+        that is not an inner archive's own stream (the reader replaced it) is not
+        noted, so only another walk reaches it again."""
+        if not isinstance(data, _NestedData) or data.nest is None:
+            return
+        if data.nest is not self.nest:
+            self.nest = data.nest
+            self.passed.clear()
+        self.passed[index] = data.inner
+
+    def can_go_back(self) -> bool:
+        """Whether the walk is inside an inner archive it can open members of again."""
+        return self.nest is not None and self.nest.is_open
+
+    def reaches(self, index: int) -> bool:
+        """Whether the member ``index`` is ahead of the walk, or one it passed and can
+        open again."""
+        return self.next_index <= index or (index in self.passed and self.can_go_back())
 
     def close(self) -> None:
+        self.passed.clear()
         try:
             if self.current is not None:
                 self.current.close()
@@ -2740,17 +2875,16 @@ class SequentialReaderAdapter(_PluginAdapter):
         # The decoded data (``MemberSpan.data``) of the member the listing walk
         # yielded last, until the walk moves on.
         self._listing_decoded: _Decoded | None = None
-        # Random access: an idle walk started over to reach decoded data, kept so a
-        # member opened next, further on, carries on from it (``_decoded_by_walk``).
+        # Random access: idle walks started over to reach decoded data, the last used
+        # last, kept so that a member opened next carries on from one
+        # (``_decoded_by_walk``).
         self._data_walk_lock = threading.Lock()
-        self._idle_data_walk: _DataWalk | None = None
+        self._idle_data_walks: list[_DataWalk] = []
         # Streams ``ForwardStream.decompress`` opened, closed with the reader. Random
         # access keeps each layer's codec and views by where it starts, so a walk
         # started over reads through the ones it opened before.
         self._layer_streams: list[BinaryIO] = []
-        self._layer_sources: dict[
-            tuple[int, int, StreamFormat | PluginStream], SharedSource
-        ] = {}
+        self._layer_sources: dict[tuple[int, int, StreamFormat], SharedSource] = {}
         # What the walk decodes on the reader's behalf, held to
         # ``decoder_limits.max_ratio`` while listing too (``_ratio_guarded``): the
         # layers' decoded bytes, each layer by its number, and the members' decoded
@@ -2876,14 +3010,18 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             return
         if self._streaming:
-            # On a pipe, the buffer fills from what has arrived, so a short archive
-            # whose writer keeps the pipe open opens at once (TAR's rule).
-            raw = source if source.seekable() else cast(BinaryIO, source.arrived_view())
             if source.seekable():
                 self._walk_start = source.tell()
-            self._owned_stream = cast(
-                BinaryIO, ensure_bufferedio(self._track_source_seeks(raw))
-            )
+                # A view: it goes back to its own place after an inner archive's reader
+                # moved the source (``_layer_forward``).
+                raw: BinaryIO = SharedView(
+                    self._track_source_seeks(source), lock=nullcontext()
+                )
+            else:
+                # On a pipe, the buffer fills from what has arrived, so a short archive
+                # whose writer keeps the pipe open opens at once (TAR's rule).
+                raw = self._track_source_seeks(cast(BinaryIO, source.arrived_view()))
+            self._owned_stream = cast(BinaryIO, ensure_bufferedio(raw))
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -3138,18 +3276,29 @@ class SequentialReaderAdapter(_PluginAdapter):
             skip,
             functools.partial(self._decompress_layer, walk, layer),
         )
-        shared = layer.shared
-        if seekable and shared is not None and not layer.drawn:
+        shared, base = layer.shared if seekable else None, 0
+        if self._walk_start is not None and not layer.drawn:
+            # A streaming walk over a file: its own stream is a view of the source too.
+            assert self._source is not None
+            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+            base = self._walk_start
+            # The inner reader read those bytes: the walk does not read them again.
+            layer.forward._pass_view_fn = stream.seek
+        if shared is not None and not layer.drawn:
             # The archive's own bytes on a seekable source: an inner archive a
             # reader takes (``ForwardStream.take``, ``_view_of_taken``) reads a view of
-            # them, so its reader can go back (maintainer ruling, 2026-11-22).
+            # them, so its reader can go back (maintainer ruling, 2026-11-22). In one
+            # streaming pass too: a decoder that fails then gives every byte before the
+            # damage, as with random access.
             def view(offset: int, n: int) -> BinaryIO | None:
                 size = shared.size
-                if size is None or offset + n > size:
+                if size is None or base + offset + n > size:
                     return None
-                return shared.view(offset, n)
+                return shared.view(base + offset, n)
 
             layer.forward._view_fn = view
+            if self._walk_start is None:
+                layer.forward._seek_fn = stream.seek
         return layer
 
     def _decompress_layer(
@@ -3157,7 +3306,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         walk: _Walk,
         parent: _Layer,
         offset: int,
-        stream_format: StreamFormat | PluginStream,
+        stream_format: StreamFormat,
     ) -> ForwardStream:
         """``ForwardStream.decompress``: a layer over the decoded bytes of the
         compression stream that starts at ``offset`` of ``parent``, which becomes the
@@ -3256,11 +3405,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 shared,
                 compressed=True,
-                layer_name=(
-                    stream_format.name.lower()
-                    if isinstance(stream_format, StreamFormat)
-                    else str(stream_format)
-                ),
+                layer_name=stream_format.name.lower(),
             )
         walk.layer = layer
         return layer.forward
@@ -3356,7 +3501,12 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._listing_decoded = None
                 with self._translated_errors(member.name), guard:
                     self._leave_decoded(decoded)
-                prefix += decoded.consumed
+                data = span.data if isinstance(span, MemberSpan) else None
+                passed = decoded.consumed
+                if isinstance(data, _NestedData) and data.nest is None:
+                    # The inner reader reads past what the caller left.
+                    passed = max(passed, decoded.size or 0)
+                prefix += passed
                 with boundary, guard:
                     span = self._walk_next(walk, winners=self._listing_walk.winners)
                 continue
@@ -3391,47 +3541,16 @@ class SequentialReaderAdapter(_PluginAdapter):
         if size is not None and codec.tell() == size:
             codec.read(1)
 
-    def _raise_members_the_codec_checked(self) -> None:
-        """Raise every listed file to ``CHECKSUM`` once the walk ends at the end of an
-        outer codec whose whole-stream checksum matched (a ``.cpio.gz`` trailer).
+    @override
+    def _outer_codec(self) -> BinaryIO | None:
+        return self._codec_stream
 
-        That checksum covers every decoded byte, so a member whose data is a slice of
-        those bytes is checked, read or not. Data a reader decodes itself
-        (``MemberSpan.data``) or a layer it starts with ``ForwardStream.decompress``
-        is decoded again from those bytes, so it is left to its own reads. A walk
-        cut short raises nothing. When the walk ended without that proof because a
-        frame has no check, the members marked as covered fall to what their own
-        reads reach (``drop_spanning_ceiling``). When the codec has a check and the
-        walk did not reach it, most likely because the archive ends early, that is
-        treated as damage: they keep the ceiling and are failures of every later
-        ``verify_all()`` (``_note_spanning_unreachable``).
-        """
-        codec = self._codec_stream
-        if codec is None:
-            return
-        proofs = ask_verification_proofs(codec)
-        if not (proofs.ended and proofs.content):
-            if proofs.frame_unchecked or not proofs.content_possible:
-                # A frame with no check: no read of this archive can check every
-                # byte, so the members marked as covered fall to what their own
-                # reads reach. That is the format, not damage.
-                for member in self._listed:
-                    drop_spanning_ceiling(member, Verification.LENGTH)
-            else:
-                # The check exists but this walk did not reach it, most likely
-                # because the archive ends early. Treated as damage: the ceiling
-                # stays and the covered members are failures of verify_all().
-                self._note_spanning_unreachable("codec", self._listed, None)
-            return
-        self._spanning_check_ran("codec")
-        for member in self._listed:
-            if self._codec_covers(member):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
+    @override
     def _codec_covers(self, member: ArchiveMember) -> bool:
-        """Whether ``member``'s data is a slice of the outer codec's decoded bytes,
-        which that codec's whole-stream checksum covers: not in a later segment of a
-        damaged stream."""
+        """As the base says, and not in a later segment of a damaged stream. Data a
+        reader decodes itself (``MemberSpan.data``) or a layer it starts with
+        ``ForwardStream.decompress`` is decoded again from the codec's bytes, so it is
+        left to its own reads."""
         record = member._raw
         outer = self._owned_stream if self._streaming else self._shared
         segments = self._salvage_segments
@@ -3636,6 +3755,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                 span.digests,
                 on_demand=_on_demand(data),
             )
+            decoded.opens_again = (
+                isinstance(data, _NestedData) and data.nest is not None
+            )
         forward = layer.forward
         if unlocked is PasswordConfirmVerdict.CONFIRMED and member.is_encrypted:
             # The walk unlocked the member's data with a confirmed password.
@@ -3650,32 +3772,73 @@ class SequentialReaderAdapter(_PluginAdapter):
             and member.link_target is None
             and not member._link_target_resolved
         ):
-            self._read_link_target(member, decoded, forward, length, index)
+            self._read_link_target(member, record, index)
         return member
 
     def _read_link_target(
-        self,
-        member: ArchiveMember,
-        decoded: _Decoded | None,
-        forward: ForwardStream,
-        length: int,
-        index: int,
+        self, member: ArchiveMember, record: _Span, index: int
     ) -> None:
         """Set a symlink's target from its data, for a format that stores it there
-        (``SequentialReader.link_target_in_data``), or report it too long."""
-        if decoded is not None:
+        (``SequentialReader.link_target_in_data``), or report it too long or damaged."""
+        decoded = record.decoded
+        target = b""
+        too_long = decoded is None and record.length > MAX_LINK_TARGET_BYTES
+        if not too_long:
             with self._translated_errors(member.name), self._handle_guard():
-                target = read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
-            if len(target) > MAX_LINK_TARGET_BYTES:
-                self._emit_link_target_too_long(member, member_id=index)
-            else:
-                member.link_target = target.decode("utf-8", errors="surrogateescape")
-        elif length > MAX_LINK_TARGET_BYTES:
+                target = (
+                    record.layer.forward.read_exact(record.length)
+                    if decoded is None
+                    else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
+                )
+        if too_long or len(target) > MAX_LINK_TARGET_BYTES:
             self._emit_link_target_too_long(member, member_id=index)
+            return
+        damage = self._link_target_damage(member, record, target)
+        if damage is None:
+            # The kernel's CPIO writer counts the target's ending NUL in its size. No
+            # target ends in one, so the NULs at the end are the writer's.
+            member.link_target = target.rstrip(b"\0").decode(
+                "utf-8", errors="surrogateescape"
+            )
+        elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
+            reason, message = self._locked_link_target_report(
+                member, unverified_data_error(damage.raw_message)
+            )
+            self._emit_link_target_unavailable(
+                member,
+                reason=reason,
+                message=message,
+                target_in_archive=True,
+                member_id=index,
+            )
         else:
-            with self._translated_errors(member.name), self._handle_guard():
-                target = forward.read_exact(length)
-            member.link_target = target.decode("utf-8", errors="surrogateescape")
+            self._report_unreadable_link_target(member, damage, member_id=index)
+
+    def _link_target_damage(
+        self, member: ArchiveMember, record: _Span, target: bytes
+    ) -> CorruptionError | None:
+        """What the checks of a member's data say about ``target``, a symlink's whole
+        data: the span's digests, and the listed size when a reader decoded it."""
+        expected = record.expected if record.expected is not None else member.hashes
+        size = member.size if record.decoded is not None else None
+        if not expected and not record.custom and size is None:
+            return None
+        parts = self._member_parts(
+            io.BytesIO(target),
+            member.name,
+            # Counted where it was read, by the walk.
+            track_output=False,
+            expected_hashes=expected or None,
+            expected_size=size,
+            custom_digests=record.custom,
+        )
+        try:
+            # The hasher can be the plugin's own.
+            with self._handle_guard(), self._member_stream(parts) as stream:
+                stream.read()
+        except CorruptionError as exc:
+            return exc
+        return None
 
     @override
     def _pass_reads_through_walk(self) -> bool:
@@ -3774,8 +3937,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                     rewind = RewindWarning(
                         codec_name=self._format.display_name,
                         suggest_install=False,
-                        # A seek back decodes the members before this one again too.
-                        min_redecode_bytes=decoded.prefix,
+                        # A seek back decodes the members before this one again too,
+                        # except in an inner archive that opens the member again.
+                        min_redecode_bytes=0 if decoded.opens_again else decoded.prefix,
                     )
             elif self._decoded_in_place(decoded):
                 # No handle lock: see ``_SpanWindow`` below.
@@ -3842,7 +4006,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
     ) -> BinaryIO:
         """``decoded``'s data, reached by a walk of its own (random
-        access): the idle one, when it is not past the member yet, or one from the
+        access): an idle one, when it is not past the member yet or is inside the
+        inner archive that holds it (``_DataWalk.reaches``), or one from the
         start of the archive. The members before it are read past, as the listing
         walk does: their decoded data drained, their stored data skipped. With
         ``allow_provider=False`` (a replacement open) a request the walk yields gets
@@ -3852,21 +4017,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         ``winners``, when given, are the winners of the handle's data. A fresh open
         fills them with the walk's; a replacement open walks with them, and takes
         the idle walk only when it unlocked what it passed with the same ones."""
-        with self._data_walk_lock:
-            data_walk, self._idle_data_walk = self._idle_data_walk, None
-        if data_walk is not None and (
-            data_walk.next_index > decoded.index
-            or (
-                winners is not None
-                and not allow_provider
-                and any(
-                    winners.get(key, won) != won
-                    for key, won in data_walk.walk.winners.items()
-                )
-            )
-        ):
-            self._close_data_walk(data_walk)
-            data_walk = None
+        data_walk = self._take_data_walk(
+            decoded.index, None if allow_provider else winners
+        )
         try:
             if data_walk is not None:
                 current, data_walk.current = data_walk.current, None
@@ -3888,11 +4041,14 @@ class SequentialReaderAdapter(_PluginAdapter):
                 if winners is not None and not allow_provider:
                     walk.winners.update(winners)
                 data_walk = _DataWalk(walk, self._new_walk(walk))
-            target = self._walk_to_decoded(
-                data_walk, decoded, allow_provider=allow_provider
-            )
+            if data_walk.next_index > decoded.index:
+                target = self._reopen_passed(data_walk, decoded)
+            else:
+                target = self._walk_to_decoded(
+                    data_walk, decoded, allow_provider=allow_provider
+                )
+                data_walk.next_index = decoded.index + 1
             data_walk.current = target
-            data_walk.next_index = decoded.index + 1
             if verdict is not None:
                 verdict[0] = target.unlocked
             if winners is not None and allow_provider:
@@ -3903,6 +4059,55 @@ class SequentialReaderAdapter(_PluginAdapter):
             if data_walk is not None:
                 self._close_data_walk(data_walk)
             raise
+
+    def _take_data_walk(
+        self, index: int, winners: Mapping[tuple[object, ...], SavedWinner] | None
+    ) -> _DataWalk | None:
+        """An idle walk that reaches the member ``index``, taken off the idle ones:
+        one that has it behind, inside an inner archive, before the one nearest in
+        front of it. With ``winners``, only one that unlocked what it passed with the
+        same passwords. ``None`` when the member needs a walk from the start."""
+        with self._data_walk_lock:
+            idle = [
+                walk
+                for walk in self._idle_data_walks
+                if walk.reaches(index)
+                and (
+                    winners is None
+                    or all(
+                        winners.get(key, won) == won
+                        for key, won in walk.walk.winners.items()
+                    )
+                )
+            ]
+            if idle:
+                best = max(idle, key=lambda walk: walk.next_index)
+                self._idle_data_walks.remove(best)
+                return best
+            passed = [w for w in self._idle_data_walks if not w.can_go_back()]
+            for walk in passed:
+                self._idle_data_walks.remove(walk)
+        # Closed before the new walk opens decoders of its own.
+        for walk in passed:
+            self._close_data_walk(walk)
+        return None
+
+    def _reopen_passed(self, data_walk: _DataWalk, decoded: _Decoded) -> _Decoded:
+        """The data of ``decoded``, a member ``data_walk`` passed inside the inner
+        archive it is in, opened again from there. The walk stays where it is."""
+        assert data_walk.nest is not None
+        data = data_walk.nest.open(
+            data_walk.passed[decoded.index], self._listed[decoded.index]
+        )
+        return _Decoded(
+            self._decoded_stream(data, decoded.index, data_walk.walk.layer),
+            decoded.checked,
+            decoded.index,
+            decoded.size,
+            decoded.name,
+            decoded.unlocked,
+            on_demand=True,
+        )
 
     def _walk_to_decoded(
         self, data_walk: _DataWalk, decoded: _Decoded, *, allow_provider: bool = True
@@ -3954,6 +4159,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                         with suppress(Exception), guard:
                             data.close()
                     raise
+                data_walk.reached(index, data)
                 return _Decoded(
                     self._decoded_stream(data, index, walk.layer),
                     span.checked,
@@ -3966,6 +4172,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             # A member on the way, read past under the name it is listed by.
             name = _listed_name(span)
+            if self._matches_listing(span, index):
+                data_walk.reached(index, data)
             with self._translated_errors(name), guard:
                 if data is not None:
                     self._leave_decoded(
@@ -3983,6 +4191,21 @@ class SequentialReaderAdapter(_PluginAdapter):
                     assert layer is not None
                     self._skip_data(layer.forward, span.data_length)
             index += 1
+
+    def _matches_listing(self, span: MemberSpan, index: int) -> bool:
+        """Whether a walk started over describes the member ``index`` as the listing
+        did. One that does not is left to a walk of its own, which refuses it
+        (``_check_rewalked``)."""
+        if index >= len(self._listed):
+            return False
+        record = self._listed[index]._raw
+        if not isinstance(record, _Span) or record.decoded is None:
+            return False
+        try:
+            self._check_rewalked(span, record.decoded)
+        except (ValueError, TypeError):
+            return False
+        return True
 
     def _leave_decoded(self, decoded: _Decoded) -> None:
         """The walk moves past ``decoded``: read what the caller left of it, so the
@@ -4065,14 +4288,28 @@ class SequentialReaderAdapter(_PluginAdapter):
         return LockedStream(stream, self._handle_lock)
 
     def _return_data_walk(self, data_walk: _DataWalk) -> None:
-        """Keep ``data_walk``, whose stream closed, for the next open, unless one is
-        kept already. Called from that stream's close, which holds the handle lock
-        when one is set (``_plugin_locked``)."""
+        """Keep ``data_walk``, whose stream closed, for the next open. Called from
+        that stream's close, which holds the handle lock when one is set
+        (``_plugin_locked``).
+
+        A walk inside an inner archive with random access is kept beside one more,
+        since it reaches members in front of it and behind it: an open in another
+        inner archive (a ``.deb``'s other tar) must not drop what it can go back to.
+        Any other walk is only good for what is ahead, so the last one replaces it."""
+        dropped: list[_DataWalk] = []
         with self._data_walk_lock:
-            if self._idle_data_walk is None and self._reader_open:
-                self._idle_data_walk = data_walk
-                return
-        self._close_data_walk(data_walk, guard=False)
+            if self._reader_open:
+                kept = []
+                for walk in self._idle_data_walks:
+                    (kept if walk.can_go_back() else dropped).append(walk)
+                kept.append(data_walk)
+                while len(kept) > _IDLE_DATA_WALKS:
+                    dropped.append(kept.pop(0))
+                self._idle_data_walks = kept
+            else:
+                dropped.append(data_walk)
+        for walk in dropped:
+            self._close_data_walk(walk, guard=False)
 
     def _close_data_walk(self, data_walk: _DataWalk, *, guard: bool = True) -> None:
         """Close ``data_walk``; ``guard=False`` when the caller holds the handle lock
@@ -4205,9 +4442,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         """Close the streams this adapter made. Safe to call more than once."""
         try:
             with self._data_walk_lock:
-                idle, self._idle_data_walk = self._idle_data_walk, None
-            if idle is not None:
-                self._close_data_walk(idle, guard=False)
+                idle, self._idle_data_walks = self._idle_data_walks, []
+            for data_walk in idle:
+                self._close_data_walk(data_walk, guard=False)
             decoded, self._listing_decoded = self._listing_decoded, None
             if decoded is not None:
                 with suppress(Exception):
@@ -4386,14 +4623,50 @@ _PLUGIN_CODECS: dict[CompressionAlgorithm, Codec] = {
 
 
 class _PluginBackend(ReadBackend):
-    """Base of the backend class :func:`register_plugin` builds for each plugin."""
+    """Base of the backend class :func:`_backend_class` builds for each entry."""
 
-    PLUGIN: ClassVar[type[FormatHandler]]
+    HANDLER: ClassVar[str | type[FormatHandler]]
+    """The handler, or its dotted path until the first open of the format."""
+
+    LOAD: ClassVar[Callable[[str], object]] = staticmethod(load)
+    """What imports ``HANDLER``: an installed package's own loader, which runs only that
+    package's files."""
 
     @classmethod
     def handler(cls) -> type[FormatHandler]:
-        """The handler this backend reads with."""
-        return cls.PLUGIN
+        """The handler this backend reads with, imported now if it was not yet."""
+        if isinstance(cls.HANDLER, str):
+            handler = cls.LOAD(cls.HANDLER)
+            assert isinstance(handler, type) and issubclass(handler, FormatHandler)
+            cls.HANDLER = handler
+        return cls.HANDLER
+
+    @classmethod
+    def handler_for_open(cls, archive_name: str | None) -> type[FormatHandler]:
+        """:meth:`handler`, where a package that cannot be used is the caller's to
+        hear about: one refused, or one whose module imports something missing."""
+        try:
+            return cls.handler()
+        except (PluginRefusedError, ImportError) as exc:
+            if cls.PROVIDER is None:
+                raise
+            reason = (
+                str(exc)
+                if isinstance(exc, PluginRefusedError)
+                else f"importing {cls.HANDLER} failed: {exc}"
+            )
+            fmt = cls.FORMATS[0]
+            raise PackageNotInstalledError(
+                f"Format {fmt.display_name} is not available: the package "
+                f"{cls.PROVIDER} cannot be used: {reason}",
+                missing=(
+                    MissingComponent(
+                        cls.PROVIDER, f"pip install {cls.PROVIDER}", reason=reason
+                    ),
+                ),
+                source_format=fmt,
+                archive_name=archive_name,
+            ) from exc
 
     @override
     def open_read(
@@ -4412,7 +4685,7 @@ class _PluginBackend(ReadBackend):
         end_offset: int | None = None,
         program_resources: ProgramResources | None = None,
     ) -> _PluginAdapter:
-        handler = self.handler()
+        handler = self.handler_for_open(archive_name)
         common = (
             handler(),
             source,
@@ -4522,7 +4795,7 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
     """Refuse a handler ``register_format`` cannot take, before anything is
     registered; return its format.
 
-    The handler must be one of the two shapes, with a new :class:`PluginContainer`
+    The handler must be one of the two shapes, with a new container name
     and an ``UNCOMPRESSED`` stream. Its ``format=`` spellings and extensions (with a
     sequential format's compressed pairs) must be new, so registering it never
     changes what an existing spelling or extension means.
@@ -4540,11 +4813,6 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
         raise ArchiveyUsageError(
             f"{plugin.__name__}.format must be an ArchiveFormat, got {fmt!r}"
         )
-    if not isinstance(fmt.container, PluginContainer):
-        raise ArchiveyUsageError(
-            f"{plugin.__name__}.format must use a PluginContainer member as its "
-            f"container, got {fmt.container!r}"
-        )
     sequential = issubclass(plugin, SequentialFormatHandler)
     if fmt.stream != StreamFormat.UNCOMPRESSED:
         raise ArchiveyUsageError(
@@ -4555,44 +4823,14 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
                 else "an indexed format inside a compression stream is not supported"
             )
         )
-    registry = get_registry()
-    if registry.registered_reader(fmt) is not None:
-        raise ArchiveyUsageError(f"Format {fmt.display_name} is already registered")
-    value = fmt.container.value
-    if value in {c.value for c in ContainerFormat}:
-        raise ArchiveyUsageError(
-            f"{plugin.__name__}: container value {value!r} is a built-in format's"
-        )
-    for other in registry.list_known_formats():
-        if isinstance(other.container, PluginContainer) and (
-            other.container.value == value
-        ):
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: container value {value!r} is already used by "
-                f"{other.display_name}"
-            )
-    for each in (fmt, *(compressed_formats(fmt) if sequential else ())):
-        clash = plugin_spelling_clash(each)
-        if clash is not None:
-            spelling, owner = clash
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: format= spelling {spelling!r} already names "
-                f"{owner.display_name}; choose a container value and member name no "
-                "format uses"
-            )
+    check_requires(plugin.__name__, plugin.requires)
+    if plugin.probe is not None and not callable(plugin.probe):
+        raise ArchiveyUsageError(f"{plugin.__name__}.probe must be callable or None")
     for ext in plugin.extensions:
         if not ext.startswith(".") or len(ext) < 2:
             raise ArchiveyUsageError(
                 f"{plugin.__name__}: extension {ext!r} must be a dot followed by at "
                 "least one character"
-            )
-    claimed = {ext.lower(): owner for ext, owner in registry.extension_map().items()}
-    for ext in _extensions(plugin, fmt, sequential=sequential):
-        owner = claimed.get(ext.lower())
-        if owner is not None:
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: extension {ext!r} is already claimed by "
-                f"{owner.display_name}"
             )
     for magic in plugin.magic:
         if magic.offset < 0 or not magic.data:
@@ -4600,20 +4838,232 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
                 f"{plugin.__name__}: magic {magic!r} needs a non-negative offset "
                 "and at least one byte"
             )
-        end = magic.offset + len(magic.data)
-        if sequential and end > INNER_CONTAINER_PROBE_BYTES:
+    entry = entry_of(plugin)
+    _check_entry(plugin.__name__, entry)
+    for ext, owner in _taken_extensions(entry).items():
+        raise ArchiveyUsageError(
+            f"{plugin.__name__}: extension {ext!r} is already claimed by "
+            f"{owner.display_name}"
+        )
+    return fmt
+
+
+def _check_entry(who: str, entry: HandlerEntry) -> None:
+    """Refuse a format of ``who`` (a handler, or an installed package) that archivey
+    cannot take beside the ones it has: its name or a ``format=`` spelling is another's,
+    or a signature of a sequential format ends too late."""
+    fmt = entry.format
+    get_registry().check_new_name(who, fmt.container)
+    for each in (fmt, *(compressed_formats(fmt) if entry.sequential else ())):
+        clash = plugin_spelling_clash(each)
+        if clash is not None:
+            spelling, owner = clash
+            raise ArchiveyUsageError(
+                f"{who}: format= spelling {spelling!r} already names "
+                f"{owner.display_name}; choose a container name no "
+                "format uses"
+            )
+    for offset, data in entry.magic:
+        end = offset + len(data)
+        if entry.sequential and end > INNER_CONTAINER_PROBE_BYTES:
             # Detection finds a sequential format inside a compression stream by this
             # magic, in the bytes it already decodes for TAR's: one that ends later
             # would make it decode more.
             raise ArchiveyUsageError(
-                f"{plugin.__name__}: magic {magic!r} ends at byte {end}; a sequential "
-                f"format's magic must end within the first {INNER_CONTAINER_PROBE_BYTES} "
-                "bytes"
+                f"{who}: magic 0x{data.hex()} at offset {offset} ends at byte {end}; a "
+                "sequential format's magic must end within the first "
+                f"{INNER_CONTAINER_PROBE_BYTES} bytes"
             )
-    if plugin.probe is not None and not callable(plugin.probe):
-        raise ArchiveyUsageError(f"{plugin.__name__}.probe must be callable or None")
-    check_requires(plugin.__name__, plugin.requires)
-    return fmt
+
+
+def _taken_extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
+    """The extensions of ``entry``, and those of a sequential format's compressed pairs,
+    that another format has, with that format."""
+    claimed = {
+        ext.lower(): owner for ext, owner in get_registry().extension_map().items()
+    }
+    return {
+        ext: owner
+        for ext in _extensions(entry)
+        if (owner := claimed.get(ext.lower())) is not None
+    }
+
+
+def _check_loaded(entry: HandlerEntry, provider: str, handler: object) -> None:
+    """Refuse an installed package's handler that is not what its manifest says.
+
+    archivey goes by the manifest, so what only the handler says would have no effect.
+    The manifest may say more, and an attribute at its default says nothing."""
+    fmt = entry.format
+    shape = SequentialFormatHandler if entry.sequential else IndexedFormatHandler
+    if not (isinstance(handler, type) and issubclass(handler, shape)):
+        problem = f"is no {shape.__name__}"
+    elif getattr(handler, "format", None) != fmt:
+        problem = f"does not read {fmt.display_name}"
+    else:
+        try:
+            differ = _unsaid(entry, entry_of(handler))
+        except Exception as exc:  # noqa: BLE001 - nothing has checked the class yet
+            problem = f"has a class attribute archivey cannot read: {exc}"
+        else:
+            if not differ:
+                return
+            problem = f"says something else for {', '.join(differ)}"
+    raise PluginRefusedError(
+        f"{provider} names {entry.handler} in its manifest, which {problem}"
+    )
+
+
+def _unsaid(entry: HandlerEntry, said: HandlerEntry) -> list[str]:
+    """What a handler sets, by its own entry ``said``, and its manifest leaves out."""
+    return [
+        f"{attribute} ({key} in the manifest)"
+        for attribute, key, has, wants in (
+            ("extensions", "extensions", said.extensions, entry.extensions),
+            ("magic", "signatures", said.magic, entry.magic),
+            ("probe", "probe", said.probe is not None, entry.probe is not None),
+            (
+                "supports_password",
+                "password",
+                said.supports_password,
+                entry.supports_password,
+            ),
+            ("uses_encoding", "encoding", said.uses_encoding, entry.uses_encoding),
+            ("requires", "requires", said.requires, entry.requires),
+            ("install_hint", "install_hint", said.install_hint, entry.install_hint),
+            (
+                "non_seekable_reason",
+                "non_seekable_reason",
+                said.non_seekable_reason,
+                entry.non_seekable_reason,
+            ),
+        )
+        if has and not _covers(wants, has)
+    ]
+
+
+def _covers(wants: object, has: object) -> bool:
+    """Whether the manifest's value says all the handler's does."""
+    if isinstance(has, tuple):
+        return isinstance(wants, tuple) and set(has) <= set(wants)
+    return has == wants
+
+
+def register_found(
+    registry: BackendRegistry,
+    entry: HandlerEntry,
+    *,
+    provider: str,
+    load: Callable[[str], object],
+) -> list[str]:
+    """Register a format of the installed package ``provider``, whose code ``load``
+    imports; return what was left out of it.
+
+    An extension is weak evidence, which unrelated formats share, so one that is taken
+    is left out alone. A name or a signature that is taken refuses the format.
+    """
+    who = f"the format {entry.format.container.value!r} of {provider}"
+    written, import_code = entry, load
+
+    def load(path: str) -> object:
+        loaded = import_code(path)
+        if path == written.handler:
+            _check_loaded(written, provider, loaded)
+        return loaded
+
+    if registry.hinted_package(entry.format.container) == provider:
+        return _register_hinted(registry, who, entry, provider=provider, load=load)
+    _check_entry(who, entry)
+    taken = {(sig.offset, sig.magic): sig.format for sig in registry.magic_entries()}
+    for offset, data in entry.magic:
+        owner = taken.get((offset, data))
+        if owner is not None:
+            raise ArchiveyUsageError(
+                f"{who}: its signature 0x{data.hex()} at offset {offset} is "
+                f"{owner.display_name}'s"
+            )
+    left_out: dict[str, ArchiveFormat] = {}
+    for ext in entry.extensions:
+        # ``.zoo``, or a pair made from it (``.zoo.gz``).
+        for owner in _taken_extensions(replace(entry, extensions=(ext,))).values():
+            left_out.setdefault(ext, owner)
+    entry = replace(
+        entry, extensions=tuple(e for e in entry.extensions if e not in left_out)
+    )
+    register_entry(registry, entry, provider=provider, load=load)
+    return [
+        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+        for ext, owner in left_out.items()
+    ]
+
+
+def register_hint(registry: BackendRegistry, entry: HandlerEntry) -> None:
+    """Keep the place of a format that a package of its own reads
+    (``format_table.HINTED_FORMATS``): its name, signatures and extensions, with a
+    stand-in for the reader."""
+    assert isinstance(entry.handler, str)
+    # Compared with the installed packages' names, which are in this form.
+    assert entry.handler == provider_name(entry.handler, call="", param="")
+    backend = _backend_class(entry, provider=entry.handler)
+    backend.READS_FOR = entry.handler
+    registry.register_hinted(backend)
+    registry.set_provider(entry.format.container, entry.handler)
+    for each in _spelled(entry):
+        add_plugin_spellings(each)
+
+
+def _register_hinted(
+    registry: BackendRegistry,
+    who: str,
+    entry: HandlerEntry,
+    *,
+    provider: str,
+    load: Callable[[str], object],
+) -> list[str]:
+    """Register a format in the place archivey keeps for ``provider``.
+
+    Detection goes by archivey's own signatures, trailers and extensions, so a file is
+    the same format whether or not the package is installed. One that only the package
+    lists is left out and reported: the package is newer than archivey's table.
+    """
+    kept = registry.registered_reader(entry.format)
+    if kept is None or kept.READS_FOR is None:
+        raise ArchiveyUsageError(f"{who}: it is registered already")
+    if entry.sequential != kept.STREAM_PAIRS:
+        raise ArchiveyUsageError(
+            f"{who}: archivey knows it as a format that is "
+            f"{'' if kept.STREAM_PAIRS else 'not '}read in one pass"
+        )
+    magic = tuple((sig.offset, sig.magic) for sig in kept.MAGIC)
+    extensions = tuple(kept.EXTENSIONS)
+    unknown = [
+        *(
+            f"signature 0x{d.hex()} at offset {o}"
+            for o, d in entry.magic
+            if (o, d) not in magic
+        ),
+        *(f"extension {ext!r}" for ext in entry.extensions if ext not in extensions),
+    ]
+    # Every signal that is data stays the table's.
+    entry = replace(
+        entry,
+        magic=magic,
+        extensions=extensions,
+        trailers=kept.TRAILER,
+        behind_stub=bool(kept.SFX_MAGIC),
+        stub_parser_scans=kept.SFX_PARSER_SCANS,
+    )
+    registry.register_hinted(_backend_class(entry, provider=provider, load=load))
+    return [
+        f"{who}: this archivey does not know its {each}, so it is not used"
+        for each in unknown
+    ]
+
+
+def _spelled(entry: HandlerEntry) -> tuple[ArchiveFormat, ...]:
+    """What a plugin's format is called by: itself, and its compressed pairs."""
+    pairs = compressed_formats(entry.format) if entry.sequential else ()
+    return (entry.format, *pairs)
 
 
 def check_requires(name: str, requires: object) -> None:
@@ -4633,18 +5083,17 @@ def compressed_formats(fmt: ArchiveFormat) -> tuple[ArchiveFormat, ...]:
     )
 
 
-def _extensions(
-    plugin: type[FormatHandler], fmt: ArchiveFormat, *, sequential: bool
-) -> dict[str, ArchiveFormat]:
-    """The plugin's extensions, and for a sequential format each one followed by a
+def _extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
+    """The entry's extensions, and for a sequential format each one followed by a
     compression stream's (``.cpio`` gives ``.cpio.gz``, ``.cpio.xz``, …)."""
-    extensions = dict.fromkeys(plugin.extensions, fmt)
-    if sequential:
+    fmt = entry.format
+    extensions = dict.fromkeys(entry.extensions, fmt)
+    if entry.sequential:
         for codec in single_file_codecs():
             if codec.stream_format is None:
                 continue
             pair = ArchiveFormat(fmt.container, codec.stream_format)
-            for ext in plugin.extensions:
+            for ext in entry.extensions:
                 for codec_ext in codec.extensions:
                     extensions[f"{ext}{codec_ext}"] = pair
     return extensions
@@ -4697,80 +5146,82 @@ def check_replacement(container: object, plugin: object) -> None:
 def replacement_backend(plugin: type[FormatHandler]) -> type[ReadBackend]:
     """The backend that reads a built-in container with ``plugin``, built once per
     plugin class. It is not registered, so detection never sees it."""
-    return _backend_class(plugin, plugin.format, {})
+    return _backend_class(entry_of(plugin))
 
 
 def _backend_class(
-    plugin: type[FormatHandler], fmt: ArchiveFormat, overrides: Mapping[str, object]
+    entry: HandlerEntry,
+    *,
+    provider: str | None = None,
+    load: Callable[[str], object] = load,
 ) -> type[_PluginBackend]:
-    """The :class:`ReadBackend` subclass that reads ``fmt`` with ``plugin``.
+    """The :class:`ReadBackend` subclass that reads ``entry``'s format.
 
-    It translates the handler's public declarations into the class attributes the
-    registry and detection read (``FORMATS``, ``EXTENSIONS``, ``MAGIC``,
-    ``CONTENT_PROBES``, ...), and its ``open_read`` builds the adapter. ``overrides``
-    sets attributes a plugin cannot declare (:func:`register_builtin_format`).
+    It translates the entry into the class attributes the registry and detection read
+    (``FORMATS``, ``EXTENSIONS``, ``MAGIC``, ``CONTENT_PROBES``, ...), and its
+    ``open_read`` builds the adapter. Code the entry names by path (the handler, a
+    probe, a refinement check, a stub validator) is imported on its first use, not here,
+    with ``load``. ``provider`` is the installed package the entry comes from.
     """
-    probe = plugin.probe
-    sequential = issubclass(plugin, SequentialFormatHandler)
-    magic = tuple(MagicSignature(m.offset, m.data, fmt) for m in plugin.magic)
+    fmt = entry.format
+    sequential = entry.sequential
+    magic = tuple(MagicSignature(offset, data, fmt) for offset, data in entry.magic)
     attrs: dict[str, object] = {
-        "PLUGIN": plugin,
+        "HANDLER": entry.handler,
+        "LOAD": staticmethod(load),
+        "PROVIDER": provider,
         "FORMATS": (fmt,),
         # A sequential format reads through every single-file compression stream;
         # the registry makes those pairs, so a codec registered later has one too.
         "STREAM_PAIRS": sequential,
-        "PAIR_EXTENSIONS": tuple(plugin.extensions) if sequential else (),
-        "EXTENSIONS": dict.fromkeys(plugin.extensions, fmt),
+        "PAIR_EXTENSIONS": entry.extensions if sequential else (),
+        "EXTENSIONS": dict.fromkeys(entry.extensions, fmt),
         "MAGIC": magic,
         "INNER_MAGIC": magic if sequential else (),
-        "CONTENT_PROBES": (((fmt, prefix_probe(probe)),) if probe is not None else ()),
-        "USES_ENCODING": bool(plugin.uses_encoding),
-        "SUPPORTS_PASSWORD": bool(plugin.supports_password),
+        "CONTENT_PROBES": (
+            ((fmt, prefix_probe(_lazy(entry.probe, load))),)
+            if entry.probe is not None
+            else ()
+        ),
+        "USES_ENCODING": entry.uses_encoding,
+        "SUPPORTS_PASSWORD": entry.supports_password,
         # A sequential format reads a pipe in a streaming pass, so it has no reason
         # to refuse one.
         "SUPPORTS_STREAMING_NON_SEEKABLE": sequential,
-        **(
-            {}
-            if sequential
-            else {
-                # Not sequential, so indexed: ``_check_plugin`` and
-                # ``check_replacement`` admit no other shape.
-                "NON_SEEKABLE_REASON": cast(
-                    "type[IndexedFormatHandler]", plugin
-                ).non_seekable_reason
-                or "its reader needs random access to the archive"
-            }
+        "INSTALL_HINT": entry.install_hint,
+        "REQUIRED_MODULES": entry.requires,
+        "TRAILER": entry.trailers,
+        "MAGIC_REFINEMENTS": tuple(
+            (base, _lazy(check, load)) for base, check in entry.refines
         ),
-        "INSTALL_HINT": plugin.install_hint,
-        "REQUIRED_MODULES": tuple(plugin.requires),
-        **overrides,
+        "SUPPORTS_SALVAGE": entry.salvage,
     }
-    return type(f"{plugin.__name__}Backend", (_PluginBackend,), attrs)
+    if not sequential:
+        attrs["NON_SEEKABLE_REASON"] = (
+            entry.non_seekable_reason or "its reader needs random access to the archive"
+        )
+    if entry.behind_stub:
+        attrs["SFX_MAGIC"] = magic
+        if entry.stub_validator is not None:
+            attrs["SFX_HIT_VALIDATOR"] = staticmethod(_lazy(entry.stub_validator, load))
+        attrs["SFX_PARSER_SCANS"] = entry.stub_parser_scans
+    handler = entry.handler
+    name = handler.rpartition(":")[2] if isinstance(handler, str) else handler.__name__
+    return type(f"{name}Backend", (_PluginBackend,), attrs)
 
 
-class _EntryBackend(_PluginBackend):
-    """A built-in backend built from its entry in core's format table: its handler
-    module is imported on the first open of its format, not when it registers."""
+def _lazy(
+    target: str | Callable[..., Any], load: Callable[[str], object] = load
+) -> Callable[..., Any]:
+    """``target``, or for a dotted path a function that imports the one it names on its
+    first call, with ``load``, and calls it.
 
-    HANDLER_PATH: ClassVar[str]
-    _loaded: ClassVar[type[FormatHandler] | None] = None
-
-    @classmethod
-    @override
-    def handler(cls) -> type[FormatHandler]:
-        if cls._loaded is None:
-            handler = load(cls.HANDLER_PATH)
-            assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-            cls._loaded = handler
-        return cls._loaded
-
-
-def _lazy(path: str) -> Callable[..., Any]:
-    """A function that imports the one ``path`` names on its first call, and calls it.
-
-    Its name is ``lazy <path>``, so a log line about it (a probe that raised) names the
-    function it stands for.
+    That function's name is ``lazy <path>``, so a log line about it (a probe that
+    raised) names the function it stands for.
     """
+    if not isinstance(target, str):
+        return target
+    path = target
     loaded: list[Callable[..., Any]] = []
 
     def call(*args: Any, **kwargs: Any) -> Any:
@@ -4782,85 +5233,87 @@ def _lazy(path: str) -> Callable[..., Any]:
     return call
 
 
-def entry_backend_class(
-    entry: HandlerEntry, overrides: Mapping[str, object]
-) -> type[_EntryBackend]:
-    """The backend class for a built-in format, from its entry alone.
-
-    The same attributes :func:`_backend_class` reads from a handler, read from the
-    entry, which ``tests/test_format_table.py`` holds to the handler; the probe is
-    imported on its first call and the handler on the first open.
-    """
-    fmt = entry.format
-    sequential = entry.sequential
-    magic = tuple(MagicSignature(offset, data, fmt) for offset, data in entry.magic)
-    attrs: dict[str, object] = {
-        "HANDLER_PATH": entry.handler,
-        "FORMATS": (fmt,),
-        "STREAM_PAIRS": sequential,
-        "PAIR_EXTENSIONS": entry.extensions if sequential else (),
-        "EXTENSIONS": dict.fromkeys(entry.extensions, fmt),
-        "MAGIC": magic,
-        "INNER_MAGIC": magic if sequential else (),
-        "CONTENT_PROBES": (
-            ((fmt, prefix_probe(_lazy(entry.probe))),)
-            if entry.probe is not None
-            else ()
-        ),
-        "USES_ENCODING": entry.uses_encoding,
-        "SUPPORTS_PASSWORD": entry.supports_password,
-        "SUPPORTS_STREAMING_NON_SEEKABLE": sequential,
-        **(
-            {}
+def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
+    """The entry for a handler registered as a class: what it declares, as data, and
+    the class and its probe themselves where core's table has their paths."""
+    sequential = issubclass(handler, SequentialFormatHandler)
+    return HandlerEntry(
+        handler,
+        handler.format,
+        extensions=tuple(handler.extensions),
+        magic=tuple((m.offset, m.data) for m in handler.magic),
+        probe=handler.probe,
+        supports_password=bool(handler.supports_password),
+        requires=tuple(handler.requires),
+        install_hint=handler.install_hint,
+        sequential=sequential,
+        uses_encoding=bool(handler.uses_encoding),
+        # Not sequential, so indexed: ``_check_plugin`` and ``check_replacement`` admit
+        # no other shape.
+        non_seekable_reason=(
+            None
             if sequential
-            else {
-                "NON_SEEKABLE_REASON": entry.non_seekable_reason
-                or "its reader needs random access to the archive"
-            }
+            else cast("type[IndexedFormatHandler]", handler).non_seekable_reason
         ),
-        "INSTALL_HINT": entry.install_hint,
-        "REQUIRED_MODULES": entry.requires,
-        **overrides,
-    }
-    name = entry.handler.rpartition(":")[2]
-    return type(f"{name}Backend", (_EntryBackend,), attrs)
+    )
 
 
-def register_builtin_format(
-    registry: BackendRegistry, entry: HandlerEntry, **overrides: object
-) -> type[ReadBackend]:
-    """Register in ``registry`` a built-in format written against ``archivey.formats``
-    from its entry in core's table, without importing its module
-    (:func:`entry_backend_class`).
+def register_entry(
+    registry: BackendRegistry,
+    entry: HandlerEntry,
+    *,
+    provider: str | None,
+    load: Callable[[str], object] | None = None,
+) -> None:
+    """Register in ``registry`` the format ``entry`` describes, built in or a plugin's.
 
-    The format keeps its built-in container, extensions, magic and place among the
-    built-in backends, so detection does not change and ``FormatInfo.from_plugin`` is
-    false. A sequential format's compressed pairs are spelled as a plugin's are
-    (``"ar.gz"``). ``overrides`` sets backend attributes a handler cannot declare
-    (``format_table._backend_attributes``).
+    ``provider`` is who ships it, and the one difference: archivey's own
+    (:data:`~archivey.internal.providers.CORE_PROVIDER`) goes among the built-in
+    backends, and any other after them all, so a built-in signal always wins detection.
+    A sequential format's compressed pairs get their spellings (``"ar.gz"``) either way;
+    a plugin's format gets its own too, which a built-in one has from its constant.
+    ``load`` imports the code of an installed package's entry.
     """
-    backend = entry_backend_class(entry, overrides)
-    registry.register_reader(backend)
-    if entry.sequential:
-        assert entry.format.container in format_args.PAIR_SPELLED_CONTAINERS
-        for each in compressed_formats(entry.format):
-            add_plugin_spellings(each)
-    return backend
-
-
-def register_plugin(plugin: type[FormatHandler]) -> None:
-    """Build the backend class for ``plugin`` and register it (``register_format``)."""
-    fmt = _check_plugin(plugin)
-    backend = _backend_class(plugin, fmt, {})
-    get_registry().register_plugin_backend(backend)
-    for each in (fmt, *(compressed_formats(fmt) if backend.STREAM_PAIRS else ())):
+    backend = (
+        _backend_class(entry)
+        if load is None
+        else _backend_class(entry, provider=provider, load=load)
+    )
+    pairs = compressed_formats(entry.format) if entry.sequential else ()
+    if provider == CORE_PROVIDER:
+        registry.register_reader(backend)
+        assert (
+            not pairs or entry.format.container in format_args.PAIR_SPELLED_CONTAINERS
+        )
+        spelled = pairs
+    else:
+        registry.register_plugin_backend(backend)
+        registry.set_provider(entry.format.container, provider)
+        spelled = _spelled(entry)
+    for each in spelled:
         add_plugin_spellings(each)
 
 
-def registered_plugins() -> tuple[type[FormatHandler], ...]:
-    """The plugins :func:`register_plugin` registered, in registration order."""
-    backends = get_registry().plugin_backends()
-    return tuple(cast("type[_PluginBackend]", cls).handler() for cls in backends)
+def register_plugin(
+    plugin: type[FormatHandler], *, provider: str | None = None
+) -> None:
+    """Check ``plugin`` and register its entry (``register_format``)."""
+    provider = check_new_provider(provider, call="register_format()")
+    _check_plugin(plugin)
+    register_entry(get_registry(), entry_of(plugin), provider=provider)
+
+
+def registered_needs() -> tuple[tuple[ContainerFormat, str, tuple[str, ...]], ...]:
+    """Each plugin format's container, the name of its handler and the modules it
+    requires, in registration order. Imports no handler."""
+    needs: list[tuple[ContainerFormat, str, tuple[str, ...]]] = []
+    for cls in get_registry().plugin_backends():
+        handler = cast("type[_PluginBackend]", cls).HANDLER
+        name = (
+            handler.rpartition(":")[2] if isinstance(handler, str) else handler.__name__
+        )
+        needs.append((cls.FORMATS[0].container, name, cls.REQUIRED_MODULES))
+    return tuple(needs)
 
 
 @contextmanager
@@ -4872,15 +5325,19 @@ def registration_scope() -> Generator[None]:
     table :func:`register_plugin` writes; a table that function comes to write is saved
     here too, next to the others.
     """
+    from archivey.internal import autoload
+
     registry = get_registry()
     restore_registry = registry.save_plugin_state()
     restore_codecs = save_codec_state()
+    restore_packages = autoload.save()
     spellings = dict(format_args._plugin_spellings)
     try:
         yield
     finally:
         restore_registry()
         restore_codecs()
+        restore_packages()
         registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

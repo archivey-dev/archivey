@@ -23,7 +23,9 @@ as in every format archivey reads.
 
 Hard links are files that share a device and inode number. binary and odc store the
 data with every link; this reader lists the first as a ``FILE`` and the later ones as
-``HARDLINK`` members to it, whose copy of the data is skipped. newc and crc store the
+``HARDLINK`` members to it, whose copy of the data is skipped. Those variants keep few
+bits of the inode number, so two unrelated files can share one: a later file whose data
+has another size than the first's is a ``FILE`` of its own. newc and crc store the
 data with the **last** link only, the earlier ones empty. archivey's hard links name an
 earlier member only, so the reader holds the empty links back until the link with the
 data arrives, yields that one as the ``FILE``, then the held ones as ``HARDLINK``
@@ -76,7 +78,14 @@ from archivey.formats import (
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveInfoExtra, ArchiveMember, MemberType
+from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
+    ArchiveFormat,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    CpioExtra,
+    MemberType,
+)
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -265,11 +274,12 @@ class Sum32:
 
 @dataclass
 class _LinkGroup:
-    """The links of one newc file seen so far: the latest member that carried data,
-    once one has arrived (a later empty link names it), and the empty links held back
-    until one does."""
+    """The links of one file seen so far: the latest member that was yielded as the
+    file (a later empty link names it); in binary and odc, the first one of each size;
+    and in newc and crc, the empty links held back until the data arrives."""
 
     name: str | None = None
+    by_size: dict[int, str] = field(default_factory=dict)
     held: list[tuple[ArchiveMember, _Scan | None]] = field(default_factory=list)
 
 
@@ -346,7 +356,7 @@ class CpioReader(SequentialReader):
         variant = self._variant
         extra = ArchiveInfoExtra({})
         if variant is not None:
-            extra["cpio.variant"] = variant.value
+            extra[CpioExtra.VARIANT] = variant.value
         # A header variant is not a version: like TAR's, it is not in format_version.
         return ReaderArchiveInfo(extra=extra)
 
@@ -354,7 +364,7 @@ class CpioReader(SequentialReader):
 
     @override
     def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-        groups: dict[tuple[tuple[int, int], int], _LinkGroup] = {}
+        groups: dict[tuple[object, ...], _LinkGroup] = {}
         # Salvage (``ArchiveyConfig(salvage=...)``): the layer's search, the first
         # damage the walk met, where the next search starts, and the origin of the
         # candidate positions (0, or a header found after a lost start).
@@ -455,19 +465,34 @@ class CpioReader(SequentialReader):
             member = self._member(header, raw)
             size = header.file_size
             # A file that shares its inode with another.
-            key = (header.dev, header.ino)
+            key: tuple[object, ...] = (header.dev, header.ino)
+            if not self._defers_link_data(header):
+                # binary and odc cut the inode number to 16 or 18 bits, so unrelated
+                # files can share it. The names of one file also share what its inode
+                # holds, and every header repeats it.
+                key += (header.mode, header.uid, header.gid, header.nlink, header.mtime)
             linked = member.type is MemberType.FILE and header.nlink > 1
             if linked:
                 group = groups.setdefault(key, _LinkGroup())
                 # A conforming newc or crc writer stores the data with one link only.
                 # A later name that carries data of its own anyway is read as a file
-                # of its own, as GNU cpio's copy-in and 7-Zip extract it.
-                own_data = size > 0 and self._defers_link_data(header)
+                # of its own, as GNU cpio's copy-in and 7-Zip extract it. binary and
+                # odc repeat the data with every link, so data of a size the group
+                # does not have yet is another file, alike in all that the key holds.
+                # In odc, a later name with no data is a link and no file of its own:
+                # afio stores later links with no data.
+                if self._defers_link_data(header):
+                    own_data = size > 0
+                else:
+                    own_data = size not in group.by_size and (
+                        size > 0 or header.variant is not Variant.ODC
+                    )
                 if group.name is not None and not own_data:
                     # A later link of a file already yielded. binary and odc repeat
-                    # the data here, which is skipped as the span's unread bytes.
+                    # the data here, which is skipped as the span's unread bytes; afio
+                    # (odc only) leaves it out.
                     member.type = MemberType.HARDLINK
-                    member.link_target = group.name
+                    member.link_target = group.by_size.get(size, group.name)
                     member.size = None
                 elif size == 0 and self._defers_link_data(header):
                     # newc keeps the data with the last link: hold this one back,
@@ -487,6 +512,8 @@ class CpioReader(SequentialReader):
                     # The link that is yielded as the FILE: the first one in binary
                     # and odc, the one carrying the data in newc and crc.
                     group.name = member.name
+                    if not self._defers_link_data(header):
+                        group.by_size[size] = member.name
             if scan is not None:
                 scan.report(salvage, member)
             yield MemberSpan(member, size, self._digests(header, member))
@@ -506,7 +533,9 @@ class CpioReader(SequentialReader):
     def _read_entry(
         self, stream: ForwardStream, variant: Variant | None
     ) -> tuple[Header, bytes]:
-        """The next header and its name, the NUL taken off, and the name's padding.
+        """The next header and its name, and the name's padding. The NULs that end the
+        name are taken off: a writer may count several to align the data
+        (``dracut-cpio``, ``gen_init_cpio -a``).
         A header of another variant than ``variant``, the walk's, is damage."""
         header = self._read_header(stream, variant)
         raw = stream.read_exact(header.name_size)
@@ -515,7 +544,7 @@ class CpioReader(SequentialReader):
                 f"CPIO header at offset {header.offset}: the name is not NUL-terminated"
             )
         stream.skip(self._name_pad(header))
-        return header, raw[:-1]
+        return header, raw.rstrip(b"\0")
 
     # Salvage ------------------------------------------------------------------------
 
@@ -586,7 +615,7 @@ class CpioReader(SequentialReader):
 
     @staticmethod
     def _flush(
-        groups: dict[tuple[tuple[int, int], int], _LinkGroup],
+        groups: dict[tuple[object, ...], _LinkGroup],
         salvage: WalkSalvage | None,
         *,
         past_damage: bool,
@@ -791,7 +820,7 @@ class CpioReader(SequentialReader):
         )
         context.set_unix_time(member, "modified", header.mtime, source="cpio")
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":
             kind = header.mode & _S_IFMT
             context.report(
@@ -819,9 +848,8 @@ class CpioReader(SequentialReader):
     def _digests(
         self, header: Header, member: ArchiveMember
     ) -> tuple[MemberDigest, ...]:
-        # Only a FILE's data goes through the member stream that checks digests; a
-        # symlink's target is read while walking, so a digest declared for it would be
-        # a check that never runs.
+        # Only a FILE's sum is declared: GNU cpio stores none for a symlink (0 in the
+        # field), so checking one would refuse good archives.
         if header.variant is not Variant.CRC or member.type is not MemberType.FILE:
             return ()
         return (MemberDigest("cpio-crc", header.check.to_bytes(4, "big"), Sum32),)
@@ -874,6 +902,7 @@ class CpioHandler(SequentialFormatHandler):
     """CPIO archives in the binary, odc, newc and crc variants: ``.cpio``."""
 
     format = ArchiveFormat.CPIO
+    extra_keys = (CpioExtra.VARIANT,)
     extensions = (".cpio",)
     magic = (
         Magic(0, _ODC),

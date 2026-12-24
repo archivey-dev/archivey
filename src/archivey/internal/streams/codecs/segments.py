@@ -97,6 +97,7 @@ from archivey.internal.streams.codecs.xz_decoder import (
     _round_up_4,
     _XzBlockBounds,
     decode_one_block,
+    filter_refusal,
     xz_filters_off,
 )
 from archivey.internal.streams.decompressor_stream import (
@@ -105,6 +106,7 @@ from archivey.internal.streams.decompressor_stream import (
     SeekPoint,
     release_decoder,
 )
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 from archivey.internal.streams.streamtools.slice import SlicingStream
 from archivey.types import BlockStart
 
@@ -244,9 +246,10 @@ class SegmentCodec(Protocol):
         config: StreamConfig,
         *,
         repeat_verdict: bool = True,
+        stamp: Callable[[ArchiveyError], None] | None = None,
     ) -> BinaryIO:
         """The decoded bytes of ``segment``, from its first byte, read from the
-        seekable codec input ``source``. ``repeat_verdict`` as for
+        seekable codec input ``source``. ``repeat_verdict`` and ``stamp`` as for
         ``open_codec_stream``."""
         ...
 
@@ -291,6 +294,12 @@ class StructuredCodec(SegmentCodec, Protocol):
         self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
     ) -> tuple[bool, bool]:
         """``(every_unit_checked, sizes_stored)`` for the segment starting there."""
+        ...
+
+    def stream_sizes_stored(
+        self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+    ) -> bool:
+        """Whether the stream gives the decoded size of each unit that passes."""
         ...
 
 
@@ -469,14 +478,18 @@ def open_segment(
     config: StreamConfig,
     *,
     repeat_verdict: bool = True,
+    stamp: Callable[[ArchiveyError], None] | None = None,
 ) -> BinaryIO:
     """Read ``segment`` of the seekable codec input ``source``: a stream whose offsets
     count from the segment's first byte, whose seek points are its unit starts, and
     whose read raises where the codec raises (design §1). ``repeat_verdict=False``, as
     for ``open_codec_stream``, raises each error as the decoder raises it: a container
     walk reads the segment only through views, and a repeated verdict would drop the
-    prefix of a read that reaches the damage."""
-    return codec.open(source, segment, config, repeat_verdict=repeat_verdict)
+    prefix of a read that reaches the damage. ``stamp`` is called with each error the
+    stream raises, as there."""
+    return codec.open(
+        source, segment, config, repeat_verdict=repeat_verdict, stamp=stamp
+    )
 
 
 class _Bzip2Segments:
@@ -563,6 +576,7 @@ class _Bzip2Segments:
         config: StreamConfig,
         *,
         repeat_verdict: bool = True,
+        stamp: Callable[[ArchiveyError], None] | None = None,
     ) -> BinaryIO:
         from archivey.internal.streams.codecs import Codec
         from archivey.internal.streams.codecs.registry import stream_codec
@@ -622,6 +636,7 @@ class _Bzip2Segments:
         return ArchiveStreamImpl(
             engine,
             translate=codec.translate,
+            stamp=stamp,
             lazy=False,
             seekable=True,
             rewind_warning=None,
@@ -900,7 +915,9 @@ class _XzSegments:
         What the header check and the check-type evidence read counts in ``fed``, as
         the block's own input does, and stops at ``max_input``. A block whose stored
         size ends it past the input's end cannot pass: it fails as a candidate, and
-        does not count against the search budget's limit."""
+        does not count against the search budget's limit. A block that runs a filter
+        the format policy excludes raises the refusal a read of it raises, before any
+        of it is decoded."""
         counted = _CountedReads(read_at, max_input)
         try:
             walks = _index_walks(counted, memo)
@@ -911,7 +928,9 @@ class _XzSegments:
                 head = read_at(start, STREAM_HEADER_SIZE)
                 block = start + STREAM_HEADER_SIZE
                 check = stream_check
-            parsed = _read_block_header(counted, block)
+            parsed = _read_block_header(
+                counted, block, xz_filters_off(config.excluded_methods)
+            )
             if parsed is None:
                 return Trial(None, counted.used, work=counted.used)
             header_size, compressed, _uncompressed = parsed
@@ -1035,6 +1054,12 @@ class _XzSegments:
         checked = check != lzma.CHECK_NONE and lzma.is_check_supported(check)
         return checked, sizes
 
+    def stream_sizes_stored(
+        self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+    ) -> bool:
+        """When the index parses: a block's own header may store no size."""
+        return bool(_xz_index(read_at, memo))
+
     def open(
         self,
         source: BinaryIO,
@@ -1042,6 +1067,7 @@ class _XzSegments:
         config: StreamConfig,
         *,
         repeat_verdict: bool = True,
+        stamp: Callable[[ArchiveyError], None] | None = None,
     ) -> BinaryIO:
         from archivey.internal.streams.codecs import Codec
         from archivey.internal.streams.codecs.registry import stream_codec
@@ -1084,6 +1110,7 @@ class _XzSegments:
         return ArchiveStreamImpl(
             engine,
             translate=codec.translate,
+            stamp=stamp,
             lazy=False,
             seekable=True,
             rewind_warning=None,
@@ -1151,11 +1178,15 @@ def _block_header_at(data: bytes, start: int, lzma2_at: int) -> bytes | None:
 
 
 def _read_block_header(
-    read_at: Callable[[int, int], bytes], start: int
+    read_at: Callable[[int, int], bytes],
+    start: int,
+    filters_off: frozenset[int] = frozenset(),
 ) -> tuple[int, int | None, int | None] | None:
     """The block header at ``start``: ``(its size, compressed size, uncompressed
     size)``, the sizes ``None`` where it stores none; ``None`` when there is no
-    header there whose CRC-32 passes and whose chain ends in LZMA2."""
+    header there whose CRC-32 passes and whose chain ends in LZMA2. Raises the format
+    policy's refusal when the chain runs a filter in ``filters_off``
+    (:func:`xz_filters_off`)."""
     first = read_at(start, 1)
     if not first or first[0] == 0:
         return None
@@ -1181,6 +1212,9 @@ def _read_block_header(
         return None
     if not chain or chain[-1][0] != lzma.FILTER_LZMA2:
         return None
+    for filter_id, _props in chain:
+        if filter_id in filters_off:
+            raise filter_refusal(filter_id)
     return size, sizes[0], sizes[1]
 
 
@@ -1278,8 +1312,7 @@ class _ReadAtIO(io.RawIOBase):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: self._size}
-        self._pos = base[whence] + offset
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self._size)
         return self._pos
 
     @override

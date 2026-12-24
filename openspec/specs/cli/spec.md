@@ -439,7 +439,9 @@ it SHALL also print, from the registry availability API (`list_known_formats` /
 level, and the install commands for missing or faster optional packages, grouped by
 command, with each package's PyPI name. An optional package that is installed but
 fails to import SHALL be reported as absent, with the import error in place of the
-install advice.
+install advice. Installed plugin packages SHALL be listed when there are any, each with
+its version, its formats or its status, and its problems
+(`archivey.formats.list_providers`).
 
 #### Scenario: version
 
@@ -448,6 +450,7 @@ install advice.
 | `archivey --version` | One line: `archivey <version>`; exit `0` |
 | `archivey --version -v` / `archivey -v --version` | Version line, then archive formats and compression formats by support level, a sentence naming the containers read inside any readable compression, and the install commands grouped by what they add, complete or speed up |
 | A `container.compression` pair whose support differs from the weaker of its parts | Printed on its own under "combinations that differ from their parts"; matching pairs are not listed |
+| Two plugin packages installed, one of them for another plugin API | "plugin packages" lists the first with its formats, and the second as `incompatible` with the reason |
 | An optional package that is installed but fails to import | Reported as absent: its formats show the lower support level or as slower, and its entry gives the import error and says to reinstall it |
 | Run through `uvx archivey-cli`, `uv tool install`, or `pipx` | A `pip install …` hint is printed as `uvx --with …`, `uv tool install --with …`, or `pipx inject archivey-cli …`; other advice unchanged |
 | Run through `uvx archivey`, `uv tool install archivey`, or `pipx install archivey` (the library alone) | Hints name that tool's `archivey` environment, and one line says the matching `archivey-cli` command installs the same command with the recommended optional packages |
@@ -464,7 +467,7 @@ forthcoming without implementing them.
 | Case | Expected |
 | --- | --- |
 | `t` | Means `test` (integrity), not create |
-| Unknown verb `hash` / `create` / `convert` before implementation | Usage error naming the verb as unavailable (not a silent fallthrough to `list`) |
+| Unknown verb `hash` / `create` / `convert` before implementation, with any arguments | Usage error naming the verb as unavailable (not a silent fallthrough to `list`) |
 
 ### Requirement: exit codes are argparse-aligned with a policy-refusal code
 
@@ -511,6 +514,7 @@ a failure and MUST NOT assume `1` is the only failure code.
 | `archivey extract --abort-on name-sanitized <archive>` that blocks a member, then stops on a rewritten name | No report is returned, so the `WARNING: Skipping …` line for the blocked member is printed before the stop line, and the stop counts it as blocked |
 | Ctrl-C during `archivey test` or `archivey extract`, including between members of the read pass | Prints `interrupted`; exit `130` |
 | Any verb whose stdout or stderr pipe closes while it writes (`archivey t big.zip 2>&1 \| head -1`) | Stops without a message or traceback; exit `141`, so a `test` that had not finished verifying does not report success |
+| A verb started with stdout or stderr closed (`archivey t a.zip >&-`) | Runs as usual when it has nothing to write there, or stderr is the one closed; output with no stdout to go to is a failure, exit `1` (`cat`: `2`). argparse's help and usage text go to stderr instead, and with neither stream open they are dropped and the exit code is unchanged |
 | `archivey --help \| true`, or a usage error whose stderr pipe is closed | No message or traceback; exit `141` (not `0` or `2`) |
 
 ### Requirement: read-once paths open in streaming mode
@@ -927,7 +931,7 @@ URL the line SHALL also show the range requests so far and the bytes they fetche
 `extract`, `info` and `cat` with `ArchiveyConfig(salvage=SalvageLimits())`.
 `extract --salvage` SHALL extract with `on_problem="keep_partial"` (with
 `--stop-on-error` it still stops). `list` SHALL mark each member salvage found
-(`MEMBER_FOUND_BY_SCAN` or `MEMBER_NAME_UNKNOWN`): the line ends in
+(`MEMBER_FOUND_BY_SCAN`, `MEMBER_NAME_UNKNOWN` or `MEMBER_HIDDEN`): the line ends in
 `(found by salvage)`, and `list --details` adds a `found: by salvage (<method>)` line.
 The exit code SHALL be the one the damage gives without `--salvage`. `--salvage` on
 stdin (`-`) or on a path that can be read only once (a pipe) SHALL fail with a usage

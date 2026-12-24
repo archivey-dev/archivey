@@ -115,6 +115,7 @@ from archivey.internal.registry import (
     format_availability,
     get_registry,
     list_known_formats,
+    list_known_libraries,
     list_supported_formats,
 )
 from archivey.internal.remote import (
@@ -131,7 +132,6 @@ from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
     codec_for_stream_format,
     open_codec_stream,
-    single_file_codec,
 )
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
@@ -140,6 +140,7 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.internal.volumes import (
     OpenSourceInput,
+    ReportReads,
     ResolvedSource,
     SourceItem,
     first_volume_for_stub,
@@ -155,7 +156,6 @@ from archivey.types import (
     ContainerFormat,
     MemberStreams,
     OnSourceRead,
-    PluginStream,
     StreamFormat,
 )
 
@@ -215,6 +215,7 @@ __all__ = [
     "detect_format",
     "format_availability",
     "list_known_formats",
+    "list_known_libraries",
     "list_supported_formats",
     "open_archive",
     "open_stream",
@@ -340,7 +341,8 @@ def _refuse_unjoined_volume_names(
     misleading answer; the name gives a clear one. A joined set (more than one volume)
     passes.
     """
-    if resolved.volume_count != 1:
+    # A folder is never a part, whatever its name (``backup.part2``, ``a.z01``).
+    if resolved.volume_count != 1 or resolved.source.is_directory:
         return
     # Numbered parts are joined for ZIP and 7z. An explicit other format=
     # must be honoured or refused as a format conflict, not rewritten as a
@@ -391,10 +393,16 @@ def _follow_stub_volume(
     alt = first_volume_for_stub(stub)
     if alt is None:
         return None
-    resolved = resolve_source(alt)
+    reporter = slot.current.reporter
+    resolved = resolve_source(
+        alt,
+        report=None
+        if reporter is None
+        else ReportReads(reporter.callback, reporter.step, reporter.nest_level),
+    )
     try:
         # The split set is the archive's file now: it reports as the stub did.
-        resolved.source.report_reads_like(slot.current)
+        resolved.source.report_reads_like(slot.current, after=resolved.reported)
         if format is not None:
             try:
                 info = detect_format(
@@ -708,14 +716,6 @@ def open_archive(
     collector = collector_from_config(effective_config)
     if pipe:
         _refuse_volume_list_as_pipe(source)
-    resolved = resolve_source(
-        source,
-        discover_volumes=effective_config.discover_volumes,
-        max_read_through=effective_config.max_read_through,
-        pipe=pipe,
-    )
-    if pipe:
-        resolved = _read_as_pipe(resolved)
     # A reader reports its source's reads to this call's ``on_source_read``, or else to
     # its parent's (``_source_reads``); a ``parent=`` reader's reports say how deep it
     # is; each reader counts reads of its own source.
@@ -724,10 +724,26 @@ def open_archive(
         source_read_step,
         None if parent is None else cast("BaseArchiveReader", parent)._source_reads,
     )
-    if source_reads is not None:
-        resolved.source.report_reads(
+    report = (
+        None
+        if source_reads is None
+        else ReportReads(
             *source_reads,
             0 if parent is None else cast("BaseArchiveReader", parent)._nest_level + 1,
+        )
+    )
+    resolved = resolve_source(
+        source,
+        discover_volumes=effective_config.discover_volumes,
+        max_read_through=effective_config.max_read_through,
+        pipe=pipe,
+        report=report,
+    )
+    if pipe:
+        resolved = _read_as_pipe(resolved)
+    if report is not None:
+        resolved.source.report_reads(
+            report.callback, report.step, report.nest_level, after=resolved.reported
         )
     slot = _SourceSlot(resolved.source)
     try:
@@ -1257,7 +1273,8 @@ def _refuse_unopenable_format(
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
-    # and whose (disk, offset) pairs the ZIP parser moves into the join. A set named
+    # and whose (disk, offset) pairs the ZIP parser moves into the join. ARJ's
+    # and CAB's readers go from one volume of the join to the next. A set named
     # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
     # so it is read whatever its format; so is a GNU ``tar -M`` set once the headers
     # between its volumes are dropped (``volumes._stitched_tar_volumes``).
@@ -1269,6 +1286,8 @@ def _refuse_unopenable_format(
             ContainerFormat.SEVEN_Z,
             ContainerFormat.RAR,
             ContainerFormat.ZIP,
+            ContainerFormat.ARJ,
+            ContainerFormat.CAB,
         )
     ):
         raise UnsupportedFeatureError(
@@ -1618,7 +1637,7 @@ def _open_resolved(
 def open_stream(
     source: SourceItem,
     *,
-    format: StreamFormat | PluginStream | ArchiveFormat | str | None = None,
+    format: StreamFormat | ArchiveFormat | str | None = None,
     seekable: bool = False,
     config: ArchiveyConfig | None = None,
     on_diagnostic: OnDiagnostic | None = None,
@@ -1771,11 +1790,13 @@ def open_stream(
         # seek-index accelerator reading the source itself — must not mistake a legal
         # short ``read(n)`` for a truncated stream.
         codec_input = ArchiveSource.for_stream(source)
-        # The mid-stream origin contract: the payload starts where the caller left it.
-        codec_input.rebase_to_current_position()
     source_reads = _source_reads(on_source_read, source_read_step, None)
     if source_reads is not None:
         codec_input.report_reads(*source_reads)
+    # The mid-stream origin contract: the payload starts where the caller left a stream
+    # (a path or an ``OpenFile`` is at 0). After the reports are set up, which count
+    # from the start of the file.
+    codec_input.rebase_to_current_position()
     # The returned stream owns the source from here, as a reader does: closing it closes
     # the source (which never closes the caller's object), and so does any refusal
     # before there is a stream to close.
@@ -1790,7 +1811,7 @@ def open_stream(
 
 def _open_stream_from_source(
     codec_input: ArchiveSource,
-    format: StreamFormat | PluginStream | ArchiveFormat | None,
+    format: StreamFormat | ArchiveFormat | None,
     seekable: bool,
     effective_config: ArchiveyConfig,
     collector: DiagnosticCollector,
@@ -1826,14 +1847,6 @@ def _open_stream_from_source(
         effective_config, opened_format, source_name(codec_input)
     )
 
-    if single_file_codec(stream_format) is None:
-        # Only a PluginStream member can get here: every StreamFormat but UNCOMPRESSED
-        # has a built-in codec. Refused as open_archive refuses it.
-        raise UnsupportedFeatureError(
-            f"No codec registered for {stream_format!r}: call "
-            "archivey.formats.register_codec() with its CodecHandler first.",
-            source_format=opened_format,
-        )
     codec = codec_for_stream_format(stream_format)
     # The codec stream is the whole source, so bytes after its end are reported.
     stream_config = replace(
@@ -1938,11 +1951,11 @@ def _seek_end_length(source: ArchiveSource) -> int | None:
 
 
 def _resolve_stream_format(
-    format: StreamFormat | PluginStream | ArchiveFormat | None,
+    format: StreamFormat | ArchiveFormat | None,
     open_source: ArchiveSource,
     collector: DiagnosticCollector,
     config: ArchiveyConfig,
-) -> tuple[ArchiveFormat, StreamFormat | PluginStream]:
+) -> tuple[ArchiveFormat, StreamFormat]:
     """Map open_stream's ``format=`` argument (or auto-detect) to the format the source
     is and the StreamFormat to decode.
 
@@ -1951,7 +1964,7 @@ def _resolve_stream_format(
     (``coerce_stream_or_archive_format``), so falling through here means the caller
     asked for auto-detection.
     """
-    if isinstance(format, (StreamFormat, PluginStream)):
+    if isinstance(format, StreamFormat):
         return ArchiveFormat(ContainerFormat.RAW_STREAM, format), format
     if isinstance(format, ArchiveFormat):
         # An UNKNOWN container never reaches here: open_stream refuses it before any I/O.

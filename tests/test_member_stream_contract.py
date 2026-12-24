@@ -31,6 +31,7 @@ from archivey.config import AcceleratorMode
 from archivey.core import list_known_formats
 from archivey.cost import StreamCapability
 from archivey.exceptions import CorruptionError, StreamNotSeekableError, TruncatedError
+from archivey.internal.open_names import core_names
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
@@ -1197,9 +1198,14 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.DMG: "udif",
     ArchiveFormat.MOZLZ4: "mozlz4",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.MOZLZ4): "mozlz4",
-    **{ArchiveFormat(ContainerFormat.AR, stream): "ar" for stream in StreamFormat},
-    **{ArchiveFormat(ContainerFormat.CPIO, s): "cpio" for s in StreamFormat},
-    **{ArchiveFormat(ContainerFormat.DEB, s): "deb" for s in StreamFormat},
+    **{
+        ArchiveFormat(ContainerFormat.AR, stream): "ar"
+        for stream in core_names(StreamFormat)
+    },
+    **{
+        ArchiveFormat(ContainerFormat.CPIO, s): "cpio" for s in core_names(StreamFormat)
+    },
+    **{ArchiveFormat(ContainerFormat.DEB, s): "deb" for s in core_names(StreamFormat)},
     ArchiveFormat.SQUASHFS: "squashfs",
     ArchiveFormat.BZIP3: "bzip3",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3): "bzip3",
@@ -1216,8 +1222,11 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.CAB: "cab",
     ArchiveFormat.LHA: "lha",
     ArchiveFormat.ARJ: "arj",
-    **{ArchiveFormat(ContainerFormat.RPM, s): "rpm" for s in StreamFormat},
-    **{ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself" for s in StreamFormat},
+    **{ArchiveFormat(ContainerFormat.RPM, s): "rpm" for s in core_names(StreamFormat)},
+    **{
+        ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself"
+        for s in core_names(StreamFormat)
+    },
 }
 
 
@@ -1545,7 +1554,7 @@ def test_size_after_the_caller_closed_the_source_raises_the_usage_error() -> Non
 
 def test_a_lazy_open_overtaken_by_close_closes_the_new_inner_outside_the_lock() -> None:
     """The stream-state lock is released before an inner's close, which may take a
-    backend lock or emit a diagnostic (``reader-concurrency``)."""
+    backend lock or emit a diagnostic (``topics/concurrency.md``)."""
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 
     lock_held_during_close: list[bool] = []

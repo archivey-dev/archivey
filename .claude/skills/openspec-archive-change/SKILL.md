@@ -53,34 +53,27 @@ Archive a completed change in the experimental workflow.
 
    **If no tasks file exists:** Proceed without task-related warning.
 
-4. **Preview the delta specs**
+4. **Check that the rules are on their pages**
 
-   Use `artifactPaths.specs.existingOutputPaths` from status JSON to check for delta specs. If none exist, go to step 5.
+   Read the proposal's Rules That Change. Each rule must be on its handbook page or in
+   the user docs, with a test. For a change with delta specs (`schema: library`), do the
+   same for every requirement in `artifactPaths.specs.existingOutputPaths`:
+   `openspec/specs/` is being retired, so the deltas are never applied to it. If a rule
+   is missing, name it and stop: writing it is part of finishing the change
+   (`CONTRIBUTING.md` §"Archiving an OpenSpec change").
 
-   **If delta specs exist:**
-   - Compare each delta spec with its corresponding main spec at `openspec/specs/<capability>/spec.md`
-   - Determine what the archive will apply (adds, modifications, removals, renames)
-   - Show a combined summary, then use **AskUserQuestion tool** to confirm: "Archive and apply these deltas", "Cancel"
-
-   If a main spec already contains a delta's changes (for example, `openspec-sync-specs` ran earlier), say so in the summary. The archive applies only what the main spec is still missing, and reports "Specs already in sync; no files changed" when nothing is (checked with openspec 1.15.0). For a non-trivial delta, `CONTRIBUTING.md` §"Archiving an OpenSpec change" says how to check it with a dry-run archive first.
+   Then look at each MODIFIED, REMOVED or RENAMED requirement of those deltas. If its
+   old text is still in `openspec/specs/`, delete it there in the same PR, because its
+   rule now lives on the page (`dev-docs/formats/README.md` §"Moving spec requirements
+   to a page"). An archive with `--skip-specs` leaves it in place.
 
 5. **Perform the archive**
 
    ```bash
-   openspec archive "<name>" --yes
+   openspec archive "<name>" --yes --skip-specs
    ```
 
-   The CLI applies the deltas to `openspec/specs/` and moves the change into the archive. If it fails, report its output and stop. Do not move the directory by hand: a change archived without its deltas leaves `openspec/specs/` wrong, and CI checks for that (`CONTRIBUTING.md` §"Archiving an OpenSpec change").
-
-   Then account for every line the archive deleted from the main specs:
-
-   ```bash
-   git diff origin/main -- openspec/specs | grep '^-' | grep -v '^---'
-   ```
-
-   A MODIFIED delta replaces the whole requirement with the delta's copy. If another PR changed that requirement after the delta was written, the archive silently puts back the older wording, and neither `openspec validate --strict` nor the spec-prose gate notices. Each deleted line must be one the change rewrites on purpose. Copy any other line back word for word from `origin/main`, and update the new text when it names a closed list that a later PR extended (for example, the formats a rule covers).
-
-   Commit the resulting `openspec/specs/` updates together with the moved change.
+   The CLI moves the change into the archive. If it fails, report its output and stop.
 
 6. **Display summary**
 
@@ -88,7 +81,6 @@ Archive a completed change in the experimental workflow.
    - Change name
    - Schema that was used
    - Archive location
-   - Which specs the archive updated (if any)
    - Note about any warnings (incomplete artifacts/tasks)
 
 **Output On Success**
@@ -99,7 +91,7 @@ Archive a completed change in the experimental workflow.
 **Change:** <change-name>
 **Schema:** <schema-name>
 **Archived to:** the archive path derived from `planningHome.changesDir`/YYYY-MM-DD-<name>/
-**Specs:** ✓ Deltas applied to main specs (or "No delta specs")
+**Rules:** the pages that hold them (or "No rule changed")
 
 All artifacts complete. All tasks complete.
 ```
@@ -108,6 +100,6 @@ All artifacts complete. All tasks complete.
 - Always prompt for change selection if not provided
 - Use artifact graph (openspec status --json) for completion checking
 - Don't block archive on warnings - just inform and confirm
-- Archive only through `openspec archive "<name>" --yes`, never by moving the directory
+- Archive only through `openspec archive "<name>" --yes --skip-specs`, never by moving
+  the directory
 - Show clear summary of what happened
-- If delta specs exist, always show the combined summary before prompting

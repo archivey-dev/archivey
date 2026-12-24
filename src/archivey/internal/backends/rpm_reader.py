@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING, Any
 
 from archivey.diagnostics import (
     DiagnosticCode,
+    DigestContext,
     HeaderAmbiguityContext,
     UnknownMemberTypeContext,
 )
@@ -86,10 +87,12 @@ from archivey.formats import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     MemberType,
+    RpmExtra,
     StreamFormat,
 )
 
@@ -397,7 +400,12 @@ class _Package:
     # (directory, base) -> file index: the bytes objects the header's lists hold.
     by_name: dict[tuple[bytes, bytes], int]
     compressor: StreamFormat | None
-    # FILEDIGESTALGO's name and hash constructor; None for an algorithm not in _DIGESTS.
+    # PAYLOADCOMPRESSOR when archivey does not read it: the files list, since the
+    # header names them, and their data does not read.
+    unread_compressor: bytes | None
+    # FILEDIGESTALGO's value (MD5 when absent) and its name and hash constructor; None
+    # for an algorithm not in _DIGESTS.
+    digest_id: int
     digest_algorithm: tuple[str, Callable[[], Hasher]] | None
     # The header's per-file columns, indexed like ``files``; None for an absent tag.
     digests: list[bytes] | None
@@ -440,7 +448,9 @@ class RpmReader(SequentialReader):
     @override
     def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
         package = self._read_package(stream)
-        self._solid = package.compressor is not None
+        self._solid = (
+            package.compressor is not None or package.unread_compressor is not None
+        )
         payload = stream
         if package.compressor is not None:
             # Nothing is decoded until a member's data is read.
@@ -468,7 +478,7 @@ class RpmReader(SequentialReader):
             yield MemberSpan(
                 member,
                 digests=self._digests(package, file),
-                data=_PayloadData(cursor, file),
+                data=_PayloadData(cursor, file, member),
             )
             for link in held.pop(file.index, []):
                 yield self._link(link, member)
@@ -500,20 +510,28 @@ class RpmReader(SequentialReader):
                 + (" (a delta RPM)" if payload_format == b"drpm" else "")
             )
         compressor_name = header.string(TAG_PAYLOADCOMPRESSOR)
-        compressor = None
-        if compressor_name is not None:
+        compressor = unread = None
+        if compressor_name not in (None, b"identity", b"ufdio"):
             compressor = _COMPRESSORS.get(compressor_name)
-            if compressor is None and compressor_name not in (b"identity", b"ufdio"):
-                raise UnsupportedFeatureError(
-                    f"RPM payload compressor {_shown(compressor_name)} is not supported"
-                )
+            if compressor is None:
+                unread = compressor_name
         self._describe(signature, header, compressor_name)
         files, columns = self._files(header)
         algorithm = header.number(TAG_FILEDIGESTALGO)
-        digest = _DIGESTS.get(1 if algorithm is None else algorithm)
+        if algorithm is None:
+            algorithm = 1
         digests = self._strings_column(header, TAG_FILEDIGESTS, len(files))
         by_name = {(file.directory, file.base): file.index for file in files}
-        package = _Package(files, by_name, compressor, digest, digests, *columns)
+        package = _Package(
+            files,
+            by_name,
+            compressor,
+            unread,
+            algorithm,
+            _DIGESTS.get(algorithm),
+            digests,
+            *columns,
+        )
         package.order = _write_order(files)
         return package
 
@@ -532,20 +550,20 @@ class RpmReader(SequentialReader):
             return None if value is None else value.decode("utf-8", "replace")
 
         if (name := text(TAG_NAME)) is not None:
-            extra["rpm.name"] = name
+            extra[RpmExtra.NAME] = name
         if (version := text(TAG_VERSION)) is not None:
-            extra["rpm.version"] = version
+            extra[RpmExtra.VERSION] = version
         if (release := text(TAG_RELEASE)) is not None:
-            extra["rpm.release"] = release
+            extra[RpmExtra.RELEASE] = release
         if (arch := text(TAG_ARCH)) is not None:
-            extra["rpm.arch"] = arch
+            extra[RpmExtra.ARCH] = arch
         epoch = header.number(TAG_EPOCH)
         if epoch is not None:
-            extra["rpm.epoch"] = epoch
+            extra[RpmExtra.EPOCH] = epoch
         # A source package has no SOURCERPM; the lead's type field says so too.
-        extra["rpm.source"] = TAG_SOURCERPM not in header
-        extra["rpm.signed"] = any(tag in signature for tag in _SIGNATURE_TAGS)
-        extra["rpm.payload_compressor"] = (
+        extra[RpmExtra.SOURCE] = TAG_SOURCERPM not in header
+        extra[RpmExtra.SIGNED] = any(tag in signature for tag in _SIGNATURE_TAGS)
+        extra[RpmExtra.PAYLOAD_COMPRESSOR] = (
             "none" if compressor is None else compressor.decode("ascii", "replace")
         )
         self._extra = extra
@@ -689,7 +707,7 @@ class RpmReader(SequentialReader):
             assert package.targets is not None  # _files checked it
             member.link_target = context.decode_name(package.targets[file.index])
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":
             kind = file.mode & _S_IFMT
             context.report(
@@ -788,6 +806,31 @@ class RpmReader(SequentialReader):
         member.size = None
         return MemberSpan(member, 0)
 
+    def _report_unchecked(
+        self, package: _Package, file: _File, member: ArchiveMember
+    ) -> None:
+        """Report a read of a file whose stored digest is of an algorithm archivey
+        does not have, so nothing checks its data. At the read, where XAR and Debian
+        packages report at the listing: a package can hold thousands of files, and
+        nothing is unchecked until its bytes are read."""
+        if (
+            package.digest_algorithm is not None
+            or package.digests is None
+            or not package.digests[file.index]
+        ):
+            return
+        self._context.report(
+            DiagnosticCode.DIGEST_UNVERIFIABLE,
+            f"RPM file {_shown(file.raw_name)} has a digest of the unknown algorithm "
+            f"{package.digest_id}; its data is read without that check",
+            DigestContext(
+                member_name=self._context.normalize_name(member.name, member.type),
+                algorithm=str(package.digest_id),
+                reason="unknown_algorithm_or_backend",
+            ),
+            member=member,
+        )
+
     @staticmethod
     def _digests(package: _Package, file: _File) -> tuple[MemberDigest, ...]:
         if package.digests is None or package.digest_algorithm is None:
@@ -838,6 +881,13 @@ class _Payload:
 
     def find(self, data: _PayloadData) -> None:
         """Move to the data of ``data``'s file and make ``data`` the stream reading."""
+        unread = self._package.unread_compressor
+        if unread is not None:
+            raise UnsupportedFeatureError(
+                f"{_shown(data.file.raw_name)} cannot be read: RPM payload compressor "
+                f"{_shown(unread)} is not supported"
+            )
+        self._reader._report_unchecked(self._package, data.file, data.member)
         if self._broken is not None:
             raise CorruptionError(
                 f"RPM payload cannot be read to {_shown(data.file.raw_name)}: "
@@ -966,9 +1016,10 @@ class _MemberDamage(CorruptionError):
 class _PayloadData(io.RawIOBase):
     """A file's data, found in the payload when first read (:class:`_Payload`)."""
 
-    def __init__(self, cursor: _Payload, file: _File) -> None:
+    def __init__(self, cursor: _Payload, file: _File, member: ArchiveMember) -> None:
         self._cursor = cursor
         self.file = file
+        self.member = member
         self._started = False
 
     @override
@@ -1079,6 +1130,16 @@ class RpmHandler(SequentialFormatHandler):
     """RPM packages, binary and source: ``.rpm``."""
 
     format = ArchiveFormat.RPM
+    extra_keys = (
+        RpmExtra.NAME,
+        RpmExtra.VERSION,
+        RpmExtra.RELEASE,
+        RpmExtra.ARCH,
+        RpmExtra.EPOCH,
+        RpmExtra.SOURCE,
+        RpmExtra.SIGNED,
+        RpmExtra.PAYLOAD_COMPRESSOR,
+    )
     extensions = (".rpm",)
     magic = (Magic(0, LEAD_MAGIC),)
     uses_encoding = True

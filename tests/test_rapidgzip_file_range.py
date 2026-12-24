@@ -27,6 +27,7 @@ from archivey.config import AcceleratorMode
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.codecs import rapidgzip_child, rapidgzip_worker
+from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from archivey.internal.streams.codecs.rapidgzip_worker import (
     OPEN,
     OPEN_RANGE,
@@ -128,6 +129,15 @@ def _zip(tmp_path: Path, method: int) -> Path:
     return path
 
 
+def _big_zip(tmp_path: Path) -> tuple[Path, bytes]:
+    """A ZIP with one 10 MB deflated member that does not compress."""
+    path = tmp_path / "big.zip"
+    data = random.Random(5).randbytes(10_000_000)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        zf.writestr("data.bin", data)
+    return path, data
+
+
 def _open_kinds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Record the kind of every child OPEN."""
     kinds: list[int] = []
@@ -213,6 +223,94 @@ def test_a_reported_gzip_file_is_read_by_the_child_to_its_end(
     assert kinds == [OPEN_RANGE_NOTED]
     assert _covered(calls).issuperset(range(path.stat().st_size))
     assert calls[-1].position == path.stat().st_size
+
+
+@posix_only
+def test_a_seek_reports_the_childs_reads(tmp_path: Path) -> None:
+    # A seek decodes up to its target, which can take long: its reads are reported when
+    # it returns, not with a later read that may never come.
+    pytest.importorskip("rapidgzip")
+    path, data = _big_zip(tmp_path)
+    calls: list[SourceProgress] = []
+    with (
+        open_archive(
+            path, config=_ON, seekable_members=True, on_source_read=calls.append
+        ) as r,
+        r.open("data.bin") as stream,
+    ):
+        assert stream.seek(5_000_000) == 5_000_000
+        # The data does not compress, so the seek needed about as many bytes.
+        assert calls[-1].bytes_read >= 5_000_000
+        assert stream.read(10) == data[5_000_000:5_000_010]
+
+
+@posix_only
+def test_a_stop_on_a_seeks_reads_reaches_the_caller(tmp_path: Path) -> None:
+    pytest.importorskip("rapidgzip")
+    path, _ = _big_zip(tmp_path)
+    armed = False
+    seen = 0
+
+    def stop(progress: SourceProgress) -> None:
+        nonlocal seen
+        if armed:
+            seen += 1
+            raise _Stop("stop")
+
+    with (
+        open_archive(path, config=_ON, seekable_members=True, on_source_read=stop) as r,
+        r.open("data.bin") as stream,
+    ):
+        armed = True
+        with pytest.raises(_Stop):
+            stream.seek(8_000_000)
+        # The stop holds, and the callback is not called again; the close is clean.
+        for _ in range(2):
+            with pytest.raises(_Stop):
+                stream.read(10)
+        assert seen == 1
+
+
+@posix_only
+def test_reads_ahead_of_a_closed_member_are_reported_with_the_next_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The child reads ahead of its replies, so notes can still be waiting at the close.
+    # A close runs no caller code; the next read of the archive reports them.
+    pytest.importorskip("rapidgzip")
+    path = _zip_members(tmp_path, ["a.bin", "b.bin"])
+    calls: list[SourceProgress] = []
+    release = RapidgzipChildStream._release_to_pool
+    at = path.stat().st_size - 7
+
+    def noting(self: RapidgzipChildStream) -> bool:
+        self._noted.append((at, 5))
+        return release(self)
+
+    with open_archive(
+        path,
+        config=_ON,
+        seekable_members=True,
+        on_source_read=calls.append,
+        source_read_step=0,
+    ) as r:
+        stream = r.open("a.bin")
+        assert stream.read(10) == _DATA[:10]
+        before = len(calls)
+        with monkeypatch.context() as patch:
+            patch.setattr(RapidgzipChildStream, "_release_to_pool", noting)
+            stream.close()
+        assert len(calls) == before
+        assert r.read("b.bin") == _DATA
+    ranges = [(c.read_start, c.position) for c in calls[before:]]
+    assert sum(end - start for start, end in ranges if start is not None) == (
+        calls[-1].bytes_read - calls[before - 1].bytes_read
+    )
+    # The region starts at the member's data.
+    with zipfile.ZipFile(path) as zf:
+        info = zf.getinfo("a.bin")
+    start = info.header_offset + 30 + len("a.bin")
+    assert (start + at - 5, start + at) in ranges
 
 
 class _Stop(OSError):
@@ -468,6 +566,28 @@ def test_a_reused_childs_earlier_stderr_is_not_read_as_its_own(
             assert not isinstance(caught.value, TruncatedError)
     finally:
         source.close()
+
+
+@posix_only
+def test_a_member_closes_where_no_thread_can_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait for the child's ``RESET`` reply is bounded by a timer thread. Where the
+    process can start no thread, the child is ended instead of kept."""
+    pytest.importorskip("rapidgzip")
+    started = _count_spawns(monkeypatch)
+    path = _zip_members(tmp_path, ["a.bin", "b.bin"])
+
+    def refuse(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with open_archive(path, config=_ON, seekable_members=True) as r:
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", refuse)
+            assert r.read("a.bin") == _DATA
+        assert started[0].wait(timeout=10) is not None
+        assert r.read("b.bin") == _DATA
+    assert len(started) == 2
 
 
 @posix_only

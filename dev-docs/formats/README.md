@@ -1,8 +1,9 @@
 # Format and topic handbook
 
 Living pages, rewritten in place: what archivey does for one format, or for one
-cross-cutting topic, and why. Read the page for the format or topic you are changing; the
-specs under `openspec/specs/` stay the machine-checkable contract.
+cross-cutting topic, and why. Read the page for the format or topic you are changing.
+The **Guarantees** of these pages, the promises in `docs/` and the tests are the
+contract.
 
 **Create a page when a change needs one**, not before: `dev-docs/formats/<format>.md` or
 `dev-docs/topics/<topic>.md`, **in that same PR**. Do not add empty pages or directories.
@@ -39,7 +40,8 @@ Formats:
   run, then one or more compressed TARs.
 - [`rpm.md`](rpm.md) — RPM packages: the file list from the header, the data from a
   CPIO payload in newc or the stripped form.
-- [`dmg.md`](dmg.md) — a UDIF image, recognised by the `koly` block and refused.
+- [`dmg.md`](dmg.md) — macOS disk images: the runs of a UDIF file as a virtual disk, the
+  partitions on it, and the HFS+ and APFS volumes they hold.
 - [`single-file.md`](single-file.md) — the stream codecs as one-member archives, with a
   page per codec: [gzip](gzip.md), [bzip2](bzip2.md), [bzip3](bzip3.md), [xz, lzip and LZMA
   Alone](xz.md), [zstd and LZ4](zstd-lz4.md), [Brotli](brotli.md), [`.Z`](unix-compress.md),
@@ -57,6 +59,8 @@ Topics:
   inner.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
+- [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
+  caller's own functions.
 - [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
   in a child process, how the children are reused, and what a caller sees when one dies.
 - [`verification.md`](../topics/verification.md) — what `verified` and `verifiable` mean,
@@ -71,7 +75,7 @@ had. Sections are numbered so a brief can cite `zip.md` §2.3.
 
 | Section | Holds |
 | --- | --- |
-| **At a glance** | Support, costs, dependencies, refusals. Also **anything a reader would reasonably expect and will not find** — a capability the user docs imply, a guarantee the code does not actually enforce, an optimization the shape of the format suggests and nobody built. State it as behaviour, not as a spec delta: the specs are being phased out as a claim-bearing surface, so "the spec says X and we do Y" dates badly where "we do Y" does not |
+| **At a glance** | Support, costs, dependencies, refusals. Also **anything a reader would reasonably expect and will not find** — a capability the user docs imply, a guarantee the code does not actually enforce, an optimization the shape of the format suggests and nobody built. State it as behaviour ("we do Y") |
 | **Guarantees** | Unnumbered, so §1-§9 keep their numbers. What callers may rely on, one row per rule, each with why it is worth keeping (a "Why" column). Everything else on the page is current behaviour. Required on a page that replaces a retired spec, or that takes over one topic from a spec that stays; [`ar.md`](ar.md) is the first. Rules for this section follow the table |
 | **1. Shape** | The two to four structural properties that generate everything else, each with its consequences attached in the same breath. Not a spec reproduction; the altitude specs skip |
 | **2. The pipeline here** | Fixed subsections — identify · open and list · member data · extract · write. Each says *who does the work*, *what is format-specific rather than general*, and *what is refused*. "Nothing here is format-specific" is a legitimate and useful answer. Member-metadata mapping lives under *open and list*. A stage that hands work to a **separate process** answers a fourth question — *what crosses the boundary*, in both directions — because none of the first three reach it: [`rar.md`](rar.md) §2.3 is argv construction one way and an exit code plus a byte count the other, and that is the page |
@@ -145,7 +149,11 @@ Moving spec requirements to a page:
 - **Dropping is a decision too.** A requirement that becomes current behaviour, neither
   a row nor a test-backed case of a row, needs the maintainer's ruling, as a new row
   does. A requirement that copies a shared rule, or is one case of another row, needs
-  none.
+  none. **For the specs shared by all formats, one ruling covers the internals**
+  (maintainer, 2026-12-24, option picked on a decision card): outside behaviour a user
+  would actually depend on stays a guarantee, and how the code works becomes plain
+  description on the page. The PR body still lists each requirement that was downgraded,
+  so the maintainer can object to one.
 - **Moving one topic out of a spec that stays.** The section says which topics it
   covers; the spec's Purpose says those topics live on the page; At a glance gains a
   Contract row naming where each topic lives. A requirement that spans this topic and

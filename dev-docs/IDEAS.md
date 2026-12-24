@@ -146,8 +146,8 @@ Each idea carries a status:
   inside a truncated archive, `TruncatedError` is the right answer, so first find out
   which sources raise it, and when.
 - **Salvage mode.** *In progress* (the OpenSpec changes `salvage-mode`,
-  `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The design and the
-  maintainer rulings of 2026-11-20 are in
+  `salvage-zip`, `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The
+  design and the maintainer rulings of 2026-11-20 are in
   [`investigations/salvage-design.md`](investigations/salvage-design.md), whose §11 says
   which steps are built. Backups are full of truncated and corrupt archives. Reads
   already return the readable prefix and then raise, and a member's data error already
@@ -156,9 +156,11 @@ Each idea carries a status:
   by its own sizes when the next header confirms them, and its member is listed with
   `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
   `ArchiveyConfig(salvage=SalvageLimits())` searches for the next valid header in TAR,
-  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In `.tar.bz2` it also
-  restarts the decoder past a damaged block and walks the TAR members in the segments
-  after it. Not built yet: segments for other compressed streams, and the later steps.
+  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In bzip2 and xz streams
+  it also restarts the decoder past a damaged block: a TAR, CPIO or ar walk goes on in
+  the segments after it, and a single-file stream lists each as a member
+  (`data.txt.segment-0002`). Not built yet: segments for other compressed streams, and
+  the later steps.
 
 ## Performance
 

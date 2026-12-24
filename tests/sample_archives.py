@@ -255,7 +255,7 @@ _HARDLINKS_DUP = (
     F("file1.txt", b"Newer contents!!"),
 )
 
-# Forward/chained links. A TAR hardlink refers to an earlier member only (format-tar,
+# Forward/chained links. A TAR hardlink refers to an earlier member only (tar.md,
 # as stdlib tarfile and tar(1) read it), so the forward hardlink `b` has no target in
 # either mode and reading it raises; the forward symlink `c` is a path and resolves
 # through `d` to `a_file`.
@@ -431,7 +431,8 @@ CORPUS: tuple[CorpusEntry, ...] = (
     # so unlike the encrypted-ZIP rows this one needs no external binary.
     CorpusEntry("encrypted-header", _ENC_SINGLE, ("7z",), encrypt_header=True),
     # Single-file compressors: exactly one member whose name is inferred from the
-    # archive filename (see format-single-file-compressors); gz-meta stores FNAME+mtime.
+    # archive filename (see dev-docs/formats/single-file.md); gz-meta stores
+    # FNAME+mtime.
     CorpusEntry("single-file", (F("payload.txt", _SINGLE_CONTENT),), _SINGLE_FILE),
     CorpusEntry(
         "single-file-meta", (F("stored_name.txt", _SINGLE_CONTENT),), ("gz-meta",)

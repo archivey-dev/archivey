@@ -25,6 +25,7 @@ from typing import Any, cast
 
 from archivey.exceptions import ResourceUnavailableError
 from archivey.internal import logs
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import (
     DecoderChild,
@@ -378,7 +379,7 @@ class ChildCodecs:
 _table: list[dict[str, int]] = []
 
 
-def open_kernels(excluded: frozenset[OptionalLibrary]) -> ChildCodecs | None:
+def open_kernels(excluded: LibrariesOff) -> ChildCodecs | None:
     """archivey-speedups in decoder children, or ``None`` when the call's policy turns it
     off (``excluded``), it is not installed, or no child can start or import it.
 
