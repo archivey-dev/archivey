@@ -37,6 +37,10 @@ src/archivey/
     ├── filters.py       path-safety checks and policy permission transforms
     ├── detection.py     detect_format() and FormatInfo
     ├── registry.py      ArchiveFormat → backend; format_availability()
+    ├── manifest.py      a plugin package's archivey-manifest.toml, as format entries
+    ├── discovery.py     finds plugin packages without running them; loads their code
+    │                    only from their own files
+    ├── autoload.py      puts the installed packages' formats in the registry
     ├── reader_state.py  operation ownership, live-stream gate, lifecycle leases
     ├── backends/        one reader module per format (core's table: format_table.py)
     ├── external/        format-agnostic external decompressor programs (unar)
@@ -140,7 +144,7 @@ Three things about this path are worth knowing before you debug it:
 | Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; spec `reader-concurrency` |
 | Format detection or a magic number | `internal/detection.py`, handbook [`topics/detection.md`](topics/detection.md); UDIF `koly` trailer: declared in `internal/format_table.py`, parsed in `backends/udif.py`, handbook [`formats/dmg.md`](formats/dmg.md); prefixed/SFX payloads: `internal/sfx.py` + `<fmt>_detect.py` validators, handbook [`topics/prefixed-archives.md`](topics/prefixed-archives.md) |
 | Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py` |
-| The CLI | `cli/main.py` dispatches; one module per subcommand |
+| The CLI | `cli/main.py` dispatches; one module per subcommand; `extract` also has `smart_dest.py` (where to write), `hoist.py` (lifting a sole root out of the wrapper) and `extract_report.py` (its output) |
 | Terminal-safe output of hostile text | `terminal.py`; threat-model O9 |
 | Hypothesis inputs that break name handling (Unicode digits, lookalikes, bidi, case folds, surrogates, risky components) | `tests/risky_text.py`; used by `tests/test_property_safety.py` |
 | Test-suite leak oracle (live children, owning streams; pipe fds as context) | `tests/leak_oracle.py` (autouse plugin); `tests/test_leak_oracle.py` |
@@ -172,6 +176,7 @@ often they turn out to be the right place:
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
 | Something went red or broke (a scheduled job, a dependency, a new CPython), or a security report or issue arrived: what is the smallest next step? | `dev-docs/maintenance.md` |
 | How does the TAR reader do on crafted archives, next to GNU tar and tar-codec? | [`tar-minefield-results.md`](tar-minefield-results.md): 81 cases, per policy, with a reason per difference |
+| How does the ZIP reader do on crafted, ambiguous archives, next to other tools? | [`2026-12-zipdiff.md`](investigations/2026-12-zipdiff.md): the first run on ZipDiff's 5,927 ZIPs, with a reason per difference; `tests/test_zipdiff_corpus.py` pins the current results |
 | Is this a known defect / upstream bug? | `dev-docs/known-issues.md`, `dev-docs/investigations/` |
 | Where does listing time go, and how do I measure it? | [`investigations/listing-speed.md`](investigations/listing-speed.md), [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md) (end-to-end workloads); `benchmarks/zip_listing_baseline.py`, `benchmarks/tar_listing_baseline.py`, `benchmarks/archive_workloads.py` |
 | What went wrong for apps built on the public API (archive-inventory apps, #2066/#2069), and where each finding went | [`investigations/archive-inventory-apps-2026-12.md`](investigations/archive-inventory-apps-2026-12.md) |

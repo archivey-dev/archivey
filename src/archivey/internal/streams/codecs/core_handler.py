@@ -10,7 +10,7 @@ is loaded on the first decode. ``tests/test_core_handler_entries.py`` checks tha
 every entry declares what its handler does.
 
 A handler here keeps a built-in stream format and codec id, so detection, the format
-lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
+lists and ``FormatInfo.provider`` do not change; ``register_codec`` would refuse
 both. Its decoder runs as a registered codec's does (``codec_adapter``): through
 ``CodecCall``, with the speedups it takes given back when the stream ends, and its
 block states checked as plain values.
@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
@@ -178,9 +179,7 @@ def core_handler_codec(
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
     checks_content: bool = False,
-    missing_speedups: Callable[
-        [frozenset[OptionalLibrary]], tuple[MissingComponent, ...]
-    ]
+    missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]]
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
     probe: bool = False,

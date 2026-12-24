@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,12 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode
-from archivey.diagnostics import MemberTimestampContext, UnknownMemberTypeContext
+from archivey.diagnostics import (
+    ArchiveEofContext,
+    MemberTimestampContext,
+    UnknownMemberTypeContext,
+)
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
 from tests.memory_util import traced_peak
@@ -340,6 +346,22 @@ def test_a_toc_checked_with_a_named_algorithm(algorithm: str) -> None:
         _open(bad)
 
 
+@pytest.mark.parametrize(("number", "algorithm"), [(3, "sha256"), (4, "sha512")])
+def test_a_toc_checked_with_a_numbered_sha2(number: int, algorithm: str) -> None:
+    """Apple's ``xar`` numbers these two, with no name after the 28-byte header."""
+    size = hashlib.new(algorithm).digest_size
+    toc_text = (
+        f'<xar><toc><checksum style="{algorithm}"><offset>0</offset>'
+        f'<size>{size}</size></checksum><file id="1"><name>a</name>'
+        "<type>directory</type></file></toc></xar>"
+    ).encode()
+    digest = hashlib.new(algorithm, zlib.compress(toc_text)).digest()
+    with _open(pack_xar(toc_text, digest, algorithm=number)) as reader:
+        assert [m.name for m in reader.members()] == ["a/"]
+    with pytest.raises(CorruptionError, match="fails its checksum"):
+        _open(pack_xar(toc_text, bytes(size), algorithm=number))
+
+
 def test_a_toc_checked_with_an_unknown_algorithm_is_unsupported() -> None:
     raw = _named_algorithm(b"whirlpool", "whirlpool", 64, bytes(64))
     with pytest.raises(UnsupportedFeatureError, match="whirlpool"):
@@ -378,6 +400,151 @@ def test_toc_checksum_damage(toc: str, algorithm: int, message: str) -> None:
     raw = pack_xar(xml, bytes(20), algorithm=algorithm)
     with pytest.raises(CorruptionError, match=message):
         _open(raw, format=ArchiveFormat.XAR)
+
+
+def _staple(ticket: bytes) -> bytes:
+    """What Apple's stapler appends to a signed package."""
+    return (
+        struct.pack("<4sHHII", b"t8lr", 1, 1, 0, 0)
+        + ticket
+        + struct.pack("<4sHHII", b"t8lr", 1, 2, len(ticket), 0)
+    )
+
+
+def _trailing(raw: bytes) -> list[int]:
+    with _open(raw) as reader:
+        assert reader.read("a") == b"alpha"
+        records = reader.diagnostics.retained
+    offsets = []
+    for record in records:
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.format == "xar"
+        offsets.append(record.context.observed_bytes)
+    return offsets
+
+
+def test_bytes_after_the_heap_are_reported() -> None:
+    raw = write_xar([XarFile("a", data=b"alpha")])
+    assert _trailing(raw + bytes(600)) == []
+    assert _trailing(raw + bytes(600) + b"JUNK") == [600]
+    strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
+    with pytest.raises(DiagnosticRaisedError):
+        _open(raw + b"JUNK", config=strict)
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        '<signature style="RSA"><offset>{at}</offset><size>4</size></signature>',
+        '<x-signature style="CMS"><offset>{at}</offset><size>4</size></x-signature>',
+    ],
+    ids=["signature", "x-signature"],
+)
+def test_a_signature_in_the_heap_is_part_of_the_archive(element: str) -> None:
+    at = len(b"\0" * 20 + zlib.compress(b"alpha"))
+    raw = write_xar([XarFile("a", data=b"alpha")], toc_head=element.format(at=at))
+    assert _trailing(raw + b"CERT") == []
+    assert _trailing(raw + b"CERTJUNK") == [0]
+
+
+def test_extended_attributes_in_the_heap_are_part_of_the_archive() -> None:
+    # Their stored <length> counts, not the <size> they decode to.
+    at = len(b"\0" * 20 + zlib.compress(b"alpha"))
+    extra = (
+        f"<ea id='0'><name>com.apple.x</name><offset>{at}</offset>"
+        "<length>4</length><size>400</size></ea>"
+    )
+    raw = write_xar([XarFile("a", data=b"alpha", extra=extra)])
+    assert _trailing(raw + b"ATTR") == []
+    assert _trailing(raw + b"ATTRJUNK") == [0]
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        "<x-unknown><offset>0</offset><length>{n}</length></x-unknown>",
+        "<x-unknown><offset>0</offset><length>30</length></x-unknown>",
+        '<signature style="RSA"><offset>0</offset><size>{n}</size></signature>',
+        "<x-unknown><data><offset>0</offset><length>{n}</length></data></x-unknown>",
+        "<x-unknown><checksum><offset>0</offset><size>{n}</size></checksum></x-unknown>",
+    ],
+    ids=["unknown", "unknown-in-the-file", "signature", "stray-data", "stray-checksum"],
+)
+def test_a_range_that_holds_nothing_does_not_hide_trailing_data(element: str) -> None:
+    head = element.format(n=4_000_000_000)
+    raw = write_xar([XarFile("a", data=b"alpha")], toc_head=head)
+    assert _trailing(raw) == []
+    assert _trailing(raw + b"JUNK" * 10) == [0]
+
+
+def test_what_bsdtar_leaves_after_the_heap_is_not_trailing_data() -> None:
+    raw = (BSDTAR / "gzip.xar").read_bytes()
+    with _open(raw + b"JUNK") as reader:
+        (record,) = reader.diagnostics.retained
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.observed_bytes == 0
+    with _open(raw) as reader:
+        assert reader.diagnostics.total_count == 0
+
+
+def test_a_stapled_ticket_is_not_trailing_data() -> None:
+    raw = write_xar([XarFile("a", data=b"alpha")])
+    assert _trailing(raw + _staple(b"s8ch ticket")) == []
+    # Stapled twice: the second ticket goes after the first.
+    assert _trailing(raw + _staple(b"one") + _staple(b"two")) == []
+    # Padded, as a copy to a block device or a download tool may leave it.
+    assert _trailing(raw + _staple(b"ticket") + bytes(512)) == []
+    # The ticket may hold a trailer's magic, or a whole trailer of another length.
+    assert _trailing(raw + _staple(b"t8lr" + _staple(b"in")[:-4]) + bytes(5)) == []
+    assert _trailing(raw + _staple(b"ticket") + b"JUNK") == [0]
+    assert _trailing(raw + _staple(b"ticket") + bytes(512) + b"JUNK") == [0]
+    assert _trailing(raw + b"JUNK" + _staple(b"ticket")) == [0]
+
+
+def test_a_name_listed_twice_is_reported_as_no_writers() -> None:
+    raw = write_xar(
+        [
+            XarFile("a", data=b"one"),
+            XarFile("b", data=b"bee"),
+            XarFile("./a", data=b"two"),
+        ]
+    )
+    with _open(raw) as reader:
+        members = reader.members()
+        assert reader.read("a") == b"two"
+    codes = [[d.code for d in member.diagnostics] for member in members]
+    assert codes[:2] == [[], []]
+    assert set(codes[2]) == {
+        DiagnosticCode.MEMBER_NAME_DUPLICATE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
+    }
+
+
+def test_a_directory_listed_twice_is_not_reported() -> None:
+    raw = write_xar(
+        [
+            XarFile("d", type="directory", children=[XarFile("a", data=b"one")]),
+            XarFile("d", type="directory", children=[XarFile("b", data=b"two")]),
+        ]
+    )
+    with _open(raw) as reader:
+        assert [m.name for m in reader.members()] == ["d/", "d/a", "d/", "d/b"]
+        assert reader.diagnostics.total_count == 0
+
+
+@pytest.mark.parametrize("types", [("directory", "file"), ("file", "directory")])
+def test_a_file_and_a_directory_under_one_name_are_reported(
+    types: tuple[str, str],
+) -> None:
+    raw = write_xar([XarFile("a", type=kind) for kind in types])
+    with _open(raw) as reader:
+        first, second = reader.members()
+    assert not first.diagnostics
+    assert {d.code for d in second.diagnostics} == {
+        DiagnosticCode.MEMBER_NAME_DUPLICATE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
+    }
 
 
 def test_a_hard_link_written_before_its_original_waits_for_it() -> None:
@@ -494,6 +661,22 @@ def test_a_directory_listing_files_before_its_name_is_refused() -> None:
         _open(pack_xar(xml, b"", algorithm=0), format=ArchiveFormat.XAR)
 
 
+@pytest.mark.parametrize(
+    ("stored", "kind"),
+    [
+        ("fifo", "fifo"),
+        ("character special", "char_device"),
+        ("block special", "block_device"),
+        ("socket", "socket"),
+    ],
+)
+def test_a_special_file_names_its_kind(stored: str, kind: str) -> None:
+    with _open(write_xar([XarFile("x", type=stored)])) as reader:
+        [member] = reader.members()
+    assert member.type is MemberType.OTHER
+    assert member.extra["special_file_type"] == kind
+
+
 def test_device_entries_are_other_and_unknown_types_are_reported() -> None:
     files = [
         XarFile("pipe", type="fifo"),
@@ -504,6 +687,8 @@ def test_device_entries_are_other_and_unknown_types_are_reported() -> None:
         pipe, odd, empty_odd = reader.members()
         assert pipe.type is MemberType.OTHER
         assert not pipe.diagnostics
+        # No key for a type that names no special file, as for a TAR typeflag.
+        assert "special_file_type" not in odd.extra
         # A type xar does not write keeps its data readable.
         assert odd.type is MemberType.FILE
         assert reader.read("odd") == b"payload"
@@ -897,11 +1082,9 @@ def test_a_negative_length_or_size_is_refused(data_xml: str) -> None:
         _open(_single(data_xml), format=ArchiveFormat.XAR)
 
 
-def test_a_named_algorithm_needs_room_for_its_name() -> None:
-    """Algorithm 3 names its hash after the 28 header bytes: a 28-byte header has no
-    name, which is damage, not an unknown hash."""
+def test_a_header_that_names_a_checksum_needs_one_in_the_toc() -> None:
     xml = b"<xar><toc></toc></xar>"
-    with pytest.raises(CorruptionError, match="^XAR checksum algorithm 3"):
+    with pytest.raises(CorruptionError, match="the table of contents has none"):
         _open(pack_xar(xml, b"", algorithm=3), format=ArchiveFormat.XAR)
 
 

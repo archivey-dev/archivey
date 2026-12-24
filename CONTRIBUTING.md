@@ -139,22 +139,27 @@ macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push
 reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
 the benchmark and plugin jobs); a stacked pull request, whose base is another pull
 request's branch, runs only lint, Linux 3.15 and the benchmark job, and gets no new run
-when its base becomes `main`. The merge queue adds macOS 3.15, 3.15 core-only, the 3.16
-prerelease, 3.15t, PyPy and the distribution unar packages, plus the minimum-versions
-leg when the change touches `pyproject.toml`, `uv.lock`, `.python-version` or `ci.yml`,
-and a failure there takes the pull request out of the queue. Linux 3.12–3.14 and macOS
-and Windows 3.11 run only on the daily run and a dispatched run, so the release gate's
-dispatch is their last run before a release; Atheris runs nightly and in the release
-gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu 22.04,
-Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the ones uv's
-Pythons bundle. A queued change that touches no path on `FULL` in
-`scripts/ci/ci_scope.py` (the library, the library tests and the files they read, the
-benchmarks, the dependencies, the CI, and every script outside the folders its
-`NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) runs only the pull request
-set plus the free-threaded 3.15t leg there. On a pull request
-push, such a change runs the lint job alone (it runs the script tests); the library
-legs wait for the queue. `ci.yml` does not
-run again after the merge; a daily run tests `main` with every job. To run the whole set
+when its base becomes `main`. The merge queue runs lint, Linux 3.15, one core-only leg
+(3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and 3.15t (with
+extras), PyPy and the benchmark job, plus the minimum-versions leg when the change
+touches `pyproject.toml`, `uv.lock`, `.python-version` or `ci.yml`, and a failure there
+takes the pull request out of the queue. Linux 3.11 with every optional package runs on
+pull requests to `main` but not in the queue, so a stacked pull request first meets it
+in the daily run. Linux 3.12–3.14, macOS and Windows 3.11, 3.15 core-only, the 3.16
+prerelease, 3.15t core-only and the distribution unar packages run only on the daily run
+and a dispatched run, so the release gate's dispatch is their last run before a release;
+Atheris runs nightly and in the release gates. `python-distributions.yml` runs the suite
+daily on python.org, Ubuntu 22.04, Fedora and conda-forge Pythons, whose liblzma, zlib
+and bzip2 differ from the ones uv's Pythons bundle. That workflow and
+`speedups-publish.yml` leave their macOS jobs out of a stacked pull request, and run
+again with them when its base becomes `main`; the PR dashboard queues it only once they
+pass. A queued change that touches no path
+on `FULL` in `scripts/ci/ci_scope.py` (the library, the library tests and the files they
+read, the benchmarks, the dependencies, the CI, and every script outside the folders its
+`NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) skips macOS and PyPy there.
+On a pull request push, such a change runs the lint job alone (it runs the script
+tests); the library legs wait for the queue. `ci.yml` does not run again after the
+merge; a daily run tests `main` with every job. To run the whole set
 before queueing, dispatch `ci.yml` on your branch. The note at the top of `ci.yml` lists
 which job runs where. Repo `.python-version` pins the default local env to 3.11, so a
 matrix job must pin its Python on every `uv sync` / `uv run`, or newer-version legs
@@ -179,6 +184,54 @@ re-includes come after every `!` entry. Branch protection on `main` requires no
 status checks today. If one is added, it must come from a workflow that runs on every
 pull request, because a filtered workflow reports no check at all and the PR would wait
 on it forever.
+
+## Pull request titles
+
+A title says what kind of change it is and which part it touches, so that a list of
+pull requests reads at a glance: `[type] Area: what changes`.
+
+```text
+[speed] Extraction: look up each file's folder once
+[feature] ZIP: salvage files past damage, and files the index leaves out
+[fix] CAB, XAR, CPIO: report trailing bytes, repeated names and inode collisions
+```
+
+| Type | The pull request |
+| --- | --- |
+| `fix` | corrects wrong behaviour |
+| `feature` | lets a user do or see something new, a public name included |
+| `speed` | makes something faster or lighter, with the same result |
+| `cleanup` | reworks code with no change a user can notice |
+| `move` | puts code, formats or files somewhere else |
+| `docs` | changes documentation, specs, reviews or design drafts only |
+| `test` | changes tests only |
+| `ci` | changes workflows, the merge queue or the review and repository tooling |
+| `deps` | changes a dependency or its version |
+| `release` | makes a release, or starts the next version; it names the version, no area |
+
+- **More than one type:** the change users notice wins.
+- **Breaking:** `!` after the type (`[fix!]`, `[move!]`) marks a change that can break a
+  caller's code or a plugin, the ones that get a **Breaking:** changelog line.
+- **Area:** the formats, up to three, or `Formats` for more. A change to no single
+  format names the part: Extraction, Streams, Salvage, Detection, Plugins, CLI, Remote,
+  Reviews, Merge queue, or another in one to three words.
+- **Words with a meaning:** a pull request that never merges says "do not merge" or
+  "never merge" in its title, because the dashboard reads that.
+
+**The type says nothing about the version number.** That is why this is not Conventional
+Commits, where `fix` means a patch and `feat` a minor. Here the public API file and the
+`needs-minor` label decide ([Cutting a release](#cutting-a-release)), and some features
+ship in a patch. (Maintainer, 2026-12-24.)
+
+The squash commit on `main` takes the title. When the pull request has a single commit,
+GitHub takes that commit's subject instead, so give that commit the same title. A new
+title does not reach a commit the merge queue has already built.
+
+The PR dashboard checks every open pull request (`scripts/review/pr_title.py`, which you
+can run on a title first). A bad title gets a failed `PR title` status and waits at
+`next: fixes`; edit the title to clear it. The check never takes a pull request out of
+the merge queue, and it skips a bot's pull request. Nobody asks an outside contributor
+to fix a title: whoever handles the pull request edits it.
 
 ## Cutting a release
 
@@ -425,7 +478,7 @@ maintainer.
   legs run `tests/` on every platform and Python; `scripts/tests/` runs once, in the
   lint job. A library test that reads a script, such as a fixture generator, stays in
   `tests/`. [`scripts/README.md`](scripts/README.md) says which script folders make the
-  merge queue run every leg. A bare `uv run pytest` runs both test folders.
+  merge queue run macOS and PyPy too. A bare `uv run pytest` runs both test folders.
 - **A test goes in the file of the feature it pins.** Name a file after what it tests,
   never after the sweep, review or bug that found the case: a reader looks for the
   RAR pipe tests in `test_rar_forward.py`, not in a file named after an audit. Add to
@@ -518,7 +571,9 @@ new tests and new message-formatting code for each of these:
   message, and compare against `as_posix()` rather than `str(path)`.
 - **Filesystem case-insensitivity.** macOS and Windows collapse `A.txt` / `a.txt`, which
   changes name-collision behaviour. If a test depends on two members differing only by
-  case, it is testing something different on each platform.
+  case, it is testing something different on each platform. On a pull request to main,
+  the Linux 3.11 [all] leg runs the extraction, link and CLI tests a second time on a
+  case-ignoring disk.
 - **Path comparison folds case on Windows.** `WindowsPath("FILE") == WindowsPath("file")`
   is `True` whatever the filesystem, and `in` and `sorted()` on paths fold case too. When
   a comparison is about the *spelling*, compare `str(path)` or `path.name`. Only Windows

@@ -39,6 +39,7 @@ from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
+from archivey.internal.streams.child_process import is_no_verdict
 from archivey.internal.streams.codecs.segments import (
     StreamSegment,
     later_unit_damage,
@@ -49,6 +50,7 @@ from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    resolve_seek,
     source_byte_size,
 )
 from archivey.internal.streams.verification import MAX_WRAPPER_DEPTH
@@ -335,7 +337,9 @@ class SegmentedStream(ReadOnlyIOStream):
             try:
                 data = stream.read(n)
             except UnsupportedFeatureError as exc:
-                if number == 1 or from_source_callback(exc):
+                if number == 1 or from_source_callback(exc) or is_no_verdict(exc):
+                    # The first segment, the caller's own error, or a refusal by the
+                    # format policy: none of them says that this unit is damaged.
                     raise
                 raise later_unit_damage(exc) from exc
         except CorruptionError as exc:
@@ -365,18 +369,12 @@ class SegmentedStream(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        if whence == io.SEEK_CUR:
-            offset += self._pos
-        elif whence == io.SEEK_END:
-            number = len(self._streams)
-            end = self._streams[number - 1].seek(offset, io.SEEK_END)
-            offset = self.origin(number) + end
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence: {whence}")
-        if offset < 0:
-            raise ValueError(f"negative seek position {offset}")
-        self._pos = offset
-        return offset
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=self._end)
+        return self._pos
+
+    def _end(self) -> int:
+        number = len(self._streams)
+        return self.origin(number) + self._streams[number - 1].seek(0, io.SEEK_END)
 
     @override
     def tell(self) -> int:

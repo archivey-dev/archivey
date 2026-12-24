@@ -10,6 +10,7 @@ the GNU tar comparison runs where GNU tar is installed.
 
 from __future__ import annotations
 
+import base64
 import bz2
 import gzip
 import io
@@ -905,11 +906,22 @@ def _headers_after_a_liar() -> bytes:
 
 
 def _as_makeself(data_tar: bytes) -> bytes:
-    """``data_tar`` as the gzip payload of a makeself archive, whose TAR reader is
-    built forward-only (``streaming=True`` over the payload's stream)."""
+    """``data_tar`` as the gzip payload of a makeself archive, in base64: its TAR
+    reader is built forward-only (``streaming=True`` over the decoded text)."""
+    data = _as_plain_makeself(base64.encodebytes(gzip.compress(data_tar, 1)))
+    marked = data.replace(
+        b'\ndecrypt_cmd=""\n', b'\ndecrypt_cmd="base64 --decode"\n', 1
+    )
+    assert marked != data
+    return marked
+
+
+def _as_plain_makeself(payload: bytes) -> bytes:
+    """``payload`` in a makeself archive as it is: its TAR reader reads the file with
+    random access, as in a deb."""
     from tests.test_makeself import _with_payloads
 
-    return _with_payloads([gzip.compress(data_tar, compresslevel=1)])
+    return _with_payloads([payload])
 
 
 def _flags(listing: _Listing) -> dict[str, tuple[int, bool]]:
@@ -1042,8 +1054,8 @@ def test_a_gzip_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
 
 
 def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
-    """A TAR read forward-only inside another archive (a makeself payload, read
-    from its decoder) keeps the rule of the 4 MiB hold: a found member bigger than
+    """A TAR read forward-only inside another archive (a makeself payload in base64)
+    keeps the rule of the 4 MiB hold: a found member bigger than
     the hold is listed unconfirmed with its size trusted, its data reads whole, and
     the tar stored in it is not listed. A forward-only walk cannot see the block
     after the data, so this fallback stays for it."""
@@ -1060,6 +1072,10 @@ def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
         if isinstance(d.context, SalvageScanContext)
         and d.context.member_name == "big.bin"
     )
+    # Not in base64, the payload is read with random access, as the tar alone is.
+    seekable = _list(_as_plain_makeself(gzip.compress(data)), salvage=True)
+    assert seekable.members == direct.members
+    assert _flags(seekable) == _flags(direct)
 
 
 def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
@@ -1084,11 +1100,11 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
 
 def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     """A trusted size that lies by more than the hold, on a forward-only walk (a
-    makeself payload): the block where it ends is no header, so the search goes
-    back inside the last 4 MiB the walk's window kept, from where the read ended.
+    makeself payload in base64): the block where it ends is no header, so the search
+    goes back inside the last 4 MiB the walk's window kept, from where the read ended.
     ``late``, whose header is in that span, and the members after it are listed;
-    ``early``, before the span, is lost. The plain tar, a deb on a file and a
-    gzip tar list every member."""
+    ``early``, before the span, is lost. The plain tar, a deb on a file, a
+    gzip tar and a makeself payload that is not in base64 list every member."""
     data = _headers_after_a_liar()
     direct = _list(data, salvage=True)
     assert direct.names == [
@@ -1110,6 +1126,8 @@ def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     assert isinstance(nested.error, CorruptionError)
     assert _list(_as_deb(data), salvage=True).names[1:] == direct.names
     assert _list(gzip.compress(data), salvage=True).names == direct.names
+    plain = _as_plain_makeself(gzip.compress(data))
+    assert _list(plain, salvage=True).names == direct.names
 
 
 def _big_after_damage() -> bytes:
@@ -4478,3 +4496,27 @@ def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
     with open_archive(source, config=SALVAGE) as reader:
         reader.members_report()
     assert source.read_bytes < 6 * len(data), source.read_bytes / len(data)
+
+
+@pytest.mark.parametrize("cut", [0, 1, 100, 511])
+def test_a_header_across_the_edge_of_a_gap_is_found(
+    cut: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first pass searches the last bytes its window holds of an unconfirmed
+    member, and the second pass the gap before them. In an archive cut inside a
+    block, that edge falls inside a block too, and the header there is found
+    wherever it sits around the edge."""
+    monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
+    bad = bytearray(_header("bad", 3)[:BLOCKSIZE])
+    bad[100:300] = b"\x99" * 200
+    head = _member("a.txt", b"abc") + bytes(bad) + b"xyz".ljust(BLOCKSIZE, b"\0")
+    head += _header("big.bin", 1 << 20)[:BLOCKSIZE]
+    total = len(head) + 40 * BLOCKSIZE + cut
+    edge = (total - 4096) // BLOCKSIZE * BLOCKSIZE
+    for block_at in range(edge - 2 * BLOCKSIZE, edge + 3 * BLOCKSIZE, BLOCKSIZE):
+        raw = bytearray(head + b"\x99" * (total - len(head)))
+        inner = _member("inner.txt", b"hello")
+        raw[block_at : block_at + len(inner)] = inner
+        for source in (bytes(raw), gzip.compress(bytes(raw), 1)):
+            names = _list(source, salvage=True).names
+            assert names == ["a.txt", "big.bin", "inner.txt"], block_at - edge

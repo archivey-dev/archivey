@@ -131,7 +131,7 @@ def check_bool(value: object, *, call: str) -> None:
 
 
 def check_config(value: object, *, call: str) -> None:
-    """Validate a ``config=`` argument.
+    """Validate a ``config=`` argument, and the format names its policy lists.
 
     Deferred import: :mod:`archivey.config` imports :mod:`archivey.diagnostics`, and
     this module is reached from the internals that both of those sit above.
@@ -139,6 +139,8 @@ def check_config(value: object, *, call: str) -> None:
     from archivey.config import ArchiveyConfig
 
     check_instance(value, ArchiveyConfig, call=call)
+    if isinstance(value, ArchiveyConfig):
+        value.formats._check_names(call)
 
 
 def check_extraction_limits(value: object, *, call: str) -> None:
@@ -218,7 +220,8 @@ def check_encoding(value: object, *, call: str, allow_none: bool = True) -> None
     )
     try:
         info = codecs.lookup(value)
-    except LookupError:
+    except (LookupError, ValueError):
+        # A NUL or a lone surrogate in the name is a ``ValueError`` of the lookup's own.
         raise _UsageValueError(
             f"{call} got {value!r}, which is not a codec Python knows. {advice}"
         ) from None

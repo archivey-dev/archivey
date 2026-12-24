@@ -41,10 +41,11 @@ and that reading one member may mean decoding the ones before it.
 
 `archivey --version -v` prints the version, then the archive formats and the compression formats
 this install can read fully, partly or not at all, and those it reads more slowly without an
-optional package. It ends with the commands that would add the rest, written for how you installed
-the CLI: `uvx`, `uv tool`, `pipx` or `pip`. Run as `uvx archivey`, it also points you to
-`uvx archivey-cli`, which comes with the recommended optional packages.
-[Install](install.md#checking-what-an-install-can-read) explains what each one needs.
+optional package. Installed [plugin packages](adding-a-format.md#a-package-archivey-finds-by-itself)
+are listed too, with the reason when one isn't used. It ends with the commands that would add the
+rest, written for how you installed the CLI: `uvx`, `uv tool`, `pipx` or `pip`. Run as
+`uvx archivey`, it also points you to `uvx archivey-cli`, which comes with the recommended optional
+packages. [Install](install.md#checking-what-an-install-can-read) explains what each one needs.
 
 ## Checking an archive
 
@@ -191,8 +192,10 @@ archivey extract damaged.tar --salvage -d recovered
 `found:` line that says how it was found. `extract` keeps the bytes of a member whose data fails
 part-way, rather than removing the file. With `--overwrite replace`, that partial file replaces a
 file already at its name, so extract into an empty folder. The damage still ends the command with
-the exit code it gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR, 7z,
-`.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` can search; other formats read as usual.
+the exit code it gives without `--salvage`. TAR (compressed or not), ZIP, CPIO, ar, `.deb`, RAR,
+7z, `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` can search; other formats read as usual. In an
+undamaged ZIP, `--salvage` also lists files that are in the archive but missing from its index, such
+as one a tool deleted from the index alone.
 
 In a damaged `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` or `.xz` file, each stretch that decodes again
 after damage becomes a file of its own: `data.txt.bz2` gives `data.txt`, then

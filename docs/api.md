@@ -9,8 +9,8 @@ and policy types, and the errors you are most likely to catch. Every other name 
 submodule, such as `from archivey.config import DecoderLimits`. Until 0.6.0, 67 of those names
 also came from `archivey`. For 65 of them that spelling still works in the 0.6 releases, with a
 `DeprecationWarning` that names the new import. The other two, the experimental
-`PluginContainer` and `PluginStream`, left `archivey` at once: import them from
-`archivey.types`.
+`PluginContainer` and `PluginStream`, are gone: a plugin's format is a `ContainerFormat` or a
+`StreamFormat` too.
 
 ## Opening
 
@@ -30,6 +30,7 @@ See [Opening an archive](opening.md).
 ::: archivey.types.BackendKindStr
 ::: archivey.core.list_supported_formats
 ::: archivey.core.list_known_formats
+::: archivey.core.list_known_libraries
 
 ## Readers and streams
 
@@ -91,9 +92,7 @@ See [Format](opening.md#format).
 
 ::: archivey.ArchiveFormat
 ::: archivey.ContainerFormat
-::: archivey.types.PluginContainer
 ::: archivey.StreamFormat
-::: archivey.types.PluginStream
 ::: archivey.MemberType
 ::: archivey.types.CompressionMethod
 ::: archivey.types.CompressionAlgorithm

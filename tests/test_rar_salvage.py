@@ -63,6 +63,7 @@ from archivey.internal.backends.rar.search import (
     crc32_from_prefixes,
     is_rar5_qo_copy,
 )
+from archivey.types import ContainerFormat
 from tests.conftest import (
     requires,
     requires_binary,
@@ -1057,10 +1058,6 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
         register_format,
     )
     from archivey.internal.format_adapter import registration_scope
-    from archivey.types import PluginContainer
-
-    class Box(PluginContainer):
-        RARBOX = "rarbox"
 
     class BoxReader(SequentialReader):
         def __init__(self, context: ReaderContext) -> None:
@@ -1071,7 +1068,7 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
             yield from self._context.open_nested(stream, ArchiveFormat.RAR)
 
     class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(Box.RARBOX, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
         magic = (Magic(0, b"RARBOX"),)
 
         def open_sequential(self, context: ReaderContext) -> BoxReader:
@@ -1477,6 +1474,25 @@ def test_a_lost_boundary_on_a_directory_still_refuses() -> None:
         c.found = RarFound("header_search", 0, confirmed=True, searched=True)  # type: ignore[union-attr]
         c.is_directory = True  # type: ignore[union-attr]
         d.found = RarFound("header_search", 0, confirmed=True, searched=False)  # type: ignore[union-attr]
+        error = reader._lost_chain_error(members[3], d)  # type: ignore[attr-defined]
+        assert error is not None and "the lost bytes" in str(error)
+
+
+def test_a_lost_boundary_on_a_stored_member_still_refuses() -> None:
+    """As for a directory: a stored member with a clear solid flag does not restart
+    the decoder. Its own data is copied, so the lost bytes do not matter to it."""
+    from archivey.internal.backends.rar.headers import RarFound
+
+    with open_archive(_RAR / "solid_groups__.rar", config=SALVAGE) as reader:
+        members = reader.members_report().members
+        raws = [m._raw for m in members]
+        c, d = raws[2], raws[3]
+        c.after_lost = "the lost bytes"  # type: ignore[union-attr]
+        c.found = RarFound("header_search", 0, confirmed=True, searched=True)  # type: ignore[union-attr]
+        c.compress_type = 0x30  # type: ignore[union-attr]
+        assert c.is_stored  # type: ignore[union-attr]
+        d.found = RarFound("header_search", 0, confirmed=True, searched=False)  # type: ignore[union-attr]
+        assert reader._lost_chain_error(members[2], c) is None  # type: ignore[attr-defined]
         error = reader._lost_chain_error(members[3], d)  # type: ignore[attr-defined]
         assert error is not None and "the lost bytes" in str(error)
 
