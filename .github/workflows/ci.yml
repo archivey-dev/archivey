@@ -553,6 +553,37 @@ jobs:
           pytest tests/test_property_safety.py -q -n auto
           ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
+      # The tests that write to disk, again on a disk where `README` and `readme` are one
+      # entry, as on a Mac by default. Otherwise such a disk is met first in the merge
+      # queue's macOS leg (the Windows leg differs: a rename over the entry takes the new
+      # spelling on NTFS and keeps the old one here). A step here and not a job of its own,
+      # so it takes no extra runner. It took 84 s on 4 cores (2026-12-23). The rows without the
+      # `case_ignoring_disk` key skip it. The directory flag (`chattr +F`) can only be set
+      # on an empty directory, and new directories inside inherit it. The `test` line
+      # fails the step if the disk keeps the two spellings apart.
+      - name: Make a case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        run: |
+          truncate -s 6G "$RUNNER_TEMP/case-ignoring.img"
+          mkfs.ext4 -q -O casefold -E encoding=utf8 "$RUNNER_TEMP/case-ignoring.img"
+          sudo mkdir /mnt/case-ignoring
+          sudo mount -o loop "$RUNNER_TEMP/case-ignoring.img" /mnt/case-ignoring
+          sudo mkdir /mnt/case-ignoring/tmp
+          sudo chattr +F /mnt/case-ignoring/tmp
+          sudo chown "$USER" /mnt/case-ignoring/tmp
+          mkdir /mnt/case-ignoring/tmp/probe
+          touch /mnt/case-ignoring/tmp/probe/readme
+          test -e /mnt/case-ignoring/tmp/probe/README
+      - name: Run the extraction, link and CLI tests on the case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        env:
+          TMPDIR: /mnt/case-ignoring/tmp
+        run: >
+          uv run --python ${{ matrix.python-version }} --no-sync
+          pytest tests/test_extraction*.py tests/test_audit_extraction*.py
+          tests/test_cross_os_extraction.py tests/test_*link*.py tests/test_cli*.py
+          -q -n auto --no-cov
+
       # `gate` reads this through the job's outputs, which name each leg by its system. It
       # stays last, so that a leg says so only once every step above has passed.
       - name: Record that this leg ran
@@ -654,7 +685,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, python-version: "3.11", install: all }
+          - { os: ubuntu-24.04, python-version: "3.11", install: all, case_ignoring_disk: true }
     steps: *test-steps
 
   # The test leg that runs only past a pull request: in the merge queue, the daily run

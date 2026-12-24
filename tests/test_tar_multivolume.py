@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from archivey import open_archive
+from archivey import ArchiveyConfig, open_archive
+from archivey.config import SalvageLimits
 from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
@@ -25,6 +26,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.tar.multivolume import StitchedTar, stitch_volumes
 from archivey.types import ArchiveFormat
+from tests.tar_build import END, block, field, octal
 
 FIXTURES = Path(__file__).parent / "fixtures" / "external" / "tar_multivolume_gnu"
 
@@ -44,7 +46,8 @@ def _sparse(rnd: random.Random) -> bytes:
 
 def _expected() -> dict[str, dict[str, bytes]]:
     """What each fixture set holds, rebuilt the way the README says it was made."""
-    rnd = random.Random(20261218)
+    rnd, later = random.Random(20261218), random.Random(20261222)
+    in_name = random.Random(20261223)
     long_name = "d/" + "long-name-" * 12 + "end.bin"
     basic = {
         "a.txt": b"first member\n" * 60,
@@ -114,6 +117,26 @@ def _expected() -> dict[str, dict[str, bytes]]:
         },
         "dir-long": {"a.bin": rnd.randbytes(9216), "e" * 120: rnd.randbytes(3000)},
         "sparse-boundary": {"a.bin": rnd.randbytes(9728), "s.bin": _sparse(rnd)},
+        "sparse-after-dir": {"a.bin": rnd.randbytes(9728), "s.bin": _sparse(rnd)},
+        "sparse-after-link": {"a.bin": rnd.randbytes(9216), "s.bin": _sparse(rnd)},
+        "hole-after-dir": {
+            "a.bin": rnd.randbytes(9728),
+            "h.bin": bytes(200000),
+            "s.bin": _sparse(rnd),
+        },
+        "sparse-named": {
+            "a.bin": later.randbytes(9728),
+            "s.bin": bytes(131072) + later.randbytes(5000),
+        },
+        "sparse-named-next": {
+            "a.bin": later.randbytes(8192),
+            "s" * 120: bytes(131072) + later.randbytes(9216),
+            "z.txt": b"after sparse\n" * 20,
+        },
+        "named-in-long-name": {
+            "a.bin": in_name.randbytes(500),
+            "n" * 200 + "/end.bin": in_name.randbytes(1),
+        },
     }
 
 
@@ -134,6 +157,109 @@ def _files(source: object) -> dict[str, bytes]:
 @pytest.mark.parametrize("name", sorted(EXPECTED))
 def test_a_gnu_set_reads_as_the_archive_gnu_tar_wrote(name: str) -> None:
     assert _files(_volumes(name)) == EXPECTED[name]
+
+
+_GNU = b"ustar  \x00"
+_DIR = block(b"d/", typeflag=b"5", magic=_GNU)
+_FIRST = block(b"a", size=512, magic=_GNU) + b"\x01" * 512
+
+
+def _sparse_member(name: bytes) -> bytes:
+    """A sparse file of 1,536 bytes: a hole of 1,024, then 512 stored."""
+
+    def patch(h: bytearray) -> None:
+        h[386:398] = octal(1024, 12)
+        h[398:410] = octal(512, 12)
+        h[483:495] = octal(1536, 12)
+
+    header = block(name, size=512, typeflag=b"S", magic=_GNU, patch=patch)
+    return header + b"\x07" * 512
+
+
+def _continuation(name: bytes, *, size: int = 512, offset: int = 1024) -> bytes:
+    patch = field(369, 381, octal(offset, 12))
+    return block(name, size=size, typeflag=b"M", magic=_GNU, patch=patch)
+
+
+def _set(*volumes: bytes) -> list[io.BytesIO]:
+    return [io.BytesIO(volume) for volume in volumes]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_volumes_that_open_among_members_with_no_data_before_a_sparse_one(
+    streaming: bool,
+) -> None:
+    """Two volumes in a row open at a directory: the ``M`` header of each names the
+    sparse member after them, with its logical size less its stored size as offset."""
+    volumes = _set(
+        _FIRST,
+        _continuation(b"s") + _DIR,
+        _continuation(b"s") + _DIR + _sparse_member(b"s") + END,
+    )
+    with open_archive(volumes, streaming=streaming) as archive:
+        names = [member.name for member, _stream in archive.stream_members()]
+    assert names == ["a", "d/", "d/", "s"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "second",
+    [
+        _continuation(b"other") + _DIR + _sparse_member(b"s"),
+        _continuation(b"s", offset=512) + _DIR + _sparse_member(b"s"),
+        _continuation(b"s", size=1024, offset=512) + _DIR + _sparse_member(b"s"),
+        # The member it names comes after another one with data.
+        _continuation(b"s") + _DIR + _FIRST + _sparse_member(b"s"),
+        _continuation(b"s") + _DIR,
+    ],
+    ids=["name", "offset", "size", "later-member", "no-member"],
+)
+def test_a_continuation_before_another_member_than_it_names_is_refused(
+    second: bytes, streaming: bool
+) -> None:
+    """The ``M`` header before a member with no data has a non-zero offset, so it names
+    the next member with data, a sparse one. When that one is another, the volumes
+    do not join, in each listing asked for."""
+    volumes = _set(_FIRST, second + END)
+    with open_archive(volumes, streaming=streaming) as archive:
+        for _ in range(1 if streaming else 2):
+            with pytest.raises(TruncatedError, match="part 2 continues a member at"):
+                for _member in archive.stream_members():
+                    pass
+
+
+@pytest.mark.parametrize("named", [b"a", b"other"])
+def test_only_the_member_named_before_opens_a_volume_with_no_continuation(
+    named: bytes,
+) -> None:
+    """GNU tar names a member once, so its header may open the next volume bare. The
+    header of any other member with data there is a gap."""
+    volumes = _set(_FIRST, _continuation(named, offset=0) + _DIR, _FIRST + END)
+    with open_archive(volumes) as archive:
+        if named == b"a":
+            assert [member.name for member in archive.members()] == ["a", "d/", "a"]
+            return
+        with pytest.raises(TruncatedError, match="starts with no continuation header"):
+            archive.members()
+
+
+def test_salvage_lists_the_members_after_a_sparse_one_lost_behind_a_join() -> None:
+    """The sparse member that the second volume's ``M`` header names has a damaged
+    header. The search goes on past it, and the member it finds next is not compared
+    with that ``M`` header."""
+    lost = bytearray(_sparse_member(b"s"))
+    lost[:300] = b"\x99" * 300
+    second = _continuation(b"s") + _DIR + bytes(lost) + _FIRST + END
+    names = []
+    with (
+        pytest.raises(CorruptionError),
+        open_archive(
+            _set(_FIRST, second), config=ArchiveyConfig(salvage=SalvageLimits())
+        ) as archive,
+    ):
+        for member in archive:
+            names.append(member.name)
+    assert names == ["a", "d/", "a"]
 
 
 def test_a_set_of_streams_reads_the_same() -> None:
