@@ -80,7 +80,7 @@ on the errors and diagnostics pages.
 | **LZMA Alone, zlib and Brotli are recognised only under a name that claims them**, with `always_probe_content=True`, or by `open_stream`. Without a name that claims it, such a match also fails with `format_unconfirmed=True`, unless a TAR was found inside; it is never refused at open | These three have no signature, and ordinary binary files pass the only test there is (§2.6). A raw stream that was recognised rightly must still be readable |
 | **A program with no archive inside is not taken for a compressed stream**, and neither is an OLE document (`.doc`, `.msi`), unless its name claims a compressed format. The two bytes `MZ` alone do not count as a program: a real compressed stream can start with them | The wrong answer here is a success: an open that lists one invented member |
 | **An archive behind a program, a script or other bytes is found when it starts within the scan window** (2 MiB by default). Behind bytes that are neither a program nor a script, only for a source whose name has no known extension, and on a pipe only within the bytes already read. When detection under the default budget and `format=` name the same container, both open the same archive in the file | Self-extractors carry decoys and embedded archives. Two ways to open one file must not list different members |
-| **The checks against false matches do not cost real files.** A complete, valid LZMA Alone, zlib or Brotli stream that archivey can decode is detected when its name claims the format. Without that name, and with the trial decodes on, only two kinds of LZMA Alone stream are turned away: an empty one, and one whose data starts with a run of 16 zero bytes, which no measured encoder writes. No size or entropy threshold is used | A threshold trades wrong claims for real files that no longer open, about one for one when measured |
+| **The checks against false matches do not cost real files.** A complete, valid LZMA Alone, zlib or Brotli stream that archivey can decode is detected when its name claims the format. Without that name, and with the trial decodes on, only two kinds of LZMA Alone stream are turned away: an empty one (a declared size of zero, or nothing after the header), and one with a run of 16 zero bytes that starts in the first 32 bytes of its data, which no measured encoder writes. No size or entropy threshold is used | A threshold trades wrong claims for real files that no longer open, about one for one when measured |
 
 ### What the answer says
 
@@ -206,10 +206,11 @@ at open with `TruncatedError`. §5 lists it.
 This step runs only when the first bytes carry a cue (`MZ`, ELF, a Mach-O header that
 parses, or `#!`). It searches up to 2 MiB for a ZIP, 7z or RAR needle, and a hit counts
 only once that format's validator passes it. The validator judges the candidate's whole
-header, which may run past the window end (§4.1). RAR and 7z may each have 256 candidates
-rejected, the cap their parsers' own scans stop at. Past that, the scan stops searching for
-that format's needles, so its later candidates are not judged, and it records `sfx_scan` as
-*budget exhausted* even when it answers. ZIP has no cap: the ZIP reader finds the end of
+header, which may run past the window end (§4.1). Each format whose own parser scans
+(RAR, 7z, LHA and ARJ; `stub_parser_scans`) may have 256 candidates rejected, the cap
+its parser stops at. Past that, the scan stops searching for that format's needles, so
+its later candidates are not judged, and it records `sfx_scan` as *budget exhausted*
+even when it answers. ZIP has no cap: the ZIP reader finds the end of
 central directory from the tail and runs no scan, so a cap would refuse a file that
 `format=ZIP` opens. A window carpeted with ZIP decoys therefore pays one validation per
 decoy ([`prefixed-archives.md`](prefixed-archives.md) §7). The cue decides only whether to
@@ -270,7 +271,8 @@ the source is 512 bytes or more, the receipt records `trailer` as
 `CAPABILITY_UNAVAILABLE`; a shorter source records nothing, as it has no block to
 miss. When the length is unknown the
 far-magic step has already read its window, so an image that fits in that window is
-refused: the block is in the prefix. A longer zlib-first image still opens as zlib. A
+detected as `DMG`, since the block is in the prefix, and the open then refuses the pipe
+(`StreamNotSeekableError`). A longer zlib-first image still opens as zlib. A
 source shorter than 512 bytes skips the read too.
 
 A hit is `DMG` / `CERTAIN` / `magic`, and [`formats/dmg.md`](../formats/dmg.md) is the
@@ -461,9 +463,11 @@ reported as `GZ` because no `ustar` was found) is agreement, not a conflict, and
 
 An explicit `format=` skips detection, so it never produces a conflict. The detection
 inside `format=` stub checks and inside the empty-listing rescan runs under
-`probe_config(config)`: the library default config with the caller's budget. Those
-detections are internal, so their diagnostics must not reach the caller's `on_diagnostic`,
-and a `STRICT` policy must not raise inside them.
+`probe_config(config)`: the library default config with the caller's detection settings
+(`detection_budget`, `always_probe_content`, `process_isolation`, `formats`,
+`discover_volumes` and `decoder_limits`). So a plugin that the caller turned off runs no
+code there either. Those detections are internal, so their diagnostics must not reach
+the caller's `on_diagnostic`, and a `STRICT` policy must not raise inside them.
 
 ## 4. Cost and source kinds
 
@@ -479,6 +483,7 @@ name common settings:
 | `max_scan_bytes` | 2 MiB | 256 KiB | 2 MiB |
 | `max_decode_input` / `max_decode_output` | 1 MiB | 64 KiB | 1 MiB |
 | `completion_window_bytes` | 64 KiB | off | 1 MiB |
+| `max_probe_forward_bytes` | 0 | 0 | 1 MiB |
 
 **The budget is set in one place, `ArchiveyConfig.detection_budget`.** `detect_format`,
 `open_archive` and `open_stream` read it from there. With a second way to set it, such as a

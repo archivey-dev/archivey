@@ -126,7 +126,7 @@ refuses raises `ResourceLimitError`, which detection reads as "can't tell", not 
 this format": it records `content_probe` as `CAPABILITY_UNAVAILABLE` and reports
 `DETECTION_DECODER_LIMITED`. The shared machinery around the probes (the sample size,
 the whole-source re-check, the decode allowance, and the `format_unconfirmed` stamp on a
-probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.4 and §4.1.
+probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.6 and §4.1.
 
 Every match is then offered to the **inner-TAR probe** (`_probe_inner_tar`; its bounds are
 on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound is sized for
