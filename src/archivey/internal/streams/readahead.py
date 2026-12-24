@@ -68,6 +68,10 @@ class ReadAheadStream(DelegatingStream):
     and does not return the tail again. A restore that fails raises now and
     returns nothing.
 
+    ``ahead_limit`` gives the inner offset past which a fill reads only what the caller
+    asked for: the ratio check under a TAR walk refuses what was decoded, and bytes
+    nobody asked for must not bring the refusal.
+
     A fill that raises behind buffered bytes returns them and holds the error for
     the next read, except on a read to the end or an interrupt: those raise at once
     and keep the bytes buffered for the retry (``_hold_behind``).
@@ -82,6 +86,7 @@ class ReadAheadStream(DelegatingStream):
         *,
         rewind_oversize: bool = False,
         fill_arrived: bool = False,
+        ahead_limit: Callable[[], float] | None = None,
     ) -> None:
         # The buffered bytes are ``_buffer[_offset:]``: a read moves the offset and
         # copies only what it returns.
@@ -99,6 +104,7 @@ class ReadAheadStream(DelegatingStream):
         self._stop: KeptError | None = None
         self._buffer_size = buffer_size
         self._rewind_oversize = rewind_oversize
+        self._ahead_limit = ahead_limit
         # The inner's ``read_ahead`` (an ArchiveStream's) when ``fill_arrived``.
         self._read_ahead: Callable[[int, int], bytes] | None = (
             cast("_ReadsAhead", inner).read_ahead if fill_arrived else None
@@ -149,6 +155,10 @@ class ReadAheadStream(DelegatingStream):
                         return held
                     raise
         want = -1 if n < 0 else max(n - buffered, self._buffer_size)
+        if self._ahead_limit is not None and want > n - buffered >= 0:
+            room = self._ahead_limit() - self._inner.tell()
+            if room < want:
+                want = max(n - buffered, int(room))
         try:
             if self._read_ahead is not None and n > buffered:
                 data = self._read_ahead(n - buffered, want)

@@ -61,6 +61,8 @@ def test_a_mistyped_scheme_does_not_print_the_password(
         "zip://x::htps://host/a.zip?sig=s3cr3t",
         "simplecache::zip://x::htps://user:pw@host/a.zip?sig=s3cr3t",
         "zip://x::htps://user:s3cr3t#pw@host/a.zip",
+        # fsspec reads a bare lowercase word in a chain as a protocol.
+        "simplecache::htps::https://user:pw@host/a.zip?sig=s3cr3t",
     ],
 )
 def test_a_mistyped_scheme_later_in_a_chain_is_an_error_without_its_secrets(
@@ -69,7 +71,7 @@ def test_a_mistyped_scheme_later_in_a_chain_is_an_error_without_its_secrets(
     pytest.importorskip("fsspec")
     assert main(["list", arg]) != EXIT_OK
     err = capsys.readouterr().err
-    assert "htps://host/a.zip" in err and "unknown protocol 'htps'" in err
+    assert "://host/a.zip" in err and "unknown protocol 'htps'" in err
     assert "pw@" not in err and "s3cr3t" not in err
 
 

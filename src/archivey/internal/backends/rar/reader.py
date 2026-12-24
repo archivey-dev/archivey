@@ -1370,8 +1370,9 @@ class _UnrarOwnedStream(ProcessOutputStream):
                 "unrar was stopped from outside (exit 255, user break) while reading "
                 "data; the archive may be valid, so try reading it again."
             )
-        if rc == 8 and self._saw_eof:
-            # ``RARX_MEMORY``: it could not allocate, most often the dictionary.
+        if rc == 8:
+            # ``RARX_MEMORY``: it could not allocate, most often the dictionary. Never
+            # archivey's doing, so it counts before end of file too.
             raise ResourceUnavailableError(
                 "unrar ran out of memory (exit 8) while reading data; the archive may be "
                 "valid, so read it again with more memory available."

@@ -772,7 +772,14 @@ opened from a path is checked against the file's size; one read from a stream is
 live against compressed bytes consumed, once `live_ratio_activation_threshold` (256 MiB)
 has been written, which is why a piped `.tar.gz` bomb stops mid-pass. The floor exists
 because a disk image whose data starts with a long blank run reads as a bomb until the
-data after that run arrives; from a path the same file passes on the whole-file ratio. A plain tar has nothing to decompress and is checked against the archive size. A member read through `open()` or `stream_members()` gets a ratio guard of its own only when it is sparse; every other member's data is its own bytes of the stream, and is counted toward the archive-wide total at its size (§6).
+data after that run arrives; from a path the same file passes on the whole-file ratio.
+The padding after the end-of-archive marker is left out of the number, as far as the
+trailing scan reads it, and the walk's buffer does not read into it when that would pass
+the limit, so padding does not change the verdict. A plain tar has nothing to decompress
+and is checked against the archive size. A member read through `open()` or
+`stream_members()` gets a ratio guard of its own only when it is sparse; every other
+member's data is its own bytes of the stream, and is counted toward the archive-wide
+total at its size (§6).
 
 **`extract_all` is one forward pass in both modes.** Random access does not list the
 archive first: `TarReader._list_before_extraction` leaves the listing to the pass,

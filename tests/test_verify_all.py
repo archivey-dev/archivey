@@ -29,7 +29,7 @@ from archivey import (
     DiagnosticPolicy,
     open_archive,
 )
-from archivey.config import PasswordRequest
+from archivey.config import DecoderLimits, PasswordRequest
 from archivey.diagnostics import VerifyReport
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -795,6 +795,45 @@ def test_the_padding_of_a_tape_record_is_not_a_decompression_bomb(
     source = NonSeekableBytesIO(data) if from_pipe else io.BytesIO(data)
     with open_archive(source, pipe=from_pipe) as ar:
         ar.verify_all().raise_for_failure()
+
+
+@pytest.mark.parametrize("mode", ["random", "streaming", "pipe"])
+@pytest.mark.parametrize("short_of_limit", [8192, 1536, 1024])
+def test_padding_does_not_change_the_ratio_verdict_near_the_limit(
+    mode: str, short_of_limit: int
+) -> None:
+    """The walk reads ahead of the end-of-archive marker, into the padding. A member
+    just under the 5 MiB where the check starts passes with or without padding, and one
+    that takes the marker over it is refused with or without."""
+    size = (5 << 20) - short_of_limit
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = size
+        tf.addfile(info, io.BytesIO(b"A" * size))
+    bare = raw.getvalue()[: 512 + size + 1024]
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(live_ratio_activation_threshold=5 << 20)
+    )
+
+    def passes(tar: bytes) -> bool:
+        data = gzip.compress(tar, 9)
+        source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
+        try:
+            with open_archive(
+                source,
+                streaming=mode == "streaming",
+                pipe=mode == "pipe",
+                config=config,
+            ) as ar:
+                ar.verify_all().raise_for_failure()
+        except ResourceLimitError:
+            return False
+        return True
+
+    # The header and the two zero blocks of the marker count, as they always did.
+    fits = short_of_limit >= 512 + 1024
+    assert (passes(bare), passes(bare.ljust(6 << 20, b"\0"))) == (fits, fits)
 
 
 def test_a_member_that_is_a_decompression_bomb_is_still_refused() -> None:

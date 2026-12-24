@@ -47,6 +47,8 @@ from archivey.terminal import display_path, quoted
 # A scheme: a letter, then at least one more of letters, digits, ``+``, ``.`` or ``-``.
 _URL_PREFIX = re.compile(r"([A-Za-z][A-Za-z0-9+.-]+)://", re.ASCII)
 _BARE_PROTOCOL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+", re.ASCII)
+# What fsspec reads as a protocol when it is a link of a chain on its own.
+_BARE_CHAIN_PROTOCOL = re.compile(r"[a-z]+", re.ASCII)
 # A URL inside a message: a scheme, ``://`` and everything up to whitespace or a quote.
 _URL_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://[^\s'\"<>]+", re.ASCII)
 
@@ -156,6 +158,8 @@ def resolve_archive(arg: str) -> Any:
         return arg
     for link in arg.split("::")[1:]:
         later = first_protocol(link)
+        if later is None and _BARE_CHAIN_PROTOCOL.fullmatch(link):
+            later = link
         if later is not None and not _is_registered(later):
             # Not a local path, since the first protocol is known; fsspec raises a
             # bare ``ValueError`` for it.

@@ -823,6 +823,22 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
         A second call does not add to the first."""
         self._padding = max(self._padding, nbytes)
 
+    def ahead_limit(self) -> float:
+        """The offset a buffer over this stream may read ahead to with no refusal.
+        Bytes past it are only for a caller that needs them, so that what is refused
+        does not depend on how far a buffer reads."""
+        limits = self._limits
+        limit = self._limit()
+        if not self._static_size and self._consumed is not None:
+            # ``_limit`` is where the live rule starts; past it, what was read counts.
+            consumed = self._consumed()
+            if consumed and limits.max_ratio is not None:
+                live = limits.max_ratio * consumed + self._padding
+                if self._tally is not None:
+                    live -= self._tally.others(self._key)
+                limit = max(limit, live)
+        return max(limit, self._decoded)
+
     # ``_RatioCheck`` is not a stream and knows nothing of ``closed``: the stream
     # refuses a closed call here, before the checks run. The ty ignore: ty reports
     # this ``read`` as an invalid override of a writable attribute; both bases define
