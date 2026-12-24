@@ -273,8 +273,9 @@ extracting members into a temporary directory and serving later reads from disk.
 caller, plus a second `stream_members()` pass when a selected hardlink's source
 was excluded and has to be re-read; on a solid archive each pass is one unnamed
 `unrar p` addressed at the whole archive, decoding only as far as the last
-member it needs. Which members a pass names on the `unrar` command line — and
-which need no spawn at all — is governed by `Constrain unrar argv by call site`.
+member it needs. Which members need no spawn at all, and that no name is read as a
+switch, a pattern or a file, is in `dev-docs/formats/rar.md` ("Reading data, with and
+without a program").
 Any temp materialization SHALL be a declared RAR strategy, not an implicit
 in-memory buffer; the only one the reader implements is copying a non-path
 archive *source* to disk so `unrar` can seek it, the deferred small-member
