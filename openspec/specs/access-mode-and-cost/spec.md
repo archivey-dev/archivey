@@ -75,7 +75,7 @@ package is a real step on the way. Eager seek-point building is not exposed.
 
 Every source `open_archive` and `open_stream` take SHALL cross one boundary, which
 returns one `ArchiveSource`; standalone `detect_format` does not cross it, except for an
-`fsspec.core.OpenFile` source (`fsspec-integration`), which it reads through the same
+`fsspec.core.OpenFile` source (`remote-archives.md`), which it reads through the same
 boundary and remote fetch planner, because an `OpenFile` has no file or stream of its
 own to read. Every consumer of the raw source SHALL receive one of three things: the
 `ArchiveSource`; a wrapper over it that preserves the four guarantees below (a view that
@@ -98,15 +98,15 @@ How full-count is supplied differs by source, and the difference is read-ahead:
 | Seekable stream that is already buffered (a `BytesIO`, an `open()` handle) | **None.** It is already full-count; `fileno()` still forwards |
 | Seekable stream, not already buffered | A fixed-size read buffer. Bounded, and recoverable by seeking |
 | Non-seekable stream that is already `io.BufferedReader` / `io.BufferedRandom` | **Only the detection prefix**, when detection ran, as for any non-seekable source. Past it the caller's buffer, not a second one, supplies full-count, and its read-ahead is the caller's. The caller's `peek` is not used for detection: it returns at most one buffer's worth, less than the detection window can need |
-| `fsspec.core.OpenFile` | **The remote fetch planner** (`fsspec-integration`): range reads through the file system, one bounded window pool per reader that every volume and member stream shares. fsspec's own file cache is not used, and no file object is opened |
+| `fsspec.core.OpenFile` | **The remote fetch planner** (`remote-archives.md`): range reads through the file system, one bounded window pool per reader that every volume and member stream shares. fsspec's own file cache is not used, and no file object is opened |
 | Non-seekable stream, not already a CPython buffer | **Only the detection prefix**, when detection ran, filled by `peek` and drained by the first reads. Past it, missing bytes are re-asked for, so a `read(n)` takes exactly `n` from the source. Codec layers above it may still buffer |
 
 For an `OpenFile`, the size is `fs.size(path)`, read once at the boundary, and it is a
 **fact** that clamps reads. That differs from the integer `size` a caller's stream may
 carry, which stays a hint for reporting only: the `OpenFile`'s size comes from the store
 that serves every later byte rather than from an attribute the caller set, and a later
-change to the object is the change check's to catch (`fsspec-integration` §"A changed
-remote object is caught or reported"), not the clamp's.
+change to the object is the change check's to catch (`remote-archives.md` §"What
+archivey compares"), not the clamp's.
 
 The detection prefix holds only what detection peeked: `DETECTION_LIMIT` bytes, 32 774
 when the ISO probe triggers, up to 1 MiB for the inner-TAR probe

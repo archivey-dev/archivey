@@ -3205,7 +3205,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _raise_source_change(self, cause: BaseException | None = None) -> None:
         """Raise ``SourceChangedError`` when the remote object this reader reads has
-        changed (``fsspec-integration`` design D7), with ``cause`` as its cause.
+        changed (``dev-docs/topics/remote-archives.md``), with ``cause`` as its cause.
 
         The walk ends here, in place of a clean end, an incomplete listing or another
         error. A backend handler built for damage (TAR's scan past the end-of-archive

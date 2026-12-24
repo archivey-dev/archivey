@@ -11,7 +11,7 @@ archivey imports so it could be lifted out as its own library, so it spells
 ``archivey.streams`` itself. ``tests/test_logs.py`` fails on any other hand-typed name.
 
 The library never installs handlers, levels, or formatters — that is left entirely to
-the application (see the ``logging`` spec).
+the application (``dev-docs/topics/logging.md``).
 """
 
 import logging

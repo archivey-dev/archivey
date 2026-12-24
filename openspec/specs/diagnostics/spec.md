@@ -14,7 +14,7 @@ detection, readers, streams, and extraction.
 | `format-detection` | Standalone `FormatInfo.diagnostics`; open handoff of one collector |
 | `safe-extraction` | Extraction report ranges over the shared collector |
 | `access-mode-and-cost` | Runtime events must not mutate `CostReceipt` |
-| `logging` | Log-record projection (WARNING, or INFO for the codes `_INFO_LOG_CODES` names); handlers run unlocked |
+| `logging.md` | Log-record projection (WARNING, or INFO for the codes `_INFO_LOG_CODES` names); handlers run unlocked |
 | `reader-concurrency` | Callbacks / providers hold no Archivey locks |
 
 ## Requirements
@@ -328,7 +328,7 @@ synchronous callback on calling thread → escalate. Logs/callbacks see
 already-updated state, in emission order. The log record is WARNING, except for the codes
 in `archivey.diagnostics._INFO_LOG_CODES`, which log at INFO: they report the caller's
 access pattern rather than the archive, or a shape of ordinary archives that only a
-caller comparing readers asks for (`logging` spec).
+caller comparing readers asks for (`logging.md`).
 
 | Failure | Behavior |
 | --- | --- |
@@ -764,7 +764,7 @@ SHALL NOT emit it.
 
 The check SHALL run before the member is opened, so an open that the policy refuses
 decodes nothing and is not counted as having decoded. The first occurrence on a reader
-SHALL be recorded and logged at INFO (`logging`); every later one SHALL go to the
+SHALL be recorded and logged at INFO (`logging.md`); every later one SHALL go to the
 policy only, so `raise_on` refuses each such open (deduplication is a presentation
 concern; escalation is not).
 
