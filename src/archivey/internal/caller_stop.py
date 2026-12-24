@@ -1,16 +1,16 @@
 """The carrier for an exception a caller's callback raises, and the public boundaries
 that unwrap it.
 
-An exception that ``on_diagnostic``, a log handler or ``on_source_read`` raises is the
-caller's own stop: it ends the call that delivered it and reaches the caller as
-itself (DR-0). Between the callback and the caller lie archivey's own error
-boundaries, hundreds of ``except`` blocks that recover from, translate or record
+An exception that ``on_diagnostic``, a log handler, ``on_source_read`` or the password
+provider raises is the caller's own stop: it ends the call that delivered it and reaches
+the caller as itself (DR-0). Between the callback and the caller lie archivey's own
+error boundaries, hundreds of ``except`` blocks that recover from, translate or record
 archive damage. Each would take a caller's ``CorruptionError`` for damage. So the
 callback's exception does not travel as itself: the dispatch site raises a
-:class:`CallerStop` around it, a ``BaseException`` that no ``except Exception`` (nor
-any narrower clause) catches, and the public entry point the caller called raises
-the exception it carries (:func:`public_boundary`). A plugin's code in between sees
-the carrier too, so a plugin's recovery leaves the stop alone as well.
+:class:`CallerStop` around it, a ``BaseException`` that no ``except Exception`` (nor any
+narrower clause) catches, and the public entry point the caller called raises the
+exception it carries (:func:`public_boundary`). A plugin's code in between sees the
+carrier too, so a plugin's recovery leaves the stop alone as well.
 
 Only the outermost public call on the stack unwraps: archivey's own code calls its
 public methods (extraction reads its member streams, a nested listing pulls the
@@ -86,6 +86,16 @@ class CallerStop(BaseException):
             f"{type(self.error).__name__}: {self.error} "
             "(archivey failed to raise it as itself; please report this)"
         )
+
+
+class ProviderStop(CallerStop):
+    """A :class:`CallerStop` around what the password provider raised.
+
+    It ends the call that asked, as any stop does. Unlike the others it is no answer
+    about the archive (a prompt cancelled, a keyring out of reach), so a reader does not
+    keep it: the next call asks the provider again."""
+
+    __slots__ = ()
 
 
 def as_raised_to_caller(exc: BaseException) -> BaseException:
@@ -230,8 +240,12 @@ def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
             if not _outermost(sys._getframe(0)):
                 raise
             error = stop.error
-        # Raised outside the handler, so the carrier is not chained to it.
-        raise error
+        # Raised outside the handler, so the carrier is not chained to it. This frame
+        # joins the error's traceback, so it must not hold the error.
+        try:
+            raise error
+        finally:
+            del error
 
     setattr(boundary, "__archivey_public_boundary__", True)  # noqa: B010 - a mark
     return boundary

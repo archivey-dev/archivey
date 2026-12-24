@@ -93,7 +93,7 @@ def node(
         labels = (*labels, "risk: standard")
     return {
         "number": number,
-        "title": f"PR {number}",
+        "title": f"[fix] ZIP: PR {number}",
         "url": f"https://github.com/o/r/pull/{number}",
         "isDraft": draft,
         "baseRefName": base,
@@ -454,6 +454,63 @@ def test_ci_leaves_out_the_approvals_status() -> None:
     assert dash.summarize(node(checks=[check("tests"), current])).ci == "success"
 
 
+# --- the title's format ----------------------------------------------------------------
+
+
+def _titled(title: str, *, status: tuple[str, str] | None = None, **kw) -> dict:
+    pr = node(labels=("risk: standard", "ok:opus"), **kw)
+    pr["title"] = title
+    if status:
+        pr["headCommit"]["nodes"][0]["commit"]["status"] = {
+            "title": {"state": status[0].upper(), "description": status[1]}
+        }
+    return pr
+
+
+def test_a_title_off_the_format_fails_its_own_status_and_waits_for_a_fix() -> None:
+    row = dash.summarize(_titled("Read a damaged UDF directory"))
+    assert row.next == "fixes"
+    assert "⚠ title format" in dash._line(row)
+    posts = {n: c for n, _, c in dash.status_posts([row])}
+    assert posts["PR title"][0] == "failure"
+    assert "[type] Area: what changes" in posts["PR title"][1]
+    # The approvals do not depend on it, and its status is not the code's CI.
+    assert posts["approvals"][0] == "success"
+    failed = {
+        "__typename": "StatusContext",
+        "context": "PR title",
+        "state": "FAILURE",
+        "createdAt": "2026-11-29T10:00:00Z",
+    }
+    pr = _titled("x", checks=[check("tests"), failed])
+    assert dash.summarize(pr).ci == "success"
+    # Posted once, not on every run.
+    row = dash.summarize(_titled("Read a file", status=posts["PR title"]))
+    assert dash.title_change(row) is None
+
+
+def test_a_fixed_title_clears_its_status_and_a_good_one_gets_none() -> None:
+    good = "[fix] ISO: read a damaged UDF directory"
+    row = dash.summarize(_titled(good, status=("failure", "Start the title with x")))
+    assert row.next == "merge"
+    change = dash.title_change(row)
+    assert change is not None and change[0] == "success"
+    assert dash.title_change(dash.summarize(_titled(good, status=change))) is None
+    assert dash.title_change(dash.summarize(_titled(good))) is None
+
+
+def test_a_bot_s_title_is_its_tool_s() -> None:
+    pr = _titled("Bump pyo3 from 0.29 to 0.30")
+    pr["author"] = {"__typename": "Bot"}
+    row = dash.summarize(pr)
+    assert row.title_problem is None and row.next == "merge"
+
+
+def test_the_query_reads_what_the_title_check_needs() -> None:
+    assert "author { __typename }" in dash.QUERY
+    assert f'title: context(name: "{dash.TITLE_CONTEXT}")' in dash.QUERY
+
+
 # --- CI, mergeability, stacking ------------------------------------------------------
 
 
@@ -503,6 +560,72 @@ def test_ci_keeps_the_latest_run_of_each_check_and_ignores_the_signal() -> None:
     assert dash.summarize(node(checks=rerun)).ci == "pending"
     only_neutral = [check("lint", conclusion="CANCELLED")]
     assert dash.summarize(node(checks=only_neutral)).ci == "none"
+
+
+WHEEL_LEGS = (
+    "wheels / macOS arm64",
+    "wheels / macOS x86_64",
+    "wheels / Windows x86_64",
+)
+PYTHON_LEGS = ("python.org 3.11 / macOS", "python.org 3.14 / Windows")
+
+
+@pytest.mark.parametrize("legs", [WHEEL_LEGS, PYTHON_LEGS])
+def test_mac_legs_a_stacked_run_left_out_are_owed_once_the_base_is_main(
+    legs: tuple[str, ...],
+) -> None:
+    """A stacked pull request's run has no macOS legs. When its base becomes main, the
+    head keeps that run's green checks until the new run's macOS legs report, so they
+    alone must not read as green."""
+    macs = [n for n in legs if "macOS" in n]
+    rest = [check(n) for n in legs if n not in macs]
+    assert dash.summarize(node(checks=rest)).ci == "pending"
+    assert dash.summarize(node(checks=rest, base="lower")).ci == "success"
+    assert dash.summarize(node(checks=rest + [check(n) for n in macs])).ci == "success"
+    # Each leg that did not report is owed, and a cancelled one never ran.
+    for mac in macs:
+        others = rest + [check(n) for n in macs if n != mac]
+        assert dash.summarize(node(checks=others)).ci == "pending"
+        cancelled = [*others, check(mac, conclusion="CANCELLED")]
+        assert dash.summarize(node(checks=cancelled)).ci == "pending"
+        failed = [*others, check(mac, conclusion="FAILURE")]
+        assert dash.summarize(node(checks=failed)).ci == "failure"
+
+
+def test_owed_mac_legs_keep_a_pull_request_out_of_the_queue() -> None:
+    ok = {
+        "labels": ("risk: light", "ok:opus"),
+        "comments": [marker(1, SHAS[-1], "approved")],
+    }
+    stacked = [check(n) for n in WHEEL_LEGS if "macOS" not in n]
+    pr = node(**ok, checks=stacked)
+    assert dash.next_step(pr, dash.summarize(pr)) == "ci"
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    assert "| ⏳ no macOS run |" in dash.render([dash.summarize(pr)], "now")
+    pr = node(**ok, checks=[check(n) for n in WHEEL_LEGS])
+    assert "no macOS run" not in dash.render([dash.summarize(pr)], "now")
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_mac_legs_are_not_owed_when_the_rollup_may_leave_some_out() -> None:
+    """The query reads 100 checks. On a head with more, a macOS leg can be missing from
+    the answer although it ran, which would hold the pull request for good."""
+    checks = [check("wheels / Windows x86_64")]
+    checks += [check(f"other {i}") for i in range(dash.ROLLUP_LIMIT - 1)]
+    assert dash.summarize(node(checks=checks)).ci == "success"
+    assert dash.summarize(node(checks=checks[:-1])).ci == "pending"
+    assert f"contexts(first: {dash.ROLLUP_LIMIT})" in dash.QUERY
+
+
+def test_the_mac_legs_are_named_as_the_workflows_name_them() -> None:
+    text = "".join(
+        (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        for name in ("speedups-publish.yml", "python-distributions.yml")
+    )
+    assert "name: wheels / ${{ matrix.name }}" in text
+    for leg, macs in dash.MAC_LEGS.items():
+        for name in (leg, *macs):
+            assert f'"{name.removeprefix("wheels / ")}"' in text, name
 
 
 def test_stacked_on_names_the_base_pr() -> None:
@@ -1377,8 +1500,8 @@ def test_two_prs_on_one_head_post_one_status(monkeypatch) -> None:
     both = dash.summarize_all(
         [node(1, labels=("ok:opus",)), node(2, labels=("ok:opus",))]
     )
-    assert [(r.number, c) for r, c in dash.status_posts(both)] == [
-        (1, ("success", "1/1 approvals: opus"))
+    assert [(n, r.number, c) for n, r, c in dash.status_posts(both)] == [
+        ("approvals", 1, ("success", "1/1 approvals: opus"))
     ]
 
 
@@ -1431,7 +1554,7 @@ def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:
     row = dash.summarize(pr)
     assert row.status == ("failure", "0/1 approvals; needs opus")
     assert dash.status_change(row) is None
-    assert 'status { context(name: "approvals") { state description } }' in dash.QUERY
+    assert 'context(name: "approvals") { state description }' in dash.QUERY
 
 
 def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -> None:

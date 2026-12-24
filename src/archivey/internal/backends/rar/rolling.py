@@ -47,12 +47,14 @@ from typing import BinaryIO, cast
 
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     ReadError,
     ResourceLimitError,
+    ResourceUnavailableError,
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.backends.rar.rar5 import load_vint
+from archivey.internal.backends.rar.rar5 import RAR5_VINT_MAX_BYTES, load_vint
 from archivey.internal.backends.rar.synthetic import (
     _RAR3_ENDARC,
     _RAR3_ENDARC_FLAGS,
@@ -211,17 +213,27 @@ def _rar5_fields_without_crc(fields: bytes) -> bytes:
 
 
 def _rar5_extra_without_hash(extra: bytes) -> bytes:
-    """A RAR5 extra area with its hash record (BLAKE2sp) taken out."""
+    """A RAR5 extra area with its hash record (BLAKE2sp) taken out.
+
+    What does not read as a record is copied as it is, one byte of padding at the end
+    included: the header walk and unrar judge the area, and both read the member.
+    """
     out = bytearray()
     q = 0
     while q < len(extra):
-        size, body = load_vint(extra, q)
+        try:
+            size, body = load_vint(extra, q)
+        except CorruptionError:
+            break  # no size, so no next record
         end = body + size
-        kind, _ = load_vint(extra, body)
+        head = extra[body : min(end, body + RAR5_VINT_MAX_BYTES)]
+        # A vint ends at its first byte under 0x80. Looked for rather than caught: a
+        # crafted area can hold an unreadable record per byte.
+        kind = load_vint(head, 0)[0] if any(byte < 0x80 for byte in head) else None
         if kind != _RAR5_EXTRA_HASH:
             out += extra[q:end]
         q = end
-    return bytes(out)
+    return bytes(out + extra[q:])
 
 
 def _part_rar3(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
@@ -505,7 +517,13 @@ class VolumeFeeder:
         self._thread = threading.Thread(
             target=self._run, name="archivey-unrar-volumes", daemon=True
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError as exc:
+            raise ResourceUnavailableError(
+                "The system could not start a thread to give unrar the volumes of "
+                f"this archive ({exc})"
+            ) from exc
 
     @property
     def running(self) -> bool:
@@ -688,5 +706,9 @@ def start_rolling_unrar(
             stdout.close()
         finally:
             terminate_process(proc)
+            # The feeder closes these, and there is none.
+            for pipe in (proc.stdin, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
         raise
     return proc, stdout, feeder

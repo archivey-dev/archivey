@@ -91,8 +91,9 @@ the inner-container probe finds `!<arch>\n` in the first decoded bytes as it fin
 The walk (`ArReader.walk`) reads each header, resolves the name, and yields one member
 per file:
 
-- **Symbol tables** (`/`, `/SYM64/`, `__.SYMDEF` and its `SORTED` and `_64` forms, as a
-  name field or as a BSD `#1/` name) are the linker's index, not files. The walk skips
+- **Symbol tables** (`/`, `/SYM64/`, the `/<ECSYMBOLS>/` and `/<XFGHASHMAP>/` of Windows
+  libraries, `__.SYMDEF` and its `SORTED` and `_64` forms, as a name field or as a BSD
+  `#1/` name) are the linker's index, not files. The walk skips
   them, and `ArchiveInfo.extra["ar.symbol_table"]` says whether one was seen.
 - `extra["ar.dialect"]` is `"gnu"` or `"bsd"`, and absent until the walk sees a name or
   a symbol table. A GNU name spelling (a `//` table, a `/123` name, a short name ending
