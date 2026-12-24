@@ -2352,9 +2352,16 @@ class ExtractionCoordinator:
         sharing.pop(index, None)
         # Random access never writes the superseded copy, so its metadata is not
         # applied, whether or not the directory stays as a parent. The last of the
-        # members that still report the directory gives it theirs.
+        # members that still report the directory gives it theirs, and has it in
+        # ``written_paths`` from now on, so that the last one taken back removes the
+        # entry with the directory.
         if sharing:
-            self._hand_pending_dir_to(place, next(reversed(sharing.values())))
+            heir, member = next(reversed(sharing.items()))
+            self._hand_pending_dir_to(place, member)
+            heir_path = state.results[heir].path
+            if path in state.written_paths and heir_path is not None:
+                state.written_paths.discard(path)
+                state.written_paths.add(heir_path)
             return
         self._drop_pending_dir(place)
         try:

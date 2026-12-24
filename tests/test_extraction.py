@@ -4812,6 +4812,30 @@ def test_a_folder_reported_through_the_callers_link_is_taken_back_for_each_membe
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_folder_taken_back_from_every_member_leaves_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's record of what it has on disk follows the folder: to the member that
+    still reports it, and away with the folder, whichever member made it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "s").symlink_to(".", target_is_directory=True)
+    archive = _tar_bytes([("dir", n, None) for n in ("s/a", "a", "s/a", "a")])
+    records: list[set[str]] = []
+    take_back = ExtractionCoordinator._take_back_directory
+
+    def recording(self: ExtractionCoordinator, index: int, path: Path) -> None:
+        take_back(self, index, path)
+        written = self._state.written_paths
+        records.append({p.relative_to(self._state.dest).as_posix() for p in written})
+
+    monkeypatch.setattr(ExtractionCoordinator, "_take_back_directory", recording)
+    with open_archive(io.BytesIO(archive), streaming=True) as reader:
+        reader.extract_all(dest, filter=lambda m: None if m.member_id >= 2 else m)
+    assert records == [{"a"}, set()]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_folder_reached_by_the_callers_link_is_the_one_the_archive_names(
     tmp_path: Path, streaming: bool
