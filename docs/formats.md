@@ -137,8 +137,11 @@ describes each case.
 
 Archivey reads the index at the end of the file. Members are solid, so reaching one decodes the ones
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
-`stream_members()` pass decodes each solid block once, and opening a member in the middle of a block
-may decode the block again from its start.
+`stream_members()` pass always decodes each solid block once. By default, opening its members one
+after another in archive order does too, and opening a member before the last one you read decodes
+the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+block whose files have only one checksum between them, and in an encrypted block with no checksum
+that confirmed the password.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -405,8 +408,8 @@ bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) one
 need `[recommended]`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
-- **Not supported:** delta RPMs, and payloads in a compression archivey can't decode, raise
-  `UnsupportedFeatureError`.
+- **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
+  compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
 - **Reading:** one compression stream holds every file. Members are listed in the order the

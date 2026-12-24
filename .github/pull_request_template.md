@@ -1,3 +1,7 @@
+<!-- Title: `[type] Area: what changes`, such as "[fix] ISO: read a damaged UDF directory".
+Types: fix, feature, speed, cleanup, move, docs, test, ci, deps, release; `!` after the
+type when it breaks callers. CONTRIBUTING.md §Pull request titles has the rule. -->
+
 ## For dummies
 
 <!-- Goes first, and is written for someone who uses archives but has not read this code,

@@ -64,6 +64,10 @@ It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
 labels cover what the tier needs and `HOLD_LABEL` is off (`approvals_status`), which
 branch protection can require. It posts only when the status would change.
 
+A title off the format of `pr_title.py` gets a failed `TITLE_CONTEXT` status, shows in
+the Title column and holds the row at ``fixes`` once the reviews are done. One in the
+merge queue stays there.
+
 Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
 requests, REST for each one's label, auto-merge and merge-queue events
 (`label_events`), and the ``enablePullRequestAutoMerge`` mutation. ``--dry-run`` prints
@@ -86,6 +90,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import external_gate
+import pr_title
 
 MARKER = "<!-- archivey-pr-dashboard -->"
 TITLE = "PR dashboard"
@@ -118,6 +123,9 @@ STATUS_CAP = "maximum number of statuses"
 #: The commit status this script keeps on each pull request's head, which branch
 #: protection can require. `approvals_status` says what it reads.
 STATUS_CONTEXT = "approvals"
+#: The commit status that says a title is off the format (`title_change`). Posted only
+#: for a bad title, and once more when the title is fixed; not a required check.
+TITLE_CONTEXT = "PR title"
 #: Put on a deep pull request by the maintainer when Opus alone is enough (a port, or a
 #: public name the deep-reviewed plan already covers).
 WAIVER_LABEL = "second-model: waived"
@@ -313,6 +321,11 @@ class Row:
     #: The `STATUS_CONTEXT` status on the head now, as ``(state, description)``.
     status: tuple[str, str] | None
     maintainer_merges: bool
+    #: What is wrong with the title (`pr_title.title_problem`); ``None`` for a bot's
+    #: pull request, whose title its tool writes.
+    title_problem: str | None = None
+    #: The state of the `TITLE_CONTEXT` status on the head now, as `status` has it.
+    title_status: tuple[str, str] | None = None
     #: `HOLD_LABEL` is on.
     held: bool = False
     waits: list[str] = field(default_factory=list)
@@ -839,7 +852,7 @@ def ci_state(rollup: dict | None) -> str:
     for c in _nodes(rollup, "contexts"):
         if c.get("__typename") == "StatusContext":
             name, at = c.get("context", ""), c.get("createdAt") or ""
-            if name == STATUS_CONTEXT:
+            if name in (STATUS_CONTEXT, TITLE_CONTEXT):
                 continue
             state = c.get("state") or ""
             result = {
@@ -894,9 +907,9 @@ def summarize(
     # The commit's own status for `STATUS_CONTEXT`: the rollup lists only its first
     # 100 contexts, and a head with more check runs hid it, so every run posted again
     # until GitHub's cap per commit refused (ce05041, 173 check runs, 12-06).
-    own = (
-        (head[0]["commit"].get("status") or {}).get("context") if head else None
-    ) or {}
+    statuses = (head[0]["commit"].get("status") if head else None) or {}
+    own = statuses.get("context") or {}
+    titled = statuses.get("title") or {}
     current = (
         (str(own.get("state") or "").lower(), own.get("description") or "")
         if own
@@ -933,6 +946,15 @@ def summarize(
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        title_problem=None
+        if (pr.get("author") or {}).get("__typename") == "Bot"
+        else pr_title.title_problem(pr.get("title", "")),
+        title_status=(
+            str(titled.get("state") or "").lower(),
+            titled.get("description") or "",
+        )
+        if titled
+        else None,
         held=HOLD_LABEL in labels,
         sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
         cold_ready=[m for m in COLD_REVIEWERS if ready_label(m) in labels],
@@ -987,11 +1009,11 @@ def next_step(pr: dict, row: Row) -> str | None:
     """What the pull request waits for next, a key of `NEXT_STEPS`, from the order in
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
     with no sweep or waiver label, the proof pass, its fixes approved, then a second
-    model's cold read, its fixes approved and its recheck; then open threads, CI and
-    the merge, or ``hold`` for a `HOLD_LABEL` pull request. What waits on the
-    maintainer, and a conflict, come first; then a queued or running round or proof
-    pass (`review` or `proof` label, a `WORKING_RUNS` run), and a `working:` marker
-    that is not stale, which gives its role's step. ``None``
+    model's cold read, its fixes approved and its recheck; then open threads, a title
+    off the format, CI and the merge, or ``hold`` for a `HOLD_LABEL` pull request. What
+    waits on the maintainer, and a conflict, come first; then a queued or running round
+    or proof pass (`review` or `proof` label, a `WORKING_RUNS` run), and a `working:`
+    marker that is not stale, which gives its role's step. ``None``
     for a draft or a pull request that never merges."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     title = row.title.lower()
@@ -1035,7 +1057,7 @@ def next_step(pr: dict, row: Row) -> str | None:
         if _opus_approved_at(pr) > at:
             return "fixes" if _conditional_fixes_pending(pr) else model
         return _owed_round(pr, row, sha)
-    if row.open_threads:
+    if row.open_threads or row.title_problem:
         return "fixes"
     # An unknown tier waits for `risk-label.yml`, a workflow run like CI's.
     if row.ci in ("failure", "pending") or not row.tier_known:
@@ -1443,6 +1465,18 @@ def status_change(row: Row) -> tuple[str, str] | None:
     return None if row.status == want else want
 
 
+def title_change(row: Row) -> tuple[str, str] | None:
+    """The `TITLE_CONTEXT` status to post on the head, or ``None``. A title that was
+    never wrong gets no status."""
+    if row.title_problem:
+        want = ("failure", f"{row.title_problem} (CONTRIBUTING.md)")
+    elif row.title_status:
+        want = ("success", "The title fits the format")
+    else:
+        return None
+    return None if row.title_status == want else want
+
+
 def runs_by_pr(runs: list[dict], prs: list[dict]) -> dict[int, list[tuple[str, str]]]:
     """The `WORKING_RUNS` runs queued or running, per pull request: by the run's
     pull request list, else by its head branch, else by its `run-name` ("<workflow>
@@ -1506,6 +1540,8 @@ def _line(row: Row) -> str:
     title = row.title.replace("|", "\\|")
     if row.draft:
         title = f"_draft_ {title}"
+    if row.title_problem:
+        title += " ⚠ title format"
     state = []
     if row.conflict:
         state.append("conflict")
@@ -1644,6 +1680,7 @@ query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, first: 20, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
+        author { __typename }
         id number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
         lastEditedAt autoMergeRequest { enabledAt } isInMergeQueue
         labels(first: 50) { nodes { name } }
@@ -1658,7 +1695,10 @@ query($owner: String!, $name: String!, $after: String) {
           nodes {
             commit {
               checkSuites(first: 20) { nodes { createdAt } }
-              status { context(name: "approvals") { state description } }
+              status {
+                context(name: "approvals") { state description }
+                title: context(name: "PR title") { state description }
+              }
               statusCheckRollup {
                 contexts(first: 100) {
                   nodes {
@@ -1855,9 +1895,9 @@ def sync_labels(
     return applied, errors
 
 
-def status_posts(rows: list[Row]) -> list[tuple[Row, tuple[str, str]]]:
-    """The `STATUS_CONTEXT` statuses to post: ``(row, (state, description))``, at most
-    one per head commit, and only where it would change.
+def status_posts(rows: list[Row]) -> list[tuple[str, Row, tuple[str, str]]]:
+    """The statuses to post: ``(context, row, (state, description))``, at most one of
+    each context per head commit, and only where it would change.
 
     A status belongs to a commit, so pull requests that share a head (two sweep hubs on
     one branch) get one. Posting one per pull request flipped it every run until GitHub
@@ -1872,7 +1912,10 @@ def status_posts(rows: list[Row]) -> list[tuple[Row, tuple[str, str]]]:
     for group in heads.values():
         row = next((r for r in group if approvals_status(r)[0] != "success"), group[0])
         if (change := status_change(row)) is not None:
-            out.append((row, change))
+            out.append((STATUS_CONTEXT, row, change))
+        row = next((r for r in group if r.title_problem), group[0])
+        if (change := title_change(row)) is not None:
+            out.append((TITLE_CONTEXT, row, change))
     return out
 
 
@@ -1881,11 +1924,11 @@ def post_statuses(
 ) -> tuple[list[str], list[str]]:
     """Post `status_posts`: ``(done, errors)``. One failure does not stop the others."""
     done, errors = [], []
-    for row, change in status_posts(rows):
+    for context, row, change in status_posts(rows):
         state, description = change
         payload = {
             "state": state,
-            "context": STATUS_CONTEXT,
+            "context": context,
             "description": description[:140],
             "target_url": target_url,
         }
@@ -1904,15 +1947,15 @@ def post_statuses(
                 # Not a failed run: no run can change it. But the required check now
                 # disagrees with the dashboard, so say what was wanted, loudly.
                 line = (
-                    f"#{row.number}: left at the old status; GitHub's status cap "
+                    f"{context} #{row.number}: left at the old status; GitHub's status cap "
                     f"refused {state} ({description}); push a new head commit"
                 )
-                print(f"::warning::{STATUS_CONTEXT} {line}", file=sys.stderr)
+                print(f"::warning::{line}", file=sys.stderr)
                 done.append(line)
             else:
-                errors.append(f"#{row.number}: could not set {STATUS_CONTEXT}: {exc}")
+                errors.append(f"#{row.number}: could not set {context}: {exc}")
             continue
-        done.append(f"#{row.number}: {state} ({description})")
+        done.append(f"{context} #{row.number}: {state} ({description})")
     return done, errors
 
 
@@ -2042,8 +2085,8 @@ def main(argv: list[str] | None = None) -> int:
         print(body)
         for line in labelled:
             print(f"would {line}")
-        for row, change in status_posts(rows):
-            print(f"would set {STATUS_CONTEXT} on #{row.number}: {change}")
+        for context, row, change in status_posts(rows):
+            print(f"would set {context} on #{row.number}: {change}")
         return 0
     result = write(args.repo, body)
     print(result)
@@ -2052,7 +2095,7 @@ def main(argv: list[str] | None = None) -> int:
     posted, failed = post_statuses(args.repo, rows, result.split(" ", 1)[1])
     errors += failed
     for line in posted:
-        print(f"- {STATUS_CONTEXT} {line}")
+        print(f"- {line}")
     for line in errors:
         print(f"::error::{line}", file=sys.stderr)
     return 1 if errors else 0

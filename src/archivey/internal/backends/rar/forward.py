@@ -22,6 +22,7 @@ from typing import BinaryIO
 
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 
 #: The bytes before the read position kept for a seek back.
 KEEP_BYTES = 4 << 20
@@ -108,16 +109,7 @@ class ForwardSource(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        if whence == io.SEEK_CUR:
-            offset += self._pos
-        elif whence == io.SEEK_END:
-            if self._end is None:
-                raise io.UnsupportedOperation(
-                    "a forward RAR source knows its end only once it has reached it"
-                )
-            offset += self._end
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence: {whence}")
+        offset = resolve_seek(offset, whence, pos=self._pos, end=self._known_end)
         if offset < self._held_at:
             raise io.UnsupportedOperation(
                 f"a forward RAR source cannot seek back to {offset}: it holds bytes "
@@ -131,6 +123,13 @@ class ForwardSource(ReadOnlyIOStream):
         self._pos = offset
         self._trim()
         return offset
+
+    def _known_end(self) -> int:
+        if self._end is None:
+            raise io.UnsupportedOperation(
+                "a forward RAR source knows its end only once it has reached it"
+            )
+        return self._end
 
     def read_at(self, offset: int, size: int) -> bytes:
         """``size`` bytes at ``offset``, which must lie in what is held; the read
