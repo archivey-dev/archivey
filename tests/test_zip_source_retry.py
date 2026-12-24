@@ -66,11 +66,15 @@ class _FailsOnce(io.RawIOBase):
             raise io.UnsupportedOperation("seek")
         return self._inner.seek(offset, whence)
 
-    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+    def readinto(self, b: bytearray | memoryview) -> int | None:  # type: ignore[override]
         number = self.reads
         self.reads += 1
         if number == self.fail_at:
             self.failed = True
+            if not self._can_seek:
+                # Nothing arrived yet. A pipe whose read raised cannot be read on:
+                # nothing tells how much of it the read took.
+                return None
             raise OSError("transient")
         # Released here: PyPy frees a view later, and ``b`` cannot be resized until then.
         with memoryview(b) as view, view[: self._step] as head:
@@ -127,7 +131,9 @@ class _RaisedAgainError(Exception):
 
 
 def _from_source(exc: OSError) -> bool:
-    return not isinstance(exc, ArchiveyError) and "transient" in str(exc)
+    return not isinstance(exc, ArchiveyError) and (
+        "transient" in str(exc) or "returned no data" in str(exc)
+    )
 
 
 def _retry(read: Callable[[], bytes]) -> bytes:
