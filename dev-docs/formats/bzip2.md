@@ -19,6 +19,7 @@ Registers keep the status; this page states the behaviour and links the row.
 | Digests | None listed. Every block's CRC and the stream's combined CRC are checked on read, the combined one when the read reaches the end of the stream (§2.3) |
 | Metadata | None beyond the shared fields |
 | Truncation | Always raised: `TruncatedError`, after the same bytes with the accelerator off and on (§2.3) |
+| Contract | [`single-file.md`](single-file.md#guarantees), Guarantees |
 | Refuses | Nothing bzip2-specific |
 
 **Two things a reader might expect and will not find.** `member.size` is `None` until the
