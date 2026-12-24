@@ -77,6 +77,7 @@ from archivey.types import (
 from tests.conftest import binary_refusal, case_sensitive
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.extract_util import open_and_extract
+from tests.memory_util import collector_paused
 from tests.streams_util import NonSeekableBytesIO, SizedNonSeekable, open_mode
 
 # ---------------------------------------------------------------------------
@@ -9645,12 +9646,13 @@ def test_the_destination_check_costs_the_same_per_folder_on_a_deep_path(
         nonlocal calls
         calls += event in ("call", "c_call")
 
-    profiler = sys.getprofile()
-    sys.setprofile(count)
-    try:
-        assert not resolves_through_itself(deep)
-    finally:
-        sys.setprofile(profiler)
+    with collector_paused():
+        profiler = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            assert not resolves_through_itself(deep)
+        finally:
+            sys.setprofile(profiler)
     assert calls < 60 * len(deep.parts)
 
 
