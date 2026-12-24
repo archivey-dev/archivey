@@ -15,6 +15,14 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
+  lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
+  the members its index leaves out, such as those of an archive another one was appended
+  to. The members an undamaged index leaves out carry the new
+  `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
+  carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
+  Where a member's own header disagrees with the index on its name, size or CRC-32, both
+  are listed.
 - Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
   part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
   `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
@@ -237,6 +245,12 @@ line. How to write the entry: see
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- Reading the members of a solid 7z archive in order through `open()` or `read()`
+  decompresses each solid block once, as `stream_members()` does, and no longer once per
+  member. The archive keeps one decompressor in memory between those reads. This does
+  not apply with `seekable_members=True`, or to a block whose files share one checksum
+  or whose password no checksum confirmed. `SOLID_OPEN_REDECOMPRESSES` now reports only
+  a 7z read that does start a block over.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

@@ -875,9 +875,10 @@ class SpoolLimits:
     limit. What was written is then removed.
 
     The copy of a member, a solid stream or a batch counts while it is on disk, and one
-    that is refused leaves later copies that fit to go ahead. A copy of the whole archive
-    counts until the reader closes, and a volume set is one such copy. Once a whole copy
-    is refused, later reads that need a copy are refused without copying again.
+    that is refused leaves later copies that fit to go ahead. A copy of the whole
+    archive counts until the reader closes, and a volume set is one such copy. Once a
+    whole copy is refused, later reads that need a copy are refused without copying
+    again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes
@@ -1276,10 +1277,11 @@ class ArchiveyConfig:
     """Salvage mode: ``None``, the default, leaves it off. A :class:`SalvageLimits`
     turns it on, under those caps: where damage ends the default listing, the reader
     searches forward for the next header that passes the format's checks and adds the
-    members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
-    default lists. Content found with no usable header, such as a 7z packed stream, is
-    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is each part
-    of a damaged ``.bz2`` or ``.xz`` file that decodes after the damage, as
+    members found there, flagged ``MEMBER_FOUND_BY_SCAN``. In an undamaged ZIP it adds
+    the members the archive's index leaves out, flagged ``MEMBER_HIDDEN``. Every member
+    the default lists stays. Content found with no usable header, such as a 7z packed
+    stream, is listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is
+    each part of a damaged ``.bz2`` or ``.xz`` file that decodes after the damage, as
     ``data.txt.segment-0002``. The listing still ends in the default's error. Nothing
     proves a found member belongs to the archive, so never use salvage to decide what an
     archive holds or whether it is safe.

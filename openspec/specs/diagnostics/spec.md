@@ -748,13 +748,17 @@ itself, and re-emitting would buy a duplicate record rather than a stop.
 
 ### Requirement: Report an open that decodes a solid run again
 
-On a 7z folder or a solid RAR, every `open()` decodes its member's run from the run's
-start. The system SHALL emit `SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext`
-when an `open()` on a reader would decode again bytes an earlier `open()` on the same
-reader decoded. `bytes_again` SHALL be the part of the member's prefix that an earlier
-open decoded, plus the part of the member's own bytes that another open decoded and
-discarded; reading the same member again does not count its own bytes. A compressed
-TAR, a `DIRECT` reader and `stream_members()` SHALL NOT emit it.
+On a solid RAR, every `open()` decodes its member's run from the run's start. On a 7z
+folder, one does unless it goes on from the decoder an earlier `open()` left
+(`format-7z`, "Keep the last folder's decoder between opens"). The system SHALL emit
+`SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext` when an `open()` on a reader
+would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
+SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
+plus the part of the member's own bytes that another open decoded and discarded; reading
+the same member again does not count its own bytes. On a 7z folder whose decoder is
+kept, an earlier open counts to the point its reads reached, and to its member's end
+while its stream is open. A compressed TAR, a `DIRECT` reader and `stream_members()`
+SHALL NOT emit it.
 
 The check SHALL run before the member is opened, so an open that the policy refuses
 decodes nothing and is not counted as having decoded. The first occurrence on a reader
@@ -766,9 +770,13 @@ concern; escalation is not).
 
 | Case | Expected |
 | --- | --- |
-| `read("a")`, then `read("b")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, then `read("b")` on a solid RAR | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, `read("b")`, `read("c")` on a solid 7z | None: each goes on from the last |
+| `read("b")`, then `read("a")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| Solid 7z: `open("a")` read halfway and closed, then `read("b")` | None: `b` goes on from the middle of `a` |
+| Solid 7z: `open("a")` still open, then `read("b")` | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
 | A third out-of-order read | Not recorded again; passed to the policy |
-| `raise_on={SOLID_OPEN_REDECOMPRESSES}`: `read("a")`, `read("b")`, `read("a")` | `read("b")` raises before decoding; the later `read("a")` succeeds |
+| `raise_on={SOLID_OPEN_REDECOMPRESSES}`, solid 7z: `read("b")`, `read("a")`, `read("c")` | `read("a")` raises before decoding; the later `read("c")` goes on from `b` |
 
 ### Requirement: Report a selector entry that matched no member
 
@@ -937,16 +945,17 @@ disk offset and `compressed_size` its length. A partition whose type holds no fi
 
 ### Requirement: Salvage diagnostics
 
-Salvage mode SHALL report with three codes, none of them in `ARCHIVE_INTEGRITY_CODES`,
+Salvage mode SHALL report with these codes, none of them in `ARCHIVE_INTEGRITY_CODES`,
 so that `DiagnosticPolicy.STRICT` does not stop a salvage listing:
 
 | Code | Context | Emitted | Default delivery |
 | --- | --- | --- | --- |
 | `MEMBER_FOUND_BY_SCAN` | `SalvageScanContext`: `kind="salvage_scan"`, `archive_name`, `member_name`, `member_id`, `format`, `method` (`"header_search"`, or `"held_link"` for a CPIO hard link held before the damage), `offset` (of the member's header in its layer), `confirmed` (bool), `unchecked` (tuple of field names; always holds `"position"`) | once per found member, at listing | warning |
+| `MEMBER_HIDDEN` | `SalvageScanContext` with `method="unlisted_header"`, or `"second_copy"` for the copy of a member's metadata that disagrees with the listed one (`"second_copy"` is also a method of `MEMBER_FOUND_BY_SCAN`, in a damaged archive) | once per such member of an archive the default lists to its end, with every listed member's own header readable, at listing, in place of `MEMBER_FOUND_BY_SCAN` | warning |
 | `ARCHIVE_REGION_SKIPPED` | `RegionSkippedContext`: `kind="region_skipped"`, `archive_name`, `format`, `layer` (`"archive"` or a codec name), `offset`, `length` (`None` when unknown), `reason` ∈ `{"no_header","search_limit","report_limit"}` | once per range the search stepped over, at listing | warning |
 | `SALVAGE_UNAVAILABLE` | `SalvageUnavailableContext`: `kind="salvage_unavailable"`, `archive_name`, `format`, `reason` ∈ `{"no_salvage_search","forward_only_reader"}` | once at open, salvage on, on a format without salvage support (`"no_salvage_search"`) or on a forward-only nested reader its search cannot run on (`"forward_only_reader"`) | info |
 
-`DiagnosticCodeStr` SHALL list the three codes. None SHALL be emitted with
+`DiagnosticCodeStr` SHALL list the codes. None SHALL be emitted with
 salvage off.
 
 #### Scenario: salvage diagnostics
@@ -956,4 +965,5 @@ salvage off.
 | Damaged TAR, salvage on, `STRICT` | Listing completes with the found members; the pass ends in the damage error |
 | Found member whose next header passes | `MEMBER_FOUND_BY_SCAN` with `confirmed=True` |
 | Found member whose next header fails | `confirmed=False`; the search continues inside its data |
-| Any reader, salvage off | None of the three codes |
+| Intact ZIP with an entry deleted from its directory alone, salvage on | `MEMBER_HIDDEN` for it; no `MEMBER_FOUND_BY_SCAN` |
+| Any reader, salvage off | None of the codes |

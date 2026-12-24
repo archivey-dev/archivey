@@ -167,7 +167,8 @@ escape, as `..\x` is; `TRUSTED` keeps it. A HARDLINK target rooted by a single `
 names a member, so it gets what that member gets. A Windows symlink or junction's
 target is normalized before this check in ZIP, 7z and RAR5 alike (`\` to `/`, the
 `\??\` prefix dropped, `UNC\` to `//`), so `\??\C:\Windows` is checked as
-`C:/Windows`.
+`C:/Windows`. A name that is neither a drive path nor `UNC\` after that prefix, such as
+a mounted volume's (`\??\Volume{guid}\`), keeps it as `//?/`, so it is refused too.
 
 **Bidi overrides are rejected by the *policy*, not universally.** Every other
 constraint in this requirement meets one of two criteria: the **write itself** is
@@ -1156,10 +1157,10 @@ member, `members_done` = the number of members fully completed *before* this one
 and a non-decreasing `member_bytes_written` that has not yet reached the member's
 size. Each processed member SHALL additionally produce a terminal report in which
 `member_bytes_written` equals the member's `size` (or, when `size` is unknown,
-the final observed byte count), so a consumer can always complete a per-member
-progress bar. Members without a streamed body (directories, symlinks, hardlinks)
-SHALL produce a single report with `member_bytes_written == 0`. The reporting
-frequency is bounded by the extraction copy chunk size; when `on_progress` is
+the final observed byte count), and no report before it SHALL say so, so a consumer can
+always complete a per-member progress bar. Members without a streamed body (directories,
+symlinks, hardlinks) SHALL produce a single report with `member_bytes_written == 0`. The
+reporting frequency is bounded by the extraction copy chunk size; when `on_progress` is
 `None`, no additional per-chunk work is performed beyond existing byte counting.
 
 #### Scenario: progress matrix
@@ -1168,6 +1169,7 @@ frequency is bounded by the extraction copy chunk size; when `on_progress` is
 | --- | --- |
 | `extract_all(..., on_progress=cb)` | `cb` called with cumulative bytes, per-member bytes, and counters |
 | Large FILE member streamed | `cb` invoked multiple times with non-decreasing `member_bytes_written`, ending at the member `size` |
+| A member of exactly two copy chunks, its size stored or unknown | Two reports; only the last gives the full size |
 | FILE member smaller than one copy chunk | `cb` invoked once with `member_bytes_written == size` |
 | Directory / symlink / hardlink member | Single report with `member_bytes_written == 0` |
 | Member with unknown `size` (late-bound / streaming) | `member_bytes_written` still reported; terminal report equals final observed byte count |
@@ -1525,11 +1527,17 @@ from its staged data:
   SHALL be removed when the run ends, whatever the outcome; one the filesystem refuses
   to remove stays, with a warning.
 - The bomb limits SHALL count staged data as decoded output, and each staged file
-  toward `max_entries`, when it is staged: a staged file is an entry on disk. A staged
+  toward `max_entries`, when it is staged: a staged file is an entry on disk. One the
+  overwrite policy (`SKIP`, `ERROR`) looks set to keep out, as the destination holds an
+  entry at the name its local header gives, SHALL count toward `max_entries` only when
+  it is placed after all, and at most `max_entries` such members SHALL go uncounted: the
+  staging directory never holds more than twice `max_entries` files. So a second
+  extraction into the same folder counts only what it writes, as from a file. A staged
   member that is not placed SHALL stop counting toward `max_extracted_bytes` and
-  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a staged
-  member adds nothing to any count; a member placed with no staged data (a directory, a
-  link, an empty file) SHALL count toward `max_entries` when it is placed.
+  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a member
+  counted while it was staged adds nothing to any count; a member placed with no staged
+  data (a directory, a link, an empty file) SHALL count toward `max_entries` when it is
+  placed.
 
 Where the two reads MAY differ (DR-5a, shapes only crafted archives have): the
 descriptor mismatch and the reversed pair fail a member the extraction from a file
@@ -1539,7 +1547,8 @@ local header's name and accepted on the directory's fails, its data not staged; 
 does a member whose local name ends in a backslash, which the pass takes for a folder,
 when the directory makes it a file with data; and the bomb limits count what the pass
 stages, so a member staged and then not placed can still stop a run under
-`max_entries` or `max_extracted_bytes`, a member the filter skips included.
+`max_extracted_bytes`, or under `max_entries` unless the destination already held its
+name, a member the filter skips included.
 
 #### Scenario: ZIP from a pipe, settled at the end of the pass
 
@@ -1709,11 +1718,13 @@ guard. The counter protects against inode/per-directory/syscall bombs made of ma
 tiny entries and is independent of byte and ratio limits.
 
 Only members that will create disk entries SHALL count: selector exclusions, user
-filter skips, and members dropped before writing do not increment the counter. The
+filter skips, and members dropped before writing, those that `SKIP` or `ERROR` keeps out
+because the destination exists included, do not increment the counter. The
 exception is a ZIP read from a pipe, whose pass stages a file for each member the
 selection may take before the filter runs ("A ZIP extracted from a non-seekable source
 is settled at the end of the pass"): each staged file counts while it is on disk, and
-stops counting if its member is not placed.
+stops counting if its member is not placed. One whose name the destination already
+holds under `SKIP` or `ERROR` counts only if it is placed, up to `max_entries` of them.
 Every written FILE, DIR, SYMLINK, and HARDLINK counts. This is a global resource
 guard and halts even under `OnError.CONTINUE`. The same limit separately bounds the
 symlink rechecks of "Symlink Escape Re-Validated at Extraction Time".
@@ -1805,7 +1816,8 @@ keyed off `ExtractionPolicy`, so the same archive yields the same logical outcom
 rules compose with — and never bypass — the non-bypassable path-safety constraints.
 
 **Collision determinism (O2).** Under `STRICT` and `STANDARD`, the coordinator SHALL track
-a `casefold(NFC(path))` key per written destination, with a trailing dot or space dropped
+a key per written destination that ignores case and Unicode normalization
+(`NFC(casefold(NFD(path)))`), with a trailing dot or space dropped
 from each segment that has other characters (Win32 trims it, so `foo.` and `foo` are one
 file there), and treat a second member resolving to the same key as an existing
 destination on **all** platforms. The key is taken on where
@@ -1839,7 +1851,9 @@ SHALL NOT silently merge distinct members on case-insensitive filesystems: the e
 member's result SHALL be revised to `ExtractionStatus.OVERWRITTEN` so the merge is
 observable in `results`. Under `TRUSTED` the coordinator SHALL key on the exact `Path`
 and defer to the local OS (today's behavior), so genuinely distinct files on a
-case-sensitive filesystem both extract.
+case-sensitive filesystem both extract. `a\x` and `a/x` are distinct there on POSIX. A
+member that a later one replaces at that exact path under `REPLACE` (`/a`, re-rooted,
+then `a`) is still revised to `OVERWRITTEN`, as a directory is, with no collision event.
 
 `OverwritePolicy` SHALL add a `RENAME` member that extracts a colliding entry under a
 deterministic derived name, using the same collision key, for archives with intentional

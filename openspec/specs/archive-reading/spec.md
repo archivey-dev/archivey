@@ -994,8 +994,9 @@ caller read that stream: the pass SHALL yield the members after it whenever the 
 the archive's structure can reach them, and SHALL end without raising. Members after the
 damage in the same solid block fail too, each from its own read, as `7z t` and `unrar t`
 fail them; a later solid block reads cleanly. Random `open()` / `read()` give each member
-the same outcome; on a solid block `open()` decodes from the block start up to the member,
-so the error MAY be raised from `open()` instead of the first read. A format that stores
+the same outcome; on a solid block `open()` decodes from the block start, or from where
+a 7z reader's last read of the block stopped, up to the member, so the error MAY be
+raised from `open()` instead of the first read. A format that stores
 no member checksum (ISO, TAR) returns damaged bytes with no error. Of the damage cases,
 only damage to the archive's structure that stops the walk makes the pass itself raise
 (DR-2): a TAR cut inside a member, a compressed TAR whose stream fails, a ZIP read from a
@@ -1048,7 +1049,7 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 | Close/abandon partial generator | Current stream closed; pass ownership released once |
 | `reader.close()` / `with`-exit while the pass is suspended at a yield | Reader closed; yielded stream closed; next `next()` → `ArchiveyUsageError`; a body exception propagates unchanged |
 | `reader.close()` while the pass is executing (another thread inside `next()`) | `close()` returns; the pass raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
-| Random `open()` into solid block | Re-decode from block start + skip; no diagnostic, no warning — discoverable via `reader.cost.access_cost` and the `open()` docstring |
+| Random `open()` into solid block | Decode from the block start, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
 | Unencrypted solid 7z, selector excludes a symlink, pass to the end (default config), either access mode | The link's target is resolved; its folder is decoded up to the link once |
 | Pass to the end without `members()`, either access mode, over a ZIP, 7z, RAR4 or RAR5 holding symlinks (default config) | Each yielded symlink ends with the same `link_target` a `members()` call would set, unset where that read cannot produce one |
 | Encrypted solid 7z `[a.txt, link, b.txt]`, `read_link_targets=False`, `stream_members(lambda m: False)` to the end | Nothing decoded; provider never consulted; `link_target` unset; no `SYMLINK_TARGET_UNAVAILABLE` |
@@ -2539,13 +2540,16 @@ a seekable file. On a random-access reader, `members()`, `stream_members()`,
 `extract_all()` and `verify_all()` SHALL all see the salvage listing.
 
 In salvage mode the reader SHALL list every member the default lists, in the same
-order, with the same fields, data and diagnostics, and MAY list more members after
+order, with the same fields, data and diagnostics (`is_current` excepted, which an added
+copy of the same name MAY change), and MAY list more members after
 damage that the default cannot cross. Each added member SHALL carry
 `MEMBER_FOUND_BY_SCAN` (or another salvage code a format defines, such as
 `MEMBER_NAME_UNKNOWN`). Added members SHALL be listed
 in archive order, between the default's members where their bytes are. The pass SHALL
-still end in the error that ends the default pass; an archive the default reads without
-error SHALL read the same in salvage mode.
+still end in the error that ends the default pass. In an archive the default reads
+without error, a format whose archives have an index (ZIP) MAY add the members the index
+leaves out, each with `MEMBER_HIDDEN` in place of `MEMBER_FOUND_BY_SCAN`; the pass SHALL
+raise nothing for them, and the archive SHALL otherwise read the same in salvage mode.
 
 A nested reader archivey opens itself SHALL inherit its parent's `salvage`; a format
 whose search cannot run on such a forward-only reader SHALL record `SALVAGE_UNAVAILABLE`
@@ -2561,7 +2565,8 @@ with `reason="no_salvage_search"`.
 | `open_archive(stream, streaming=True, parent=salvaging_reader)` | `ArchiveyUsageError`, source not read |
 | Intact TAR, salvage on | Same members, bytes and diagnostics as with salvage off |
 | Damaged TAR, salvage on, `members()` | The default's members first, unchanged, then the found ones, each with `MEMBER_FOUND_BY_SCAN`; then the default's error |
-| ZIP, salvage on | One `SALVAGE_UNAVAILABLE`; listing as the default |
+| ZIP with a member its directory leaves out, salvage on | The default's members and that one, with `MEMBER_HIDDEN`; nothing raised |
+| RPM, salvage on | One `SALVAGE_UNAVAILABLE`; listing as the default |
 
 ### Requirement: Salvage searches are bounded by SalvageLimits
 

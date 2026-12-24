@@ -38,7 +38,11 @@ from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
-from archivey.internal.backends.sevenzip.reader import _FolderEndCheck, _ReadAheadStream
+from archivey.internal.backends.sevenzip.reader import (
+    _FolderEndCheck,
+    _LentFolder,
+    _ReadAheadStream,
+)
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.forward_reader import _Replay, _SpoolView
 from archivey.internal.backends.zip.local_walk import _HeldBytes
@@ -147,6 +151,9 @@ _FACTORIES: dict[type, Factory] = {
     _ForwardMemberStream: lambda inner: _ForwardMemberStream(inner, lambda: None),
     _HeldBytes: lambda _inner: _HeldBytes(memoryview(DATA)),
     _ReadAheadStream: lambda inner: _ReadAheadStream(b"ab", inner),
+    _LentFolder: lambda inner: _LentFolder(
+        inner, 0, lambda kept, _at: kept.close(), lambda _at: None
+    ),
     _Replay: lambda inner: _Replay(b"ab", inner),
     _SpoolView: lambda _inner: _SpoolView(DATA),
     _StdlibSeekContract: _StdlibSeekContract,

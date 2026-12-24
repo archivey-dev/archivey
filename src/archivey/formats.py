@@ -631,8 +631,9 @@ class ReaderSource:
 
     @property
     def path(self) -> Path | None:
-        """The file the archive was opened from, for a library that needs a name.
-        ``None`` for a stream."""
+        """The file the archive was opened from, for a library that needs a name. It is
+        absolute, so it names the same file after the program changes directory (the
+        archive's own name stays as given). ``None`` for a stream."""
         return self._path
 
     def view(self, start: int, length: int | None = None) -> BinaryIO:
