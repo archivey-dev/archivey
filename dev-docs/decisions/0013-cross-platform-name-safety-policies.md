@@ -160,5 +160,6 @@ conflicts rather than open space.
   had been repaired on its own, by file identity, after the write. In 2026-12, 12,000
   random archives extracted to a case-insensitive Linux disk still gave 188 untrue
   results. Settling the spelling before the write gave none, and removed the repairs.
-- **Ruling.** The maintainer chose the rework, with the changed `TRUSTED` report, on
-  2026-12-23.
+- **Ruling.** The maintainer chose "Rework and add tests", with the changed `TRUSTED`
+  report, on 2026-12-23, on the decision card in the thread that explored how names that
+  differ in case are handled.

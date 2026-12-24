@@ -4137,12 +4137,11 @@ def test_a_link_landing_under_another_form_keeps_its_file(
     "specs",
     [
         pytest.param([("file", "a", b"1"), ("sym", "A", "a")], id="owner"),
-        # Under TRUSTED ``B`` lands on ``b``'s entry and both stay EXTRACTED; the
-        # symlink takes ``B`` back and is refused, and the taken-back copy, which is
-        # ``b``'s entry too, is removed.
+        # ``B`` replaces ``b``'s file, so ``b`` is OVERWRITTEN; the symlink takes ``B``
+        # back and is refused, and the taken-back copy is removed.
         pytest.param(
             [("file", "b", b"1"), ("file", "B", b"2"), ("sym", "B", "b")],
-            id="tenant",
+            id="file-replaced",
         ),
         # A directory this run wrote, removed by the variant as it was empty.
         pytest.param([("dir", "a", None), ("sym", "A", "a")], id="directory"),
@@ -4150,8 +4149,8 @@ def test_a_link_landing_under_another_form_keeps_its_file(
             [("dir", "a/x", None), ("file", "a", b"1"), ("sym", "A/X", "x")],
             id="inner-directory",
         ),
-        # A directory that landed over a case variant's file under TRUSTED: the
-        # file's result stays EXTRACTED while the directory holds the entry.
+        # A directory that replaced a case variant's file, whose result is then
+        # OVERWRITTEN.
         pytest.param(
             [("file", "ab", b"1"), ("dir", "AB", None), ("sym", "Ab", "ab")],
             id="directory-over-file",
@@ -4163,19 +4162,19 @@ def test_a_link_landing_under_another_form_keeps_its_file(
                 ("dir", "ab", None),
                 ("sym", "Ab", "ab"),
             ],
-            id="directory-over-tenant",
+            id="directory-over-replaced",
         ),
         pytest.param(
             [("file", "a", b"1"), ("file", "A", b"2"), ("dir", "a", None)]
             + [("sym", "A", "a")],
             id="directory-over-own-name",
         ),
-        # The tenant moves to the claim of each later copy that keeps the entry.
+        # Each copy of ``B`` replaces the one before it in the same entry.
         pytest.param(
             [("file", "b", b"1")]
             + [("file", "B", bytes([n])) for n in range(3)]
             + [("sym", "B", "b")],
-            id="tenant-moved",
+            id="replaced-again",
         ),
     ],
 )
@@ -4468,8 +4467,8 @@ def test_a_same_key_file_replaced_under_trusted_is_settled_with_its_entry(
 ) -> None:
     """Under REPLACE + TRUSTED, on any filesystem: ``/a`` is re-rooted to ``a``, the
     member ``a`` lands over it under the same key, and ``sym a -> a`` clears the
-    entry and is refused as a loop. ``/a`` stayed EXTRACTED as the landing's tenant
-    only if the landing recorded it; it has nothing on disk."""
+    entry and is refused as a loop. ``/a`` has nothing on disk, so it must be
+    OVERWRITTEN, by the ``a`` that replaced it."""
     archive = _tar_bytes([("file", "/a", b"1"), ("file", "a", b"2"), ("sym", "a", "a")])
     with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
         results = reader.extract_all(
@@ -5229,6 +5228,30 @@ def test_streaming_duplicate_name_anti_item_removes_the_written_copy(
         outcomes[streaming] = ([r.status for r in results], _tree(dest))
     assert "a.txt" not in outcomes[False][1]
     assert outcomes[True] == outcomes[False]
+
+
+class _FileThenAntiInAnotherSpellingReader(_FileThenAntiReader):
+    def _iter_members(self) -> Iterator[ArchiveMember]:
+        yield ArchiveMember(type=MemberType.FILE, name="README", size=5)
+        yield ArchiveMember(type=MemberType.ANTI, name="readme")
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_an_anti_item_under_trusted_deletes_the_file_the_disk_finds_by_its_name(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """``TRUSTED`` compares names as the disk does: anti-item ``readme`` deletes the
+    ``README`` this run wrote only where the two are one file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    one_file = not case_sensitive(dest)
+    with _FileThenAntiInAnotherSpellingReader(
+        ArchiveFormat.SEVEN_Z, streaming, "x.7z"
+    ) as reader:
+        results = reader.extract_all(dest, policy=ExtractionPolicy.TRUSTED).results
+    assert [r.status for r in results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.listdir(dest) == ([] if one_file else ["README"])
+    assert results[1].path == dest / ("README" if one_file else "readme")
 
 
 def test_streaming_duplicate_name_known_differences(tmp_path: Path) -> None:
@@ -8465,18 +8488,16 @@ def test_anti_item_finds_a_case_variant_through_the_collision_map(
     assert collision_map == {}
 
 
-@pytest.mark.skipif(
-    os.name == "nt",
-    reason="TRUSTED defers to the local OS, and on Windows both the filesystem and "
-    "Path equality fold case, so there `readme` is the `README` this run wrote",
-)
 def test_anti_item_is_exact_under_trusted(tmp_path: Path) -> None:
-    """TRUSTED keys on the exact name, so ``readme`` leaves ``README`` alone."""
+    """TRUSTED keys on the exact name, so ``readme`` leaves ``README`` alone where the
+    disk keeps the two apart."""
     from archivey.internal.extraction import _Claim, _RunState
     from archivey.internal.placements import Placements
 
     dest = tmp_path / "out"
     dest.mkdir()
+    if not case_sensitive(dest):
+        pytest.skip("case-insensitive filesystem: readme and README are one file")
     written = dest / "README"
     written.write_bytes(b"A")
 
@@ -8496,32 +8517,28 @@ def test_anti_item_is_exact_under_trusted(tmp_path: Path) -> None:
         written_paths=written_paths,
         placements=Placements(by_key=collision_map),
     )
-    coordinator._apply_anti_item(anti, dest / "readme")
+    coordinator._apply_anti_item(anti, coordinator._settle_spelling(dest / "readme"))
 
     assert written.read_bytes() == b"A"
     assert written_paths == {written}
     assert collision_map == {"README": _Claim(written, 0, written, "README")}
 
 
-@pytest.mark.skipif(
-    os.name != "nt",
-    reason="only on Windows do the filesystem and Path equality both fold case",
-)
-def test_anti_item_under_trusted_on_windows_releases_the_claim(tmp_path: Path) -> None:
-    """On Windows ``readme`` is the ``README`` this run wrote, under TRUSTED too: the
-    anti-item deletes it, and its claim, made under the exact key ``README``, goes
-    with it."""
+def test_anti_item_under_trusted_releases_the_claim_of_the_first_spelling(
+    tmp_path: Path,
+) -> None:
+    """Where the disk makes ``readme`` the ``README`` this run wrote, the anti-item
+    deletes it under TRUSTED too, and its claim, made under the exact key ``README``,
+    goes with it."""
     from archivey.internal.extraction import _RunState
     from archivey.internal.placements import Placements
 
-    dest = tmp_path / "out"
-    dest.mkdir()
+    dest = _joining_dest(tmp_path)
     written = dest / "README"
     written.write_bytes(b"A")
 
     coordinator = ExtractionCoordinator(policy=ExtractionPolicy.TRUSTED)
     written_paths = {written}
-    # Claimed the way a run claims, so the claim is found by its file too.
     placements = Placements()
     placements.claim(written, "README", written, 0)
     anti = ArchiveMember(type=MemberType.ANTI, name="readme")
@@ -8535,7 +8552,10 @@ def test_anti_item_under_trusted_on_windows_releases_the_claim(tmp_path: Path) -
         written_paths=written_paths,
         placements=placements,
     )
-    coordinator._apply_anti_item(anti, dest / "readme")
+    # As a run does: each member's path is settled before anything looks it up.
+    assert coordinator._settle_spelling(written) == written
+    settled = coordinator._settle_spelling(dest / "readme")
+    coordinator._apply_anti_item(anti, settled)
 
     assert not written.exists()
     assert written_paths == set()
