@@ -58,7 +58,11 @@ from archivey.exceptions import (
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
+from archivey.internal.caller_stop import (
+    CallerStop,
+    as_raised_to_caller,
+    is_interrupt,
+)
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import mark_callers_source
 from archivey.internal.streams.child_process import (
@@ -1151,6 +1155,11 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         except (Exception, CallerStop):
             self._rewind_after_failed_read(start)
             raise
+        except BaseException:
+            # An interrupt once the reply was in: the child has moved on, and nothing
+            # tells how much of its output this read had taken.
+            self._abandon()
+            raise
         if self._noted:
             self._report_noted()
         return data
@@ -1279,14 +1288,17 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         payload = bytes([whence])
         try:
             position, _ = self._call(SEEK, offset, payload)
-        except BaseException:
+            self._drop_buffer()
+            self._sequential = False
+            self._pos = position
+            self._moved_to(position)
+        except BaseException as exc:
+            if self._death is None and is_interrupt(exc):
+                # The child moved, or not: its position is not known here.
+                self._abandon()
             if self._death is not None:
                 self._pos = None
             raise
-        self._drop_buffer()
-        self._sequential = False
-        self._pos = position
-        self._moved_to(position)
         if self._noted:
             self._report_noted()
         return position

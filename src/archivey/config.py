@@ -135,17 +135,19 @@ class ProcessIsolation(Enum):
     KNOWN_CRASHES = "known_crashes"
     """The default: only the decoders seen to crash on some input run in a child
     process: rapidgzip (``use_rapidgzip``), pyppmd (every PPMd
-    member) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
+    member, unless archivey-speedups is installed and decodes it, in the caller's
+    process) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
     in its 2023 releases). Every other decoder runs in the caller's process. Processes
     are reused for later decoders. Measured on one Linux machine
-    (``scripts/investigations/bench_process_isolation.py``), each PPMd decoder costs
+    (``scripts/investigations/bench_process_isolation.py``), each pyppmd decoder costs
     about 1.4 to 2 ms more than in-process: a non-solid 7z of 1024 PPMd members of 4 KiB
     took about twice as long. A ZIP member or a non-solid 7z member has a decoder of its
     own. A solid PPMd folder is one decoder for all its members: it pays that once, and
     about 0.1 to 0.35 ms for each 4 KiB member read from it; the decoded bytes cross
     between processes on top of that, at the copying cost ``NATIVE_DECODERS`` gives for
-    single streams. Where no child process can be started, a PPMd member or a ``.bz3``
-    file raises :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
+    single streams. Where no child process can be started, a PPMd member pyppmd would
+    decode or a ``.bz3`` file raises
+    :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
@@ -540,7 +542,10 @@ class DecoderLimits:
     block, ``.lzma`` and each lzip member — the window each zstd frame declares,
     on ``.zst``, ZIP method 93 and 7z, and twice the decoded size a mozlz4 header
     declares (the decode buffer and its copy), and the block size a ``.bz3`` header
-    declares, at what libbzip3 allocates for it (about 10 times the block size). RAR's
+    declares, at what libbzip3 allocates for it (about 10 times the block size). A ZIP
+    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to
+    a quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
+    RAR's
     dictionary is checked too, before ``unrar`` or ``unar`` is started, at what that
     program allocates for it. ``unar`` writes to the whole declared dictionary, so the
     declared size counts. ``unrar`` writes to it only as output is produced, so the
@@ -717,9 +722,10 @@ class DecoderLimits:
     """Largest PPMd member, in compressed bytes, held and handed to the decoder whole.
     16 MiB.
 
-    The decoder is pyppmd, in a child process unless ``process_isolation`` is
-    ``ProcessIsolation.NONE``. Fed whole, it is asked little after a corrupt member
-    ends early, the state in which it can crash. Fed in pieces, it cannot tell a
+    It applies where pyppmd is the decoder, in a child process unless
+    ``process_isolation`` is ``ProcessIsolation.NONE``. archivey-speedups' decoder is
+    fed in pieces and holds nothing. Fed whole, it is asked little after a corrupt
+    member ends early, the state in which it can crash. Fed in pieces, it cannot tell a
     corrupt stream that ended from a valid one waiting for input. Holding costs memory
     in this process: the held input, and about as much again while it is copied. A
     larger member, and a ZIP member read from a stream that cannot seek with its sizes
@@ -1277,13 +1283,14 @@ class ArchiveyConfig:
     """Salvage mode: ``None``, the default, leaves it off. A :class:`SalvageLimits`
     turns it on, under those caps: where damage ends the default listing, the reader
     searches forward for the next header that passes the format's checks and adds the
-    members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
-    default lists. Content found with no usable header, such as a 7z packed stream, is
-    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is each part
-    of a damaged ``.bz2`` or ``.xz`` file that decodes after the damage, as
-    ``data.txt.segment-0002``. The listing still ends in the default's error. Nothing
-    proves a found member belongs to the archive, so never use salvage to decide what an
-    archive holds or whether it is safe.
+    members found there, flagged ``MEMBER_FOUND_BY_SCAN``. In an undamaged ZIP it adds
+    the members the archive's index leaves out, flagged ``MEMBER_HIDDEN``. Every member
+    the default lists stays. Content found with no usable header, such as a 7z packed
+    stream, is listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is
+    each part of a damaged ``.gz``, ``.lz``, ``.bz2`` or ``.xz`` file that decodes after
+    the damage, as ``data.txt.segment-0002``. The listing still ends in the default's
+    error. Nothing proves a found member belongs to the archive, so never use salvage to
+    decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a

@@ -431,7 +431,8 @@ CORPUS: tuple[CorpusEntry, ...] = (
     # so unlike the encrypted-ZIP rows this one needs no external binary.
     CorpusEntry("encrypted-header", _ENC_SINGLE, ("7z",), encrypt_header=True),
     # Single-file compressors: exactly one member whose name is inferred from the
-    # archive filename (see format-single-file-compressors); gz-meta stores FNAME+mtime.
+    # archive filename (see dev-docs/formats/single-file.md); gz-meta stores
+    # FNAME+mtime.
     CorpusEntry("single-file", (F("payload.txt", _SINGLE_CONTENT),), _SINGLE_FILE),
     CorpusEntry(
         "single-file-meta", (F("stored_name.txt", _SINGLE_CONTENT),), ("gz-meta",)

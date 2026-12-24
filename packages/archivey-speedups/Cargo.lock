@@ -6,6 +6,7 @@ version = 4
 name = "archivey-speedups"
 version = "0.1.0"
 dependencies = [
+ "ppmd-rust",
  "pyo3",
 ]
 
@@ -32,6 +33,10 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "ppmd-rust"
+version = "1.6.0"
 
 [[package]]
 name = "proc-macro2"

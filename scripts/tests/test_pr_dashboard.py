@@ -562,6 +562,72 @@ def test_ci_keeps_the_latest_run_of_each_check_and_ignores_the_signal() -> None:
     assert dash.summarize(node(checks=only_neutral)).ci == "none"
 
 
+WHEEL_LEGS = (
+    "wheels / macOS arm64",
+    "wheels / macOS x86_64",
+    "wheels / Windows x86_64",
+)
+PYTHON_LEGS = ("python.org 3.11 / macOS", "python.org 3.14 / Windows")
+
+
+@pytest.mark.parametrize("legs", [WHEEL_LEGS, PYTHON_LEGS])
+def test_mac_legs_a_stacked_run_left_out_are_owed_once_the_base_is_main(
+    legs: tuple[str, ...],
+) -> None:
+    """A stacked pull request's run has no macOS legs. When its base becomes main, the
+    head keeps that run's green checks until the new run's macOS legs report, so they
+    alone must not read as green."""
+    macs = [n for n in legs if "macOS" in n]
+    rest = [check(n) for n in legs if n not in macs]
+    assert dash.summarize(node(checks=rest)).ci == "pending"
+    assert dash.summarize(node(checks=rest, base="lower")).ci == "success"
+    assert dash.summarize(node(checks=rest + [check(n) for n in macs])).ci == "success"
+    # Each leg that did not report is owed, and a cancelled one never ran.
+    for mac in macs:
+        others = rest + [check(n) for n in macs if n != mac]
+        assert dash.summarize(node(checks=others)).ci == "pending"
+        cancelled = [*others, check(mac, conclusion="CANCELLED")]
+        assert dash.summarize(node(checks=cancelled)).ci == "pending"
+        failed = [*others, check(mac, conclusion="FAILURE")]
+        assert dash.summarize(node(checks=failed)).ci == "failure"
+
+
+def test_owed_mac_legs_keep_a_pull_request_out_of_the_queue() -> None:
+    ok = {
+        "labels": ("risk: light", "ok:opus"),
+        "comments": [marker(1, SHAS[-1], "approved")],
+    }
+    stacked = [check(n) for n in WHEEL_LEGS if "macOS" not in n]
+    pr = node(**ok, checks=stacked)
+    assert dash.next_step(pr, dash.summarize(pr)) == "ci"
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    assert "| ⏳ no macOS run |" in dash.render([dash.summarize(pr)], "now")
+    pr = node(**ok, checks=[check(n) for n in WHEEL_LEGS])
+    assert "no macOS run" not in dash.render([dash.summarize(pr)], "now")
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_mac_legs_are_not_owed_when_the_rollup_may_leave_some_out() -> None:
+    """The query reads 100 checks. On a head with more, a macOS leg can be missing from
+    the answer although it ran, which would hold the pull request for good."""
+    checks = [check("wheels / Windows x86_64")]
+    checks += [check(f"other {i}") for i in range(dash.ROLLUP_LIMIT - 1)]
+    assert dash.summarize(node(checks=checks)).ci == "success"
+    assert dash.summarize(node(checks=checks[:-1])).ci == "pending"
+    assert f"contexts(first: {dash.ROLLUP_LIMIT})" in dash.QUERY
+
+
+def test_the_mac_legs_are_named_as_the_workflows_name_them() -> None:
+    text = "".join(
+        (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        for name in ("speedups-publish.yml", "python-distributions.yml")
+    )
+    assert "name: wheels / ${{ matrix.name }}" in text
+    for leg, macs in dash.MAC_LEGS.items():
+        for name in (leg, *macs):
+            assert f'"{name.removeprefix("wheels / ")}"' in text, name
+
+
 def test_stacked_on_names_the_base_pr() -> None:
     rows = dash.summarize_all(
         [node(1, head="base-branch"), node(2, base="base-branch"), node(3, base="gone")]

@@ -43,7 +43,7 @@ It can't create or change archives yet.
 
 The API is not frozen until 1.0, but no large changes are expected. Until then, a removed or
 renamed name warns for one minor release before it goes ([versioning and
-stability](https://archivey-dev.github.io/archivey/how-it-is-built/#versioning-and-stability)).
+stability](https://archivey-dev.github.io/archivey/versioning/)).
 
 ## Install and use
 
@@ -103,6 +103,8 @@ made and checked, and what the process does not promise.
 ## Contributing and security
 
 - **[CONTRIBUTING.md](https://github.com/archivey-dev/archivey/blob/main/CONTRIBUTING.md)** — coding / testing standards
-- **[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md)** — priorities and trade-offs; authoritative contracts live in `openspec/specs/`
+- **[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md)** —
+  priorities and trade-offs; the rules behind each format live in the [maintainer
+  handbook](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/README.md)
 - **[SECURITY.md](https://github.com/archivey-dev/archivey/blob/main/SECURITY.md)** — private vulnerability reporting
 - **[Issues](https://github.com/archivey-dev/archivey/issues/new/choose)** — bug reports and feature requests, each with its own form

@@ -2,8 +2,8 @@
 
 Detection's I/O happens before a reader exists, so its measured work is a sibling of
 :class:`~archivey.cost.CostReceipt` rather than part of it. The two share vocabulary for
-kinds of work; they are never summed together. See the ``detection-cost`` and
-``access-mode-and-cost`` capability specs.
+kinds of work; they are never summed together. ``dev-docs/topics/detection.md`` has
+what callers may rely on.
 
 **Public, not re-exported.** Callers reach :class:`DetectionBudget`, its presets and
 :class:`DetectionBudgetPreset` here, as ``archivey.detection_cost.…``, to set

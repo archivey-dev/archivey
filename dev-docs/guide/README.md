@@ -67,7 +67,7 @@ disagree, the home wins, and the guide is the one to fix.
 | [`formats/`](../formats/README.md) handbook pages | What is true for one format: its layout, its quirks, its decisions | The guide stays format-neutral and uses formats only as examples |
 | [`topics/`](../formats/README.md) pages | Deep dives: [detection](../topics/detection.md), [stream ownership](../topics/stream-ownership.md), [verification](../topics/verification.md), [process isolation](../topics/process-isolation.md), [prefixed archives](../topics/prefixed-archives.md), [exception handlers](../topics/exception-handlers.md) | The guide gives the short version and links to the topic page for the rest |
 | [`docs/adding-a-format.md`](../../docs/adding-a-format.md) | How to write a format against `archivey.formats` | [Page 5](05-formats-and-plugins.md) explains what happens on archivey's side of that interface |
-| `openspec/specs/` and `openspec/changes/archive/` | The behaviour contract, and the design of each past change | Cited for the "why" of a design; the guide does not restate requirements |
+| `openspec/changes/archive/` | The design of each past change | Cited for the "why" of a design |
 | [`known-issues.md`](../known-issues.md) | Live defects, ours and upstream | [Page 11](11-bugs-and-lessons.md) covers fixed bugs and their lessons; live ones stay there |
 
 What only the guide has: the explanation of how the pieces fit together, in one place,

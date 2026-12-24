@@ -143,7 +143,7 @@ escalation (§6), not a disposition.
 already edits and the fix is proportionate, fix it here — that is a standing ruling
 ([`design-rules.md`](../../../dev-docs/design-rules.md) DR-23), not a scope question to
 re-ask. What is genuinely out of scope is a *sweep*: the same mistake across files this
-PR does not touch, or a rename rippling through specs and archived changes. Split that
+PR does not touch, or a rename rippling through many pages. Split that
 into its own PR.
 
 **A disproven finding is rarely nothing.** The review skill's routing rule runs in this
@@ -270,19 +270,20 @@ Standard repo rules apply — they are not relaxed because the change is review-
   reply which sites you checked — "the same pattern one backend or one call over" is
   one of the commonest finding shapes here.
 - **Check every "every", "all", "never", "always" and "only" you write.** A comment,
-  docstring, spec line or PR description with one of those words is a claim about every
-  path, and the path you were looking at is one of them. Check it against the axes this
-  repo's claims keep failing on — the seven backends (ZIP, 7z, RAR, TAR, ISO, directory,
-  single-file compressors), streaming vs random access, seekable vs non-seekable
-  sources, detection probes vs the reader, and Python 3.11 — or narrow the sentence to
-  what you checked ("the LZMA dictionary is capped" while detection probes ran uncapped).
-- **Contract moves ⇒ spec and docs move with it**, in the same PR. If a fix contradicts
-  `openspec/specs/`, the threat model, or a published doc, that is a §6 escalation, not a
-  silent divergence.
+  docstring, handbook line or PR description with one of those words is a claim about
+  every path, and the path you were looking at is one of them. Check it against the axes
+  this repo's claims keep failing on — the seven backends (ZIP, 7z, RAR, TAR, ISO,
+  directory, single-file compressors), streaming vs random access, seekable vs
+  non-seekable sources, detection probes vs the reader, and Python 3.11 — or narrow the
+  sentence to what you checked ("the LZMA dictionary is capped" while detection probes
+  ran uncapped).
+- **Contract moves ⇒ the handbook page and docs move with it**, in the same PR. If a fix
+  contradicts a handbook guarantee, a rule in a remaining spec, the threat model, or a
+  published doc, that is a §6 escalation, not a silent divergence.
 - **Clean-as-you-go.** Leave touched code in the shape it should have. A deliberate
   shortcut needs a recorded, justified decision.
 - **Consistency across documents.** When you change a claim, grep for every place that
-  states it — the proposal, `design.md`, `tasks.md`, the threat model, spec tables.
+  states it — the proposal, `design.md`, `tasks.md`, the threat model, handbook tables.
   Fixing only the copy the finding named leaves the source of it.
 - **Re-read the comments around every hunk before you push.** The largest finding category
   in this repo's reviews is comments that no longer match the code: one naming a call site
@@ -382,18 +383,18 @@ onto the person you are asking.
   it's fine" — that is a disproven finding, §2, and belongs in a reply).
 - The fix requires a **product or contract call** that no rule in
   [`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) settles: a VISION
-  trade-off, a spec that would have to change, a public-API shape, a threat-model residual
-  moving between "closed" and "accepted".
-- Two authoritative sources **conflict** (spec vs docs vs code), which is the standing
-  pause-and-ask rule.
+  trade-off, a guarantee that would have to change, a public-API shape, a threat-model
+  residual moving between "closed" and "accepted".
+- Two authoritative sources **conflict** (handbook or remaining spec vs docs vs code),
+  which is the standing pause-and-ask rule.
 - The fix is **out of proportion** to the PR and you want a scope ruling.
 - The fix makes an operation **significantly more expensive** at run time to cover a
   corner case: for example, re-decoding a whole member, an extra pass over the archive,
   or holding much more in memory (maintainer, 2026-11-03). Measure the cost, and ask
   before you push it.
 
-**Do not escalate** routine implementation choices, anything the specs or the design rules
-already settle, or questions manufactured to look thorough.
+**Do not escalate** routine implementation choices, anything the handbook or the design
+rules already settle, or questions manufactured to look thorough.
 
 ### Decision packet (required escalate shape)
 
@@ -572,15 +573,33 @@ python3 scripts/review/.review_prep_base.py --base "origin/$base" tier
 rm scripts/review/.review_prep_base.py
 ```
 
-The maintainer merges it when that prints "merge: the maintainer merges this one" or the
-review's maintainer decisions block names a decision `AGENTS.md` §Decide or ask keeps
-for the maintainer; an agent merges everything else, deep PRs and review-rule edits
-included. Any verdict leaves threads open, a conditional approval most of all: fix the
-conditioned findings, reply on every thread the review opened, and resolve each one you
-fixed, or the merge queue will not take the PR (the rule is in the list above). A thread
-you cannot resolve yet, such as an escalated question or a finding you disproved, did not
-reproduce or will not fix (the maintainer reads and resolves those), keeps the PR out of
-the queue until it is answered, which is the intent: auto-merge stays pending until then.
+When that prints "merge: the maintainer merges this one", or the review's maintainer
+decisions block names a decision `AGENTS.md` §Decide or ask keeps for the maintainer,
+look at each decision listed (`AGENTS.md` §Working with the maintainer, "Pull
+requests"):
+
+- **A public name, a config default, a behaviour change or a reversed ruling the
+  maintainer already approved**, in a message, on a decision card or in a plan they
+  accepted: an agent merges (maintainer, 2026-12-22). Read the approval itself and check
+  that it covers what the pull request changes; the pull request's own word is not
+  enough. Name it in the PR body's Decisions section with its date and place. If a round
+  listed the change as "approved, not opened from here", or stopped for a decision that
+  the approval answers, reply on the PR: what was approved, when and where, that you
+  read it there, and that it covers the change. Then add the `review` label again. If
+  you cannot open it either, or it does not cover the change, ask (§6).
+- **The same without an approval:** ask for one (§6), and wait.
+- **Anything else listed**, such as a release file or a workflow's permissions: the
+  maintainer merges.
+
+The dashboard does not queue a pull request labelled `merge: maintainer`, so for the
+first case turn on auto-merge yourself. An agent merges everything not listed, deep PRs
+and review-rule edits included. Any verdict leaves threads open, a conditional approval
+most of all: fix the conditioned findings, reply on every thread the review opened, and
+resolve each one you fixed, or the merge queue will not take the PR (the rule is in the
+list above). A thread you cannot resolve yet, such as an escalated question or a finding
+you disproved, did not reproduce or will not fix (the maintainer reads and resolves
+those), keeps the PR out of the queue until it is answered, which is the intent:
+auto-merge stays pending until then.
 
 **Without the connector tools**, resolve threads and turn on auto-merge with `gh api`
 (maintainer, 2026-12-24). In a Claude Code cloud session the calls are these; the first

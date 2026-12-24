@@ -20,6 +20,7 @@ behaviour and links the row.
 | Digests | None. Brotli has no checksum |
 | Metadata | None beyond the shared fields |
 | Truncation | Raised as `TruncatedError` when the decoder never reaches the last meta-block |
+| Contract | [`single-file.md`](single-file.md#guarantees), Guarantees |
 | Detection | By a content probe only, which runs for a `.br` name, under `open_stream`, or with `always_probe_content=True`; `PROBABLE` or `GUESS` (§2.1); a failed read of a probe-only match is stamped `format_unconfirmed` |
 
 **Three things a reader might expect and will not find.** A Brotli file with no extension is

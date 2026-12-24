@@ -21,6 +21,7 @@ from archivey.internal.streams.codecs.isolated import ChildPpmdDecoder
 from archivey.internal.streams.codecs.ppmd_child import (
     ISOLATED_UNLESS_NONE,
     PpmdChildAllocationError,
+    model_allocation_message,
     open_ppmd_child,
     ppmd_child_unavailable_reason,
 )
@@ -242,9 +243,9 @@ class PpmdDecoder(BaseDecoder):
         ``mem_size`` is bounded one layer up, by ``check_decoder_memory`` in
         ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory`` — not
         here, because these constructor calls are the allocation and there is no
-        catching it once it has been made (pyppmd 1.3.3 raises ``MemoryError`` when it
-        is refused, but a ``mem_size`` admitted here is memory this process pays). Two
-        paths reach this class without passing that guard: a direct
+        catching it once it has been made (a refused one is ``MemoryError``, which
+        ``_release_now`` reports, but a ``mem_size`` admitted here is memory this
+        process pays). Two paths reach this class without passing that guard: a direct
         ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding from a
         ``mem_size`` the guard already passed. Anything new that constructs a decoder
         from an archive-declared number calls the guard first.
@@ -372,7 +373,11 @@ class PpmdDecoder(BaseDecoder):
         """Hand the held input over where this member decodes."""
         if self._in_child:
             return self._release_to_child()
-        return self._release_held(in_child=False)
+        try:
+            return self._release_held(in_child=False)
+        except MemoryError as exc:
+            # The constructor allocates the model, and nothing else here allocates much.
+            self._refuse(model_allocation_message(self._mem_size), exc)
 
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
         self._check_refusal()
