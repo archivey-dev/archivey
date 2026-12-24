@@ -2,7 +2,8 @@
 
 ## Purpose
 
-TBD - created by archiving change fsspec-integration. Update Purpose after archive.
+Reading archives through fsspec: a remote source is read in planned, bounded requests,
+and `ArchiveyFileSystem` shows an archive as a read-only fsspec file system.
 
 ## Requirements
 
