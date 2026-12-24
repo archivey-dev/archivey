@@ -31,6 +31,7 @@ from archivey.exceptions import (
 from archivey.internal.streams.codecs import decoder_child, decoder_worker, deps
 from archivey.internal.streams.codecs.decoder_child import POOL, DecoderChild
 from archivey.internal.streams.codecs.isolated import ISOLATED
+from tests.conftest import requires
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the stand-in workers signal themselves"
@@ -388,7 +389,9 @@ def test_streams_read_in_turn_take_their_own_child_back() -> None:
     assert first is not None and first.served == 1
 
 
-@pytest.mark.parametrize("fmt", ["gz", "bz2", "xz", "zst", "lz4"])
+@pytest.mark.parametrize(
+    "fmt", ["gz", "bz2", "xz", "zst", pytest.param("lz4", marks=requires("lz4"))]
+)
 def test_a_file_of_many_units_starts_one_child(
     fmt: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
