@@ -41,7 +41,9 @@ The members are divided among N readers of the same file, and each reader runs
 | ZIP, 16 members of 16 MB | 1.40 | 0.51 | 0.48 | not run |
 | ZIP, 1,000 members of 256 KB | 2.26 | 2.00 | 0.81 | 0.72 |
 | ZIP, 8,000 members of 8 KB | 4.32 | **11.80** | 2.00 | 1.70 |
-| 7z, 8 solid blocks of 32 MB | 5.89 (3.11) | 2.12 (3.11) | 1.37 | 1.31 |
+| 7z, 8 solid blocks of 32 MB | 5.89 \* | 2.12 \* | 1.37 | 1.31 |
+
+\* These two figures are from Python 3.11, not 3.14.
 
 One thread on 3.14t took 1.52, 2.23, 3.78 and 5.12 s. With the `forkserver` start
 method, the default on Linux since Python 3.14, the processes took 0.86, 1.86 and 1.46
