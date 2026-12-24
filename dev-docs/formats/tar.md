@@ -18,7 +18,7 @@ keep the status; this page states the behaviour and links the row.
 | Access cost | `DIRECT` for a plain tar. `SOLID` for a compressed one, with `is_solid=True` and `solid_block_count=1` |
 | Stream capability | `SEEKABLE` or `FORWARD_ONLY`, taken from the source |
 | Core dependencies | None. Plain, gzip, bzip2, xz, lzma-alone, zlib, lzip and `.Z` read on a zero-dependency install |
-| Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
+| Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
 | Encryption | None in the format. A password is accepted in every form and never consulted; a concrete one emits `PASSWORD_ARGUMENT_UNUSED` |
 | Refuses | Random access on a non-seekable source · a start offset, so no prefixed or self-extracting tar · writing. Device, FIFO and socket members list as `OTHER` and are blocked at extraction by the shared filter |
 | Contract | Cost, the end of the archive, damage and sparse files: [Guarantees](#guarantees) below. Member metadata, names, header encodings and salvage mode: the [`format-tar`](../../openspec/specs/format-tar/spec.md) spec |
@@ -195,6 +195,9 @@ can use an accelerator and a static ratio. A random-access walk reads through a 
 with Python's default buffer size. The view seeks the shared stream before a read when
 the handle is not already there, so a member read never moves the walk. A streaming walk
 is the only reader of the forward stream, buffered, and member data is read through it.
+The buffer is a `ReadAheadStream` too (`BaseArchiveReader._buffered_forward_source`): an
+`io.BufferedReader` drops the bytes it took when a later read of the source raises, and
+the caller's next read would then start past them.
 On a plain tar from a pipe, that buffer fills from what has arrived
 (`ArchiveSource.arrived_view`), while its own reads still gather a whole block. So a
 short tar whose writer keeps the pipe open opens at once, and its members can be read.

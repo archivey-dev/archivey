@@ -566,7 +566,7 @@ def _new_alone_decompressor(
     liblzma's ``memlimit``, on the first ``decompress`` call, so on read. That timing
     matters: ``.lzma`` has no magic, detection claims it by content probe alone, and a
     probe-only claim's read errors are stamped ``format_unconfirmed``
-    (``error-handling``). The single-file reader opens a codec stream eagerly at
+    (``topics/errors.md``). The single-file reader opens a codec stream eagerly at
     ``open_archive``, before that provenance is attached, so a refusal raised on open
     would reach the caller unstamped, telling them to raise the cap for a file the
     probe may have misread. A probe (``read_bound``) clamps the dictionary instead, and

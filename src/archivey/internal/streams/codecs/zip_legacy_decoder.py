@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import heapq
 import operator
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from functools import partial
+from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.overrides import override
@@ -44,6 +46,9 @@ from archivey.internal.streams.codecs.unix_compress_decoder import (
     _expand,
 )
 from archivey.internal.streams.decompressor_stream import truncated_message
+
+if TYPE_CHECKING:
+    from archivey.speedups import ZipLegacyDecompressor
 
 #: What the decode generator yields: True when it paused with output past the read's
 #: budget (it can go on without input), False when it needs more input.
@@ -509,12 +514,21 @@ def _copy_match(history: bytearray, distance: int, count: int) -> None:
 
 
 class ImplodeDecompressor(_BitDecompressor):
-    """Implode: a 4 KiB or 8 KiB window, and two or three Shannon-Fano trees."""
+    """Implode: a 4 KiB or 8 KiB window, and two or three Shannon-Fano trees.
+
+    ``min_match``: the shortest match, which a stored length counts from. ``None`` is
+    APPNOTE's rule, 3 bytes with a literal tree and 2 without; PKZIP 1.01 and 1.02 had
+    another (:class:`EarlyImplodeDecompressor`)."""
 
     label = "Implode"
 
     def __init__(
-        self, unpack_size: int | None, *, large_window: bool, literal_tree: bool
+        self,
+        unpack_size: int | None,
+        *,
+        large_window: bool,
+        literal_tree: bool,
+        min_match: int | None = None,
     ) -> None:
         if unpack_size is None:
             raise CorruptionError(
@@ -522,6 +536,11 @@ class ImplodeDecompressor(_BitDecompressor):
             )
         self._large_window = large_window
         self._literal_tree = literal_tree
+        if min_match is None:
+            min_match = 3 if literal_tree else 2
+        self._min_match = min_match
+        #: Whether the last match ran past the declared size, and was cut to it.
+        self.overran = False
         super().__init__(unpack_size)
 
     @override
@@ -532,7 +551,7 @@ class ImplodeDecompressor(_BitDecompressor):
         lengths = yield from _read_tree(self, 64)
         distances = yield from _read_tree(self, 64)
         low_bits = 7 if self._large_window else 6
-        min_match = 3 if self._literal_tree else 2
+        min_match = self._min_match
         window = 1 << (low_bits + 6)
         # The output so far, trimmed to the window now and then.
         history = bytearray()
@@ -551,7 +570,10 @@ class ImplodeDecompressor(_BitDecompressor):
                 length = yield from _read_symbol(self, lengths)
                 if length == 63:
                     length += yield from self._bits_value(8)
-                length = min(length + min_match, size - self._produced)
+                length += min_match
+                if length > size - self._produced:
+                    length = size - self._produced
+                    self.overran = True
                 # A source before the first output byte reads zero, as Info-ZIP reads
                 # it.
                 _copy_match(history, distance, length)
@@ -559,6 +581,122 @@ class ImplodeDecompressor(_BitDecompressor):
             yield from self._budget()
             if len(history) > 4 * window:
                 del history[: len(history) - window]
+
+    def decode_exactly(self, data: bytes) -> bool:
+        """Decode ``data``, a whole member, keeping its output for :meth:`decompress`.
+        Whether it is one: no error, no input left over, and the output ends at the
+        declared size with no match cut short."""
+        self.decompress(data, 0)
+        try:
+            self.end_input()
+        except (CorruptionError, TruncatedError):
+            return False
+        return self._raise_after is None and not self._unused and not self.overran
+
+
+#: The most compressed data :class:`EarlyImplodeDecompressor` holds, and the largest
+#: member the codec asks it to decode. The writers were DOS programs of 1989, and no
+#: such member near this size is known. A lower ``max_decoder_memory`` lowers it.
+MAX_EARLY_IMPLODE = 8 << 20
+
+
+class EarlyImplodeDecompressor:
+    """Implode for a member PKZIP 1.01 or 1.02 may have written.
+
+    Those two versions took the shortest match from the window flag, 3 bytes for the
+    8 KiB window and 2 for the 4 KiB one, where APPNOTE and every later writer take it
+    from the literal-tree flag. The two rules differ only when one flag is set without
+    the other, so only such a member needs this class. Its header does not say which
+    rule holds: a local header has the same version for both.
+
+    The data does say. A match is one byte longer under one rule than under the other,
+    so with any match the wrong rule ends off the declared size or with input left. So
+    the input is held until it ends, then decoded by the early rule. If that rule
+    alone fits exactly, its output is the member's. If not, ``standard`` builds the
+    ordinary decoder, which gets the same input: its output and errors are those of any
+    other member. Both rules fit when there is no match, or when set bits in the last
+    byte's padding read as the literals the early rule is short of. APPNOTE's rule then
+    holds. Input past ``max_held`` goes to the ordinary decoder at once.
+    """
+
+    def __init__(
+        self,
+        unpack_size: int,
+        *,
+        large_window: bool,
+        literal_tree: bool,
+        standard: Callable[[], ZipLegacyDecompressor],
+        max_held: int = MAX_EARLY_IMPLODE,
+    ) -> None:
+        self._by_rule = partial(
+            ImplodeDecompressor,
+            unpack_size,
+            large_window=large_window,
+            literal_tree=literal_tree,
+        )
+        self._early_min_match = 3 if large_window else 2
+        self._standard = standard
+        self._max_held = max_held
+        self._held = bytearray()
+        self._inner: ZipLegacyDecompressor | None = None
+        self._ended = False
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        inner = self._inner
+        if inner is None:
+            self._held += data
+            if len(self._held) <= self._max_held:
+                return b""
+            inner = self._inner = self._standard()
+        if self._held:
+            data = bytes(self._held)
+            self._held.clear()
+        out = inner.decompress(bytes(data), max_length)
+        if self._ended and not out and max_length and inner.needs_input:
+            # Told only now, once the output before the cut is handed out.
+            self._end(inner)
+            out = inner.decompress(b"", max_length)
+        return out
+
+    def end_input(self) -> None:
+        """The input ended: find the member's rule, and have its decoder ready."""
+        if self._inner is not None:
+            self._end(self._inner)
+            return
+        self._ended = True
+        data = bytes(self._held)
+        early = self._by_rule(min_match=self._early_min_match)
+        if early.decode_exactly(data) and not self._by_rule().decode_exactly(data):
+            self._inner = early
+            self._held.clear()
+        else:
+            self._inner = self._standard()
+
+    @staticmethod
+    def _end(inner: ZipLegacyDecompressor) -> None:
+        if not inner.eof:
+            inner.end_input()
+
+    def close(self) -> None:
+        if self._inner is not None:
+            self._inner.close()
+
+    @property
+    def eof(self) -> bool:
+        return self._inner is not None and not self._held and self._inner.eof
+
+    @property
+    def unused_data(self) -> bytes:
+        return b"" if self._inner is None else self._inner.unused_data
+
+    @property
+    def needs_input(self) -> bool:
+        if self._ended:
+            # Whatever is left comes without input: output, or the decoder's error.
+            return False
+        return self._inner is None or self._inner.needs_input
 
 
 # --- Reduce (methods 2 to 5): follower sets, then an LZ77 layer escaped by 0x90 ---

@@ -62,17 +62,24 @@ class ZlibSnapshot:
     continuation feeds too keeps the spacing near :data:`SNAPSHOT_SPACING` when one
     read decodes to more than a feed's output. ``held_bytes`` counts the tail, which
     the copy keeps alive. A :class:`~decompressor_stream.SnapshotState`.
+
+    ``member`` is where the gzip member the copy is in starts, in the source and in the
+    output (:attr:`GzipDecoder.damaged_unit_bit`); ``None`` for a zlib or raw DEFLATE
+    stream, which is one unit.
     """
 
     decomp: Any
     held_bytes: int = SNAPSHOT_HELD_BYTES
     min_gap: int = SNAPSHOT_SPACING // 2
+    member: tuple[int, int] | None = None
 
     def resume(self) -> Any:
         return self.decomp.copy()
 
 
-def _snapshot_point(decomp: Any, produced: int, fed_end: int) -> SeekPoint:
+def _snapshot_point(
+    decomp: Any, produced: int, fed_end: int, member: tuple[int, int] | None = None
+) -> SeekPoint:
     """A snapshot seek point taken at the start of a feed: output offset ``produced``,
     compressed offset ``fed_end``, where the feed's new input starts."""
     return SeekPoint(
@@ -81,6 +88,7 @@ def _snapshot_point(decomp: Any, produced: int, fed_end: int) -> SeekPoint:
         ZlibSnapshot(
             decomp.copy(),
             held_bytes=SNAPSHOT_HELD_BYTES + len(decomp.unconsumed_tail),
+            member=member,
         ),
     )
 
@@ -368,7 +376,12 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
         # The current member's start, recorded once the member has output: an empty
         # member (BGZF's end marker) shares its offset with whatever follows.
         self._pending_point: SeekPoint | None = None
+        # Where the current member starts, in the source and in the output, and
+        # whether its decode failed (damaged_unit_bit).
+        self._member = (self._fed_end, self._produced)
+        self._failed = False
         if start is not None and isinstance(start.state, ZlibSnapshot):
+            self._member = start.state.member or self._member
             self._decomp = start.state.resume()
         else:
             self._decomp = natives.zlib_decompressobj(GZIP_WBITS)
@@ -395,6 +408,7 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
                 corruption=gzip_error,
                 truncated=truncated_message("gzip"),
                 natives=self._natives,
+                compressed_offset=point.compressed_offset,
             )
         return GzipDecoder(
             index=self._index,
@@ -455,7 +469,9 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
             if data and self._snapshot_due():
                 self._last_snapshot = self._produced
                 points.append(
-                    _snapshot_point(self._decomp, self._produced, self._fed_end)
+                    _snapshot_point(
+                        self._decomp, self._produced, self._fed_end, self._member
+                    )
                 )
         self._fed_end += len(chunk)
 
@@ -478,11 +494,14 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
                 if self._retained or not data:
                     # Partial magic retained, or only NULs/empty — need more input.
                     break
+                # ``data`` starts a further member.
+                self._member = (
+                    self._fed_end - len(data),
+                    self._produced + produced_total,
+                )
                 if self._index:
-                    # ``data`` starts a further member.
-                    self._pending_point = SeekPoint(
-                        self._produced + produced_total, self._fed_end - len(data)
-                    )
+                    comp, decomp = self._member
+                    self._pending_point = SeekPoint(decomp, comp)
                 continue
 
             if not data:
@@ -495,7 +514,11 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
             # CorruptionError here so a raw GzipDecompressorStream does not leak
             # zlib.error (GzipCodec.translate maps it too, but the decoder must stand
             # on its own). A failed CRC-32/ISIZE check is a StreamChecksumError.
-            produced = self._inflate_step(data, limit, gzip_error)
+            try:
+                produced = self._inflate_step(data, limit, gzip_error)
+            except Exception:
+                self._failed = True
+                raise
             if produced:
                 if self._pending_point is not None:
                     points.append(self._pending_point)
@@ -503,6 +526,7 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
                 output.append(produced)
                 produced_total += len(produced)
             if self._raise_next is not None:
+                self._failed = True
                 break
 
             if self._decomp.eof:
@@ -546,6 +570,7 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
             # still hold output back, which _inflate_rest returns, but it cannot end the
             # member: while output is held, the 8-byte trailer is still unconsumed input,
             # so a member that gets here never reached its trailer.
+            self._failed = True
             out += _inflate_rest(self._decomp, gzip_error)
             self._pending_error = TruncatedError(truncated_message("gzip"))
         elif self._retained:
@@ -555,6 +580,19 @@ class GzipDecoder(_KeepsOutputBeforeErrors):
             # After a member, nothing but NUL padding.
             self._finished = True
         return DecodeOut(out)
+
+    @property
+    def damaged_unit_bit(self) -> int | None:
+        """Once a decode failed, the source bit where the member that failed starts;
+        else ``None``. A member that fails its CRC-32 or ISIZE failed too: its output
+        was handed out before the check. Salvage starts its search for the next member
+        there (``codecs.segments``)."""
+        return 8 * self._member[0] if self._failed else None
+
+    @property
+    def damaged_unit_offset(self) -> int | None:
+        """The output offset where the member :attr:`damaged_unit_bit` names starts."""
+        return self._member[1] if self._failed else None
 
     @property
     def finished(self) -> bool:

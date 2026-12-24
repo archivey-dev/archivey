@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from archivey import open_archive
+from archivey import ArchiveyConfig, open_archive
+from archivey.config import DecoderLimits
 from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
@@ -27,7 +28,11 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
-from archivey.internal.streams.codecs.zip_legacy_decoder import ShrinkDecompressor
+from archivey.internal.streams.codecs.zip_legacy_decoder import (
+    EarlyImplodeDecompressor,
+    ImplodeDecompressor,
+    ShrinkDecompressor,
+)
 from archivey.types import CompressionAlgorithm
 from tests.conftest import run_7z
 from tests.memory_util import traced_peak
@@ -375,6 +380,178 @@ def test_a_pipe_member_with_a_data_descriptor_is_refused(
             stream.read()
     with open_archive(io.BytesIO(data)) as reader:
         assert reader.read(reader.get("x")) == _README
+
+
+def _read_everywhere(entry: LegacyEntry) -> None:
+    """``entry`` reads the same from a file, in small reads, and from a pipe."""
+    data = build_zip([entry])
+    with open_archive(io.BytesIO(data), seekable_members=True) as reader:
+        assert reader.read(entry.name) == entry.data
+        with reader.open(entry.name) as stream:
+            assert b"".join(iter(lambda: stream.read(777), b"")) == entry.data
+            stream.seek(1_000)
+            assert stream.read(50) == entry.data[1_000:1_050]
+    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read() == entry.data
+
+
+@pytest.mark.parametrize("key", list(_DATA))
+@pytest.mark.parametrize("early", [False, True], ids=["appnote", "pkzip101"])
+@pytest.mark.parametrize(("large", "literal"), _IMPLODE_VARIANTS)
+def test_both_rules_for_the_shortest_match_read(
+    large: bool, literal: bool, early: bool, key: str
+) -> None:
+    """PKZIP 1.01 and 1.02 took the shortest match (2 or 3 bytes) from the window
+    flag, not from the literal-tree flag as APPNOTE says. Three of the 13 members of
+    PKZIP 1.01's own archive (``pkz101.exe``) are such data."""
+    _read_everywhere(
+        implode_entry(
+            "x", _DATA[key], large_window=large, literal_tree=literal, early=early
+        )
+    )
+
+
+def test_a_last_match_cut_to_the_size_does_not_choose_the_early_rule() -> None:
+    """Read by the early rule, each match of this APPNOTE member is a byte longer, and
+    its long last match would take up the difference when cut to the size: other bytes
+    with the right size and all the input used."""
+    data = b"abcabX" + b"Q" * 60
+    entry = implode_entry("x", data, large_window=True, literal_tree=False)
+    early = ImplodeDecompressor(
+        len(data), large_window=True, literal_tree=False, min_match=3
+    )
+    out = early.decompress(entry.compressed)
+    assert (early.eof, early.unused_data, len(out)) == (True, b"", len(data))
+    assert out != data
+    assert _read_one(entry, entry.compressed) == data
+
+
+@pytest.mark.parametrize(
+    ("large", "literal"), [(False, True), (True, False)], ids=["4k-3trees", "8k-2trees"]
+)
+def test_damaged_early_data_gives_what_the_ordinary_decoder_gives(
+    large: bool, literal: bool
+) -> None:
+    """Data that neither rule reads whole gets the output and the error of the APPNOTE
+    decoder, as with no second rule."""
+
+    def run(decoder: EarlyImplodeDecompressor | ImplodeDecompressor) -> tuple:
+        out = bytearray()
+        try:
+            for i in range(0, len(cut), 700):
+                piece = cut[i : i + 700]
+                while True:
+                    out += decoder.decompress(piece, 900)
+                    piece = b""
+                    if decoder.eof or decoder.needs_input:
+                        break
+            if not decoder.eof:
+                decoder.end_input()
+            while not decoder.eof:
+                more = decoder.decompress(b"", 900)
+                if not more:
+                    break
+                out += more
+        except (CorruptionError, TruncatedError) as exc:
+            return bytes(out), type(exc), str(exc)
+        return bytes(out), decoder.eof, decoder.unused_data
+
+    data = _README
+    whole = implode(data, large_window=large, literal_tree=literal)[0]
+    rng = random.Random(5)
+    cases = [whole, whole[:-1], whole[: len(whole) // 2], whole + b"\0\1", b""]
+    for _ in range(25):
+        broken = bytearray(whole)
+        broken[rng.randrange(len(broken))] ^= 1 << rng.randrange(8)
+        cases.append(bytes(broken))
+
+    def standard() -> ImplodeDecompressor:
+        return ImplodeDecompressor(len(data), large_window=large, literal_tree=literal)
+
+    for cut in cases:
+        both = EarlyImplodeDecompressor(
+            len(data), large_window=large, literal_tree=literal, standard=standard
+        )
+        assert run(both) == run(standard())
+
+
+def _either_rule(
+    size: int, *, large: bool, literal: bool, **kwargs: int
+) -> EarlyImplodeDecompressor:
+    """The decoder of a member with one flag set, over the Python APPNOTE one."""
+    return EarlyImplodeDecompressor(
+        size,
+        large_window=large,
+        literal_tree=literal,
+        standard=lambda: ImplodeDecompressor(
+            size, large_window=large, literal_tree=literal
+        ),
+        **kwargs,
+    )
+
+
+def test_a_member_appnote_reads_whole_reads_by_appnote() -> None:
+    """With a literal tree a literal can be as short as 2 bits, so the early rule, a
+    byte short, can take one from the last byte's padding and end exactly too. No
+    writer is known to leave bits set there."""
+    rng = random.Random(2)
+    both = 0
+    for _ in range(12):
+        data = bytes(rng.choices(b"opqrstuvwil", k=rng.randrange(20, 40)))
+        data += data[:3] + bytes(rng.choices(b"rstuvwil", k=3))
+        entry = implode_entry("x", data, large_window=False, literal_tree=True)
+        for padding in range(256):
+            compressed = entry.compressed[:-1] + bytes([entry.compressed[-1] | padding])
+            appnote, early = (
+                ImplodeDecompressor(
+                    len(data), large_window=False, literal_tree=True, min_match=shortest
+                )
+                for shortest in (3, 2)
+            )
+            if not appnote.decode_exactly(compressed):
+                continue
+            both += early.decode_exactly(compressed)
+            decoder = _either_rule(len(data), large=False, literal=True)
+            decoder.decompress(compressed)
+            decoder.end_input()
+            assert decoder.decompress(b"") == appnote.decompress(b"")
+    assert both
+
+
+def test_what_is_held_stays_under_the_decoder_memory_cap() -> None:
+    """A member is held only where a quarter of ``max_decoder_memory`` holds it. Under
+    a tighter cap it reads by the APPNOTE rule alone."""
+    data = _DATA["letters"]
+    appnote, early = (
+        build_zip(
+            [implode_entry("x", data, large_window=True, literal_tree=False, early=old)]
+        )
+        for old in (False, True)
+    )
+
+    def read(archive: bytes, cap: int) -> bytes:
+        config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=cap))
+        with open_archive(io.BytesIO(archive), config=config) as reader:
+            return reader.read("x")
+
+    assert read(early, 4 * len(data)) == data
+    assert read(appnote, 4 * len(data)) == data
+    assert read(appnote, 4 * len(data) - 4) == data
+    with pytest.raises(CorruptionError):
+        read(early, 4 * len(data) - 4)
+
+
+def test_a_large_member_is_not_held() -> None:
+    """Held input is capped: past it, the ordinary decoder takes over at once."""
+    entry = implode_entry("x", _DATA["random"], large_window=True, literal_tree=False)
+    decoder = _either_rule(len(entry.data), large=True, literal=False, max_held=1_000)
+    assert decoder.decompress(entry.compressed[:900]) == b""
+    first = decoder.decompress(entry.compressed[900:2_000])
+    assert first and entry.data.startswith(first)
+    assert first + decoder.decompress(entry.compressed[2_000:]) == entry.data
+    assert decoder.eof
 
 
 def _zip64_entry(method: int, flags: int, payload: bytes, size: int) -> bytes:

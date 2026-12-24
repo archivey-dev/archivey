@@ -51,12 +51,21 @@ Formats:
 
 Topics:
 
+- [`cli.md`](../topics/cli.md) — the `archivey` command: exit codes, where `extract`
+  puts the files, and text from outside.
 - [`detection.md`](../topics/detection.md) — how a source's format is decided, in what
   order, and at what cost.
+- [`format-support.md`](../topics/format-support.md) — what an install can read, what
+  `format=` takes, and what a `FormatPolicy` decides.
+- [`plugin-packages.md`](../topics/plugin-packages.md) — how formats and plugin packages
+  are found, and whose code runs.
 - [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
   at byte 0.
+- [`access-modes.md`](../topics/access-modes.md) — the three ways to read, what archivey
+  does with a source, and the cost receipt.
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its
   inner.
+- [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
 - [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
@@ -65,8 +74,14 @@ Topics:
   in a child process, how the children are reused, and what a caller sees when one dies.
 - [`verification.md`](../topics/verification.md) — what `verified` and `verifiable` mean,
   which check raises them in each format, and how `verify()` and `verify_all()` behave.
+- [`remote-archives.md`](../topics/remote-archives.md) — archives read by range through
+  fsspec, and an archive shown as an fsspec file system.
+- [`logging.md`](../topics/logging.md) — the `archivey` loggers, and how a diagnostic
+  becomes a log record.
 - [`codec-kernels.md`](../topics/codec-kernels.md) — the archivey-speedups Rust kernels,
   their Python twins with the same API, and the one switch that picks between them.
+- [`member-model.md`](../topics/member-model.md) — `ArchiveMember`, `ArchiveInfo` and
+  `ArchiveFormat`: what each field promises, and when a member is final.
 
 ## Format page structure
 

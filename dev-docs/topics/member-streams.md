@@ -11,7 +11,7 @@ shows the layers, and users read
 
 Neighbouring pages: [`verification.md`](verification.md) has the levels a stream reports
 and `verify()`, [`process-isolation.md`](process-isolation.md) where a decoder runs, and
-`dev-docs/topics/seeking.md` where a seek resumes and what it costs. Which streams may
+[`seeking.md`](seeking.md) where a seek resumes and what it costs. Which streams may
 seek, and how many may be open, is in the
 [`archive-reading`](../../openspec/specs/archive-reading/spec.md) spec until that moves.
 
@@ -33,6 +33,7 @@ describes how it is done today and may change.
 | **The error stays.** After one of these errors every read that asks for bytes raises it again. A seek allows reading again, and the read that reaches the end raises again | A retry, or a seek back after a caught error, must not make a damaged member look complete |
 | **`close()` never raises an error about the data.** It can raise one about closing, such as an `OSError`. A caller who stops early gets no verdict and no error | `close()` runs in `finally` and `with`, where an error would hide the one that matters |
 | After a read that raised, `tell()` is the number of bytes the caller has received | A caller can note how far it got and go on from there |
+| **After any call that raised, the next read returns the bytes at `tell()` or raises.** That covers an error from the caller's own source, a seek that failed and an interrupt such as Ctrl-C. It never returns bytes from another place, and never calls good data damaged. When it can go on, and when it refuses, is [below](#3-after-an-error-or-an-interrupt) | A program tries a network read again, or runs a notebook cell again. Going on past a gap without a word is the one answer it cannot use |
 | **Damage and missing pieces raise archivey's own errors**, with the decoder's as `__cause__`: `CorruptionError`, `TruncatedError`, `UnsupportedFeatureError` for a valid feature archivey cannot decode, `ResourceLimitError` for a decoder over the memory limit, `PackageNotInstalledError` naming the package. An empty file opened as a compression format is `TruncatedError`, not an empty result (uuencode and Base64 are encodings, and an empty Base64 file is empty data) | One `except` serves every codec. "Damaged", "not supported" and "too big for my limits" lead to different actions |
 
 ### Data that does not fit its declaration
@@ -114,14 +115,30 @@ input.
   before the damage read whole at every level. A resource limit, a raised diagnostic and
   an error from the caller's callback are raised at once at every level.
 
-## 3. When the position is lost
+## 3. After an error or an interrupt
 
-The rapidgzip decoder runs in a child process and moves back to where a failed read
-started. When it cannot, or when the caller's own source raised during a read or a seek,
-its position no longer matches what the caller received. That call raises its own error,
-and from then on `read`, `seek` and `tell()` raise `ReadError` naming the cause.
-`close()` works, and opening the member again gives a fresh stream. The alternative is
-to read on past a gap without saying so.
+**On a source that can seek**, the next read goes on. After an error of the source, the
+next feed first seeks to the first byte that the decoder was not given. A decoder that
+an interrupt stopped is never called again, because nobody knows what it had done: the
+next read decodes from the last seek point.
+
+**On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
+for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
+or the same error again when it was archivey's own, such as a nested archive that ends
+early. Two cases go on: a pipe that had nothing ready (its `read` returned `None`, which
+the caller sees as `BlockingIOError`), and a pipe that is archivey's own stream. A
+`BlockingIOError` that the source itself raises is not the first case, since a buffer
+over a pipe drops what it had gathered.
+
+**Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
+after an interrupt until the member is opened again, or a seek back restarts them.
+
+**rapidgzip's position can be lost.** Its decoder runs in a child process and moves back
+to where a failed read started. When it cannot, or when the caller's own source raised
+during a read or a seek, its position no longer matches what the caller received. That
+call raises its own error, and from then on `read`, `seek` and `tell()` raise
+`ReadError` naming the cause. `close()` works, and opening the member again gives a
+fresh stream. The alternative is to read on past a gap without saying so.
 
 rapidgzip also cannot say whether a stream that gave no output was empty or broken, so
 the first empty read of a bzip2 stream is decoded again by the standard library. Its

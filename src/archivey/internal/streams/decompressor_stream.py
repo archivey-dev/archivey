@@ -58,6 +58,7 @@ from archivey.diagnostics import (
     SeekTableThinnedContext,
 )
 from archivey.exceptions import (
+    ArchiveyUsageError,
     CorruptionError,
     ReadError,
     StreamChecksumError,
@@ -65,6 +66,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     exception_detail,
 )
+from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     nothing_held,
@@ -1107,6 +1109,14 @@ class DecompressorStream(ReadOnlyIOStream):
       ``_raise_deferred``); :meth:`readall` raises at once and drops what it
       decoded.
 
+    - **After a call that raised.** The next read gives the bytes at :meth:`tell`, or
+      raises. A decoder's own error is kept (``_spent``). A failed feed read or index
+      scan only moved the source, which goes back before the next feed
+      (``_source_due``). After an interrupt, or a restart or an output lost on the way,
+      nothing says where the decoder stands, and it is never called again
+      (``_restart_due``, :meth:`_after_failure`): the next read replaces it from a seek
+      point, and a source that cannot seek refuses every later read.
+
     ``seekable=False`` skips index/seek-point work (forward-only cheap path).
     ``file_index=False`` keeps the seek points a decode finds but never reads the file's
     own index (restart points without declared seek demand).
@@ -1141,6 +1151,18 @@ class DecompressorStream(ReadOnlyIOStream):
     raised after the output before that end has been delivered, as for a truncation.
     ``report_trailing_data`` does not apply to such a stream.
     """
+
+    # What a call that raised left to do. Class defaults: only a seek, an index scan or
+    # a failure sets one on the instance, so opening a stream costs nothing for them.
+    #
+    # The decoder and the source may stand anywhere: only a restart from a seek
+    # point, at the next read, gets the stream going again (_after_failure).
+    _restart_due = False
+    # Where the source must be for the next feed, once a call that raised may have
+    # left it elsewhere (_read_feed_slice, _scan_index).
+    _source_due: int | None = None
+    # The feed read raised, on its way to _after_failure: the decoder was not in it.
+    _feed_failed = False
 
     def __init__(
         self,
@@ -1826,7 +1848,11 @@ class DecompressorStream(ReadOnlyIOStream):
         stream stands at ``point`` with nothing decoded yet. A kept stop from
         ``on_source_read`` stays: it holds for the whole file.
         """
+        # Until this is through, the source and the decoder do not match: a raise on the
+        # way (the seek, a decoder that cannot be made) leaves the restart due.
+        self._restart_due = True
         self._inner.seek(point.compressed_offset)
+        self._source_due = None
         self._compressed_read = point.compressed_offset
         self._feed_origin = point.compressed_offset
         # Dispose the outgoing decoder deterministically before dropping it: a PPMd
@@ -1853,6 +1879,7 @@ class DecompressorStream(ReadOnlyIOStream):
         self._buffer.clear()
         self._eof = False
         self._pos = point.decompressed_offset
+        self._restart_due = False
 
     def _ingest_decode(self, out: DecodeOut) -> bytes:
         """Account for one decoder call's output and return its bytes.
@@ -1878,7 +1905,14 @@ class DecompressorStream(ReadOnlyIOStream):
             points = out.points
             if self._decode_from_index:
                 points = [_as_index_point(p) for p in points]
-            self.add_seek_points(points)
+            try:
+                self.add_seek_points(points)
+            except Exception as exc:
+                # A point the data contradicts is a verdict on the data, kept like the
+                # decoder's own (_decoding): this call's output is not handed out, so
+                # only a restart gives the bytes from here on.
+                self._spent = KeptError.of(exc)
+                raise
         return out.data
 
     def _publish_size(self, size: int) -> None:
@@ -1916,14 +1950,89 @@ class DecompressorStream(ReadOnlyIOStream):
         position. Undelivered output of the old decoder is dropped: its offsets were
         the index's."""
         target = self._pos
-        self._restart_from_decoded_point()
-        self._skip_to(target)
+        kept_before = self._spent
+        try:
+            self._restart_from_decoded_point()
+            self._skip_to(target)
+        except BaseException:
+            self._stay_at(target, kept_before)
+            raise
+
+    def _stay_at(self, target: int, kept_before: KeptError | None) -> None:
+        """Leave the stream at ``target`` after a decode to it raised.
+
+        A decode error in the bytes before ``target`` was kept (``_spent`` is no longer
+        ``kept_before``): the next read raises it again. After any other error the next
+        read tries again to reach ``target`` (:meth:`_settle`).
+        """
+        if self._spent is None or self._spent is kept_before:
+            self._seek_target = target
+        else:
+            self._buffer.clear()
+            self._pos = target
+            self._seek_target = None
+
+    def _after_failure(self, exc: BaseException) -> None:
+        """Settle what the next read finds after a public call that raised ``exc``.
+
+        The stream reads on as it is when ``exc`` is the error it keeps, and when only a
+        feed read raised: the decoder had returned from every call, and all its output
+        is buffered. On a source that cannot seek, that read took nothing or the source
+        refuses the next one (``ArchiveSource._refuse_after``). Otherwise the decoder is
+        not where this stream says: an interrupt can land in the middle of a decoder
+        call, or between the call and the line that takes its output, and a
+        ``MemoryError`` can lose output too. Then a source that can seek gets a restart
+        at the next read, from the seek point nearest to the position. Any other source
+        has given its bytes away, so every later read raises
+        :class:`ArchiveyUsageError`, as the decoder processes do
+        (``dev-docs/topics/process-isolation.md``); that includes an interrupted feed
+        read, since nothing tells whether it came before or after the source gave its
+        bytes.
+        """
+        feed_failed, self._feed_failed = self._feed_failed, False
+        interrupted = is_interrupt(exc)
+        spent = self._spent
+        if spent is not None:
+            if not interrupted or spent.callers_source:
+                return
+            # The error may wait behind buffered bytes, and the interrupt may have
+            # stopped a read between taking some and moving the position: decode to
+            # the error again.
+            self._spent = None
+            self._restart_due = True
+        seekable = self._inner.seekable()
+        if (
+            not self._restart_due
+            and not (interrupted and not (feed_failed and seekable))
+            and self._decoder_pos == self._pos + len(self._buffer)
+        ):
+            return
+        if seekable:
+            self._restart_due = True
+            if self._seek_target is None:
+                self._seek_target = self._pos
+            return
+        self._buffer.clear()
+        what = "was interrupted" if interrupted else "failed part-way"
+        refusal = ArchiveyUsageError(
+            f"this {self._codec_name or 'compressed'} stream cannot continue: a read of "
+            f"it {what}, and its source cannot seek back to decode again what that "
+            "read took"
+        )
+        refusal.__cause__ = exc
+        self._spent = KeptError.of(refusal)
 
     def _read_feed_slice(self) -> bytes:
         """The compressed bytes up to the next ``_FEED_SLICE`` boundary from the
         decoder's start, or what the source has now: a short source read is fed as it
         is, since a pipe held open must not wait for bytes nobody asked for
-        (:meth:`read_ahead`). The next feed ends at the same boundary."""
+        (:meth:`read_ahead`). The next feed ends at the same boundary.
+
+        A read that raises may have moved the source: the buffer over it drops what it
+        took before the source's error. The next feed first puts the source back."""
+        if self._source_due is not None:
+            self._inner.seek(self._source_due)
+            self._source_due = None
         want = _FEED_SLICE - (self._compressed_read - self._feed_origin) % _FEED_SLICE
         try:
             return self._inner.read(want)
@@ -1932,6 +2041,12 @@ class DecompressorStream(ReadOnlyIOStream):
             # kept, so a later read raises it before any bytes already decoded.
             if from_callers_source(exc):
                 self._spent = KeptError.of(exc)
+            self._feed_failed = True
+            if getattr(self._decoder, "moved_source", False):
+                # ``_compressed_read`` does not follow a source its decoder moved.
+                self._restart_due = True
+            elif self._inner.seekable():
+                self._source_due = self._compressed_read
             raise
 
     def _read_decompressed_chunk(self, max_length: int = -1) -> bytes:
@@ -2002,8 +2117,7 @@ class DecompressorStream(ReadOnlyIOStream):
         a seek point is the only defined way back. Fed again, a standard-library decoder
         may refuse every later call or repeat its first error, and neither is a verdict
         this stream can read: on CPython 3.11.17, ``bz2`` answers with ``ValueError(
-        "Decompressor is unusable after a previous error")``, which
-        ``BzipCodec.translate`` would report as a truncation, and ``lzma`` with
+        "Decompressor is unusable after a previous error")``, and ``lzma`` with
         ``LZMAError("Internal error")``. So the error goes into ``_spent``, as a deferred
         one does (:meth:`_raise_deferred`): a bounded read hands back what is already
         buffered, then raises it again, and ``readall`` raises at once, as it does for a
@@ -2014,7 +2128,8 @@ class DecompressorStream(ReadOnlyIOStream):
         caller's source raised inside a decode (xz's resume hand-off seeks the source)
         or a bug in the decoder leaves its state just as undefined, so it sticks until a
         seek too. ``ResumeReachedStreamEnd`` is not an error, and its caller replaces
-        this stream.
+        this stream. An interrupt is not kept either: it says nothing about the data,
+        and :meth:`_after_failure` sees to the decoder it stopped.
 
         The one exception is a verdict on the data from a decoder that resumed at an
         index point and has given no output from it: that drops the index instead
@@ -2052,6 +2167,12 @@ class DecompressorStream(ReadOnlyIOStream):
                     # other read would.
                     if from_callers_source(stop):
                         self._spent = KeptError.of(stop)
+                    else:
+                        # Any other error (a source read that failed once, an
+                        # interrupt) is no verdict, and the bytes before the data
+                        # error were not handed out: the next read decodes again.
+                        self._spent = None
+                        self._restart_due = True
                     raise
                 if recovered:
                     return DecodeOut(recovered)
@@ -2314,8 +2435,16 @@ class DecompressorStream(ReadOnlyIOStream):
 
     @override
     def readall(self) -> bytes:
-        # A kept stop raises before ``_settle``, as in ``_read``.
         self._checkClosed()
+        try:
+            return self._read_to_end()
+        except BaseException as exc:
+            self._after_failure(exc)
+            raise
+
+    def _read_to_end(self) -> bytes:
+        """The body of :meth:`readall`."""
+        # A kept stop raises before ``_settle``, as in ``_read``.
         if self._spent is not None and self._spent.source_callback:
             self._raise_spent()
         self._settle()
@@ -2381,7 +2510,11 @@ class DecompressorStream(ReadOnlyIOStream):
             return b""
         if n is None or n < 0:
             return self.readall()
-        return self._read(n, n)
+        try:
+            return self._read(n, n)
+        except BaseException as exc:
+            self._after_failure(exc)
+            raise
 
     def read_ahead(self, need: int, n: int, /) -> bytes:
         """At least ``need`` bytes, or fewer only at the end, and at most ``n``.
@@ -2394,7 +2527,11 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         if need <= 0 or n < need:
             raise ValueError(f"read_ahead needs 0 < need <= n, got {need}, {n}")
-        return self._read(need, n)
+        try:
+            return self._read(need, n)
+        except BaseException as exc:
+            self._after_failure(exc)
+            raise
 
     def _read(self, need: int, n: int) -> bytes:
         """At least ``need`` bytes, or fewer only at the end, and at most ``n``."""
@@ -2670,7 +2807,11 @@ class DecompressorStream(ReadOnlyIOStream):
             self._size_from_index = True
 
     def _scan_index(self) -> tuple[Sequence[SeekPoint], int | None]:
-        inner_pos = self._inner.tell()
+        # A source a failed call left elsewhere stays due: not where it stands now.
+        inner_pos = self._source_due
+        if inner_pos is None:
+            inner_pos = self._inner.tell()
+        self._source_due = inner_pos
         try:
             # Always scan from the absolute origin. Using a mid-stream last_known (from
             # progressive enrichment) as the baseline renumbers later streams'
@@ -2680,9 +2821,11 @@ class DecompressorStream(ReadOnlyIOStream):
         finally:
             # build_index may have seeked _inner (e.g. lzip's backward trailer scan),
             # and may raise part-way: restore it either way, so the decompressor's
-            # expected read position is still valid.
+            # expected read position is still valid. When that raises, the next feed
+            # does it (``_source_due``).
             if self._inner.tell() != inner_pos:
                 self._inner.seek(inner_pos)
+            self._source_due = None
 
     def scan_index(self) -> tuple[Sequence[SeekPoint], int | None] | None:
         """Run the decoder's whole-source index scan and return it, keeping nothing.
@@ -2740,26 +2883,34 @@ class DecompressorStream(ReadOnlyIOStream):
         self._checkClosed()
         if not self._inner.seekable():
             raise io.UnsupportedOperation("seek")
-        with self._deferring_raises() as pending:
-            new_pos = resolve_seek(
-                offset, whence, pos=self.tell(), end=self._end_offset
-            )
-            self._seek_target = None
-            if not self._move_without_decode(new_pos):
-                self._seek_target = new_pos
-            held = pending()
-            if held is not None:
-                raise held
+        try:
+            with self._deferring_raises() as pending:
+                new_pos = resolve_seek(
+                    offset, whence, pos=self.tell(), end=self._end_offset
+                )
+                if self._move_without_decode(new_pos):
+                    self._seek_target = None
+                else:
+                    self._seek_target = new_pos
+                held = pending()
+                if held is not None:
+                    raise held
+        except BaseException as exc:
+            # Any other error leaves the stream as it was (_end_offset settles its own).
+            if is_interrupt(exc):
+                self._after_failure(exc)
+            raise
         return new_pos
 
     def _move_without_decode(self, new_pos: int) -> bool:
         """Move to ``new_pos`` if that decodes nothing; return whether it moved.
 
-        A stream whose decoder raised (``_spent``) never moves here: only a restart
-        from a seek point gets it going again, and that waits for the next read. A
-        restart does not clear a kept stop from ``on_source_read``.
+        A stream whose decoder raised (``_spent``) or was interrupted
+        (``_restart_due``) never moves here: only a restart from a seek point gets it
+        going again, and that waits for the next read. A restart does not clear a kept
+        stop from ``on_source_read``.
         """
-        if self._spent is not None:
+        if self._spent is not None or self._restart_due:
             return False
         # Within the buffer first: a seek that lands where the decoder stands must not
         # end the stream on the size. The last output byte can come before the decoder
@@ -2769,12 +2920,24 @@ class DecompressorStream(ReadOnlyIOStream):
             del self._buffer[: new_pos - self._pos]
             self._pos = new_pos
             return True
-        if self._size is not None and new_pos >= self._size:
+        if self._at_known_end(new_pos):
             self._buffer.clear()
             self._eof = True
             self._pos = new_pos
             return True
         return False
+
+    def _at_known_end(self, new_pos: int) -> bool:
+        """Whether ``new_pos`` is at or past the size already known.
+
+        Offset 0 never is on the word of the file's own index: a crafted index may give
+        no output at all, and a read from the start decodes, whatever the index says.
+        """
+        return (
+            self._size is not None
+            and new_pos >= self._size
+            and (new_pos > 0 or not self._size_from_index)
+        )
 
     def _settle(self) -> None:
         """Decode to the target of the last seek, if no read has reached it yet.
@@ -2788,7 +2951,6 @@ class DecompressorStream(ReadOnlyIOStream):
         target = self._seek_target
         if target is None:
             return
-        self._seek_target = None
         # The error the decoder kept before this settle, if it had raised: only a
         # different one, kept by a decode below, is a decode error in the gap.
         kept_before = self._spent
@@ -2797,12 +2959,9 @@ class DecompressorStream(ReadOnlyIOStream):
                 self._seek_to(target)
                 if self._restart_pending:
                     self._restart_at_position()
+                self._seek_target = None
             except BaseException:
-                if self._spent is None or self._spent is kept_before:
-                    self._seek_target = target
-                else:
-                    self._buffer.clear()
-                    self._pos = target
+                self._stay_at(target, kept_before)
                 raise
             held = pending()
             if held is not None:
@@ -2810,6 +2969,14 @@ class DecompressorStream(ReadOnlyIOStream):
 
     def _end_offset(self) -> int:
         """Return the decompressed size; finding it may decode the rest of the stream."""
+        try:
+            return self._find_size()
+        except BaseException as exc:
+            self._after_failure(exc)
+            raise
+
+    def _find_size(self) -> int:
+        """The body of :meth:`_end_offset`."""
         self._ensure_index_built()
         if self._size is None:
             if self._spent is not None:
@@ -2822,7 +2989,9 @@ class DecompressorStream(ReadOnlyIOStream):
             # yet left the decoder where it was, and the bytes before the point are
             # not needed.
             last = self._seek_points[-1]
-            if last.decompressed_offset > self._pos + len(self._buffer):
+            if self._restart_due or last.decompressed_offset > self._pos + len(
+                self._buffer
+            ):
                 self._reset_to_seek_point(last)
             self._pos += len(self._buffer)
             self._buffer.clear()
@@ -2854,18 +3023,18 @@ class DecompressorStream(ReadOnlyIOStream):
         ):
             self._ensure_index_built()
 
-        restarted = self._spent is not None
+        restarted = self._spent is not None or self._restart_due
         if restarted:
-            # The decoder raised, at the end of a truncated input or mid-stream, so no
-            # position is reachable from where it stands: restart from the nearest seek
-            # point, and let the decode below reach new_pos, or the error again. The
-            # size short-circuit below cannot turn this back into a clean end: a decode
-            # that raised never publishes a size (readall and SEEK_END raise first), so
-            # a size here came from an index scan, and a seek past the size the index
-            # claims is at the end. A seek to the size itself decodes to it, as a seek
-            # in place would, so the next read still reaches the trailer check after
-            # the last output byte (lzip CRC32, zstd frame checksum) that may be what
-            # raised.
+            # The decoder raised, at the end of a truncated input or mid-stream, or was
+            # interrupted, so no position is reachable from where it stands: restart
+            # from the nearest seek point, and let the decode below reach new_pos, or
+            # the error again. The size short-circuit below cannot turn this back into a
+            # clean end: a decode that raised never publishes a size (readall and
+            # SEEK_END raise first), so a size here came from an index scan, and a seek
+            # past the size the index claims is at the end. A seek to the size itself
+            # decodes to it, as a seek in place would, so the next read still reaches
+            # the trailer check after the last output byte (lzip CRC32, zstd frame
+            # checksum) that may be what raised.
             self._reset_to_seek_point(self._find_best_seek_point(new_pos))
 
         if new_pos == self._pos:
@@ -2874,11 +3043,7 @@ class DecompressorStream(ReadOnlyIOStream):
             # seek on a stream that has not raised, so no trailer case reaches here.
             return self._pos
 
-        if (
-            self._size is not None
-            and new_pos >= self._size
-            and not (restarted and new_pos == self._size)
-        ):
+        if self._at_known_end(new_pos) and not (restarted and new_pos == self._size):
             self._buffer.clear()
             self._eof = True
             self._pos = new_pos
