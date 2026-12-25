@@ -82,12 +82,13 @@ class _Counting(io.BytesIO):
 @pytest.mark.parametrize("fmt", ["xz", FORMATS[3]])
 def test_a_jump_reads_little(fmt: str) -> None:
     data = _RANDOM.randbytes(8_000_000)
-    source = _Counting(_pack(data, fmt, 100_000))
+    source = _Counting(_pack(data, fmt, 1_000_000))
     with archivey.open_stream(source, format=fmt, seekable=True) as stream:
         stream.seek(7_000_000)
         assert stream.read(10) == data[7_000_000:7_000_010]
-    # xz has no table of its streams: the reader goes from one's end to the next.
-    assert source.taken < (4_000_000 if fmt == "xz" else 1_500_000)
+    # xz has no table of its streams: the reader goes from one's end to the next, and
+    # each stop fills a buffer, which holds 128 KiB from Python 3.15 on.
+    assert source.taken < (6_000_000 if fmt == "xz" else 2_500_000)
 
 
 @pytest.mark.parametrize("block_size", [4096, 65_280])
