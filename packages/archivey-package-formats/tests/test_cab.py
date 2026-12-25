@@ -170,7 +170,7 @@ def test_every_method_lists_and_reads(case: str) -> None:
             "stored": CompressionAlgorithm.STORED,
             "mszip": CompressionAlgorithm.DEFLATE,
         }.get(case, CompressionAlgorithm("lzx"))
-        assert algo is expected
+        assert algo == expected
         assert not reader.diagnostics.retained
 
 
@@ -202,7 +202,7 @@ def test_makecab_cabinets(fixture: str, method: CompressionAlgorithm) -> None:
     file2 = b" " * 26 + b"file 2 contents\n" + b"hello\n" * 6
     with open_archive(LIBARCHIVE / fixture) as reader:
         members = {m.name: m for m in reader.members()}
-        assert members["dir1/file1"].compression[0].algo is method
+        assert members["dir1/file1"].compression[0].algo == method
         assert reader.read("dir1/file1") == file1
         assert reader.read("dir2/file2") == file2
         assert reader.read("empty") == b""

@@ -101,7 +101,7 @@ def test_each_method_decodes(method: int) -> None:
             if method == 4
             else CompressionAlgorithm("lzh")
         )
-        assert words.compression[0].algo is expected
+        assert words.compression[0].algo == expected
         # ARJ for Unix stores Unix times.
         assert words.modified is not None
         assert words.modified.tzinfo is not None

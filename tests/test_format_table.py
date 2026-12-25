@@ -22,6 +22,7 @@ from archivey.internal.format_table import (
     decodes_with,
     handler_entry,
     load,
+    packaged_methods,
     stream_methods,
 )
 from archivey.internal.open_names import core_names
@@ -147,7 +148,9 @@ def test_the_methods_a_method_s_data_runs_too() -> None:
     LZVN blocks. Every other method runs only itself."""
     m = CompressionAlgorithm
     expected = {m.XZ: (m.XZ, m.LZMA2), m("lzfse"): (m("lzfse"), m("lzvn"))}
-    for method in core_names(m):
+    methods = {*core_names(m), *packaged_methods()}
+    assert methods >= expected.keys()
+    for method in methods:
         assert decodes_with(method) == expected.get(method, (method,))
     # Entries that share a method (xz and pbzx) say the same.
     for entry in CORE_CODECS:

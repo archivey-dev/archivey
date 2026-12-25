@@ -102,7 +102,7 @@ def test_every_method_and_level_reads(method: str, level: int) -> None:
                 if method == "-lh0-"
                 else CompressionAlgorithm("lzh")
             )
-            assert algo is expected
+            assert algo == expected
         assert read == FILES
         assert not reader.diagnostics.retained
 
@@ -928,7 +928,7 @@ def test_an_unknown_method_lists_but_does_not_read(
     member = Member(b"f", b"x", method=method, stored=b"\0" * 4)
     with _open(archive([member])) as reader:
         (got,) = reader.members()
-        assert got.compression[0].algo is algo
+        assert got.compression[0].algo == algo
         with pytest.raises(UnsupportedFeatureError, match=method):
             reader.read(got)
 
