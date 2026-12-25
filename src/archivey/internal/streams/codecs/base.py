@@ -966,6 +966,7 @@ class StreamCodec:
         sample_bytes: int = _PROBE_PREFIX,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> bool:
         """Whether a bounded ``prefix`` decodes cleanly through this codec (the probe primitive).
 
@@ -986,9 +987,10 @@ class StreamCodec:
         that has already read further (the Brotli chain decode); the output drain grows
         with it. ``decoder_limits`` is the caller's: a decoder over its
         ``max_decoder_memory`` raises ``ResourceLimitError`` ("can't tell") rather than
-        returning ``False`` ("not this format").
+        returning ``False`` ("not this format"). ``excluded`` is what the caller's
+        policy turns off.
         """
-        if not self.available():
+        if not self.available(excluded):
             return False
         fully_visible = source_length is not None and source_length <= len(prefix)
         # Feed the whole source when it is fully visible so "needs more input" means
@@ -1006,6 +1008,7 @@ class StreamCodec:
             require_output=require_output,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
 
     def _decodes_probe_stream(
@@ -1017,6 +1020,7 @@ class StreamCodec:
         require_output: bool = False,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> bool:
         """Decode bounded probe output with the normal limits and error translation."""
         # The registry imports every codec module, and so this one: import it here.
@@ -1035,6 +1039,7 @@ class StreamCodec:
             DEFAULT_STREAM_CONFIG,
             decoder_limits=decoder_limits,
             probe_read_bound=out_budget + 1,
+            excluded_libraries=excluded,
             process_isolation=isolation,
         )
         try:

@@ -61,6 +61,7 @@ from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     LibrariesOff,
+    any_provider,
     as_excluded,
     is_excluded_module,
     is_stdlib,
@@ -427,8 +428,16 @@ class BackendRegistry:
 
     def provider_of(self, name: OpenName) -> str | None:
         """Who ships the container or stream ``name``: ``"archivey"``, the
-        ``provider=`` a plugin was registered with, or ``None`` without one."""
-        return CORE_PROVIDER if is_core_name(name) else self._providers.get(name)
+        ``provider=`` a plugin was registered with, or ``None`` without one. For a name
+        of an installed package that cannot be used, that package."""
+        if is_core_name(name):
+            return CORE_PROVIDER
+        if name in self._providers:
+            return self._providers[name]
+        if not isinstance(name, (ContainerFormat, StreamFormat)):
+            return None
+        unusable = self._unusable(name)
+        return None if unusable is None else unusable.name
 
     def set_provider(self, name: OpenName, provider: str | None) -> None:
         self._providers[name] = provider
@@ -1158,7 +1167,7 @@ class BackendRegistry:
             for fmt in self._known_formats()
             if self.format_availability(
                 fmt,
-                excluded=policy._libraries_off,
+                excluded=any_provider(policy._libraries_off),
                 replacement=policy._replacement_for(fmt),
             ).support
             is not FormatSupport.NONE
@@ -1381,7 +1390,7 @@ def format_availability(
     return get_registry().format_availability(
         resolved,
         check_programs=check_programs,
-        excluded=policy._libraries_off,
+        excluded=any_provider(policy._libraries_off),
         replacement=policy._replacement_for(resolved),
         config=config,
     )

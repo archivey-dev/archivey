@@ -34,7 +34,7 @@ import re
 import struct
 import zlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.formats import BlockStart
@@ -232,7 +232,8 @@ class LzopHeader:
     mode: int
     mtime: int
     name: bytes
-    # The header's length from the magic through its checksum and extra field.
+    # The header's length from the magic through its checksum, and its extra field when
+    # that is read.
     length: int
 
 
@@ -246,6 +247,33 @@ def parse_lzop_header(
     ``check_size`` is given an extra field's declared length before the field is
     waited for, as a block's decoded size is, and raises to refuse it.
     """
+    header = parse_lzop_fields(buf)
+    if header is None or not header.flags & _F_H_EXTRA_FIELD:
+        return header
+    start = header.length
+    if len(buf) < start + 4:
+        return None
+    extra_len = _U32.unpack_from(buf, start)[0]
+    if extra_len > _MAX_BLOCK:
+        raise CorruptionError("lzop header extra field is too long")
+    if check_size is not None:
+        check_size(extra_len)
+    end = start + 4 + extra_len
+    if len(buf) < end + 4:
+        return None
+    # As lzop's read_header: the checksum covers the length and the field.
+    covered = bytes(buf[start:end])
+    expected = _U32.unpack_from(buf, end)[0]
+    actual = zlib.crc32(covered) if header.flags & _F_H_CRC32 else zlib.adler32(covered)
+    if actual != expected:
+        raise CorruptionError("lzop header extra field checksum mismatch")
+    return replace(header, length=end + 4)
+
+
+def parse_lzop_fields(buf: bytes | bytearray) -> LzopHeader | None:
+    """:func:`parse_lzop_header` without the extra field, which has a checksum of its
+    own: every field of the result is checked, and ``length`` is where the extra field
+    starts when ``flags`` says there is one."""
     if len(buf) < len(LZOP_MAGIC):
         return None
     if buf[: len(LZOP_MAGIC)] != LZOP_MAGIC:
@@ -323,27 +351,6 @@ def parse_lzop_header(
         raise UnsupportedFeatureError(
             f"lzop method {method} is not supported (only the LZO1X methods 1 to 3)"
         )
-    if flags & _F_H_EXTRA_FIELD:
-        extra_len_raw = take(4)
-        if extra_len_raw is None:
-            return None
-        extra_len = _U32.unpack(extra_len_raw)[0]
-        if extra_len > _MAX_BLOCK:
-            raise CorruptionError("lzop header extra field is too long")
-        if check_size is not None:
-            check_size(extra_len)
-        extra = take(extra_len)
-        if extra is None:
-            return None
-        extra_checksum_raw = take(4)
-        if extra_checksum_raw is None:
-            return None
-        # As lzop's read_header: the checksum covers the length and the field.
-        covered = extra_len_raw + extra
-        expected = _U32.unpack(extra_checksum_raw)[0]
-        actual = zlib.crc32(covered) if flags & _F_H_CRC32 else zlib.adler32(covered)
-        if actual != expected:
-            raise CorruptionError("lzop header extra field checksum mismatch")
     return LzopHeader(
         flags=flags, method=method, mode=mode, mtime=mtime, name=name, length=pos
     )
