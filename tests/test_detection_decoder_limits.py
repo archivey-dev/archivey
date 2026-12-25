@@ -123,9 +123,9 @@ def test_a_zstd_window_over_the_cap_is_cant_tell(
     assert detect_format(path, config=_capped(8 * _MIB)).format == tar_zst
 
     seen: list[Diagnostic] = []
-    config = _capped(4 * _MIB, on_diagnostic=seen.append)
+    config = _capped(4 * _MIB)
     with caplog.at_level(logging.INFO, logger="archivey.detection"):
-        info = detect_format(path, config=config)
+        info = detect_format(path, config=config, on_diagnostic=seen.append)
     assert info.format == ArchiveFormat.ZST
     assert TierSkip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE) in (
         info.unavailable_tiers
