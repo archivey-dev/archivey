@@ -1495,6 +1495,7 @@ init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable
 method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat) -> ForwardStream
 property archivey.formats.ForwardStream.offset: int
 method archivey.formats.ForwardStream.read(self, n: int) -> bytes
+method archivey.formats.ForwardStream.read1(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_struct(self, fmt: str | struct.Struct) -> tuple[Any, ...]
 method archivey.formats.ForwardStream.skip(self, n: int) -> None
@@ -1618,6 +1619,7 @@ method archivey.formats.ReaderContext.normalize_name(self, name: str, member_typ
 method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat, *, under: str | None = None, keep_out: Iterable[str] = ()) -> Iterator[MemberSpan]
 method archivey.formats.ReaderContext.options(self, cls: type[OptionsT]) -> OptionsT
 method archivey.formats.ReaderContext.read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]
+method archivey.formats.ReaderContext.read_tail(self, n: int) -> bytes | None
 method archivey.formats.ReaderContext.register_spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
 method archivey.formats.ReaderContext.require_library(self, name: str, *, purpose: str) -> None

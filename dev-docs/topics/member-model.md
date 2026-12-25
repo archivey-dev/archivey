@@ -129,6 +129,10 @@ entry of the same name. The public description is in
   is a plain string at run time. A shared key is an `EXTRA_*` constant.
 - `member_count` is `None` when counting would need a scan of the archive, or when the
   index is damaged or over the listing limit.
+- `is_solid` and `cost` hold from the open, since a caller may choose there to list an
+  archive only when that is cheap. A reader that cannot rule out a costly part says the
+  costly value. CPIO has an exception, for a compressed archive that the end of the file
+  does not show ([Cost of several archives](../formats/cpio.md#cost-of-several-archives)).
 
 ## 5. Decisions
 
@@ -136,6 +140,8 @@ entry of the same name. The public description is in
   streaming pass learns a member's size after it handed the member out.
 - **`is_encrypted` of the archive means the list, in every format** (maintainer,
   2026-12-23). It used to differ by format.
+- **The cost is right at the open** (maintainer, 2026-12-23). A cost that rises while the
+  members are listed comes too late for a caller that listed because it was cheap.
 
 ## 6. Where the tests are
 
