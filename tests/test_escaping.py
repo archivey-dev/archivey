@@ -674,6 +674,9 @@ _CLI_PRINT_ALLOWED = {
     ),
     "info_cmd.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
     "main.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
+    "json_output.py: json.dumps(record)": (
+        "write_json_line: json.dumps escapes all but printable ASCII"
+    ),
     "info_cmd.py: key": "_field's key; its call sites are checked here",
     "info_cmd.py: text": "_field's text; its call sites are checked here",
     "test_cmd.py: max(members_total - ok - failed, 0)": (
