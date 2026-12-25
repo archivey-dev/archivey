@@ -61,9 +61,8 @@ That origin story encodes priorities that remain core:
   truncated archive yields every member that *is* recoverable plus an honest error,
   not a bare exception at open: `members_report()` returns the recovered members and
   the terminal error, iteration yields the prefix and then raises, and a chunked member
-  read delivers every readable byte before it raises. Not built yet: resyncing past
-  damage (a "salvage" mode that walks ZIP local headers or resyncs a TAR stream; see
-  `dev-docs/IDEAS.md`).
+  read delivers every readable byte before it raises. Salvage mode
+  (`ArchiveyConfig(salvage=SalvageLimits())`) also reads on past damage.
 - **Hashes without decompression where possible.** Formats already store CRC32/BLAKE2
   digests; a dedupe pass can use `member.hashes` without reading data (recipe:
   [`docs/opening.md`](docs/opening.md#stored-digests)).
@@ -160,7 +159,8 @@ No "bug-free" promises. Instead, machinery that catches bugs before release:
 
 - **Not an everything-tool**: no in-place archive modification, no encryption-write for
   7z/RAR, no async API before 1.0 (decided deferrals, ADR 0005).
-- **Not a backup engine** — but see the open metadata-fidelity decision (`dev-docs/IDEAS.md`):
+- **Not a backup engine** — but see the open metadata-fidelity decision
+  (`dev-docs/investigations/archive-writing-design.md`):
   whether xattrs/ACLs/owners round-trip determines whether backup tools can *build on*
   archivey. Read-side fidelity is cheap to add later (fields are additive); the
   decision truly binds only when writing lands.

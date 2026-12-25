@@ -646,13 +646,9 @@ class OptionalLibrary(OpenName):
     """AES decryption in ZIP, 7z and RAR."""
     COMPRESS_UTILS: ClassVar[OptionalLibrary] = core_name("compress_utils")
     """``compress-utils``: LZO1X in ``.lzo`` files and SquashFS images, and Snappy raw
-    blocks in ``.sz`` files (chosen over cramjam when both are installed). archivey
-    decodes both in Python without it, more slowly."""
+    blocks in ``.sz`` files. archivey decodes both in Python without it, more slowly."""
     BZIP3: ClassVar[OptionalLibrary] = core_name("bz3")
     """The ``bzip3`` package (imported as ``bz3``): ``.bz3`` files."""
-    CRAMJAM: ClassVar[OptionalLibrary] = core_name("cramjam")
-    """Snappy raw blocks in ``.sz`` files. archivey decodes them in Python without it,
-    more slowly."""
     GOOGLE_CRC32C: ClassVar[OptionalLibrary] = core_name("google_crc32c")
     """``google-crc32c``: the CRC-32C of ``.sz`` files. archivey computes it in Python
     without it, more slowly."""
@@ -1616,7 +1612,8 @@ class ArchiveMember:
     """
 
     mode: int | None = None
-    """Unix permission bits, or ``None`` if the format/entry carries no mode."""
+    """Unix permission bits, without the file type (``stat.S_IMODE`` of an
+    ``st_mode``), or ``None`` if the format/entry carries no mode."""
 
     uid: int | None = None
     """Owner user id, if recorded."""

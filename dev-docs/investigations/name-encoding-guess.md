@@ -1,9 +1,8 @@
 # Guessing the encoding of legacy member names
 
 **Date:** 2026-12-11, revised 2026-12-22 for `fallback_encoding="auto"`. **Status:**
-shipped as an opt-in; the rules are in `openspec/specs/archive-reading/spec.md`, "Guess
-an undeclared name encoding on request". **Code:**
-`src/archivey/internal/name_encoding.py`. **Scripts:**
+shipped as an opt-in; the rules are in [`member-model.md`](../topics/member-model.md)
+§2. **Code:** `src/archivey/internal/name_encoding.py`. **Scripts:**
 [`scripts/investigations/name_encoding/`](../../scripts/investigations/name_encoding/)
 
 ## Answer

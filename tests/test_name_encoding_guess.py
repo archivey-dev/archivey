@@ -452,6 +452,23 @@ def test_a_rar3_header_that_fails_its_crc_is_no_evidence() -> None:
     assert names.decode_path(raw) == (_JAPANESE[1].replace("/", "\\"), "cp932")
 
 
+def test_a_rar3_header_that_fails_its_crc_gets_no_guessed_name() -> None:
+    main_header, end_header = _rar3_main_and_end()
+    blocks = [
+        bytearray(
+            _rar3_file_block(
+                text.encode("cp932").replace(b"/", b"\\"), flags=0, pack_lo=0, unp_lo=0
+            )
+        )
+        for text in _JAPANESE
+    ]
+    blocks[-1][0] ^= 0xFF
+    data = RAR_ID + main_header + b"".join(blocks) + end_header
+    with archivey.open_archive(io.BytesIO(data), config=_AUTO) as reader:
+        found = reader.members_report().members
+    assert [m.name_encoding for m in found[1:]] == ["cp932", "windows-1252"]
+
+
 def test_an_archive_opened_inside_another_guesses_for_itself() -> None:
     japanese, russian = "日本語の資料フォルダ.txt", "Привет мир и документы.txt"
     inner = _tar_with_raw_names([russian.encode("cp1251")], "cp1251")

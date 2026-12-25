@@ -1957,7 +1957,10 @@ class ReaderContext:
     def charge_listing_decoded(self, nbytes: int) -> None:
         """Count ``nbytes`` the reader decodes to list the archive (a compressed
         catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
-        ``ResourceLimitError`` past it. Call it before decoding them.
+        ``ResourceLimitError`` past it. Call it before decoding them, or right after,
+        with the length they had, when the archive does not store their decoded size.
+        Then cap the decode yourself (``max_size`` of :meth:`decompress_block`) at the
+        most the format allows, since nothing is counted until it is done.
 
         The reader charges its listing work, whatever decodes it: its own code, a
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
@@ -3322,7 +3325,7 @@ class CodecHandler(ABC):
 
     speedups: ClassVar[tuple[str, ...]] = ()
     """Modules that only speed the codec up, by import name, preferred first
-    (``("compress_utils", "cramjam")``): without them the handler decodes in Python.
+    (``("google_crc32c", "crc32c")``): without them the handler decodes in Python.
     A missing one keeps the format readable and is listed in
     ``FormatAvailability.faster_with``. Each goes through the library policy as
     :attr:`requires` does. A :attr:`native` object built with

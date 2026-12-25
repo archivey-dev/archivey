@@ -207,12 +207,15 @@ your format stores: at least `type`, `name` and, for a file, `size`. The others 
 [`ArchiveMember`](api.md#archivey.ArchiveMember). Two of them take a type of their own:
 `compression` is a tuple of `CompressionMethod`, such as
 `(CompressionMethod(CompressionAlgorithm.LZW),)`, and `create_system` is a
-`CreateSystem`. The name is decoded but not cleaned up.
-archivey normalizes it (`./a//b` becomes `a/b`) and reports
-`MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./`
-alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
-another member, so archivey normalizes it the same way, as in every format: give it as
-the archive stores it too.
+`CreateSystem`. `mode` holds the permission bits alone: give `stat.S_IMODE(st_mode)` when the format
+stores a whole Unix `st_mode`, whose file type goes in `type`. The name is decoded but not cleaned
+up. archivey normalizes it (`./a//b` becomes `a/b`) and reports `MEMBER_NAME_NORMALIZED` when that
+changes it, as for a built-in format. A leading `./` alone, or a directory's added `/`, is not
+reported. A hard link's `link_target` names another member, so archivey normalizes it the same way,
+as in every format: give it as the archive stores it too. Some formats store no such name, only
+several paths to one inode. Yield the first path as the `FILE` and each later one as a `HARDLINK`
+whose `link_target` is the first path, as the SquashFS reader does.
+
 `ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
 way the built-in formats do: valid UTF-8 wins, then the caller's
 `ArchiveyConfig(fallback_encoding=...)`, then
@@ -368,6 +371,9 @@ block `i` decoded. archivey takes care of the rest:
 - a seek decodes only the block it lands in, not the file up to it;
 - a block of the wrong length raises `CorruptionError`.
 
+Every block but the last has to decode to `block_size` bytes. For a file made of pieces of
+different lengths, return a seekable stream of your own.
+
 `read_block` may return the stream `decompress()` gives rather than bytes. archivey then
 asks it for one byte more than the block's length and refuses the block if it gets it.
 How much the stream decodes to answer is the stream's own: a decoder that buffers decodes
@@ -404,8 +410,9 @@ says how much memory the decoder needs, call `context.check_decoder_memory()` fi
 
 ### Seeking and short reads
 
-The stream does not need to seek. When the caller opens the archive with
-`seekable_members=True` and the stream cannot seek, archivey seeks for it:
+The stream does not need to seek. A caller can seek in a member only after opening the
+archive with `seekable_members=True`, even when your stream can seek, so pass that in a
+test that seeks. When the stream cannot seek, archivey then seeks for it:
 
 - a forward seek reads the bytes in between;
 - a backward seek calls `open_member()` again and reads forward from the start, which
@@ -480,6 +487,13 @@ archivey checks every member stream against what the listing said.
 - **Checksums the stream checks itself.** If the stream your library returns checks its
   own checksum and raises when it does not match, set `checked=True` on the
   `MemberData`. A read to the end then counts as `Verification.CHECKSUM` too.
+- **Checksums of a block.** Some formats store a checksum for each compressed block, and
+  a block may hold several members. Check it when a member read loads the block, raise
+  `CorruptionError` if it does not match, and set `checked=True` on the `MemberData`. While
+  listing, call `context.mark_checked(member)`. Don't check the data blocks in `open()` or
+  `iter_members()`: opening would then read the whole archive, and one damaged block would
+  keep the caller from every member, not only from those in it. A block that holds the
+  index is different, and is checked when the index is read.
 
 Whichever way a checksum archivey has no name for gets checked, keep the stored value in
 `member.extra` under a key named after your format, such as `"toya.sha1"`, so callers can
@@ -818,7 +832,10 @@ These habits keep a crafted file from doing more than raising one of archivey's 
 - **Charge an index you decompress, before you decompress it.** Call
   `ReaderContext.charge_listing_decoded(size)` with its decoded size, which counts toward
   `ListingLimits.max_decoded_bytes`. Then decode it with `decompress_block()`, which stops at
-  `max_size`. You can do this in the handler's `open()` or in `iter_members()`. If you keep the
+  `max_size`. When the format does not store the decoded size, decode first, with the most the
+  format allows as `max_size`, and then charge the length you got. If the format sets no maximum
+  either, choose one, no higher than `config.decoder_limits.max_decoder_memory` when that is set.
+  You can do this in the handler's `open()` or in `iter_members()`. If you keep the
   decoded index in memory, also charge that toward `max_metadata_bytes`: with
   `charge_metadata(size, what="the index")` when `iter_members()` reads it and lets it go, or
   with `charge_retained_metadata()` when the reader keeps it until it closes. Only the second
@@ -1871,9 +1888,11 @@ def test_extraction_stays_inside():
     check_extraction_stays_inside(lambda name: build_toya({name: b"x"}), "toya")
 ```
 
-`build_toya` here is your own function that writes an archive. A check raises `AssertionError` with
-what went wrong, so it works without pytest too. An error your reader raises on the undamaged
-sample can also come out as it is. `check_sample()` runs all of `SAMPLE_CHECKS`:
+`build_toya` here is your own function that writes an archive. `FILES` has the regular files only,
+in the order the reader lists them: leave out directories and links, hard links included. A check
+raises `AssertionError` with what went wrong, so it works without pytest too. An error your reader
+raises on the undamaged sample can also come out as it is. `check_sample()` runs all of
+`SAMPLE_CHECKS`:
 
 | Check | What it holds the reader to |
 | --- | --- |
@@ -1892,7 +1911,17 @@ changes the working directory of the process, so do not run it while other threa
 process run tests.
 
 None of this says that the reader understands the format. For that, test it on archives from the
-format's own tools too.
+format's own tools too. In a test of your own, `open_archive()` takes a path or a binary file
+object, not `bytes`: put a damaged copy you hold in memory in an `io.BytesIO`.
+[Opening an archive](opening.md) has the rest.
+
+If the tests read through the [installed package](#a-package-archivey-finds-by-itself), install it
+with `pip install -e .`. Python must not find another copy of the package first, such as `src/` on
+`sys.path` beside an ordinary install: archivey runs only the installed files, so it refuses the
+plugin, and the error names the copy it found. It also refuses an editable install that adds an
+import hook, since that doesn't say which files are the package's own. Hatchling adds a directory
+instead, and so does setuptools for a `src/` layout, but not for a package at the top of the
+project.
 
 ## Registration and trust
 

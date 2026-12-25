@@ -14,8 +14,7 @@ beside the others, and [`docs/remote.md`](../../docs/remote.md) is the user's pa
 What callers may rely on, with why each rule is worth keeping. The rows and the rules
 they link to by name are the contract. Rows also stated in `docs/remote.md` change only
 together with that page. Everything else here describes how it works today and may
-change. What an `OpenFile` source reports (its size, name and cost) is in the
-[`archive-reading`](../../openspec/specs/archive-reading/spec.md) spec until that moves.
+change.
 
 **Reading a remote archive**
 
@@ -26,6 +25,16 @@ change. What an `OpenFile` source reports (its size, name and cost) is in the
 | The fetched bytes one reader holds are bounded by a fixed amount, whatever the size of the archive, the number of volumes or the number of open member streams. More streams cost more requests, not more memory | A server can open an archive a user names without its memory following the archive (DR-9a) |
 | `ArchiveyConfig.max_read_through` decides which gaps are read through and which start a new request; `0` fetches only what the reads need | Requests and bytes trade against each other differently on each store, so the caller sets the rate |
 | A ZIP whose index fits in the last 64 KiB lists in two requests, and reading a member that fits in one fetch (8 MiB) takes one more | This is why someone passes an `OpenFile` instead of downloading. Other formats get the ceilings in §1, which are held but not promised |
+
+**The `OpenFile` itself**
+
+| Guarantee | Why |
+| --- | --- |
+| A string is a path on disk, whatever it contains. Only an `OpenFile` is fetched, and fsspec is not imported for anything else | A user's file name must not make a program fetch something |
+| Its `mode` must be `"rb"`, or `ArchiveyUsageError` is raised before anything is read | An archive is bytes |
+| With a `compression`, archivey opens the archive that the decompressed bytes hold, and says once in the log that this reads no ranges. A volume list and `open_stream()` refuse it | The caller asked fsspec to decompress. `open_stream()` would be handed data that is already decoded |
+| `size` comes from the file system at open. `archive_name` and archivey's own messages leave out a password in the URL, and over HTTP the query too, since it can hold a signature. An I/O error of the file system reaches the caller as it is, and can name the whole URL | Names end up in logs. Changing another library's error would hide what happened |
+| Closing the reader closes what archivey opened, and not the file system | The caller may use it for more |
 
 **An object replaced while it is read**
 

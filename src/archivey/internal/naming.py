@@ -5,8 +5,8 @@ Implements the ``ArchiveMember.name`` normalization rules of
 :func:`normalize_member_name` when decoding a stored name so that every backend produces
 names under the same deterministic rules, while keeping the verbatim bytes in
 ``ArchiveMember.raw_name``. :func:`resolve_link_target_name` maps a link member's stored
-target string to the archive-namespace name it refers to (see ``archive-reading``: link
-following).
+target string to the archive-namespace name it refers to (see
+``dev-docs/topics/reading-members.md``, "Links").
 """
 
 from __future__ import annotations
@@ -333,7 +333,8 @@ def normalize_member_name(
 
     ``member.name`` is a faithful presentation of the stored path: a leading ``/`` and any
     ``..`` component are **retained** (they are rejected at extraction time — see
-    ``safe-extraction`` — not silently re-rooted here). Rules, applied in order:
+    ``dev-docs/topics/extraction.md`` — not silently re-rooted here). Rules, applied in
+    order:
 
       1. Replace ``\\`` with ``/`` **only when** ``backslash_is_separator`` is true — the
          backend supplies this per the source format/entry (Windows-origin entries convert;

@@ -2,8 +2,7 @@
 the codec cover their data (``checked_spans``), not only when a walk reaches the
 stream's end.
 
-Spec ``compressed-streams`` §"A stream reports the verification it has reached and can
-reach" (the `.tar.bz2` and `.tar.xz` rows).
+``dev-docs/topics/verification.md`` §2.5 (the `.tar.bz2` and `.tar.xz` rows).
 """
 
 from __future__ import annotations
