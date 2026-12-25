@@ -242,10 +242,10 @@ built-in format does:
 A time no `datetime` can hold leaves the field unset and is reported as
 `MEMBER_TIMESTAMP_INVALID` on the member.
 
-A member is current (`is_current` is `True`) unless a later one has the same name, and extraction
-writes only current members. If your format marks old versions or deleted files itself, set
-`member.is_current = False` on those before you yield them. archivey keeps that, wherever they come
-in the archive and whether or not another member has the name, and callers can still read them.
+A member is current (`is_current` is `True`) unless a later current member has the same name, and
+extraction writes only current members. If your format marks old versions or deleted files itself,
+set `member.is_current = False` on those before you yield them. archivey keeps that, wherever they
+come in the archive and whether or not another member has the name, and callers can still read them.
 
 The locator is anything your reader needs to find the member's data again: an offset, a
 tuple, or an object from the library you wrap. archivey keeps it and hands it back to
