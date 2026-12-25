@@ -35,6 +35,7 @@ from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.format_policy import FormatPolicy
 from archivey.internal.arg_checks import (
     check_bool,
+    check_callable,
     check_encoding,
     check_instance,
     check_limit,
@@ -1436,7 +1437,7 @@ def _check_guard_switches(config: ArchiveyConfig) -> None:
 
 
 def _check_scalar_fields(config: ArchiveyConfig) -> None:
-    """Check the two integer limits."""
+    """Check the two integer limits and the call's callback."""
     check_limit(
         config.max_read_through,
         cls="ArchiveyConfig",
@@ -1449,6 +1450,7 @@ def _check_scalar_fields(config: ArchiveyConfig) -> None:
         field_name="max_retained_diagnostic_references",
         allow_none=False,
     )
+    check_callable(config._on_diagnostic, call="ArchiveyConfig(_on_diagnostic=…)")
 
 
 def _convert_enum_fields(config: ArchiveyConfig) -> None:
