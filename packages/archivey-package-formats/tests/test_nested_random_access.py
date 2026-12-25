@@ -404,38 +404,61 @@ def test_a_layer_seeks_as_the_plain_bytes_do(kind: str, size: int) -> None:
         layer.seek(-1)
 
 
-@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("kind", ["gz", "xz", "bz2", ""])
 @pytest.mark.parametrize("cut", [False, True], ids=["damaged", "cut"])
-def test_the_files_before_damage_in_the_base64_are_read(
-    cut: bool, streaming: bool
-) -> None:
-    """And the error is the base64's, from a member's data and from the walk, though
-    the TAR reader sees its bytes end."""
-    text = base64.encodebytes(_tar(_members(FILES), "gz"))
+def test_the_files_before_damage_in_the_base64_are_read(cut: bool, kind: str) -> None:
+    """As many with random access as in a forward pass, and the error is the base64's,
+    from a member's data and from the walk, though the TAR reader sees its bytes end.
+
+    Fails for gz and xz when the layer raises at the damage (``_ends_at_damage`` left
+    ``False`` in ``under_tar``)."""
+    text = base64.encodebytes(_tar(_members(FILES), kind))
     at = len(text) // 2
-    text = text[:at].rstrip(b"\n")[:-2] if cut else text[:at] + b"=====" + text[at:]
-    data = _layered("base64", text)
-    match = "part-way through a group" if cut else "not valid base64"
-    if cut and len(text.replace(b"\n", b"")) % 4 == 0:
-        data = _layered("base64", text[:-1])
-    got = {}
-    with (
-        open_archive(io.BytesIO(data), streaming=streaming) as reader,
-        pytest.raises(CorruptionError, match=match),
-    ):
-        for member, stream in reader.stream_members():
-            if stream is not None:
-                got[member.name] = stream.read()
-    assert len(got) >= 25
-    assert got == {name: FILES[name] for name in got}
-    listed = []
-    with (
-        open_archive(io.BytesIO(data), streaming=streaming) as reader,
-        pytest.raises(CorruptionError, match=match),
-    ):
-        for member in reader:
-            listed.append(member.name)
-    assert len(listed) >= 25
+    if cut:
+        chars = text[:at].replace(b"\n", b"")
+        text = chars[: len(chars) // 4 * 4 - 2]
+        match = "part-way through a group"
+    else:
+        text = text[:at] + b"=====" + text[at:]
+        match = "not valid base64"
+    data = _layered("base64", text, kind)
+    found: list[tuple[dict[str, bytes], list[str]]] = []
+    for streaming in (True, False):
+        got: dict[str, bytes] = {}
+        with (
+            open_archive(io.BytesIO(data), streaming=streaming) as reader,
+            pytest.raises(CorruptionError, match=match),
+        ):
+            for member, stream in reader.stream_members():
+                if stream is not None:
+                    got[member.name] = stream.read()
+        assert got == {name: FILES[name] for name in got}
+        listed: list[str] = []
+        with (
+            open_archive(io.BytesIO(data), streaming=streaming) as reader,
+            pytest.raises(CorruptionError, match=match),
+        ):
+            for member in reader:
+                listed.append(member.name)
+        found.append((got, listed))
+    (forward, forward_listed), (random_access, listed) = found
+    assert len(forward) >= 20
+    assert list(random_access) == list(forward)
+    assert listed == forward_listed
+
+
+def test_a_jump_past_skipped_text_does_not_read_it_again() -> None:
+    """Text of characters to skip gives no output, and still gets places to start."""
+    plain = _RANDOM.randbytes(300_000)
+    text = base64.b64encode(plain)
+    gap = 8 * makeself._NOTE_SPACING
+    source = CountingBytesIO(text[:200_000] + b"\n" * gap + text[200_000:])
+    layer = makeself._Base64Reader(source, 0)
+    layer.seek(0, io.SEEK_END)
+    before = source.total
+    layer.seek(200_000)
+    assert layer.read(10) == plain[200_000:200_010]
+    assert source.total - before <= 5 * makeself._NOTE_SPACING
 
 
 @_needs_crypto

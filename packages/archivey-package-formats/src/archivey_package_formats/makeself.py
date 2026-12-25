@@ -1527,14 +1527,23 @@ class _Base64Reader(_DecodeLayer):
             ) from e
         self._carry = text[whole:]
         end = self._pos + len(out)
-        if self._seeks and end - self._notes[-1][0] >= _NOTE_SPACING:
+        noted, noted_raw, _ = self._notes[-1]
+        if self._seeks and (
+            end - noted >= _NOTE_SPACING
+            # Text that is mostly characters to skip gives little output.
+            or self._raw_at - noted_raw >= 4 * _NOTE_SPACING
+        ):
             self._notes.append((end, self._raw_at, self._carry))
         return out
 
     @override
     def _go_near(self, target: int) -> None:
         note = self._notes[bisect_right(self._notes, target, key=itemgetter(0)) - 1]
-        if self.damage is None and note[0] <= self._pos <= target:
+        if (
+            self.damage is None
+            and note[0] <= self._pos <= target
+            and note[1] <= self._raw_at
+        ):
             # Decoding on is no further.
             return
         self._pos, self._raw_at, self._carry = note
