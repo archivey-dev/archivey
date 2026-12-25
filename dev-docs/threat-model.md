@@ -751,13 +751,14 @@ open.
 
 The format handlers' parsers charge a declared size to `max_metadata_bytes` before they
 read the bytes it covers, so a size past the budget is refused with `ResourceLimitError`
-before any read: RPM each header's index and data store (`rpm_reader.py`
-`_read_header`), ar its GNU long-name table, deb its `debian-binary` member and control
-files, XAR its table of contents, stored and decoded, which it then reads whole, and CAB
-each block table it keeps, one block at a time. Within the budget the source bounds the
-read: random access reads through `ArchiveSource` and the format adapter's forward walk
-reads in 64 KiB steps, both as above, so a streaming read of a header that declares more
-than the source holds stops at the first short read.
+before any read: RPM each header's index and data store
+(`archivey_package_formats/rpm.py` `_read_header`), ar its GNU long-name table, deb its
+`debian-binary` member and control files, XAR its table of contents, stored and decoded,
+which it then reads whole, and CAB each block table it keeps, one block at a time.
+Within the budget the source bounds the read: random access reads through
+`ArchiveSource` and the format adapter's forward walk reads in 64 KiB steps, both as
+above, so a streaming read of a header that declares more than the source holds stops at
+the first short read.
 
 **Tests.** `tests/test_tar.py::test_extended_header_size_does_not_drive_the_allocation`;
 `tests/test_tar_parser.py::test_extended_header_is_charged_before_it_is_read`;

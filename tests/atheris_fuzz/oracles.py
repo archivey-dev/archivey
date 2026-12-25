@@ -85,7 +85,7 @@ _PIPE = frozenset(
         ContainerFormat.RAW_STREAM,
         ContainerFormat.AR,
         ContainerFormat.CPIO,
-        ContainerFormat.RPM,
+        ContainerFormat("rpm"),
     }
 )
 # Formats a forward reader over a seekable source reads like a seekable one.

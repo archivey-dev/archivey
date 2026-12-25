@@ -326,12 +326,12 @@ tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
 `UnsupportedFeatureError`. Any other list of two or more sources that are not named
 parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
 ARJ, CAB), and any other detected format SHALL raise `UnsupportedFeatureError`, since
-nothing says the sources are one file. RAR parses self-describing volumes in order and stitches
-boundary-spanning members. Incomplete/out-of-order sets SHALL raise
+nothing says the sources are one file. RAR parses self-describing volumes in order and
+stitches boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
-presented as complete. A RAR set with volumes missing (first, middle or last) lists
-the members the volumes present hold and then raises `TruncatedError`, the channel a
-cut file uses (RAR's handbook page, "Missing volume rules").
+presented as complete. A RAR set with volumes missing (first, middle or last) lists the
+members the volumes present hold and then raises `TruncatedError`, the channel a cut
+file uses (RAR's handbook page, "Missing volume rules").
 
 An explicitly passed sequence gets no discovery, so it SHALL be required to name the
 parts of one archive, and a sequence mixing two sets SHALL raise
@@ -689,8 +689,8 @@ compressed TAR's (or cpio's, or another `decompress()` layer's)
 stream as the walk reads headers and skips member data, the start of each compressed
 member a streaming ZIP pass decodes as it passes over it (up to the link-target cap
 and a reparse prefix), a solid folder decoded up to the symlinks whose targets the
-listing reads, the first header a reader parses at open, and a 7z header stored
-compressed, decoded at open. Each
+listing reads, the first header a reader parses at open, a 7z header stored
+compressed, decoded at open, and what a format's reader charges at open. Each
 reader's listing SHALL count from zero, and so SHALL a walk started over after a
 failure. A reader that `ReaderContext.open_nested` builds SHALL also charge what its
 listing decodes to the enclosing listing while that listing runs, so one listing pass of
@@ -1578,9 +1578,9 @@ count. The check SHALL run before the derivation that would cross the cap, and S
 raise `ResourceLimitError`, which SHALL NOT be treated as a wrong password by candidate
 iteration. Under `process_isolation=KNOWN_CRASHES` (the default) and `NATIVE_DECODERS`,
 every PPMd member that `pyppmd` decodes (`archivey-speedups` is not installed, or cannot
-run) SHALL decode in a child process (`compressed-streams`, "Native
-decoders run where process_isolation puts them"), where a crash of the native decoder (a
-fault signal such as SIGSEGV, or the Windows status for the same fault) SHALL surface as
+run) SHALL decode in a child process (`compressed-streams`, "Native decoders run where
+process_isolation puts them"), where a crash of the native decoder (a fault signal such
+as SIGSEGV, or the Windows status for the same fault) SHALL surface as
 `CorruptionError`. A child killed by SIGKILL, or one that dies allocating the member's
 model, SHALL raise `ResourceUnavailableError`, as SHALL a member where no child process
 can be started. A child that ends any other way (another signal, a plain exit status)
@@ -1592,27 +1592,27 @@ non-seekable source), SHALL be fed to pyppmd in pieces. `None` SHALL hold every 
 whose size is known. `process_isolation` SHALL be converted from the member or its name
 at construction, as the accelerator fields are. `process_isolation=NONE` together with
 `use_rapidgzip=ON` (or the deprecated `use_indexed_bzip2=ON`) SHALL raise
-`ArchiveyUsageError` (also a
-`ValueError`) at construction: rapidgzip runs only in a child process. Per-call `limits`
-still beat `config.extraction_limits`, then reader/library default. Other per-call
-operational args stay outside `ArchiveyConfig`. `detection_budget` SHALL bound what
-format detection spends, for `detect_format` and for every detection `open_archive` and
-`open_stream` run (see `detection.md`): the auto-detection itself, and under `format=`
-the stub-volume check and the rescan that confirms an empty listing. It is annotated as
-a `DetectionBudget`, like the accelerator fields beside it: a preset member or its name
-is converted at construction, so the field always holds a budget. `always_probe_content`
-SHALL decide whether `detect_format` and `open_archive` run every content probe or only
-the probe of the format the source's extension names (`format-detection`); `open_stream`
-SHALL run every probe whatever it holds. Like the other switches it SHALL be a real
-`bool`. `spool_limits` SHALL bound the bytes one reader writes to temporary storage as a
-copy of its source (today, `format-rar`'s copy of a stream source for `unrar`), totalled
-across a volume set and across attempts: a copy refused once SHALL stay refused for that
-reader without writing again. The same limit SHALL bound the decoded member data a
-declared strategy keeps on disk (today, `format-rar`'s kept file-copy sources in a solid
-pass), counted while the data is on disk: kept data SHALL count from its first written
-byte until it is deleted, and SHALL NOT count after that. A keep over the limit SHALL be
-declined, not refused: the read falls back to decoding again. `None` SHALL disable the
-guard; `SpoolLimits.UNLIMITED` sets it to `None`. A copy over the limit SHALL raise
+`ArchiveyUsageError` (also a `ValueError`) at construction: rapidgzip runs only in a
+child process. Per-call `limits` still beat `config.extraction_limits`, then
+reader/library default. Other per-call operational args stay outside `ArchiveyConfig`.
+`detection_budget` SHALL bound what format detection spends, for `detect_format` and for
+every detection `open_archive` and `open_stream` run (see `detection.md`): the
+auto-detection itself, and under `format=` the stub-volume check and the rescan that
+confirms an empty listing. It is annotated as a `DetectionBudget`, like the accelerator
+fields beside it: a preset member or its name is converted at construction, so the field
+always holds a budget. `always_probe_content` SHALL decide whether `detect_format` and
+`open_archive` run every content probe or only the probe of the format the source's
+extension names (`format-detection`); `open_stream` SHALL run every probe whatever it
+holds. Like the other switches it SHALL be a real `bool`. `spool_limits` SHALL bound the
+bytes one reader writes to temporary storage as a copy of its source (today,
+`format-rar`'s copy of a stream source for `unrar`), totalled across a volume set and
+across attempts: a copy refused once SHALL stay refused for that reader without writing
+again. The same limit SHALL bound the decoded member data a declared strategy keeps on
+disk (today, `format-rar`'s kept file-copy sources in a solid pass), counted while the
+data is on disk: kept data SHALL count from its first written byte until it is deleted,
+and SHALL NOT count after that. A keep over the limit SHALL be declined, not refused:
+the read falls back to decoding again. `None` SHALL disable the guard;
+`SpoolLimits.UNLIMITED` sets it to `None`. A copy over the limit SHALL raise
 `ResourceLimitError`, naming `SpoolLimits.max_bytes`, before any byte is written when
 the size is known, and otherwise before the written total passes the limit, with the
 partial copy removed. A path source that is read in place is not copied and SHALL NOT be

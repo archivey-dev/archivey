@@ -299,13 +299,13 @@ def _codec_params(codec: Codec) -> CodecParams:
         # Implode refuses to open without a size, which would pass here vacuously.
         return CodecParams(
             unpack_size=10 * BUDGET,
-            implode_large_window=True,
-            implode_literal_tree=True,
+            method_id=6,
+            method_flags=0x6,
         )
     if codec is Codec.REDUCE:
         # Reduce has no end marker and refuses to open without a size, which would
         # pass here vacuously too. Factor 4 is the most common one.
-        return CodecParams(unpack_size=10 * BUDGET, reduce_factor=4)
+        return CodecParams(unpack_size=10 * BUDGET, method_id=5)
     return CodecParams()
 
 
