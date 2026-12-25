@@ -13,7 +13,7 @@ path.
     [[format]]
     name = "ace"
     extensions = [".ace"]
-    signatures = [{ offset = 20, hex = "dca7c4fd" }]
+    signatures = [{ offset = 7, hex = "2a2a4143452a2a" }]
     handler = "archivey_ace.reader:AceHandler"
 
     [[codec]]

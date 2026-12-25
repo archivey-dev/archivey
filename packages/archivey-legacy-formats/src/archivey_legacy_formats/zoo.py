@@ -119,6 +119,7 @@ class _Location(NamedTuple):
     stored: int
     size: int
     method: int
+    structure: int
     crc: int
 
 
@@ -126,6 +127,7 @@ class _Entry(NamedTuple):
     """One directory entry, its variable part read."""
 
     method: int
+    structure: int
     next: int
     data: int
     dos_time: int
@@ -248,7 +250,12 @@ class ZooReader(IndexedReader[_Location]):
             deleted += entry.deleted
             if not entry.deleted or self._include_deleted:
                 location = _Location(
-                    entry.data, entry.stored, entry.size, entry.method, entry.crc
+                    entry.data,
+                    entry.stored,
+                    entry.size,
+                    entry.method,
+                    entry.structure,
+                    entry.crc,
                 )
                 yield MemberRecord(self._member(entry), location)
             at = entry.next
@@ -308,11 +315,6 @@ class ZooReader(IndexedReader[_Location]):
             raise CorruptionError(
                 f"the Zoo directory entry at offset {at} has deleted mark {deleted}"
             )
-        if following and structure:
-            raise UnsupportedFeatureError(
-                f"the Zoo directory entry at offset {at} has file structure "
-                f"{structure}, which archivey does not read"
-            )
 
         # Each field of the variable part is there only when the part is long enough.
         name = _until_nul(name)
@@ -337,6 +339,7 @@ class ZooReader(IndexedReader[_Location]):
         flags = variable[5] if len(variable) >= 6 else 0
         return _Entry(
             method=method,
+            structure=structure,
             next=following,
             data=data,
             dos_time=date << 16 | time,
@@ -460,11 +463,16 @@ class ZooReader(IndexedReader[_Location]):
 
     @override
     def open_member(self, member: ArchiveMember, locator: _Location) -> MemberData:
-        offset, stored, size, method, crc = locator
+        offset, stored, size, method, structure, crc = locator
         if method not in _ALGORITHMS:
             raise UnsupportedFeatureError(
                 f"{quoted(member.name)} uses Zoo method {method}, which archivey does "
                 "not read"
+            )
+        if structure:
+            raise UnsupportedFeatureError(
+                f"{quoted(member.name)} has Zoo file structure {structure}, which "
+                "archivey does not read"
             )
         end = offset + stored
         if stored:

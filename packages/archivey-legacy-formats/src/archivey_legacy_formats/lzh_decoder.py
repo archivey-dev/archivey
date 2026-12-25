@@ -29,6 +29,10 @@ and so agrees with it on every LHA stream lhasa reads:
 Where lhasa decodes damage into bytes the CRC then refuses, this decoder raises
 ``CorruptionError`` at once: a code length over 16 bits, a table that overfills or
 underfills its code space, or a match distance past the window.
+
+Zoo's LZH (method 2) is ``-lh5-`` and is decoded here too. :class:`LzhStream` is the
+member stream LHA and Zoo share, over :func:`decompressor` or archivey-speedups'
+``lzh`` kernel.
 """
 
 from __future__ import annotations

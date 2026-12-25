@@ -22,7 +22,7 @@ api = "1.0"
 [[format]]
 name = "ace"
 extensions = [".ace"]
-signatures = [{ offset = 20, hex = "dca7c4fd" }]
+signatures = [{ offset = 7, hex = "2a2a4143452a2a" }]
 handler = "archivey_ace.reader:AceHandler"
 """
 
@@ -52,7 +52,7 @@ non_seekable_reason = "its index is at the end"
     assert entry.handler == "archivey_ace.reader:AceHandler"
     assert entry.format == ArchiveFormat("ace")
     assert entry.extensions == (".ace",)
-    assert entry.magic == ((20, bytes.fromhex("dca7c4fd")),)
+    assert entry.magic == ((7, bytes.fromhex("2a2a4143452a2a")),)
     assert entry.probe == "archivey_ace.probe:is_ace"
     assert entry.supports_password
     assert entry.requires == ("acelib", "ace.fast")
@@ -101,7 +101,9 @@ def test_a_narrower_format_comes_after_the_one_it_refines() -> None:
     """Formats are registered in the file's order and a check goes with the wider one's
     entry, so a manifest in the other order would lose the check without a word."""
     narrower = ACE.replace('api = "1.0"', "").replace('"ace"', '"acepkg"')
-    narrower = narrower.replace('".ace"', '".zpkg"').replace("dca7c4fd", "dca7c4fe")
+    narrower = narrower.replace('".ace"', '".zpkg"').replace(
+        "2a2a4143452a2a", "2a2a4143452a2b"
+    )
     narrower += 'refines = [{ format = "ace", check = "archivey_ace:x" }]\n'
     wider = ACE.replace('api = "1.0"', "")
     assert [
@@ -117,11 +119,11 @@ def test_a_narrower_format_comes_after_the_one_it_refines() -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ('"dca7c4fd"', '"dca7c4f"'),
-        ('"dca7c4fd"', '""'),
-        ("offset = 20", "offset = -4"),
-        ("offset = 20", "offset = true"),
-        ("offset = 20, ", ""),
+        ('"2a2a4143452a2a"', '"2a2a4143452a2"'),
+        ('"2a2a4143452a2a"', '""'),
+        ("offset = 7", "offset = -4"),
+        ("offset = 7", "offset = true"),
+        ("offset = 7, ", ""),
         ('[".ace"]', '["ace"]'),
         ('[".ace"]', '".ace"'),
         ('"archivey_ace.reader:AceHandler"', '"archivey_ace.reader"'),

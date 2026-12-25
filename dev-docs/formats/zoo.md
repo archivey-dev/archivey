@@ -24,7 +24,7 @@ It was first written as a plugin outside this repository, from the
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16 of each type 2 directory entry, checked when it is read; a CRC-16 of each member's data, checked by the read |
-| Refuses | Methods past 2, when read; an archive header or a directory entry of a later type |
+| Refuses | Methods past 2 and file structures other than 0, when read; an archive header or a directory entry of a later type |
 | Contract | [Guarantees](#guarantees) below, with the tests §5 names. No OpenSpec spec |
 
 Not here, though a reader might look for it: self-extracting programs, which archivey
@@ -42,7 +42,7 @@ change only together with that page. Behaviour every reader shares is not repeat
 | The listing has one member per directory entry not marked deleted, in the order of the chain | The chain's order is the only order a member has |
 | An entry marked deleted is left out, and counted in `info.extra["zoo.deleted_count"]` once the archive is listed. `ZooOptions(include_deleted=True)` lists it, with `extra["zoo.deleted"]` and `is_current` false, wherever it sits in the chain | A user deleted it, so by default it is not a member (DR-6, `zoo` does the same), and the count keeps it from being hidden. `is_current` keeps `extract_all()` from writing it over the live file of its name (DR-1) |
 | When an archive holds several generations of a name, all are listed with their number in `extra["zoo.generation"]`, and only the last in the chain is current | The same rule as every format with repeated names (DR-5). `zoo` adds the newest last |
-| Stored, LZW and LZH members are read, with no dependency but `archivey-legacy-formats`. A member of another method is listed, and reading it raises `UnsupportedFeatureError` | These are all the methods `zoo` 2.10 writes. The caller can tell "needs another tool" from damage (DR-4) |
+| Stored, LZW and LZH members are read, with no dependency but `archivey-legacy-formats`. A member of another method, or of a file structure other than 0, is listed, and reading it raises `UnsupportedFeatureError` | These are all the methods `zoo` 2.10 writes. The caller can tell "needs another tool" from damage (DR-4) |
 | `modified` has the zone the entry names, and none when it names none. A zone a day or more from UTC is dropped and reported as `MEMBER_TIMESTAMP_INVALID` | Zoo stores local time and, since 2.0, the zone (DR-1: no zone is made up) |
 | `mode` is set only when the entry says it holds Unix permissions. `\` becomes `/` in the names of a DOS entry alone | On Unix `\` is an ordinary character of a name |
 | A directory entry with a wrong tag, a failed CRC-16, a place inside the header, names that run past it or an unusable name raises `CorruptionError`, after the members before it. So does a chain that comes back to an entry it has passed | Only the entry says where the next one is (DR-1, DR-9) |

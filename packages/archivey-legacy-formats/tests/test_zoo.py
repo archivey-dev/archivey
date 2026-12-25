@@ -538,13 +538,15 @@ def test_hostile_directory_cycles_and_bad_fields() -> None:
         with pytest.raises(UnsupportedFeatureError):
             reader.read("m.txt")
 
-    # Unsupported file structure
-    bad_struc = build_zoo([Entry(name=b"s.txt", data=b"abc", struc=2)])
-    with (
-        archivey.open_archive(io.BytesIO(bad_struc)) as reader,
-        pytest.raises(UnsupportedFeatureError),
-    ):
-        reader.members()
+    # Unsupported file structure: that member alone is refused
+    bad_struc = build_zoo(
+        [Entry(name=b"s.txt", data=b"abc", struc=2), Entry(name=b"t.txt", data=b"t")]
+    )
+    with archivey.open_archive(io.BytesIO(bad_struc)) as reader:
+        assert [m.name for m in reader.members()] == ["s.txt", "t.txt"]
+        assert reader.read("t.txt") == b"t"
+        with pytest.raises(UnsupportedFeatureError, match="file structure 2"):
+            reader.read("s.txt")
 
     # Invalid deleted flag
     bad_del = build_zoo([Entry(name=b"d.txt", data=b"abc", deleted=2)])
