@@ -546,6 +546,10 @@ archive; `read_exact(n)`, `read_struct(fmt)` and `skip(n)` raise `TruncatedError
 instead. `offset` is how far the archive has been read, for messages. A walk never reads
 a member's data itself.
 
+On a pipe, `read(n)` waits until all `n` bytes have arrived. `read1(n)` returns up to `n` of
+what has arrived, waits only while there is nothing, and returns `b""` only at the end. Use
+it to feed a decoder of your own, so that members are listed as they come.
+
 archivey takes the first step of the walk when it opens the archive, so a file that is
 not your format fails to open, as a built-in one does. The end of the archive is
 `walk()`'s to check: an end marker, a trailer, or bytes after it. Raise
@@ -579,6 +583,12 @@ What archivey does with the spans:
 holds those attributes and `translate_exception()`. The format's
 `archive.info.cost` says the listing needs a scan, and `format_availability()` reports
 that it can be read from a source that cannot seek.
+
+A reader that must know how the file ends before it walks there, to report the cost of
+the listing at open, calls `context.read_tail(n)`. It gives the last `n` bytes without
+moving the walk, or `None` where they cannot be reached cheaply: a pipe, a stream of
+unknown size, a stream whose seeks decode (a compressed member of another archive), or
+an archive inside a compression stream. So your reader must also work without them.
 
 ### Inside a compression stream
 

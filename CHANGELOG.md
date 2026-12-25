@@ -106,6 +106,10 @@ line. How to write the entry: see
   reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
   `.cue` sheet's tracks) to `on_source_read` through the new
   `archivey.formats.ReadProgress`.
+- `ReaderContext.read_tail()` gives a format plugin read in one pass the end of the
+  archive at open, where that is cheap, so it can report the listing's cost in advance.
+- `ForwardStream.read1()` gives a format plugin what has arrived on a pipe, without
+  waiting for the full count.
 - `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
   own code: `charge_retained_metadata()` counts what the reader keeps for as long as it
   is open, `charge_listing_decoded()` counts bytes decoded to list the archive,
@@ -134,6 +138,10 @@ line. How to write the entry: see
 
 ### Changed
 
+- An initramfs lists all of its files. CPIO archives written one after another in one
+  file now read as one, including a compressed archive after a plain one, which is how
+  Linux distributions build these images. Before, archivey listed the first archive,
+  often only the CPU microcode, and reported the rest as trailing data.
 - **Breaking:** RPM packages, Debian packages, CPIO and ar archives, XAR archives, macOS
   installer packages (`.pkg`, `.xip`) with their pbzx streams, CAB files and makeself
   `.run` installers are read by a package of archivey's own, `archivey-package-formats`,
