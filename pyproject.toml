@@ -63,7 +63,7 @@ archivey = "archivey.fsspec:ArchiveyFileSystem"
 # [recommended-lite]) was capability-scoped in fact — [7z] was a codec bundle shared with
 # ZIP and TAR, [rar] was byte-identical to [crypto] — so install hints named the wrong
 # thing. Removed names must NOT come back as aliases: an extra, once published, can never
-# be removed. See openspec/specs/packaging-and-extras/spec.md.
+# be removed. See dev-docs/topics/packaging.md.
 [project.optional-dependencies]
 #
 # The formats that archivey's own packages read (packages/) come with [recommended],
@@ -257,7 +257,7 @@ docs = [
     "mkdocs-llmstxt>=0.5.1,<0.6",
 ]
 # Coverage-guided fuzz harness (Atheris / libFuzzer). CI-only: never a user-facing
-# runtime extra and never folded into `[all]` — see packaging-and-extras + threat-model O5.
+# runtime extra and never folded into `[all]` — see dev-docs/topics/packaging.md and threat-model O5.
 # Install with `uv sync --group fuzz` (plus `--group dev --extra all` for seed fixtures).
 fuzz = [
     # 3.1+ drops cp311 wheels; keep 3.0.x on 3.11, allow latest on 3.12+.
@@ -273,6 +273,11 @@ members = ["packages/archivey-package-formats"]
 [tool.uv.sources]
 archivey = { workspace = true }
 archivey-package-formats = { workspace = true }
+
+[tool.uv.dependency-groups]
+# Soup Sieve (through mkdocs-llmstxt) has security fixes only in versions that need
+# Python 3.11.5. Without this floor the lock keeps an old copy for 3.11.0 to 3.11.4.
+docs = { requires-python = ">=3.11.5" }
 
 # The sdist carries what a build needs, plus the changelog. Without this list hatch
 # packs every tracked file (openspec/, review/, dev-docs/, .claude/, tests/ ...), which
@@ -429,7 +434,7 @@ timeout_method = "thread"
 
 markers = [
     "sample_archives: declarative parametrization over sample archives and config variants",
-    "concurrent_reader: post-materialization MemberStreams.CONCURRENT seam (also run under free-threaded CI)",
+    "concurrent_reader: several member streams of one reader read from threads (also run under free-threaded CI)",
     "ppmd_native_stress: PPMd native stress (non-blocking PPMd native stress workflow only)",
     "allow_resource_leaks: skip the leak-oracle fail for this test (still reaps)",
 ]

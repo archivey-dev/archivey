@@ -21,6 +21,7 @@ import pytest
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.extract_cmd import _problem_handling
 from archivey.cli.main import main
+from tests.sevenzip_salvage_util import source_files, write_7z
 from tests.test_tar_salvage import _build, _zeroed
 
 FOUND = "(found by salvage)"
@@ -91,6 +92,39 @@ def test_list_details_salvage_marks_found_members(
     assert code == EXIT_FAIL
     [line] = [line for line in out.splitlines() if line.startswith("found:")]
     assert line.split(None, 1)[1] == "by salvage (header_search)"
+
+
+def test_list_salvage_marks_a_zip_member_its_directory_leaves_out(
+    tmp_path: Path,
+) -> None:
+    from tests.test_zip_salvage import _make
+
+    path = tmp_path / "two.zip"
+    path.write_bytes(_make({"first.txt": b"1"}) + _make({"second.txt": b"2"}))
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_OK
+    assert [FOUND in line for line in out.splitlines() if ".txt" in line] == [
+        True,
+        False,
+    ]
+
+
+def test_list_salvage_says_which_names_archivey_made_up(tmp_path: Path) -> None:
+    """A 7z cut before its end header: its files are listed under made-up names."""
+    archive = write_7z(source_files(3))
+    path = tmp_path / "cut.7z"
+    path.write_bytes(archive[: len(archive) * 9 // 10])
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    assert "__salvaged__/7z-stream-0001.bin" in out.splitlines()[0]
+    assert all(
+        line.endswith("(found by salvage, name unknown)") for line in out.splitlines()
+    )
+    _, out, _ = _run(["list", "--details", str(path), "--salvage"])
+    found = {line for line in out.splitlines() if line.startswith("found:")}
+    assert {line.split(None, 1)[1] for line in found} == {
+        "by salvage (content), name unknown"
+    }
 
 
 def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:
@@ -201,3 +235,23 @@ def test_a_reserved_verb_with_salvage_stays_reserved(tmp_path: Path) -> None:
     code, _, err = _run(["hash", str(path), "--salvage"])
     assert code == EXIT_USAGE
     assert "--salvage" not in err
+
+
+def test_salvage_lists_and_extracts_the_segments_of_a_damaged_bz2(
+    tmp_path: Path,
+) -> None:
+    from tests.test_single_file_salvage import DATA, _bz2_damaged
+
+    path = tmp_path / "data.txt.bz2"
+    path.write_bytes(_bz2_damaged(3))
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    first, second = [line for line in out.splitlines() if "data.txt" in line][-2:]
+    assert FOUND not in first
+    assert second.endswith("data.txt.segment-0002  (found by salvage, name unknown)")
+
+    dest = tmp_path / "out"
+    code, _, _ = _run(["extract", str(path), "--salvage", "-d", str(dest)])
+    assert code == EXIT_FAIL
+    [segment] = dest.rglob("data.txt.segment-0002")
+    assert DATA.endswith(segment.read_bytes())

@@ -3,6 +3,7 @@ plugin and package it names."""
 
 from __future__ import annotations
 
+import copy
 import io
 import pickle
 from collections.abc import Callable, Iterator
@@ -404,6 +405,19 @@ def test_the_message_is_escaped() -> None:
     assert "\x1b" not in str(error)
     assert (error.plugin, error.provider) == (None, None)
     assert str(error) == error.message
+
+
+@pytest.mark.parametrize(
+    "duplicate", [copy.copy, lambda e: pickle.loads(pickle.dumps(e))]
+)
+def test_a_copy_and_a_pickle_keep_the_message_and_the_names(duplicate: Any) -> None:
+    error = PluginError("bad \x1b[2K name")
+    error._name("ToyHandler", "toy-pkg")
+    again = duplicate(error)
+    assert type(again) is PluginError
+    assert (again.args, str(again)) == (error.args, str(error))
+    assert again.raw_message == error.raw_message
+    assert (again.plugin, again.provider) == ("ToyHandler", "toy-pkg")
 
 
 @pytest.mark.parametrize("command", ["list", "test", "extract"])

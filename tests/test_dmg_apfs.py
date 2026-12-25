@@ -1676,3 +1676,76 @@ def test_7zip_extracts_what_archivey_reads_from_builder_apfs_images(
         compressed=compressed,
         volume_folder=False,
     )
+
+
+# ── A listing started over after a source error ──────────────────────────────────────
+
+
+class _FailsOnce(io.BytesIO):
+    """A source whose read number ``fail_at`` (counted from 1) raises ``OSError``."""
+
+    reads = 0
+    fail_at = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("the source failed once")
+        return super().read(size)
+
+
+@pytest.mark.parametrize("volumes", [1, 2])
+def test_a_retried_apfs_listing_counts_its_metadata_once(volumes: int) -> None:
+    """The object maps and the filesystem tree a failed listing dropped are read and
+    charged again by the next one; an archive within the limit stays within it,
+    wherever the source fails."""
+    nodes = [d.Node(f"f{i:04}", data=b"x") for i in range(400)]
+    more = [("Two", [d.Node("b", data=b"b")])] if volumes == 2 else []
+    container = a.write_apfs(nodes, more_volumes=more).container
+    image = a.apfs_dmg(container, codec=d.RAW, run_sectors=8)
+
+    opens = 0
+
+    def listed(limit: int, back: int | None = None) -> tuple[int, int, int]:
+        """The members listed, and the reads at the open and in all. With ``back``,
+        the source fails that many reads into the listing first, or, from 0 down, that
+        many before the end of the open, which reads the volumes for the archive's
+        information and leaves an error there to the next use."""
+        config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=limit))
+        source = _FailsOnce(image)
+        if back is not None and back <= 0:
+            source.fail_at = opens + back
+        with open_archive(source, config=config) as reader:
+            opened = source.reads
+            if back is not None and back > 0:
+                source.fail_at = opened + back
+                with pytest.raises(OSError, match="failed once"):
+                    reader.members()
+            return len(reader.members()), opened, source.reads
+
+    # The least limit the listing fits in, to 1 KiB.
+    low, high = 0, 1 << 22
+    while high - low > 1024:
+        middle = (low + high) // 2
+        try:
+            listed(middle)
+        except ResourceLimitError:
+            low = middle
+        else:
+            high = middle
+    count, opens, reads = listed(high)
+
+    for back in [*range(-5, 1), *range(1, reads - opens + 1, 7)]:
+        assert listed(high, back)[0] == count
+    with pytest.raises(ResourceLimitError, match="max_metadata_bytes"):
+        listed(low, reads - opens)
+
+
+def test_a_failed_listing_over_the_limit_is_refused_again() -> None:
+    nodes = [d.Node(f"f{i:04}", data=b"x") for i in range(100)]
+    image = a.apfs_dmg(a.write_apfs(nodes).container)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=20_000))
+    with _open(image, config=config) as reader:
+        for _ in range(3):
+            with pytest.raises(ResourceLimitError, match="max_metadata_bytes"):
+                reader.members()

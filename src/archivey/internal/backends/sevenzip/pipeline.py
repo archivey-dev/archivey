@@ -35,6 +35,7 @@ The encoded header stays linear-only: no writer puts BCJ2 there.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import lzma
 import zlib
@@ -204,10 +205,15 @@ class _FilterStage:
     filter id: ``BranchFilterDecoder`` decodes ARM64 and RISC-V (archivey-speedups or
     Python), and ``FilterDecoder`` runs every other filter through liblzma over its own
     LZMA2 framing.
+
+    ``pack_size`` is the coder's input length where the stage before may give more: an
+    AES stage gives its padding too, which can complete an instruction the data ends
+    inside, and the filter would convert it. ``None`` where the input ends by itself.
     """
 
     lzma_filter: dict
     unpack_size: int
+    pack_size: int | None = None
 
 
 @dataclass
@@ -483,7 +489,15 @@ def _plan_lzma_family(
     while index < len(run):
         if not _is_lzma_codec(run[index]):
             # liblzma will not build a raw chain without an LZMA1/LZMA2 terminator.
-            stages.append(_filter_stage(run[index], unpack_sizes[index]))
+            # Only the first coder of the run can follow an AES coder: the others read
+            # a filter or a codec, which end at their size.
+            stages.append(
+                _filter_stage(
+                    run[index],
+                    unpack_sizes[index],
+                    pack_size=input_size if index == 0 else None,
+                )
+            )
             index += 1
             continue
         end = index + 1
@@ -756,13 +770,15 @@ def aes_tail_confirms(
     return len(plain) == AES_BLOCK_SIZE and plain[-padding:] == bytes(padding)
 
 
-def _filter_stage(coder: SevenZipCoder, unpack_size: int) -> _FilterStage:
+def _filter_stage(
+    coder: SevenZipCoder, unpack_size: int, *, pack_size: int | None = None
+) -> _FilterStage:
     method = require(coder.method)
     if not method.is_filter:
         raise UnsupportedFeatureError(
             f"Unsupported 7z filter-only coder {_method_hex(coder.method)}"
         )
-    return _FilterStage(_lzma_filter(coder), unpack_size)
+    return _FilterStage(_lzma_filter(coder), unpack_size, pack_size)
 
 
 def _lzma_chain_stage(
@@ -950,11 +966,25 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._checkClosed()
         if whence == io.SEEK_CUR and self._held:
             offset, whence = self.tell() + offset, io.SEEK_SET
-        self._position = self._inner.seek(offset, whence)
+        try:
+            position = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved the decoder part of the way, which only the decoder
+            # knows. The count goes on from there; the held bytes and the verdict
+            # belong to the place it left.
+            with contextlib.suppress(Exception):
+                position = self._inner.tell()
+                if position != self._position:
+                    self._moved_to(position)
+            raise
+        self._moved_to(position)
+        return position
+
+    def _moved_to(self, position: int) -> None:
+        self._position = position
         self._checked = False
         self._held = b""
         self._verdict = None
-        return self._position
 
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
@@ -1010,7 +1040,7 @@ def _execute_stage(
                 # A bzip2 coder's data is one stream, as 7-Zip reads it: it ends at
                 # its first end-of-stream marker. No other codec stage reads the
                 # flag, and Zstd and LZ4 keep counting concatenated frames together
-                # (format-7z), so it is set for BZip2 only.
+                # (7z.md, Data end rules), so it is set for BZip2 only.
                 single_stream=stage.codec is Codec.BZIP2,
             ),
             collector=collector,
@@ -1047,6 +1077,14 @@ def _execute_stage(
         return out
     if isinstance(stage, _CopyStage):
         return _DecodedPastSizeCheck(stream, size=stage.unpack_size, label="Copy")
+    if stage.pack_size is not None:
+        stream = SlicingStream(
+            stream,
+            length=stage.pack_size,
+            owns_inner=owns_input,
+            probe_source_size=False,
+        )
+        owns_input = True
     return FilterStream(
         stream,
         lzma_filter=stage.lzma_filter,
@@ -1272,11 +1310,17 @@ def decode_encoded_header(
     key_cache: SevenZipKeyCache,
     stream_config: StreamConfig | None = None,
     collector: DiagnosticCollector | None = None,
+    origin: int = 0,
 ) -> bytes:
-    """Materialize an ENCODED_HEADER's one packed folder to plaintext header bytes."""
+    """Materialize an ENCODED_HEADER's one packed folder to plaintext header bytes.
+
+    ``origin`` is where the signature header is in ``archive_fp``: negative for an
+    archive whose start is lost (salvage mode only)."""
     folder, absolute_offset, compressed_size, uncompressed_size = encoded_header_slice(
         encoded
     )
+    if origin + absolute_offset < 0:
+        raise TruncatedError("The encoded 7z header starts in the bytes lost")
     # Hostile archives can claim a multi-EiB folder unpack size. Cap it before
     # ``read_exact`` / codec buffers allocate (Atheris: raw MemoryError).
     if uncompressed_size > MAX_NEXT_HEADER_SIZE:
@@ -1285,7 +1329,7 @@ def decode_encoded_header(
             f"{MAX_NEXT_HEADER_SIZE}-byte parser limit"
         )
     return decode_folder_to_bytes(
-        SlicingStream(archive_fp, absolute_offset, compressed_size),
+        SlicingStream(archive_fp, origin + absolute_offset, compressed_size),
         folder,
         compressed_size=compressed_size,
         uncompressed_size=uncompressed_size,

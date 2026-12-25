@@ -115,7 +115,9 @@ class StreamSegment:                 # internal/streams/codecs/segments.py, inte
   before the target; nothing is copied.
 - A later segment is decoded the way the default decodes from offset 0: it hands out
   what the codec hands out, and its read raises where the codec raises. A unit that
-  fails ends the segment. The next segment starts at the next unit that passes.
+  fails ends the segment. The next segment starts at the next unit that passes. After
+  segment 1, a unit archivey does not support counts as failed: a damaged header reads
+  the same way. In segment 1 it ends the listing or the read as without salvage.
 
 ### 2. Finding the next segment
 
@@ -132,6 +134,14 @@ the design's S2:
    jump would have stepped over are searched like any other (they were not examined
    before, so this stays within Q7). The same structure may give a hint of the lost
    unit's decoded size (§4).
+   A size with no check (BSIZE, `MZ`, a zstd seek table entry) can be forged to land on
+   a later unit, and the intact units between are then not listed: the region record
+   covers them, though its reason, that no unit in it passes its check, is then not
+   true. That needs a size that lands exactly on a unit that decodes whole, so damage
+   alone does not do it, and whoever writes such a file can hide the units anyway.
+   Searching the bytes jumped over would catch it, but would also spend
+   `max_search_bytes` on every lost mgzip member (100 MB of input each by default) and
+   find less within a budget.
 2. **A search** (S2.3). The codec's finder scans forward from `u + 1` (the next bit for
    bzip2) for the first candidate whose header passes. The driver then trial-decodes
    the candidate's first unit to its end.
@@ -169,7 +179,7 @@ lost start, §10).
 | BGZF | member | as gzip, with `FEXTRA` and a `BC` subfield of SLEN 2 | CRC-32 and ISIZE | BSIZE of the failed member |
 | mgzip | member | as gzip, with an `MZ` subfield of SLEN 4 | CRC-32 and ISIZE | the `MZ` size of the failed member |
 | lzip | member | `LZIP`, version 1, a coded dictionary size of 2¹² to 2²⁹ | CRC-32, data size, member size | the failed member's trailer |
-| zstd | frame | magic `28 b5 2f fd`, reserved bit zero, a window within `max_decoder_memory`, a block chain that ends in a last block | XXH64 content checksum, when the frame has one | the seek table |
+| zstd | frame | magic `28 b5 2f fd`, reserved bit zero, a block chain that ends in a last block | XXH64 content checksum, when the frame has one | the seek table |
 | LZ4 | frame | magic `04 22 4d 18`, version `01`, the header checksum byte | block checksums, the content checksum, when the frame has them | none |
 | LZ4 | independent block | (inside a frame whose flags set block independence) | its block checksum, when the frame has them | the failed block's size field |
 
@@ -209,11 +219,15 @@ lost start, §10).
 - **zstd.** Blocks inside a frame share the window, so only frames are restart points.
   A single-frame `.zst` (the `zstd` default) gains nothing. Skippable frames are walked
   past and give no output.
-- **LZ4.** A frame without block independence (`lz4 -BD`) restarts only at the next
-  frame. A broken size chain inside a frame restarts at the next frame too. Without
-  block checksums, damage inside a block may decode without an error, and only the
-  content checksum at the frame's end fails: the segment then does not split, and only
-  the container search (§5) can go on.
+- **LZ4.** The library names no failed block, so the blocks up to the last byte the
+  frame handed out are passed over by their sizes, and the ones after are decoded until
+  one fails. When the block after it fails too, the size stored for that one gives the
+  next target, and so on to the first block that decodes: a size chain that holds is
+  followed, not dropped. A frame without block independence (`lz4 -BD`) restarts only at
+  the next frame. A broken size chain inside a frame restarts at the next frame too.
+  Without block checksums, damage inside a block may decode without an error, and only
+  the content checksum at the frame's end fails: the segment then does not split, and
+  only the container search (§5) can go on.
 - **Codecs without restart points** (§Not in this change): damage in the codec ends
   the decoded stream, as in step 3. The container's search (§5) still runs on the bytes
   decoded before it. A single-file stream of such a codec records `SALVAGE_UNAVAILABLE`.
@@ -425,6 +439,9 @@ under it as follows:
   with or without `max_search_bytes`; past that the search ends with a `search_limit`
   record. A trial that passes is outside this bound: its input is a real unit that no
   later search reads again.
+  A structure step that tries several units (LZ4's blocks) charges each one that fails
+  before it builds the next decoder. The bytes it passes over with them count as
+  examined.
 - **Decoded layer.** Segments do not overlap, and the container's search cursor in a
   segment only moves forward. Each decoded byte is searched at most once.
 - **Decoding** is not searching: segment reads and trial decodes count against
@@ -433,6 +450,12 @@ under it as follows:
   the TAR walk's decode of later segments) counts toward `max_decoded_bytes` and the
   archive-wide `max_ratio` as one running total over the listing, across segments and
   trials, not one count per trial. Only the per-member ratio check may run per segment.
+  A segment's first unit is decoded twice, by its trial and by the read. The ratio is
+  about what the archive holds, so it counts that unit once: a gzip member has no size
+  bound, and counting it twice would refuse a file at half the caller's ratio.
+  `max_decoded_bytes` caps the decode work of one listing, so it counts both decodes.
+  The same holds for the good blocks of a failed LZ4 frame that the search decodes
+  again to find the block that failed.
   So a crafted file of many small high-ratio units whose checks fail (94 bytes of bzip2
   decode to 44.8 MB) stops at `max_decoded_bytes`, uncapped `max_search_bytes` or not.
 - When the budget runs out in either layer, step 3's rule applies: one
@@ -491,13 +514,24 @@ this step supports, the driver starts with the codec's finder at offset 0. Segme
 then holds no bytes and has no member; `ARCHIVE_REGION_SKIPPED` covers the bytes before
 the first unit found. A single-file stream lists `.segment-0002` onwards; a compressed
 TAR walks every segment with an unknown offset. When nothing is found, the open raises
-as it does today. `detect_format()` does not change.
+as it does today.
 
 **A damaged first unit with its magic intact.** Detection finds the codec, and the
 damage shows at the open probe (§6) or at the TAR walk's first step over the codec.
 Under salvage neither raises: segment 1 holds the bytes the default hands out before the
 damage (none, when the probe fails first), and the segment search starts after the
 failed unit's start, as at any later damage. Without salvage, both raise as today.
+
+Detection cannot see the TAR, CPIO or ar archive inside a first unit that does not
+decode, and answers with the bare codec. A single-file reader would then list the rest
+as one blob, where the same file with its start *gone* lists members. So in salvage
+mode, when the detection probe of the decoded head meets damage and the extension names
+one of those containers over the codec found, detection answers with that format
+(`GUESS`, `detected_by="extension"`). A head that decodes, or that is cut short, keeps
+today's answer. Damage that a unit's check finds only at its end can give a head of
+wrong bytes that decodes; detection then keeps the bare codec, and `format=` names the
+container. `detect_format(config=)` with the same config agrees; without salvage
+`detect_format()` does not change.
 
 ### 11. Accelerators, isolation, limits
 
@@ -510,7 +544,8 @@ failed unit's start, as at any later damage. Without salvage, both raise as toda
   codec (§10.1 of the design).
 - `DecoderLimits` apply to every segment read and trial decode, and their totals run
   over the whole listing (§7): a trial's output counts toward `max_decoded_bytes` and
-  the archive-wide ratio. A limit error inside a trial ends the segment search with that
+  the archive-wide ratio, where the segment it finds adds only what follows that
+  output. A limit error inside a trial ends the segment search with that
   error, as any limit ends a listing; it is not a failed candidate. An intact
   single-file stream larger than `max_decoded_bytes` with `salvage=True` lists member 1,
   and `members_report()` then ends in the limit error, since the listing decodes the

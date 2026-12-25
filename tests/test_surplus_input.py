@@ -343,6 +343,22 @@ def test_zip_bzip2_with_bytes_after_its_stream_is_corrupt(
     _assert_surplus(_outcome(blob, **mode))
 
 
+@pytest.mark.parametrize("mode", _BZIP2_MODES)
+@pytest.mark.parametrize("empties", [1, 2])
+def test_a_bzip2_stream_after_an_empty_one_is_corrupt(
+    payload: bytes, mode: dict[str, object], empties: int
+) -> None:
+    """The declared size and CRC are those of the second stream, and rapidgzip lists no
+    block for an empty stream, so its index looks like that of a member with one."""
+    packed = bz2.compress(b"") * empties + bz2.compress(payload)
+    blob = _zip_member(packed, payload, method=12, flags=0)
+    _assert_surplus(_outcome(blob, **mode))
+    _assert_surplus(_outcome(blob, seekable_members=True, **mode))
+    coder, _packed = _one_stream_coder("bzip2", payload)
+    blob = _codec_archive([coder], [len(payload)], packed, payload)
+    _assert_surplus(_outcome(blob, seekable_members=True, **mode))
+
+
 @requires_zstd()
 def test_zip_zstd_member_reads_every_frame() -> None:
     # A method-93 member's frames are one stream, as in a .zst file and a 7z Zstd coder
@@ -397,6 +413,19 @@ def test_7z_lzma1_with_one_zero_byte_after_it_reads(
         lambda data: _outcome(_codec_archive([coder], [len(payload)], data, payload)),
         packed,
     )
+
+
+@requires_binary("7z")
+def test_7z_lzma1_with_an_end_marker_and_one_zero_byte_is_corrupt(
+    tmp_path: Path, payload: bytes
+) -> None:
+    raw = _7zip(tmp_path, payload, "-t7z", "-mhc=off", "-m0=LZMA:eos")
+    packed, props = _7z_coder_stream(raw)
+    coder = _coder(_LZMA, props=props)
+    blob = _codec_archive([coder], [len(payload)], packed, payload)
+    assert _outcome(blob) == _ok(payload)
+    blob = _codec_archive([coder], [len(payload)], packed + bytes(1), payload)
+    _assert_surplus(_outcome(blob))
 
 
 @requires_binary("7z")

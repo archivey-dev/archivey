@@ -20,6 +20,7 @@ from archivey.cli.format import (
     format_error_detail,
     format_field_value,
     format_format_label,
+    probe_content_hint,
 )
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
@@ -161,7 +162,7 @@ def run_info(
             _line("access", format_access_summary(info.cost), out)
             if verbose:
                 _print_cost_axes(info.cost, out)
-            _line("encrypted", info.is_encrypted, out)
+            _line("enc_headers", info.is_encrypted, out)
             _line("multivolume", info.is_multivolume, out)
             _line(
                 "members",
@@ -189,5 +190,8 @@ def run_info(
             _field("open", escape_control_chars(refusal), err)
         else:
             _field("open", format_error_detail(exc), err)
+            hint = probe_content_hint(exc)
+            if hint is not None:
+                print(hint, file=err)
         return EXIT_FAIL
     return EXIT_OK

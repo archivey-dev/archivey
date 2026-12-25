@@ -39,6 +39,7 @@ from archivey.internal.excluded_libraries import (
 from archivey.internal.source import (
     ArchiveSource,
     seek_is_expensive,
+    seek_to_is_cheap,
     seeks_to_end_are_cheap,
 )
 from archivey.internal.streams.streamtools import (
@@ -101,6 +102,7 @@ class PrefixWorkspace:
         decoder_limits: DecoderLimits = DecoderLimits(),
         collector: DiagnosticCollector | None = None,
         name: str | None = None,
+        salvage: bool = False,
     ) -> None:
         self._budget = budget
         # The caller's ``process_isolation``: where the probes' trial decodes run.
@@ -111,6 +113,10 @@ class PrefixWorkspace:
         # and the source's display name for it. ``None``: only logged.
         self.collector = collector
         self.name = name
+        # Whether the config asks for salvage mode, and whether the inner-container
+        # probe then met damage in a compressed stream's first decoded bytes.
+        self.salvage = salvage
+        self.inner_head_damaged = False
         # The (tier, stream format) pairs already reported, so a step that refuses
         # once per candidate reports once per pass.
         self.cap_refusals_reported: set[tuple[str, str]] = set()
@@ -617,6 +623,28 @@ class PrefixWorkspace:
                 handle, held, end - held
             )
         return self._read_at_via_seek(handle, origin, end - origin)
+
+    def read_near_tail(self, offset: int, length: int, *, tier: str) -> bytes | None:
+        """The ``length`` bytes at ``offset``, for a record a :meth:`read_tail` span
+        named and does not hold, or ``None`` when that read is not cheap.
+
+        Any source :meth:`read_tail` reads qualifies, where the seek to ``offset``
+        decodes nothing either. :meth:`read_at` takes fewer: it buffers a remote
+        source and a stored member from the front, up to its cap. A refusal records
+        ``tier`` as ``CAPABILITY_UNAVAILABLE``. Short or empty at the end of the source.
+        """
+        if offset + length <= len(self._buf):
+            return self.read_at(offset, length)
+        handle = self._cheap_tail_handle()
+        if handle is not None:
+            assert self._entry_pos is not None
+            held = len(self._buf)
+            start = max(offset, held)
+            if seek_to_is_cheap(handle, self._entry_pos + start):
+                rest = self._read_at_via_seek(handle, start, offset + length - start)
+                return bytes(self._buf[offset:held]) + rest
+        self.record_skip(tier, TierSkipReason.CAPABILITY_UNAVAILABLE)
+        return None
 
     def charge_far(self, nbytes: int) -> None:
         self._receipt.far_bytes += nbytes

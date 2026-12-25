@@ -31,6 +31,7 @@ from archivey.internal.password import _PasswordCandidates
 from archivey.internal.reader_state import LifecycleState
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.reader import ArchiveReader
+from tests.caller_stop_util import raises_carried
 from tests.conftest import binary_refusal
 
 pytestmark = pytest.mark.concurrent_reader
@@ -814,7 +815,7 @@ def test_password_provider_turn_released_when_provider_raises() -> None:
         return b"pw"
 
     candidates = _PasswordCandidates.from_input(provider)
-    with pytest.raises(RuntimeError, match="prompt cancelled"):
+    with raises_carried(RuntimeError, match="prompt cancelled"):
         candidates._call_provider(None, 1)
     worker: dict[str, object] = {}
     thread = threading.Thread(

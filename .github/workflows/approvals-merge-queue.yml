@@ -26,7 +26,7 @@ permissions:
 jobs:
   approvals:
     name: approvals
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:
       - name: Refuse a held pull request

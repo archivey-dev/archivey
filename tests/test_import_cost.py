@@ -252,20 +252,40 @@ def test_a_second_interrupt_during_the_undo_still_lets_a_retry_start_clean() -> 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() -> None:
     """``os.fork()`` ignores an interrupt raised in its ``before`` hook and forks
-    anyway, so the hook must still take the lock."""
+    anyway, so the hook must still take the lock.
+
+    Registration goes on only once the interrupt has arrived, so it always finds the
+    hook waiting for the lock, on a loaded machine too."""
     script = (
-        "import os, signal, threading, time\n"
+        "import os, signal, sys, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "loading, interrupted = threading.Event(), threading.Event()\n"
         "real = format_table.load\n"
         "def load(path):\n"
-        "    time.sleep(0.02)\n"
+        "    loading.set()\n"
+        "    assert interrupted.wait(30)\n"
         "    return real(path)\n"
         "format_table.load = load\n"
+        "def interrupt(signum, frame):\n"
+        "    interrupted.set()\n"
+        "    raise KeyboardInterrupt\n"
+        "signal.signal(signal.SIGINT, interrupt)\n"
+        "main = threading.get_ident()\n"
+        "def interrupt_the_hook():\n"
+        "    names = ()\n"
+        "    while '_hold_core_lock_for_fork' not in names:\n"
+        "        time.sleep(0.01)\n"
+        "        frame, names = sys._current_frames()[main], []\n"
+        "        while frame is not None:\n"
+        "            names.append(frame.f_code.co_name)\n"
+        "            frame = frame.f_back\n"
+        "    time.sleep(0.05)\n"
+        "    os.kill(os.getpid(), signal.SIGINT)\n"
         "t = threading.Thread(target=list_supported_formats)\n"
         "t.start()\n"
-        "time.sleep(0.05)\n"
-        "threading.Timer(0.05, os.kill, (os.getpid(), signal.SIGINT)).start()\n"
+        "loading.wait()\n"
+        "threading.Thread(target=interrupt_the_hook, daemon=True).start()\n"
         "pid = os.fork()\n"
         "if pid == 0:\n"
         "    signal.alarm(20)\n"
@@ -321,6 +341,27 @@ def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire(
     assert cast("Any", fake.lock)._is_owned() is False
 
 
+def test_the_fork_hook_takes_the_lock_when_an_interrupt_comes_before_acquire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from archivey.internal import registry
+
+    lock = threading.RLock()
+    counts: list[int] = []
+
+    def holds() -> int:
+        counts.append(0)
+        if len(counts) == 1:
+            raise KeyboardInterrupt
+        return cast("Any", lock)._recursion_count()
+
+    monkeypatch.setattr(registry, "_core_lock", lock)
+    monkeypatch.setattr(registry, "_core_lock_holds", holds)
+    registry._hold_core_lock_for_fork()
+    lock.release()
+    assert cast("Any", lock)._is_owned() is False
+
+
 def test_core_registers_only_in_the_shared_registry() -> None:
     """The compressed-pair spellings are process-wide, so core's table goes only to the
     shared registry: another registry is refused before anything registers."""
@@ -343,3 +384,39 @@ def test_core_registers_only_in_the_shared_registry() -> None:
         timeout=60,
     ).stdout
     assert out.split() == ["refused", "True", "0"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_while_another_thread_registers_leaves_the_child_able_to() -> None:
+    """The child has no thread that would release a registration lock it copied held."""
+    script = (
+        "import os, signal, threading\n"
+        "from archivey.formats import disable_autoload\n"
+        "from archivey.internal import autoload\n"
+        "inside, release = threading.Event(), threading.Event()\n"
+        "def slow():\n"
+        "    inside.set()\n"
+        "    assert release.wait(30)\n"
+        "autoload.disable = slow\n"
+        "t = threading.Thread(target=disable_autoload)\n"
+        "t.start()\n"
+        "inside.wait()\n"
+        "threading.Timer(0.3, release.set).start()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    signal.alarm(10)\n"
+        "    autoload.disable = lambda: None\n"
+        "    disable_autoload()\n"
+        "    os._exit(0)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "t.join()\n"
+        "print(status)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert out.split() == ["0"]

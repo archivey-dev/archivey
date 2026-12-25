@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,9 @@ import archivey
 from archivey import (
     ArchiveFormat,
     ArchiveMember,
+    ArchiveyConfig,
     MemberType,
+    detect_format,
     open_archive,
 )
 from archivey.cost import AccessCost, ListingCost, StreamCapability
@@ -91,6 +94,45 @@ def test_conflicting_format_on_directory_raises(simple_dir: Path) -> None:
     # the wrong data.
     with pytest.raises(archivey.ArchiveyUsageError, match="is a directory"):
         open_archive(simple_dir, format=ArchiveFormat.ZIP)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["backup.part2", "photos.zip.002", "photos.zip.001", "a.7z.003", "a.z01", "x.r00"],
+)
+@pytest.mark.parametrize("discover", [True, False])
+def test_a_directory_named_like_a_volume_opens(
+    tmp_path: Path, name: str, discover: bool
+) -> None:
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "f.txt").write_bytes(b"x")
+    config = ArchiveyConfig(discover_volumes=discover)
+    assert detect_format(folder, config=config).format == ArchiveFormat.DIRECTORY
+    with open_archive(folder, config=config) as reader:
+        assert [m.name for m in reader.members()] == ["f.txt"]
+
+
+def test_a_directory_named_like_a_volume_still_conflicts_with_a_file_format(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "a.zip.002"
+    folder.mkdir()
+    with pytest.raises(archivey.ArchiveyUsageError, match="is a directory"):
+        open_archive(folder, format=ArchiveFormat.ZIP)
+
+
+def test_a_relative_directory_is_the_one_opened_after_a_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("one", "two"):
+        (tmp_path / name / "tree").mkdir(parents=True)
+        (tmp_path / name / "tree" / "f").write_text(name, encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "one")
+    with open_archive("tree") as reader:
+        monkeypatch.chdir(tmp_path / "two")
+        [member] = reader.members()
+        assert reader.read(member) == b"one"
 
 
 @pytest.mark.parametrize("form", ["path", "str", "stream"])
@@ -266,6 +308,31 @@ def test_members_ctime_is_st_ctime_except_on_windows(simple_dir: Path) -> None:
             else:
                 assert member.ctime is not None
                 assert abs(member.ctime.timestamp() - st.st_ctime) < 1e-3
+
+
+def test_members_accessed_is_st_atime(tmp_path: Path) -> None:
+    # Not a directory: a listing reads those, which may move their access time.
+    path = tmp_path / "a.txt"
+    path.write_bytes(b"hello")
+    os.utime(path, (1_600_000_100, 1_600_000_000))
+    with archivey.open_archive(tmp_path) as archive:
+        member = archive.get("a.txt")
+    assert member.accessed == datetime.fromtimestamp(1_600_000_100, tz=UTC)
+
+
+def test_members_created_is_the_birth_time_where_the_platform_has_one(
+    simple_dir: Path,
+) -> None:
+    with archivey.open_archive(simple_dir) as archive:
+        for member in archive.members():
+            birthtime = getattr(
+                os.lstat(simple_dir / member.name), "st_birthtime", None
+            )
+            if birthtime is None:
+                assert member.created is None  # Linux: never st_ctime instead
+            else:
+                assert member.created is not None
+                assert abs(member.created.timestamp() - birthtime) < 1e-3
 
 
 def test_members_have_mode(simple_dir: Path) -> None:
@@ -729,6 +796,20 @@ def test_subdirectory_vanishing_mid_walk_is_skipped(
     assert "sub/" in names  # the dir entry itself was listed before it vanished
     assert not any(n.startswith("sub/") and n != "sub/" for n in names)
     assert any("vanished" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_root_removed_after_open_raises(tmp_path: Path, streaming: bool) -> None:
+    """A subdirectory that vanished is skipped, but the archive itself is gone here:
+    an empty listing would say it holds nothing."""
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    with open_archive(root, streaming=streaming) as ar:
+        (root / "a.txt").unlink()
+        root.rmdir()
+        with pytest.raises(FileNotFoundError):
+            list(ar)
 
 
 def test_symlink_vanishing_before_readlink_is_skipped(
@@ -1307,6 +1388,15 @@ def test_an_identityless_member_is_checked_on_type_and_size_alone(
         assert reader.read(a) == b"edited"
         with pytest.raises(OSError, match="changed size"):
             reader.read(b)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_names_its_kind(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    with open_archive(tmp_path) as reader:
+        [member] = reader.members()
+    assert member.type is MemberType.OTHER
+    assert member.extra["special_file_type"] == "fifo"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")

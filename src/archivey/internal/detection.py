@@ -7,7 +7,7 @@ Detection is **magic-first** (an exact magic-byte match at the expected offset �
 ``CERTAIN``) with an extension fallback (``GUESS``). The magic and extension tables are
 not hand-maintained here: each registered backend declares its ``MAGIC`` / ``EXTENSIONS``
 as data and the detector aggregates them, so a new format becomes detectable by
-registering its backend (see ``format-detection`` and ``backend-registry``).
+registering its backend (see ``format-detection``).
 
 Detection never consumes bytes from the source: paths keep one detection handle; a
 seekable stream is restored to its **starting position** (the archive is taken to begin
@@ -109,8 +109,10 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     FormatDetectionError,
     ResourceLimitError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.format_policy import FormatPolicy
@@ -174,6 +176,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadOnlyIOStream,
+    resolve_seek,
     source_name,
 )
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
@@ -281,6 +284,9 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         # Set when a read asked for bytes past ``limit`` and the window was full, so the
         # bound (not the end of the source) cut the read short.
         self.hit_limit = False
+        # The error the source raised for a peek. A decoder may let it out, translate it
+        # or drop it; it says nothing of the bytes, so the probe raises it.
+        self.source_error: OSError | None = None
 
     @override
     def readable(self) -> bool:
@@ -304,16 +310,10 @@ class _BoundedPeekReader(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
         self._checkClosed()
-        if whence == 0:  # SEEK_SET
-            new_pos = offset
-        elif whence == 1:  # SEEK_CUR
-            new_pos = self._offset + offset
-        elif whence == 2:  # SEEK_END — end of the bounded window, not the real source
-            new_pos = self._limit + offset
-        else:
-            raise ValueError(f"invalid whence: {whence!r}")
-        if new_pos < 0:
-            raise ValueError(f"negative seek position {new_pos}")
+        # The end is the bounded window's, not the real source's.
+        new_pos = resolve_seek(
+            offset, whence, pos=self._offset, end=lambda: self._limit
+        )
         # Cap at the bound; reads past the peeked prefix already return b"".
         self._offset = min(new_pos, self._limit)
         return self._offset
@@ -324,7 +324,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         past_limit = n < 0 or self._offset + n > self._limit
         end = self._limit if n < 0 else min(self._offset + n, self._limit)
         if end > len(self._buf):
-            self._buf += self._peek_more(end, len(self._buf))
+            self._buf += self._peek(end)
             # Peek again while the view is short of what this read must return: a
             # drain wants all of it, and a sized read after a seek past the buffer
             # wants a byte at the offset. A peek that adds nothing is the end of the
@@ -334,7 +334,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
                 and len(self._buf) < end
                 and (n < 0 or len(self._buf) <= self._offset)
             ):
-                grown = self._peek_more(end, len(self._buf))
+                grown = self._peek(end)
                 if not grown:
                     break
                 self._buf += grown
@@ -343,6 +343,13 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         chunk = bytes(self._buf[self._offset : end])
         self._offset += len(chunk)
         return chunk
+
+    def _peek(self, end: int) -> bytes:
+        try:
+            return self._peek_more(end, len(self._buf))
+        except OSError as exc:
+            self.source_error = exc
+            raise
 
 
 def _match_trailer(
@@ -378,13 +385,13 @@ def _match_trailer(
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     """Whether ``fmt`` is a plugin's: its container or its stream is one.
 
-    Not for a container that a package reads and archivey's own table knows
-    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
-    data, so they count whatever the policy says of the package: the file is recognised
-    and then refused."""
-    return is_plugin_name(fmt.stream) or (
-        is_plugin_name(fmt.container)
-        and get_registry().hinted_package(fmt.container) is None
+    Not for a name whose package archivey's own table knows
+    (``format_table.HINTED_FORMATS``, and ``CodecEntry.package`` for a stream). Its
+    signatures and extensions are archivey's data, so they count whatever the policy
+    says of the package: the file is recognised and then refused."""
+    return any(
+        is_plugin_name(name) and get_registry().hinted_package(name) is None
+        for name in (fmt.container, fmt.stream)
     )
 
 
@@ -528,6 +535,9 @@ def _probe_inner_container(
     records ``inner_tar`` as ``BUDGET_EXHAUSTED``: the answer is "not found within
     budget".
 
+    An ``OSError`` that the source raises for the probe's reads is raised, as the other
+    detection reads raise it.
+
     Returns ``None`` (deferring the determination to open time) when the codec backend is
     absent, the source is not decodable as this codec, or the decoded output carries no
     inner-container magic. An absent backend, or a decoder the probe cannot build within
@@ -584,9 +594,15 @@ def _probe_inner_container(
         workspace=workspace,
         excluded=excluded,
     )
+    if source.source_error is not None:
+        # The source failed (or a non-blocking one had nothing ready): "no archive
+        # inside" would open an intact ``.tar.gz`` as a bare ``.gz``.
+        raise source.source_error
     found = candidates.match(head, named=named, always_probe=always_probe)
     if workspace is not None:
-        # Charged on every path: a decode that ran and then failed did the work too.
+        # Charged whenever this returns: a decode that ran and then failed did the work
+        # too. The source error raised above ends the detection, so nothing reads the
+        # receipt.
         workspace.charge_decode(
             input_bytes=source.consumed,
             output_bytes=len(head),
@@ -794,6 +810,13 @@ def _decode_inner_head(
             ),
         ) as stream:
             head = stream.read(INNER_CONTAINER_PROBE_BYTES)
+            if workspace is not None and workspace.salvage and head:
+                # The bytes before the damage come first; the next read raises it.
+                while len(head) < INNER_CONTAINER_PROBE_BYTES:
+                    more = stream.read(INNER_CONTAINER_PROBE_BYTES - len(head))
+                    if not more:
+                        break
+                    head += more
     except ResourceLimitError as exc:
         raise_recarried(exc)  # a caller's stop its stream object let pass
         # The decoder is over the caller's ``max_decoder_memory`` (or a probe ceiling),
@@ -818,7 +841,14 @@ def _decode_inner_head(
     except (ArchiveyError, OSError, ValueError) as exc:
         raise_recarried(exc)  # the caller's ``on_source_read`` stopped the read
         # Not decodable as this codec, or truncated before a full block: no inner
-        # container.
+        # container. A salvage open asks whether it was damage. A truncation is not:
+        # the probe's own bound on its input can cause one. An ``OSError`` here is the
+        # codec's own (a seek it cannot make); the source's is raised by the caller
+        # (``_BoundedPeekReader.source_error``).
+        if workspace is not None and workspace.salvage:
+            workspace.inner_head_damaged = isinstance(
+                exc, CorruptionError
+            ) and not isinstance(exc, TruncatedError)
     except Exception as exc:
         raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # A plugin decoder that raises what its translate_exception does not map is no
@@ -1128,10 +1158,28 @@ def _resolve_single_file_or_tar(
             "content_probe",
             corroborated=True,
         )
+    if (
+        workspace is not None
+        and workspace.inner_head_damaged
+        and ext_match is not None
+        and _is_deferred_inner_container(ext_match[0], fmt)
+        and _salvages(ext_match[0])
+    ):
+        # Salvage mode, and the first bytes that would name the container are damaged.
+        # The name says which it is, as it does for a stream whose start is lost, so
+        # the container's search runs (design §10 of
+        # ``openspec/changes/salvage-stream-segments``).
+        return FormatInfo(ext_match[0], DetectionConfidence.GUESS, "extension")
     corroborated = base_detected_by == "content_probe" and _extension_corroborates(
         ext_match, fmt
     )
     return FormatInfo(fmt, base_confidence, base_detected_by, corroborated=corroborated)
+
+
+def _salvages(fmt: ArchiveFormat) -> bool:
+    """Whether ``fmt``'s reader searches for members in salvage mode."""
+    backend = get_registry().registered_reader(fmt)
+    return backend is not None and backend.SUPPORTS_SALVAGE
 
 
 def _is_deferred_inner_container(
@@ -1462,7 +1510,7 @@ def _account_sfx_scan(
         workspace.record_skip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
 
 
-#: The PE tail probe's reads (``detection-cost``, the *tail allowance*): the end-record
+#: The PE tail probe's reads (``dev-docs/topics/detection.md`` §4.1): the end-record
 #: search span, as long as the ZIP reader's, and the fixed parts of the two records
 #: that confirm it. Literals that mirror ``zip.parser.EOCD_SEARCH_WINDOW`` and
 #: ``zip.parser.TAIL_CONFIRM_READS``, since detection imports that module only when
@@ -1531,12 +1579,12 @@ def _probe_pe_tail(
     def read_at(offset: int, length: int) -> bytes:
         if span_start <= offset and offset + length <= end:
             return span[offset - span_start : offset - span_start + length]
-        return workspace.read_at(offset, length) or b""
+        return workspace.read_near_tail(offset, length, tier="sfx_tail") or b""
 
     found = locate_classic_record(read_at, end)
     if found is None:
         return None
-    eocd_offset, record, _comment = found
+    eocd_offset, record = found.offset, found.record
     base = confirm_tail_record(read_at, eocd_offset, record, layout.overlay_start)
     if base is None:
         return None
@@ -1862,6 +1910,7 @@ def _detect_source_into(
                 isolation=effective_config.process_isolation,
                 formats=effective_config.formats,
                 decoder_limits=effective_config.decoder_limits,
+                salvage=effective_config.salvage is not None,
             )
         except FormatDetectionError:
             alt = _first_volume_beside_stub(source) if follow_stub_volumes else None
@@ -1880,6 +1929,7 @@ def _detect_source_into(
                     isolation=effective_config.process_isolation,
                     formats=effective_config.formats,
                     decoder_limits=effective_config.decoder_limits,
+                    salvage=effective_config.salvage is not None,
                 )
     diagnostics = (
         collector.snapshot()
@@ -1913,6 +1963,7 @@ def _detect_format_body(
     isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
     formats: FormatPolicy,
     decoder_limits: DecoderLimits = DecoderLimits(),
+    salvage: bool = False,
 ) -> FormatInfo:
     """One detection pass over ``source``: the steps in the module docstring, in order.
 
@@ -1940,6 +1991,7 @@ def _detect_format_body(
         decoder_limits=decoder_limits,
         collector=collector,
         name=name,
+        salvage=salvage,
     ) as workspace:
         for tier in candidates.off_tiers:
             workspace.record_skip(tier, TierSkipReason.NOT_ENABLED_BY_POLICY)
@@ -2050,12 +2102,14 @@ def _detect_format_body(
                 workspace,
             )
 
-        raise _undetected_error(
+        error = _undetected_error(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
             off_names=candidates.off_names,
         )
+        error.unavailable_tiers = workspace.skips
+        raise error
 
 
 @dataclass(frozen=True)
@@ -2396,11 +2450,12 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
     field had to hold, so a later read failure is not stamped as probe-only. A window
     too short for the block is recorded, as the magic tiers record theirs.
     """
+    workspace = detection.workspace
     budget = detection.budget
     header_checks = detection.registry.header_checks()
     if header_checks:
         _record_tier_limit(
-            detection.workspace,
+            workspace,
             "header_check",
             enabled=budget.max_prefix_bytes > 0,
             covered=budget.max_prefix_bytes >= HEADER_CHECK_BYTES,
@@ -2418,9 +2473,10 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
                     check_fmt,
                     DetectionConfidence.PROBABLE,
                     "content_probe",
-                    detection.peek_more,
+                    workspace.candidate_view(0, arrived=workspace.forward_only),
                     ext_match=detection.ext_match,
-                    workspace=detection.workspace,
+                    workspace=workspace,
+                    view_arrived=workspace.forward_only,
                     always_probe=detection.always_probe,
                     formats=detection.formats,
                 ),

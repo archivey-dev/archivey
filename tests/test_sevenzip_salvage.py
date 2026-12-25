@@ -1,4 +1,4 @@
-"""7z in salvage mode (``ArchiveyConfig(salvage=...)``, ``openspec/changes/salvage-7z``).
+"""7z in salvage mode (``ArchiveyConfig(salvage=...)``, ``dev-docs/formats/7z.md`` §2.6).
 
 When the start header fails its CRC, salvage repairs it by the rules R1 to R4 of
 decision 2 and reads the archive from the end header it finds. Every member it lists
@@ -17,11 +17,13 @@ import re
 import struct
 import sys
 import time
+import tracemalloc
 import zlib
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,17 +38,22 @@ from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanCo
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    FormatDetectionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.sevenzip import (
+    parser as sevenzip_parser,
     salvage as sevenzip_salvage,
     salvage_walk as sevenzip_salvage_walk,
 )
 from archivey.internal.backends.sevenzip.parser import SIGNATURE_HEADER_SIZE
+from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.sevenzip.salvage import (
     R3_WORK_FACTOR,
+    R4_MAX_CANDIDATES,
+    RefusedHeaders,
     one_byte_candidates,
 )
 from archivey.internal.backends.sevenzip.salvage_walk import (
@@ -57,6 +64,7 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     DecoderCap,
     HeaderBudget,
     StreamFinder,
+    WalkResult,
     content_name,
     copy_at,
     decode_lzma1_prefix,
@@ -64,6 +72,7 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     lzma1_dictionary,
     lzma2_dict_prop,
     scan_chain,
+    walk_packed_area,
 )
 from archivey.types import CompressionAlgorithm, Verification
 from tests.conftest import requires, run_7z
@@ -516,6 +525,51 @@ def test_a_cut_stream_reads_its_bytes_then_raises_truncated() -> None:
     assert got and expected.startswith(bytes(got))
 
 
+def _chunk_starts(stream: bytes) -> list[int]:
+    """Where each chunk of an LZMA2 stream starts, and last its ``00`` end byte."""
+    pos, starts = 0, [0]
+    while stream[pos]:
+        if stream[pos] < 0x80:
+            pos += 3 + int.from_bytes(stream[pos + 1 : pos + 3], "big") + 1
+        else:
+            header = 6 if stream[pos] >= 0xC0 else 5
+            pos += header + int.from_bytes(stream[pos + 3 : pos + 5], "big") + 1
+        starts.append(pos)
+    return starts
+
+
+@pytest.mark.parametrize(
+    ("damage", "whole"),
+    [("cut", 1), ("cut 1 later", 1), ("cut 2 later", 1), ("broken", 1), ("no end", -1)],
+)
+def test_a_stream_damaged_at_a_chunk_boundary_raises_truncated(
+    damage: str, whole: int
+) -> None:
+    """Its whole chunks read, and then the read raises, as for a cut inside a chunk: a
+    clean end would pass for the whole file."""
+    text = b"".join(b"line %d alpha beta\n" % (i * 7919) for i in range(35_000))
+    stream = lzma2_stream(text)
+    boundary = 32 + _chunk_starts(stream)[whole]
+    archive = write_7z({"a.txt": text})
+    if damage == "broken":
+        # A control byte no LZMA2 chunk has, and the end header lost.
+        data = archive[:boundary] + b"\x55" + archive[boundary + 1 : -400]
+    else:
+        later = int(damage.split()[1]) if damage.startswith("cut ") else 0
+        data = archive[: boundary + later]
+    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
+        [member] = reader.members_report().members
+        assert member.size is None
+        got = bytearray()
+        with pytest.raises(TruncatedError), reader.open(member) as opened:
+            while chunk := opened.read(1 << 16):
+                got += chunk
+        assert member.verified is Verification.UNLOCKED
+    assert got and text.startswith(bytes(got))
+    if damage == "no end":
+        assert got == text
+
+
 def test_content_members_are_unlocked_files_with_no_metadata() -> None:
     with open_archive(io.BytesIO(NONSOLID[: len(NONSOLID) // 2]), config=SALVAGE) as r:
         for member in r.members_report().members:
@@ -563,6 +617,28 @@ def test_decoder_limits_hold_a_content_member() -> None:
     with open_archive(io.BytesIO(cut), config=SALVAGE) as reader:
         [member] = reader.members_report().members
         assert reader.read(member) == bytes(4 << 20)
+
+
+@pytest.mark.parametrize("damage", ["cut", "broken"])
+def test_a_damaged_stream_needs_no_larger_dictionary_than_its_bytes(
+    damage: str,
+) -> None:
+    """The byte past the end that its read asks for, to raise there, is none the
+    decoder can give: at a dictionary size's edge it asked for the next size up."""
+    payload = bytes(random.Random(82).choices(b"abcd", k=4096))
+    data = write_7z({"file": payload})
+    _, end = packed_stream_spans(data)[0]
+    assert data[end - 1] == 0
+    damaged = data[: end - 1] + (b"\x03" * 64 if damage == "broken" else b"")
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=4096))
+    with open_archive(io.BytesIO(damaged), config=with_salvage(config)) as reader:
+        member = reader.members_report().members[0]
+        got = bytearray()
+        with pytest.raises(ArchiveyError) as caught, reader.open(member) as stream:
+            while chunk := stream.read(1024):
+                got += chunk
+    assert isinstance(caught.value, (TruncatedError, CorruptionError))
+    assert got == payload
 
 
 def test_the_chain_scan_reads_chunk_headers() -> None:
@@ -819,12 +895,12 @@ def test_a_copy_whose_layout_disagrees_is_not_used() -> None:
     start, size = next_header_span(PLAIN)
     read_at = lambda o, n: PLAIN[o : o + n]  # noqa: E731
     first = packed_stream_spans(PLAIN)[0]
-    budget = HeaderBudget(1 << 20)
-    agrees = ContentStream(first[0], first[1], "lzma2", len(FILES["file-00.txt"]), 1)
+    budget = HeaderBudget(1 << 20, max_members=None)
+    agrees = ContentStream(first[0], first[1], "lzma2", len(FILES["file-00.txt"]), 1, 1)
     assert copy_at(read_at, start, start + size, [agrees], budget) is not None
-    moved = ContentStream(first[0] + 1, first[1], "lzma2", None, 1)
+    moved = ContentStream(first[0] + 1, first[1], "lzma2", None, 1, 1)
     assert copy_at(read_at, start, start + size, [moved], budget) is None
-    resized = ContentStream(first[0], first[1], "lzma2", 1, 1)
+    resized = ContentStream(first[0], first[1], "lzma2", 1, 1, 1)
     assert copy_at(read_at, start, start + size, [resized], budget) is None
     # The copy's packed streams must lie before it.
     assert copy_at(read_at, first[0], start + size, [], budget) is None
@@ -1210,7 +1286,6 @@ def test_a_long_chain_of_tiny_chunks_keeps_little_per_chunk() -> None:
     finds the stream and scans its chain to the area's end. What it keeps of the
     chain for later candidates is a record every few chunks, not one per chunk
     (review K12: 102 MB for this 1 MB file, about 95 bytes per input byte)."""
-    import tracemalloc
 
     lead = lzma2_stream(b"hello world " * 20)[:-1]
     body = lead + b"\x02\x00\x00\x41" * 250_000 + b"\x00"
@@ -1484,3 +1559,429 @@ def test_an_unsupported_feature_in_a_crc_confirmed_header_is_raised() -> None:
     damaged = flip(_set_field(unknown, 28, "<I", zlib.crc32(next_header)), 8)
     with pytest.raises(UnsupportedFeatureError, match="coder method"):
         open_archive(io.BytesIO(damaged), config=SALVAGE)
+
+
+# Lost start ----------------------------------------------------------------------------
+
+_LIST_7Z = {"format": "7z"}
+
+
+def _after(archive: bytes, lost: int) -> dict[str, bytes | None]:
+    """The files of ``NONSOLID`` or ``PLAIN`` whose stream starts at or after
+    ``lost``."""
+    spans = packed_stream_spans(archive)
+    return {
+        name: data
+        for (name, data), (start, _) in zip(FILES.items(), spans, strict=True)
+        if start >= lost
+    }
+
+
+@pytest.mark.parametrize("archive", [NONSOLID, PLAIN], ids=["encoded", "plain"])
+@pytest.mark.parametrize("lost", [1, 10, 32, 4096, 20_000])
+def test_a_lost_start_lists_the_folders_after_it(archive: bytes, lost: int) -> None:
+    """The end header's own place says how many bytes are gone, and every stored
+    offset is corrected by that."""
+    damaged = archive[lost:]
+    listing = _salvage(damaged, **_LIST_7Z)
+    expected = _after(archive, lost)
+    assert 1 <= len(expected) <= len(FILES)
+    assert listing.contents == expected
+    encoded = archive is NONSOLID
+    for context in listing.found().values():
+        assert context.method == "header_search"
+        assert context.confirmed is encoded
+        assert context.unchecked == (() if encoded else ("position",))
+        assert context.offset == next_header_span(archive)[0] - lost
+    first = next(s for s, _ in packed_stream_spans(archive) if s >= lost)
+    skipped = [(0, first - lost)] if first > lost else []
+    assert [(r.offset, r.length) for r in listing.regions()] == skipped
+    left_out = len(FILES) - len(expected)
+    assert (f"it left out {left_out} file" in str(listing.error)) == bool(left_out)
+    assert isinstance(listing.error, CorruptionError)
+
+
+def test_a_lost_start_is_read_through_the_extension_only(tmp_path: Path) -> None:
+    named = tmp_path / "damaged.7z"
+    named.write_bytes(NONSOLID[4096:])
+    with pytest.raises(CorruptionError):
+        open_archive(named)
+    with open_archive(named, config=SALVAGE) as reader:
+        report = reader.members_report()
+        assert {m.name for m in report.members} == set(_after(NONSOLID, 4096))
+    unnamed = tmp_path / "damaged.bin"
+    unnamed.write_bytes(NONSOLID[4096:])
+    with pytest.raises(FormatDetectionError):
+        open_archive(unnamed, config=SALVAGE)
+
+
+def test_a_lost_start_of_a_solid_archive_lists_only_its_empty_files() -> None:
+    archive = write_7z(FILES, solid=True, empty=["empty.txt"])
+    listing = _salvage(archive[4096:], **_LIST_7Z)
+    assert listing.contents == {"empty.txt": b""}
+    assert f"it left out {len(FILES)} files" in str(listing.error)
+
+
+@pytest.mark.parametrize(
+    "archive", [NONSOLID, SOLID, PLAIN], ids=["nonsolid", "solid", "plain"]
+)
+def test_an_overwritten_start_loses_no_folder(archive: bytes) -> None:
+    """The first 32 bytes zeroed, or that with other bytes in front: nothing of the
+    packed streams is lost."""
+    zeroed = bytes(32) + archive[32:]
+    assert _salvage(zeroed, **_LIST_7Z).contents == FILES
+    assert _salvage(b"\x55" * 5000 + zeroed, **_LIST_7Z).contents == FILES
+
+
+@pytest.mark.parametrize("head", [bytes(6), bytes(8)], ids=["magic", "and version"])
+def test_a_damaged_signature_alone_reads_its_start_header(head: bytes) -> None:
+    """The start header passes its CRC, so it is used: bytes after the archive do not
+    hide the end header, as they do from a search."""
+    damaged = head + NONSOLID[len(head) :] + b"appended"
+    listing = _salvage(damaged, **_LIST_7Z)
+    assert listing.contents == FILES
+    assert {c.method for c in listing.found().values()} == {"header_repair"}
+    assert all(c.confirmed for c in listing.found().values())
+    assert listing.regions() == []
+
+
+def test_a_damaged_signature_and_a_cut_walks_the_packed_area() -> None:
+    cut = bytes(6) + NONSOLID[6 : len(NONSOLID) // 2]
+    listing = _salvage(cut, **_LIST_7Z)
+    intact_start = _salvage(NONSOLID[: len(NONSOLID) // 2])
+    assert listing.members == intact_start.members
+    assert listing.names
+
+
+def test_a_lost_start_and_a_lost_end_header_list_the_streams_between() -> None:
+    start, _ = next_header_span(NONSOLID)
+    listing = _salvage(NONSOLID[4096 : start - 4], **_LIST_7Z)
+    assert [content for _, _, content in listing.members] == list(
+        _after(NONSOLID, 4096).values()
+    )
+    assert not listing.found()
+    assert listing.regions()[0].offset == 0
+
+
+@pytest.mark.parametrize("into", [1, 5])
+def test_an_encoded_header_that_starts_in_the_lost_bytes_is_refused(into: int) -> None:
+    """The cut falls in the packed header stream, so its start is before the source."""
+    stream = packed_stream_spans(NONSOLID)[-1][1]
+    assert stream + into < next_header_span(NONSOLID)[0]
+    with pytest.raises(CorruptionError, match="no end header it could use"):
+        _salvage(NONSOLID[stream + into :], **_LIST_7Z)
+
+
+def test_a_lost_start_with_no_search_budget_names_the_limit() -> None:
+    with pytest.raises(CorruptionError, match="max_search_bytes"):
+        _salvage(NONSOLID[4096:], limit=0, **_LIST_7Z)
+
+
+@pytest.mark.parametrize("data", [b"", b"7", b"text " * 40, bytes(100)])
+def test_a_source_that_holds_no_7z_is_refused_as_without_salvage(data: bytes) -> None:
+    with pytest.raises(ArchiveyError) as info:
+        open_archive(io.BytesIO(data), format="7z")
+    with pytest.raises(type(info.value)):
+        _salvage(data, **_LIST_7Z)
+
+
+@requires_7zip
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "nonsolid",
+        "lzma1-nonsolid",
+        "bcj2",
+        pytest.param("aes", marks=requires("cryptography")),
+        "plain",
+    ],
+)
+@pytest.mark.parametrize("lost", [32, 4096])
+def test_a_lost_start_of_a_7zip_archive_reads_only_its_own_bytes(
+    kind: str, lost: int, sevenzip_builder: SevenZipBuilder
+) -> None:
+    archive = sevenzip_builder.build(kind)
+    listing = _salvage(archive[lost:], **_LIST_7Z)
+    files = source_files(12)
+    assert {n: c for n, c in listing.contents.items() if n in files}.items() <= (
+        files.items()
+    )
+    if lost == 32 or kind in ("nonsolid", "lzma1-nonsolid"):
+        # The other kinds are solid: one folder, whose start is in the first 4 KiB.
+        assert listing.names
+
+
+# What the parses of header candidates cost, and the listing limits on them ------------
+
+
+class _CountedParse:
+    """Counts the numbers the header parser reads and the file records it builds."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.numbers = 0
+        self.built = 0
+        read_number = sevenzip_parser._Cursor.uint64
+        props = sevenzip_parser._FileProps
+
+        def counted(cursor: sevenzip_parser._Cursor) -> int:
+            self.numbers += 1
+            return read_number(cursor)
+
+        def build() -> sevenzip_parser._FileProps:
+            self.built += 1
+            return props()
+
+        monkeypatch.setattr(sevenzip_parser._Cursor, "uint64", counted)
+        monkeypatch.setattr(sevenzip_parser, "_FileProps", build)
+
+
+_ZERO_START = b"7z\xbc\xaf'\x1c\x00\x04" + bytes(24)
+
+
+def _number(value: int) -> bytes:
+    return b"\xff" + value.to_bytes(8, "little")
+
+
+def test_r4_parse_work_is_linear_in_the_tail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every ``17 06`` starts a header whose pack sizes run over the rest of the file,
+    the other starts among them."""
+    parse = _CountedParse(monkeypatch)
+    unit = b"\x17\x06\x00" + _number(12_000) + b"\x09"
+    data = _ZERO_START + unit * 2_000
+    assert _salvage(data).names == []
+    assert 0 < parse.numbers <= 12 * len(data)
+
+
+def test_r4_builds_no_file_table_for_each_of_many_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each ``01 04`` starts a header that parses to the end of the file, and whose
+    skipped payload, the starts after it, makes room for the files it declares."""
+    parse = _CountedParse(monkeypatch)
+    tail = b""
+    for _ in range(300):
+        size = len(tail)
+        tail = (
+            b"\x01\x04\x00\x05" + _number(4_000) + b"\x19" + _number(size) + tail
+            if size
+            else b"\x01\x04\x00\x05\x01\x19" + _number(4_000) + bytes(4_002)
+        )
+    # A last byte that is not zero: no candidate passes.
+    data = _ZERO_START + tail + b"\xff"
+    assert _salvage(data).names == []
+    assert parse.built <= 12 * len(data)
+
+
+def test_r4_decodes_few_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each candidate that parses to the file's end may cost a decode of 64 MiB or a
+    key derivation, so the caller is given a fixed number of them."""
+    tail = bytes(2)
+    for _ in range(100):
+        # An encoded header with no folder: it parses, and does not load.
+        tail = b"\x17\x06\x00\x00\x30" + _number(len(tail)) + tail + bytes(2)
+    data = _ZERO_START + tail
+    loads = 0
+    load = SevenZipReader._try_salvage_load
+
+    def counted(self: SevenZipReader, *args: Any, **kwargs: Any) -> bool:
+        nonlocal loads
+        loads += 1
+        return load(self, *args, **kwargs)
+
+    monkeypatch.setattr(SevenZipReader, "_try_salvage_load", counted)
+    assert _salvage(data).names == []
+    assert loads == R4_MAX_CANDIDATES
+
+
+def test_r4_finds_the_end_header_before_many_false_starts() -> None:
+    """Starts that fail after a few bytes, as in ordinary data, do not stop the search
+    short of the real header."""
+    names = {f"{i:05d}\u0401\u0617": b"" for i in range(3_000)}
+    names["last"] = b"data"
+    archive = write_7z(names, encode_header=False)
+    damaged = zero_start_header(archive) + bytes(2)
+    assert damaged.count(b"\x01\x04") + damaged.count(b"\x17\x06") > 3_000
+    assert _salvage(damaged).names == list(names)
+
+
+def _walk(area: bytes, max_members: int | None = None) -> tuple[WalkResult, int]:
+    """The walk of ``area``, no stream search, and the bytes it read."""
+    read = 0
+
+    def read_at(offset: int, size: int) -> bytes:
+        nonlocal read
+        data = area[offset : offset + size]
+        read += len(data)
+        return data
+
+    result = walk_packed_area(
+        read_at,
+        len(area),
+        search=lambda *args: None,
+        claim=lambda lo, end: lo,
+        cap=DecoderCap(),
+        max_members=max_members,
+        refused=RefusedHeaders(),
+    )
+    return result, read
+
+
+@pytest.mark.parametrize("size", [600, 800, 1_100, 1_300])
+def test_streams_that_start_like_a_plain_header_do_not_reread_the_area(
+    size: int,
+) -> None:
+    """An LZMA2 stream of 513 to 1536 bytes that do not compress starts with ``01`` and
+    a section id. A cut archive of 2,000 such files took 86 s to open."""
+    stream = lzma2_stream(random.Random(size).randbytes(size))
+    assert stream[:2] == bytes((1, (size - 1) >> 8))
+    area = bytes(32) + stream * 250
+    result, read = _walk(area)
+    assert result.copy is None
+    assert [type(s) for s in result.streams] == [ContentStream] * 250
+    assert read <= 4 * len(area)
+
+
+def test_plain_header_tries_of_the_walk_parse_in_linear_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each stream starts as a header whose pack sizes run over the streams after it."""
+    parse = _CountedParse(monkeypatch)
+    # An uncompressed chunk of 0x0407 bytes: kHeader, kMainStreamsInfo, kPackInfo, then
+    # the position, the count and kSize.
+    start = b"\x00" + _number(100_000) + b"\x09"
+    stream = b"\x01\x04\x06" + start.ljust(0x0407, b"\x01") + b"\x00"
+    area = bytes(32) + stream * 300
+    result, _ = _walk(area)
+    assert len(result.streams) == 300
+    assert 0 < parse.numbers <= 12 * len(area)
+
+
+def test_a_plain_copy_after_streams_that_start_like_one_is_found() -> None:
+    rnd = random.Random(7)
+    files = {f"{i}.bin": rnd.randbytes(550 + i * 7) for i in range(120)}
+    # Three bytes of the start header changed, so that only the walk finds the header.
+    damaged = flip(write_7z(files, encode_header=False), 13, 21, 29)
+    assert _salvage(damaged).contents == files
+
+
+def _limited(max_members: int) -> ArchiveyConfig:
+    return ArchiveyConfig(
+        salvage=SalvageLimits(), listing_limits=ListingLimits(max_members=max_members)
+    )
+
+
+def test_a_damaged_header_builds_no_more_files_than_max_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The zero bytes after the header's end do not make room for the files it
+    declares, so it is no header, and nothing is built for it."""
+    parse = _CountedParse(monkeypatch)
+    declared = 20_000
+    header = b"\x01\x05" + _number(declared) + bytes(2 + declared)
+    fields = struct.pack("<QQI", 0, len(header), 1)  # not the header's CRC-32
+    archive = fix_start_crc(_ZERO_START[:12] + fields + header)
+    with open_archive(io.BytesIO(archive), config=_limited(100)) as reader:
+        assert not reader.members_report().members
+    assert parse.built == 0
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda d: flip(d, len(d) - 5),
+        # Past the 512 bytes the default looks at, so that R4 finds it.
+        lambda d: zero_start_header(d) + bytes(600),
+        lambda d: flip(d, 13, 21, 29),
+    ],
+    ids=["end header crc", "zeroed start", "walk"],
+)
+def test_an_end_header_past_max_members_raises_before_it_is_built(
+    damage: Callable[[bytes], bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    damaged = damage(PLAIN)
+    assert len(_list(damaged, salvage=True, config=_limited(5)).names) == 5
+    parse = _CountedParse(monkeypatch)
+    with pytest.raises(ResourceLimitError, match="max_members=4"):
+        open_archive(io.BytesIO(damaged), config=_limited(4))
+    assert parse.built == 0
+
+
+def test_a_lost_start_holds_its_end_header_to_max_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search for the end header of a lost start, and the search for streams after
+    it, keep the same limit."""
+    damaged = PLAIN[1:]
+    with open_archive(io.BytesIO(damaged), format="7z", config=_limited(5)) as reader:
+        assert len(reader.members_report().members) == 5
+    parse = _CountedParse(monkeypatch)
+    with pytest.raises(ResourceLimitError, match="max_members=4"):
+        open_archive(io.BytesIO(damaged), format="7z", config=_limited(4))
+    assert parse.built == 0
+
+
+# ``kHeader kMainStreamsInfo kUnpackInfo kFolder``, 10,001 folders, not external.
+_FALSE_HEADER = b"\x01\x04\x07\x0b\xa7\x11\x00\x00"
+
+
+def test_a_name_that_starts_like_a_header_does_not_hide_the_end_header() -> None:
+    """R4 goes backwards, so a name in the end header is tried before the header's own
+    start. The count that its characters spell is over ``max_members``."""
+    names = {_FALSE_HEADER[:-2].decode("utf-16-le"): b""}
+    names |= {f"{i:05d}": b"" for i in range(1_500)}
+    names["last"] = b"data"
+    archive = write_7z(names, encode_header=False)
+    assert _FALSE_HEADER in archive
+    damaged = zero_start_header(archive) + bytes(600)
+    salvaged = _list(damaged, salvage=True, config=_limited(5_000))
+    assert salvaged.names == list(names)
+
+
+def test_data_that_starts_like_a_header_does_not_hide_the_header_copy() -> None:
+    """The same at a walk position, with the header's copy behind it."""
+    cut = NONSOLID[: next_header_span(NONSOLID)[0]]
+    at = _walk(cut)[0].streams[-1].end
+    moved = cut[:at] + _FALSE_HEADER + b"\x03" * 11_000 + cut[at:]
+    damaged = flip(moved, 13, 21, 29)  # the start header, so the area is the file
+    assert _list(damaged, salvage=True, config=_limited(5_000)).names == list(FILES)
+    # With no copy to find, the limit stands: the count may be a real header's.
+    with pytest.raises(ResourceLimitError, match="max_members=5000"):
+        open_archive(io.BytesIO(damaged[:-200]), config=_limited(5_000))
+
+
+def test_many_false_headers_past_max_members_do_not_fill_memory() -> None:
+    """About 2,700 of these starts have the bytes that their folder count needs, so
+    each is an error. Only the first may be kept, without the parser's frames."""
+
+    def peak(starts: bytes) -> int:
+        archive = _ZERO_START[:32] + starts + b"\x05"
+        tracemalloc.start()
+        try:
+            with pytest.raises(ResourceLimitError, match="max_members=5000"):
+                open_archive(io.BytesIO(archive), config=_limited(5_000))
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    one = _FALSE_HEADER + bytes(8 * 3_999)
+    peak(one)  # the first open also loads modules
+    assert peak(_FALSE_HEADER * 4_000) < peak(one) + (2 << 20)
+
+
+def test_a_header_copy_past_max_members_raises() -> None:
+    damaged = NONSOLID[: next_header_span(NONSOLID)[0]]
+    with pytest.raises(ResourceLimitError, match="max_members=4"):
+        open_archive(io.BytesIO(damaged), config=_limited(4))
+
+
+def test_the_walk_holds_its_streams_to_max_members() -> None:
+    """They are held at open, and an area of many five-byte streams is not walked to
+    its end first."""
+    stream = b"\x01\x00\x00x\x00"
+    area = NONSOLID[:32] + stream * 1_000
+    with open_archive(io.BytesIO(area), config=_limited(1_000)) as reader:
+        assert len(reader.members_report().members) == 1_000
+    with pytest.raises(ResourceLimitError, match="max_members=999"):
+        open_archive(io.BytesIO(area), config=_limited(999))
+    with pytest.raises(ResourceLimitError, match="found 41 streams"):
+        _walk(area, 10)

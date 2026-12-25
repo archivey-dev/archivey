@@ -3,10 +3,9 @@
 Maintainer runbook for cutting a versioned release (`vX.Y.Z`). Work top to bottom;
 check boxes in the PR that prepares the release (or keep a local copy).
 
-One-time **repo rename / PyPI Trusted Publishing / Pages** steps live in
-[`release-repo-cutover.md`](release-repo-cutover.md) — do those before the first
-public tag from the canonical `archivey` name. This page is the **every release**
-loop.
+The one-time **repo rename / PyPI Trusted Publishing / Pages** steps are done;
+[`release-repo-cutover.md`](release-repo-cutover.md) records them and the clean-up that
+is left. This page is the **every release** loop.
 
 Package version is the static `[project].version` in `pyproject.toml` (not derived
 from the git tag). Two more packages are published from the same tag and repeat it:
@@ -25,8 +24,8 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
       in-flight OpenSpec changes you intended for this version. The 2026-07-28
       debt-ledger pay-list is closed
       (`review/archive/2026-07-28-debt-ledger/SUMMARY.md`).
-- [ ] First public release only: cutover runbook complete — see
-      `dev-docs/release-repo-cutover.md`; the repo is already named `archivey`.
+- [ ] Nothing in the one-time publishing setup changed since the last release (a new
+      package or a renamed workflow needs its own; see the header of `publish.yml`).
       Do a TestPyPI dry run first (§6).
 - [ ] First release of a new package only (next: `archivey-package-formats`): you
       own its name on PyPI and TestPyPI since before `main` asked for the package (a
@@ -192,7 +191,7 @@ operation slower, and the comparison against the previous tag is how that shows.
 - [x] `SECURITY.md` present with a disclosure path (required before any public
       “safe extraction” marketing).
 - [ ] `pyproject.toml` metadata: name, description, classifiers, URLs, extras ↔
-      capabilities (`packaging-and-extras` spec).
+      capabilities ([`packaging.md`](topics/packaging.md)).
 - [ ] Free-threading / platform support statement matches CI: the `3.13t` job runs
       the full suite on the zero-dep core, then again with the GIL-safe
       `[free-threaded]` extra (`docs/install.md`).

@@ -7,6 +7,7 @@ import io
 import lzma
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -14,12 +15,15 @@ import sys
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import BinaryIO, Self
+from typing import TYPE_CHECKING, Any, BinaryIO, Self
 
 import pytest
 
 from archivey.internal.streams.streamtools.binaryio import is_seekable
 from tests.conftest import CPYTHON
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 
 def open_mode(source: object, *, streaming: bool) -> dict[str, bool]:
@@ -635,6 +639,9 @@ def assert_seek_underflow_matches_bytesio(stream: BinaryIO) -> None:
     ``ValueError("Invalid offset")`` on the relative case, which a backend translator
     (ZIP) then reported as ``CorruptionError`` on an undamaged archive.
     """
+    # Before any read, where a forward seek may be deferred to the next read.
+    stream.seek(1)
+    assert stream.seek(-(1 << 30), io.SEEK_END) == 0
     content = stream.read()
     # A seek inside the member: a seek past the end is not what this test is about.
     start = min(5, len(content))
@@ -911,3 +918,279 @@ class OverReadsOnce(io.RawIOBase):
             self._broken = False
             return self._data.read(n + 1)
         return self._data.read(n)
+
+
+#: The message of a failure of :class:`FailsOnce`, or of a stall.
+FAILED_ONCE = "the source failed once|returned no data without reaching EOF"
+
+
+def fail_or_stall(stalls: bool) -> Any:
+    """What a source that fails once and takes nothing does: raise, or stall, which is
+    to return ``None``. Of a source that cannot seek, archivey reads on only after a stall."""
+    if stalls:
+        return None
+    raise OSError("the source failed once")
+
+
+class FailsOnce(io.RawIOBase):
+    """A source that raises one ``OSError``, as a network share does, and works again.
+    A pipe stalls instead (:func:`fail_or_stall`).
+
+    :meth:`arm` says where: at the next read, or at the first read that starts at
+    ``at`` (a read before it stops there, since a raw stream may return short). The
+    read that raises moves nothing. ``seekable=False`` makes it a pipe.
+    """
+
+    def __init__(self, data: bytes, *, seekable: bool = True) -> None:
+        super().__init__()
+        self._bytes = io.BytesIO(data)
+        self._can_seek = seekable
+        self._armed = False
+        self._at: int | None = None
+
+    def arm(self, at: int | None = None) -> None:
+        self._armed = True
+        self._at = at
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return self._can_seek
+
+    def tell(self) -> int:
+        if not self._can_seek:
+            raise io.UnsupportedOperation("tell")
+        return self._bytes.tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if not self._can_seek:
+            raise io.UnsupportedOperation("seek")
+        return self._bytes.seek(offset, whence)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        # Every view released here: PyPy frees an unreleased one late.
+        with memoryview(b) as view, view.cast("B") as flat:
+            size = len(flat)
+            if self._armed:
+                left = 0 if self._at is None else self._at - self._bytes.tell()
+                if left == 0:
+                    self._armed = False
+                    return fail_or_stall(not self._can_seek)
+                if left > 0:
+                    size = min(size, left)
+            data = self._bytes.read(size)
+            flat[: len(data)] = data
+        return len(data)
+
+
+class FailsOnceAtCall(io.BytesIO):
+    """A stream whose read or seek number ``fail_at`` (from 1) raises once.
+
+    A read that raises has taken nothing. With ``seek_moves`` a seek that raises has
+    moved part of the way first, as a decoder's does when it decodes what it skips;
+    ``tell()`` is right either way. With ``stalls`` a read returns ``None`` instead of
+    raising, as a pipe with nothing ready does.
+    """
+
+    def __init__(
+        self,
+        data: bytes,
+        fail_at: int,
+        *,
+        seekable: bool,
+        seek_moves: bool,
+        stalls: bool = False,
+    ) -> None:
+        super().__init__(data)
+        self._can_seek = seekable
+        self._seek_moves = seek_moves
+        self._stalls = stalls
+        self._calls = 0
+        self._fail_at = fail_at
+        self.failed = False
+
+    def fail_at_call(self, n: int) -> None:
+        """Fail at the ``n``-th call from here."""
+        self._fail_at = self._calls + n
+
+    def _fails(self) -> bool:
+        self._calls += 1
+        if self._calls != self._fail_at:
+            return False
+        self.failed = True
+        return True
+
+    def seekable(self) -> bool:
+        return self._can_seek
+
+    def tell(self) -> int:
+        if not self._can_seek:
+            raise io.UnsupportedOperation("tell")
+        return super().tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if not self._can_seek:
+            raise io.UnsupportedOperation("seek")
+        if self._fails():
+            if self._seek_moves:
+                here = super().tell()
+                target = super().seek(offset, whence)
+                super().seek((here + target) // 2)
+            return fail_or_stall(stalls=False)
+        return super().seek(offset, whence)
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if self._fails():
+            return fail_or_stall(self._stalls)
+        return super().read(n)
+
+    def read1(self, n: int | None = -1, /) -> bytes:
+        return self.read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        if self._fails():
+            return fail_or_stall(self._stalls)
+        return super().readinto(b)
+
+
+_SEEKING_CALLS = [
+    ("read", 5),
+    ("read", 70),
+    ("seek", 200),
+    ("read", 30),
+    ("seek", 10),
+    ("read", 20),
+    ("seek", 93),
+    ("read", 3),
+    ("seek", 60),
+    ("read", 10),
+    ("read", -1),
+    ("seek", 3),
+    ("read", -1),
+]
+_FORWARD_CALLS = [("read", 5), ("read", 70), ("read", 1), ("read", 300), ("read", -1)]
+
+
+def check_every_failure_can_be_retried(
+    open_over: Callable[[Callable[[bytes], FailsOnceAtCall]], BinaryIO],
+    *,
+    seekable: bool = True,
+    seek_moves: bool = False,
+    stalls: bool = False,
+) -> int:
+    """Make the inner of a stream fail once at each of its reads and seeks in turn, and
+    hold the stream to INV-4 after it: the next call returns the bytes from ``tell()``
+    or raises, and never other bytes. Returns how many failures were tried.
+
+    ``open_over`` builds the stream; it wraps each inner's bytes with the function it is
+    given (the inners of one stream fail in turn too).
+    """
+    calls = _SEEKING_CALLS if seekable else _FORWARD_CALLS
+
+    def build() -> tuple[BinaryIO, list[FailsOnceAtCall]]:
+        inners: list[FailsOnceAtCall] = []
+
+        def wrap(data: bytes) -> FailsOnceAtCall:
+            inner = FailsOnceAtCall(
+                data, 0, seekable=seekable, seek_moves=seek_moves, stalls=stalls
+            )
+            inners.append(inner)
+            return inner
+
+        return open_over(wrap), inners
+
+    clean, inners = build()
+    whole = clean.read()
+    clean.close()
+    tried = 0
+    for index in range(len(inners)):
+        for then_seek in (False, True) if seekable else (False,):
+            fail_at = 0
+            met = True
+            while met:
+                fail_at += 1
+                stream, inners = build()
+                inners[index].fail_at_call(fail_at)
+                try:
+                    _retry_one(
+                        stream, calls, whole, then_seek=then_seek, seekable=seekable
+                    )
+                finally:
+                    stream.close()
+                # A buffer may hold the error for its next read, which a seek drops.
+                met = inners[index].failed
+                tried += met
+    return tried
+
+
+def _retry_one(
+    stream: BinaryIO,
+    calls: list[tuple[str, int]],
+    whole: bytes,
+    *,
+    then_seek: bool,
+    seekable: bool,
+) -> None:
+    """Make ``calls`` until one raises, then check the calls after it."""
+    at = 0
+    for step, (name, argument) in enumerate(calls):
+        where = f"after call {step}, {name}({argument})"
+        try:
+            result = getattr(stream, name)(argument)
+        except OSError as exc:
+            if not re.search(FAILED_ONCE, str(exc)):
+                raise
+            # A stream that cannot say where it is returned nothing from this read.
+            now = stream.tell() if seekable else at
+            if name == "read":
+                assert now == at, where
+            try:
+                if then_seek:
+                    now = stream.seek(7)
+                parts = [stream.read(50)]
+                parts += iter(lambda: stream.read(64), b"")
+            except (OSError, ValueError):
+                return  # raising again keeps the rule
+            assert b"".join(parts) == whole[now:], where
+            return
+        if name == "read":
+            assert result == whole[at : at + len(result)], where
+            at += len(result)
+        else:
+            at = result
+
+
+class TransientSourceError(OSError):
+    """The source's own error, gone on the next call."""
+
+
+class FailsAfter(io.BytesIO):
+    """A source that raises ``error`` from one read (or seek), ``fail_after`` calls
+    after it is armed, and works before and after it."""
+
+    fail_after: int | None = None
+    on = "read"
+    fired = False
+    error: BaseException = TransientSourceError("the source failed once")
+
+    def _count(self, kind: str) -> None:
+        if self.fail_after is None or kind != self.on:
+            return
+        if self.fail_after == 0:
+            self.fail_after = None
+            self.fired = True
+            raise self.error
+        self.fail_after -= 1
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._count("read")
+        return super().read(size)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._count("read")
+        return super().readinto(buffer)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._count("seek")
+        return super().seek(offset, whence)

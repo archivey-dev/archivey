@@ -136,6 +136,15 @@ def _nest_error(message: str, stamp: object) -> Exception:
     return own_refusal(AlwaysStopResourceLimitError(message), stamp)
 
 
+# The most one read asks of its decoder at once under ``max_nest_decoded_bytes``: how
+# far the reads of a nest can pass the cap (``NestDraws``).
+CAPPED_STEP = 1 << 16
+# The same with no nest cap, where only a listing pass's own cap applies: wide enough to
+# cost nothing, and still keeps a decoder that sizes a buffer by the count it is asked
+# for from being asked for the whole room.
+UNCAPPED_STEP = 1 << 24
+
+
 class NestAccount:
     """The totals one nest shares, owned by its outermost reader.
 
@@ -209,13 +218,16 @@ class NestDraws:
     same way. In a nest of one level, the read that crosses the cap decodes one byte
     more than the cap. Across levels the bound is looser: to fill an inner reader's
     read, its decoder reads through the outer reader's member stream, which draws on
-    the same account after the inner read sized itself. So the crossing read can go
-    past the cap by the bytes the outer levels decode to fill it. Every read is sized
-    against the room when it starts, and the first draw past the cap raises, so on
-    one thread the total stays at or under about twice the cap at any depth. That
-    cap is the outermost one that counts: an outer reader sizes its reads against
-    its own cap, not a stricter one a child sets. Readers on other threads size
-    their reads against the same room, so each can overshoot by one read.
+    the same account after the inner read sized itself. So a read goes in steps of at
+    most ``CAPPED_STEP``, and since the first draw past the cap raises, reads on one
+    thread pass the cap by at most one step, at any depth. What decodes in one go (a
+    forward seek's gap, the start of a solid RAR, a 7z header stored compressed) is not
+    split: it is refused when it does not fit what is left (a gap in a stream of unknown
+    size is then read through in steps instead), but the bytes the outer
+    levels decode for it can pass the cap by its size, so the total stays under about
+    twice the cap. That cap is the outermost one that counts: an outer reader sizes its
+    reads against its own cap, not a stricter one a child sets. Readers on other threads
+    size their reads against the same room, so each can overshoot by one step.
     """
 
     __slots__ = (
@@ -315,10 +327,18 @@ class NestDraws:
     def _read_cap(self, want: int) -> int:
         """How many of ``want`` bytes to decode next: all of them while there is room,
         else one past what is left, so the draw of that read raises. Raises at once if
-        the nest is already spent."""
+        the nest is already spent.
+
+        It does not apply the step (``_step``): a caller that can ask its decoder again
+        asks for at most one step at a time and goes on until the count is full. One
+        that cannot would return a short read, which means the end (ADR 0014)."""
         self._check_bytes_left()
         room = self._bytes_room()
         return want if room is None else min(want, room + 1)
+
+    def _step(self) -> int:
+        """The most one read may ask of a decoder at once."""
+        return UNCAPPED_STEP if self._max_decoded_bytes is None else CAPPED_STEP
 
     def _draw_bytes(self, n: int, *, force: bool = False) -> None:
         """Count ``n`` decoded bytes; raise once the total passes the cap. The bytes

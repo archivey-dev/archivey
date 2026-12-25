@@ -16,7 +16,7 @@ The dialects differ in how a name longer than 15 bytes is stored:
   ``\\0`` in Windows libraries), and a member named ``/123`` takes the long name at
   offset 123 of that table. The table comes before the members that use it, so the
   walk keeps it. The symbol table is a member named ``/`` (``/SYM64/`` for 64-bit
-  offsets).
+  offsets); Windows libraries can hold more of them (``_GNU_SYMBOL_TABLES``).
 - **BSD** (and macOS): a short name is stored as it is. A member named ``#1/20`` has a
   20-byte name at the **start of its data area**, which the header's size counts, so
   its data starts after the name rather than after the header. macOS pads that name
@@ -82,7 +82,14 @@ HEADER_SIZE = 60
 _HEADER_END = b"`\n"
 # A BSD name longer than this is damage: no file system takes a path this long.
 MAX_NAME_BYTES = 64 * 1024
-_GNU_SYMBOL_TABLES = (b"/", b"/SYM64/")
+_GNU_SYMBOL_TABLES = (
+    b"/",
+    b"/SYM64/",
+    # Windows libraries hold these beside ``/``: the symbols of an ARM64EC library, and
+    # an undocumented hash map in the Windows 11 SDK's (LLVM's ``Archive.cpp``).
+    b"/<ECSYMBOLS>/",
+    b"/<XFGHASHMAP>/",
+)
 _BSD_SYMBOL_TABLES = (
     b"__.SYMDEF",
     b"__.SYMDEF SORTED",

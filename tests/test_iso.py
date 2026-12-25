@@ -8,6 +8,7 @@ import builtins
 import contextlib
 import io
 import os
+import shutil
 import struct
 import subprocess
 from collections.abc import Callable, Generator
@@ -47,6 +48,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.types import CompressionAlgorithm, CompressionMethod, FormatSupport
 from tests.conftest import requires, requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.iso_minimal import _both32, _record, minimal_iso
 from tests.streams_util import (
     FactSizedReadRecorder,
     NonSeekableBytesIO,
@@ -692,7 +694,7 @@ def test_max_metadata_bytes_is_one_budget_for_the_whole_image() -> None:
 
 def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
     # A genuine OSError (missing file) is unrelated to ISO decoding and must propagate
-    # unchanged, not be reclassified as CorruptionError (error-handling spec).
+    # unchanged, not be reclassified as CorruptionError (topics/errors.md).
     missing = tmp_path / "does-not-exist.iso"
     with pytest.raises(FileNotFoundError):
         open_archive(missing, format=ArchiveFormat.ISO)
@@ -2086,6 +2088,60 @@ def test_every_cut_of_an_image_is_truncated_or_opens() -> None:
             raise AssertionError(f"udf={udf}: the image cut at {cut} read whole")
 
 
+def _cut_report(image: bytes, **kwargs: Any) -> list[ArchiveEofContext]:
+    with open_archive(io.BytesIO(image), **kwargs) as ar:
+        found = []
+        for diagnostic in ar.diagnostics.retained:
+            if diagnostic.code is DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING:
+                assert isinstance(diagnostic.context, ArchiveEofContext)
+                found.append(diagnostic.context)
+        return found
+
+
+def _padded_image(blocks: int) -> bytes:
+    """An image whose volume space counts ``blocks`` of zeros after its last file."""
+    image = bytearray(_three_file_image(udf=False))
+    end = len(image)
+    assert end % 2048 == 0
+    space = struct.unpack_from("<I", image, 16 * 2048 + 80)[0]
+    assert space * 2048 == end
+    _set_extent(image, 16 * 2048 + 80, space + blocks)
+    return bytes(image) + bytes(blocks * 2048)
+
+
+def test_an_image_cut_inside_a_file_reports_the_cut() -> None:
+    from archivey.exceptions import TruncatedError
+
+    image = _three_file_image(udf=False)
+    cut = image[: image.index(b"C" * 5000) + 4999]
+    (context,) = _cut_report(cut)
+    assert context.format == "iso"
+    assert context.expected_marker == "end_of_volume_space"
+    assert context.observed_kind == "short"
+    assert context.expected_bytes == len(image)
+    assert context.observed_bytes == len(cut)
+    with open_archive(io.BytesIO(cut)) as ar:
+        assert ar.read("d/f1") == b"B" * 5000
+        with pytest.raises(TruncatedError):
+            ar.read("d/f2")
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(
+            io.BytesIO(cut),
+            config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT),
+        )
+
+
+@pytest.mark.parametrize(
+    ("missing", "reported"), [(0, False), (1, False), (150, False), (151, True)]
+)
+def test_missing_padding_is_silent_up_to_what_mkisofs_adds(
+    missing: int, reported: bool
+) -> None:
+    image = _padded_image(200)
+    cut = image[: len(image) - missing * 2048]
+    assert bool(_cut_report(cut)) is reported
+
+
 def _set_extent(image: bytearray, at: int, value: int) -> None:
     """Write a both-endian 32-bit field: little-endian at ``at``, big at ``at + 4``."""
     struct.pack_into("<I", image, at, value)
@@ -3145,3 +3201,162 @@ def test_strip_version_rules(
     name: str, listed: bool, expected: tuple[str, int | None]
 ) -> None:
     assert _strip_version(name, listed=listed) == expected
+
+
+# ── Records of the minimal image, edited ─────────────────────────────────────────────
+
+_BLOCK = 2048
+_ROOT = 20 * _BLOCK
+
+
+def _padded_record(
+    ident: bytes, extent: int, length: int, system_use: bytes = b"", *, is_dir: bool
+) -> bytes:
+    body = _record(ident, extent, length, is_dir=is_dir) + system_use
+    body += bytes(len(body) % 2)
+    return bytes([len(body)]) + body[1:]
+
+
+def _symlink_image(components: bytes) -> bytes:
+    """A Rock Ridge image holding one symlink, ``link``, with these ``SL``
+    components."""
+    extension = b"RRIP_1991A"
+    root_entries = (
+        b"SP\x07\x01\xbe\xef\x00"
+        b"ER" + bytes([8 + len(extension), 1, len(extension), 0, 0, 1]) + extension
+    )
+    link = b"NM\x09\x01\x00link" + b"SL" + bytes([5 + len(components), 1, 0])
+    root = (
+        _padded_record(b"\x00", 20, _BLOCK, root_entries, is_dir=True)
+        + _padded_record(b"\x01", 20, _BLOCK, is_dir=True)
+        + _padded_record(b"LINK.;1", 21, 0, link + components, is_dir=False)
+    )
+    image = bytearray(minimal_iso())
+    image[_ROOT : _ROOT + _BLOCK] = root.ljust(_BLOCK, b"\0")
+    return bytes(image)
+
+
+@pytest.mark.parametrize(
+    ("components", "target"),
+    [
+        # What genisoimage 1.1.11 and xorriso 1.5.6 write for this target.
+        (b"\x04\x00\x00\x03lib\x08\x00\x00\x04x.so", "../lib//x.so"),
+        (b"\x08\x00\x00\x03lib\x08\x00\x00\x04x.so", "/lib//x.so"),
+        (b"\x08\x00\x00\x03lib", "/lib"),
+        (b"\x08\x00", "/"),
+        (b"\x08\x00\x08\x00\x00\x03lib", "//lib"),
+        # No writer runs a component on into a ROOT one; Linux ends it there too.
+        (b"\x01\x03lib\x08\x00\x00\x01x", "lib/x"),
+    ],
+)
+def test_an_empty_component_in_a_link_target_keeps_what_is_before_it(
+    components: bytes, target: str
+) -> None:
+    with open_archive(io.BytesIO(_symlink_image(components))) as reader:
+        assert reader.info.extra["iso.namespace"] == "rock_ridge"
+        (member,) = reader.members()
+        assert member.name == "link"
+        assert member.link_target == target
+
+
+@pytest.mark.parametrize("tool", ["genisoimage", "xorriso"])
+def test_a_link_target_with_a_double_slash_lists_as_written(
+    tool: str, tmp_path: Path
+) -> None:
+    if shutil.which(tool) is None:
+        pytest.skip(f"{tool} is not installed")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    try:
+        os.symlink("../lib//x.so", tree / "link")
+    except OSError:
+        pytest.skip("symlinks are not available")
+    command = [tool, "-as", "mkisofs"] if tool == "xorriso" else [tool]
+    image = tmp_path / "x.iso"
+    subprocess.run(
+        [*command, "-quiet", "-R", "-o", str(image), str(tree)],
+        check=True,
+        capture_output=True,
+    )
+    with open_archive(image) as reader:
+        assert reader.get("link").link_target == "../lib//x.so"
+
+
+def _patch_file_record(
+    image: bytearray, *, length: int, xar_blocks: int = 0, unit: int = 0, gap: int = 0
+) -> None:
+    """Edit the one file record of ``minimal_iso``."""
+    at = image.index(b"HELLO.TXT;1", _ROOT) - 33
+    image[at + 1] = xar_blocks
+    image[at + 10 : at + 18] = _both32(length)
+    image[at + 26] = unit
+    image[at + 27] = gap
+
+
+def test_a_files_data_starts_after_its_extended_attribute_record() -> None:
+    """A record's second byte is the length, in blocks, of an Extended Attribute
+    Record at the start of the extent; the data length does not count it."""
+    data = b"the file's own data\n"
+    image = bytearray(minimal_iso(data=b"\xaa" * _BLOCK + data))
+    _patch_file_record(image, length=len(data), xar_blocks=1)
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.read("HELLO.TXT") == data
+
+
+@pytest.mark.parametrize("which", ["root", "sub"])
+def test_a_directorys_records_start_after_its_extended_attribute_record(
+    which: str,
+) -> None:
+    listing = (
+        _record(b"\x00", 21, _BLOCK, is_dir=True)
+        + _record(b"\x01", 20, _BLOCK, is_dir=True)
+        + _record(b"IN.TXT;1", 23, 3, is_dir=False)
+    ).ljust(_BLOCK, b"\0")
+    image = bytearray(minimal_iso(data=b"\xaa" * _BLOCK + listing + b"in\n"))
+    if which == "root":
+        record_at = 16 * _BLOCK + 156
+    else:
+        record_at = image.index(b"HELLO.TXT;1", _ROOT) - 33
+        image[record_at + 25] = 2  # a directory now
+    image[record_at + 1] = 1
+    image[record_at + 2 : record_at + 10] = _both32(21)
+    image[record_at + 10 : record_at + 18] = _both32(_BLOCK)
+    name = "IN.TXT" if which == "root" else "HELLO.TXT;1/IN.TXT"
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.read(name) == b"in\n"
+
+
+def test_an_interleaved_file_lists_and_its_read_is_refused() -> None:
+    """Its extent holds gaps between the units, which are other files' blocks."""
+    blocks = b"".join(bytes([65 + i]) * _BLOCK for i in range(3))
+    image = bytearray(minimal_iso(data=blocks))
+    _patch_file_record(image, length=2 * _BLOCK, unit=1, gap=1)
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.get("HELLO.TXT").size == 2 * _BLOCK
+        with pytest.raises(UnsupportedFeatureError, match="interleaved"):
+            reader.read("HELLO.TXT")
+
+
+def test_a_file_unit_size_without_a_gap_is_contiguous() -> None:
+    image = bytearray(minimal_iso(data=b"A" * 3 * _BLOCK))
+    _patch_file_record(image, length=3 * _BLOCK, unit=1)
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.read("HELLO.TXT") == b"A" * 3 * _BLOCK
+
+
+def test_an_interleaved_section_refuses_the_whole_multi_extent_file() -> None:
+    image = bytearray(minimal_iso(data=b"A" * _BLOCK + b"B" * _BLOCK))
+    at = image.index(b"HELLO.TXT;1", _ROOT) - 33
+    size = image[at]
+    second = bytearray(image[at : at + size])
+    image[at + 25] = 0x80  # more records follow
+    image[at + 10 : at + 18] = _both32(_BLOCK)
+    second[2:10] = _both32(22)
+    second[10:18] = _both32(_BLOCK)
+    second[26:28] = b"\x01\x01"
+    image[at + size : at + 2 * size] = second
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        (member,) = reader.members()
+        assert member.size == 2 * _BLOCK
+        with pytest.raises(UnsupportedFeatureError, match="interleaved"):
+            reader.read(member)

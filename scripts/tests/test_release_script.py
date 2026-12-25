@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -204,6 +205,21 @@ def test_dry_run_changes_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "+ git switch -c release/v0.9.9.dev0" in out
     assert "+ gh pr create" in out
+
+
+def test_the_pull_requests_have_titles_the_title_check_accepts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commit subject too, so that it reads like its pull request."""
+    title_check = ROOT / "scripts" / "review" / "pr_title.py"
+    for args in (["start", "0.9.9"], ["finish", "0.9.9.dev0"]):
+        capsys.readouterr()
+        assert release.main(["--dry-run", *args]) == 0
+        out = capsys.readouterr().out
+        titles = re.findall(r"(?:--title|commit -m) '([^']+)'", out)
+        assert len(titles) == 2, out
+        for title in titles:
+            subprocess.run([sys.executable, str(title_check), title], check=True)
 
 
 def test_start_refuses_before_changing_anything(

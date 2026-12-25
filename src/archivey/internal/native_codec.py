@@ -60,9 +60,13 @@ class NativeTarget:
     modules (:attr:`~archivey.formats.CodecHandler.speedups`), and what the path
     names, imported at the first build in this process. A stream of many small
     frames builds one object per frame, and each would otherwise read and import them
-    again."""
+    again.
 
-    __slots__ = ("_built", "errors", "floor", "path", "speedups")
+    ``origin`` is the file of the module :attr:`path` names when that module is the
+    installed package's own: a decoder child runs that file, and imports nothing by the
+    module's name. ``load`` imports it in this process, with the package's own check."""
+
+    __slots__ = ("_built", "_load", "errors", "floor", "origin", "path", "speedups")
 
     def __init__(
         self,
@@ -70,8 +74,12 @@ class NativeTarget:
         floor: str,
         errors: frozenset[str],
         speedups: tuple[str, ...] = (),
+        origin: str | None = None,
+        load: Callable[[str], Any] | None = None,
     ) -> None:
         self.path = path
+        self.origin = origin
+        self._load = load
         self.floor = floor
         self.errors = errors
         self.speedups = speedups
@@ -83,14 +91,22 @@ class NativeTarget:
         if built is None:
             # Resolved by the code the child runs, so the two cannot disagree on a
             # path.
-            built = self._built = _load_native(self.path)
+            load = self._load
+            built = self._built = (
+                _load_native(self.child_path) if load is None else load(self.path)
+            )
         return built
+
+    @property
+    def child_path(self) -> str:
+        """:attr:`path` as a decoder child is asked for it."""
+        return self.path if self.origin is None else f"{self.path}|{self.origin}"
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
         return (
             NativeTarget,
-            (self.path, self.floor, self.errors, self.speedups),
+            (self.path, self.floor, self.errors, self.speedups, self.origin),
         )
 
 
@@ -130,13 +146,14 @@ def build_native(
         kwargs = {**kwargs, "libraries": allowed}
     if isolates(speedups.isolation, native.floor):
         built: Any = _child_native(
-            native.path,
+            native.child_path,
             speedups.isolation,
             native.floor,
             errors,
             args,
             kwargs,
             optional=optional,
+            stream=speedups.stream,
         )
         if built is None:
             return None
@@ -352,6 +369,7 @@ def _child_native(
     kwargs: dict[str, Any],
     *,
     optional: bool,
+    stream: object,
 ) -> ChildNative | None:
     """The object in a decoder child. When no child can start: ``None`` for an
     ``optional`` speed-up, which then cannot run (the handler decodes in Python, as
@@ -373,6 +391,7 @@ def _child_native(
             known={("*", "KernelPanic"): _NativePanic},
             setting=setting,
             native_errors=errors,
+            stream=stream,
         )
     except DecoderChildStartError as exc:
         if optional:

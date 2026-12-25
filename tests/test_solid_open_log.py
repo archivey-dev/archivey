@@ -1,8 +1,9 @@
 """``SOLID_OPEN_REDECOMPRESSES``: an ``open()`` that decodes a solid block again.
 
-On a 7z folder or a solid RAR each ``open()`` decodes the member's block from its
-start, so an open whose member sits past bytes an earlier open decoded decodes them
-again. The first such open records the diagnostic once per reader, logged at INFO on
+A solid RAR decodes a member's block from its start on each ``open()``, so an open
+whose member sits past bytes an earlier open decoded decodes them again. A 7z reader
+keeps the last decoder, so only an open it cannot serve starts the folder over. The
+first open that decodes again records the diagnostic once per reader, logged at INFO on
 ``archivey.backends``; a policy that raises on it stops every such open. A compressed
 TAR keeps one decoder position across opens, so it never logs (its backward seeks are
 ``STREAM_REWIND_REDECOMPRESSES``), and neither does a ``DIRECT`` reader.
@@ -72,8 +73,9 @@ def test_an_open_that_decodes_a_7z_folder_again_logs_once(
     caplog.set_level(logging.INFO, logger=_LOGGER)
     with open_archive(_SOLID_7Z) as reader:
         assert reader.cost.access_cost is AccessCost.SOLID
-        assert reader.read("a.txt") == _data("a.txt")
+        assert reader.read("b.txt") == _data("b.txt")
         assert _records(caplog) == []
+        # b's decoder stands past it: reading b again starts the folder over.
         assert reader.read("b.txt") == _data("b.txt")
         (record,) = _records(caplog)
         assert record.levelno == logging.INFO
@@ -81,7 +83,7 @@ def test_an_open_that_decodes_a_7z_folder_again_logs_once(
         assert "solid_three_members.7z" in message
         assert "'b.txt' decoded again 50 bytes" in message
         assert "stream_members()" in message
-        reader.read("c.txt")
+        reader.read("a.txt")
         with reader.open("b.txt") as stream:
             stream.read()
         assert len(_records(caplog)) == 1
@@ -97,8 +99,42 @@ def test_reading_the_first_member_again_does_not_log(
         reader.read("a.txt")
         reader.read("a.txt")
         assert _records(caplog) == []
+        reader.read("c.txt")
         reader.read("b.txt")
         assert len(_records(caplog)) == 1
+
+
+@pytest.mark.parametrize("names", [_NAMES, ("a.txt", "c.txt"), ("b.txt", "c.txt")])
+def test_reading_a_7z_folder_forward_does_not_log(names: tuple[str, ...]) -> None:
+    """Each open goes on from where the last one left the decoder."""
+    policy = DiagnosticPolicy(raise_on={DiagnosticCode.SOLID_OPEN_REDECOMPRESSES})
+    with open_archive(
+        _SOLID_7Z, config=ArchiveyConfig(diagnostic_policy=policy)
+    ) as reader:
+        for name in names:
+            assert reader.read(name) == _data(name)
+        assert reader.diagnostics.counts == {}
+
+
+def test_bytes_a_forward_open_returned_do_not_count_as_skipped() -> None:
+    """a and b were read, each by its own open, and c after them. Reading b again
+    decodes a again; b's own bytes were returned to the caller, not skipped."""
+    with open_archive(_SOLID_7Z) as reader:
+        for name in (*_NAMES, "b.txt"):
+            reader.read(name)
+        (diagnostic,) = reader.diagnostics.retained
+        assert isinstance(diagnostic.context, SolidReopenContext)
+        assert diagnostic.context.bytes_again == 50
+
+
+def test_bytes_a_forward_open_skipped_count() -> None:
+    """a was read, then c, which skipped b. Reading b decodes a and b again."""
+    with open_archive(_SOLID_7Z) as reader:
+        for name in ("a.txt", "c.txt", "b.txt"):
+            reader.read(name)
+        (diagnostic,) = reader.diagnostics.retained
+        assert isinstance(diagnostic.context, SolidReopenContext)
+        assert diagnostic.context.bytes_again == 100
 
 
 @pytest.mark.parametrize(
@@ -151,8 +187,8 @@ def test_each_reader_logs_its_own_record(caplog: pytest.LogCaptureFixture) -> No
     path = _SOLID_7Z
     for _ in range(2):
         with open_archive(path) as reader:
-            reader.read("a.txt")
             reader.read("b.txt")
+            reader.read("a.txt")
     assert len(_records(caplog)) == 2
 
 
@@ -180,18 +216,18 @@ def test_a_direct_archive_never_logs(
 def test_a_failed_open_does_not_count(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger=_LOGGER)
     with open_archive(_SOLID_7Z) as reader:
-        reader.read("a.txt")
+        reader.read("b.txt")
         with pytest.raises(KeyError):
             reader.open("missing.txt")
         assert _records(caplog) == []
-        reader.read("b.txt")
+        reader.read("a.txt")
         assert len(_records(caplog)) == 1
 
 
 def test_concurrent_opens_log_one_record(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger=_LOGGER)
     with open_archive(_SOLID_7Z, concurrent_operations=True) as reader:
-        reader.read("a.txt")
+        reader.read("c.txt")
         barrier = threading.Barrier(2)
         errors: list[BaseException] = []
 
@@ -202,7 +238,8 @@ def test_concurrent_opens_log_one_record(caplog: pytest.LogCaptureFixture) -> No
             except BaseException as exc:  # noqa: BLE001 - re-raised in the main thread
                 errors.append(exc)
 
-        threads = [threading.Thread(target=read, args=(n,)) for n in ("b.txt", "c.txt")]
+        # Neither can go on from the other's decoder, whichever is first.
+        threads = [threading.Thread(target=read, args=(n,)) for n in ("b.txt", "b.txt")]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -247,32 +284,32 @@ def test_the_cli_drops_the_advice_for_its_own_opens() -> None:
     err = io.StringIO()
     with cli_logging(verbose=True, err=err):
         with open_archive(path) as reader, cli_opens_members():
-            reader.read("a.txt")
             reader.read("b.txt")
+            reader.read("a.txt")
         assert "is solid" not in err.getvalue()
         with open_archive(path) as reader:
-            reader.read("a.txt")
             reader.read("b.txt")
+            reader.read("a.txt")
     assert "INFO: Archive" in err.getvalue()
     assert "is solid" in err.getvalue()
 
 
 def test_the_first_redecode_is_one_recorded_diagnostic() -> None:
     with open_archive(_SOLID_7Z) as reader:
-        reader.read("a.txt")
-        # c decodes a again: the first, and only, record.
         reader.read("c.txt")
+        # b decodes a and itself again: the first, and only, record.
         reader.read("b.txt")
         reader.read("a.txt")
+        reader.read("b.txt")
         assert reader.diagnostics.counts == {
             DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1
         }
         (diagnostic,) = reader.diagnostics.retained
         assert diagnostic.context == SolidReopenContext(
             archive_name=diagnostic.context.archive_name,
-            member_name="c.txt",
-            member_id=reader.get("c.txt").member_id,
-            bytes_again=50,
+            member_name="b.txt",
+            member_id=reader.get("b.txt").member_id,
+            bytes_again=100,
         )
 
 
@@ -280,15 +317,15 @@ def test_raise_on_stops_every_redecoding_open_and_closes_its_stream() -> None:
     policy = DiagnosticPolicy(raise_on={DiagnosticCode.SOLID_OPEN_REDECOMPRESSES})
     config = ArchiveyConfig(diagnostic_policy=policy)
     with open_archive(_SOLID_7Z, config=config) as reader:
-        assert reader.read("a.txt") == _data("a.txt")
-        # b decodes a again: refused.
+        assert reader.read("c.txt") == _data("c.txt")
+        # b decodes a and itself again: refused.
         with pytest.raises(DiagnosticRaisedError):
             reader.read("b.txt")
         # The guard does not disarm after the first raise. That this open gets as far
         # as the policy, rather than an ArchiveyUsageError for a second live stream,
         # shows the refused open released its slot.
         with pytest.raises(DiagnosticRaisedError):
-            reader.read("c.txt")
+            reader.read("a.txt")
 
 
 def test_a_refused_open_decodes_nothing_and_is_not_counted(
@@ -297,7 +334,7 @@ def test_a_refused_open_decodes_nothing_and_is_not_counted(
     policy = DiagnosticPolicy(raise_on={DiagnosticCode.SOLID_OPEN_REDECOMPRESSES})
     config = ArchiveyConfig(diagnostic_policy=policy)
     with open_archive(_SOLID_7Z, config=config) as reader:
-        assert reader.read("a.txt") == _data("a.txt")
+        assert reader.read("b.txt") == _data("b.txt")
         opened: list[str] = []
         real = type(reader)._open_member_handle
 
@@ -307,12 +344,12 @@ def test_a_refused_open_decodes_nothing_and_is_not_counted(
 
         monkeypatch.setattr(type(reader), "_open_member_handle", spy)
         with pytest.raises(DiagnosticRaisedError):
-            reader.read("b.txt")
-        # Refused before the member's open, which decodes the folder's prefix.
+            reader.read("a.txt")
+        # Refused before the member's open, which starts the folder over.
         assert opened == []
-        # The refused open did not decode, so reading a again decodes nothing again.
-        assert reader.read("a.txt") == _data("a.txt")
-        assert opened == ["a.txt"]
+        # The refused open left the kept decoder where it was: c goes on from it.
+        assert reader.read("c.txt") == _data("c.txt")
+        assert opened == ["c.txt"]
 
 
 def test_an_open_that_fails_is_not_recorded_as_decoded(
@@ -332,15 +369,15 @@ def test_an_open_that_fails_is_not_recorded_as_decoded(
 
         monkeypatch.setattr(type(reader), "_open_member_handle", refuse)
         with pytest.raises(CorruptionError):
-            reader.read("a.txt")
+            reader.read("c.txt")
         monkeypatch.setattr(type(reader), "_open_member_handle", real)
-        assert failed == ["a.txt"]
+        assert failed == ["c.txt"]
         # Nothing was decoded, so b decodes nothing again.
         assert reader.read("b.txt") == _data("b.txt")
         assert reader.diagnostics.counts == {}
-        # b is recorded: c decodes it again, and is refused.
+        # b is recorded: a starts the folder over, and is refused.
         with pytest.raises(DiagnosticRaisedError):
-            reader.read("c.txt")
+            reader.read("a.txt")
 
 
 def _concurrent_first_opens(reader) -> None:
@@ -354,7 +391,7 @@ def _concurrent_first_opens(reader) -> None:
         except BaseException as exc:  # noqa: BLE001 - re-raised in the main thread
             errors.append(exc)
 
-    threads = [threading.Thread(target=read, args=(n,)) for n in ("b.txt", "c.txt")]
+    threads = [threading.Thread(target=read, args=(n,)) for n in ("c.txt", "c.txt")]
     for thread in threads:
         thread.start()
     for thread in threads:

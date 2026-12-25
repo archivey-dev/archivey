@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import lzma
 import os
+import tarfile
 import threading
 import zipfile
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
@@ -250,6 +253,66 @@ def test_the_callback_s_exception_propagates_unchanged(
         with pytest.raises(stop_type) as caught:
             _read_stream(path, on_source_read=stop)
     assert type(caught.value) is stop_type
+
+
+def test_a_stop_iteration_from_the_callback_does_not_end_the_loop(
+    tmp_path: Path,
+) -> None:
+    """Raised out of the iterator, it would be the loop's own end: the caller would take
+    the members so far for all of them. It arrives as ``RuntimeError``, as from a
+    generator (PEP 479)."""
+    path = tmp_path / "many.tar.gz"
+    with tarfile.open(path, "w:gz") as tf:
+        for index in range(4):
+            info = tarfile.TarInfo(str(index))
+            info.size = 2 * LOCAL_REPORT_STEP
+            tf.addfile(info, io.BytesIO(os.urandom(info.size)))
+    seen: list[str] = []
+
+    def callback(progress: SourceProgress) -> None:
+        if seen:
+            raise StopIteration
+
+    with open_archive(path, streaming=True, on_source_read=callback) as ar:
+        with pytest.raises(RuntimeError, match="StopIteration") as caught:
+            # No member is read, so the reads are the loop's own steps.
+            for member, _ in ar.stream_members():
+                seen.append(member.name)
+        assert isinstance(caught.value.__cause__, StopIteration)
+
+
+@pytest.mark.parametrize("hook", ["on_diagnostic", "password"])
+def test_a_stop_iteration_from_another_callback_does_not_end_the_loop(
+    hook: str,
+) -> None:
+    """The same for the two callbacks a pass calls between members."""
+
+    def callback(_: object) -> Any:
+        raise StopIteration
+
+    if hook == "password":
+        source = Path(__file__).parent / "fixtures/rar/symlinks_encrypted__rar4.rar"
+        with (
+            open_archive(source, password=callback) as ar,
+            pytest.raises(RuntimeError, match="StopIteration"),
+        ):
+            for _, stream in ar.stream_members():
+                if stream is not None:
+                    stream.read()
+        return
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        for name in ("a", "b\u202e", "c"):
+            tf.addfile(tarfile.TarInfo(name))
+    seen: list[str] = []
+    raw.seek(0)
+    with (
+        open_archive(raw, streaming=True, on_diagnostic=callback) as ar,
+        pytest.raises(RuntimeError, match="StopIteration"),
+    ):
+        for member, _ in ar.stream_members():
+            seen.append(member.name)
+    assert "c" not in seen
 
 
 @pytest.mark.parametrize("shape", ["zip", "bz2"])
@@ -1229,6 +1292,106 @@ def test_a_mid_stream_open_reports_file_offsets() -> None:
         assert c.size == prefix + len(archive)
 
 
+def test_a_mid_stream_open_stream_reports_file_offsets() -> None:
+    prefix = 5_000
+    data = gzip.compress(os.urandom(700))
+    stream = io.BytesIO(b"\0" * prefix + data)
+    stream.seek(prefix)
+    seen = _Recorder()
+    with open_stream(stream, on_source_read=seen, source_read_step=0) as opened:
+        assert len(opened.read()) == 700
+    assert min(c.read_start for c in seen.calls if c.read_start is not None) == prefix
+    assert max(c.position for c in seen.calls) == prefix + len(data)
+    assert {c.size for c in seen.calls} == {prefix + len(data)}
+
+
+def _parts_of_a_tar(count: int) -> list[bytes]:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("a")
+        info.size = 300_000
+        tar.addfile(info, io.BytesIO(b"a" * info.size))
+    whole = out.getvalue()
+    size = len(whole) // count + 1
+    return [whole[i : i + size] for i in range(0, len(whole), size)]
+
+
+@contextlib.contextmanager
+def _counted_urls(parts: list[bytes]) -> Generator[tuple[list[Any], list[int]]]:
+    """An ``OpenFile`` for each part, and the size of each answer the store gives."""
+    fsspec = pytest.importorskip("fsspec")
+    memory = fsspec.filesystem("memory")
+    fetched: list[int] = []
+
+    class Counting(type(memory)):  # type: ignore[misc]  # base chosen at run time
+        cachable = False
+
+        def cat_file(self, *args: Any, **kwargs: Any) -> bytes:
+            data = super().cat_file(*args, **kwargs)
+            fetched.append(len(data))
+            return data
+
+    urls = [f"/joined/x.tar.part{n}" for n in range(1, len(parts) + 1)]
+    for url, part in zip(urls, parts, strict=True):
+        memory.pipe_file(url, part)
+    try:
+        yield [fsspec.core.OpenFile(Counting(), url, "rb") for url in urls], fetched
+    finally:
+        memory.rm("/joined", recursive=True)
+
+
+def test_the_requests_that_join_a_volume_list_are_reported() -> None:
+    # Joining parts reads the start of each, to see whether they are GNU ``tar -M``
+    # volumes: these requests come before there is one source to report them.
+    with _counted_urls(_parts_of_a_tar(3)) as (files, fetched):
+        seen = _Recorder()
+        with open_archive(files, on_source_read=seen) as reader:
+            assert reader.read("a") == b"a" * 300_000
+        assert len(fetched) > 3
+        last = seen.calls[-1]
+        assert (last.requests, last.bytes_read) == (len(fetched), sum(fetched))
+        # One call before each request and one after it.
+        started = [c.requests for c in seen.calls if not c.request_done]
+        ended = [c.requests for c in seen.calls if c.request_done]
+        assert started == ended == list(range(1, len(fetched) + 1))
+
+
+def test_a_stop_on_the_first_request_of_a_volume_list_reaches_the_caller() -> None:
+    stop = CorruptionError("mine")
+
+    def callback(progress: SourceProgress) -> None:
+        raise stop
+
+    with _counted_urls(_parts_of_a_tar(3)) as (files, fetched):
+        with pytest.raises(CorruptionError) as caught:
+            open_archive(files, on_source_read=callback)
+        assert caught.value is stop
+        assert fetched == []
+
+
+@pytest.mark.parametrize("found", [False, True], ids=["listed", "found-by-name"])
+def test_the_reads_that_join_local_volumes_are_reported(
+    tmp_path: Path, found: bool
+) -> None:
+    parts = _parts_of_a_tar(3)
+    paths = [tmp_path / f"x.tar.part{n}" for n in (1, 2, 3)]
+    for path, part in zip(paths, parts, strict=True):
+        path.write_bytes(part)
+    seen = _Recorder()
+    source = paths[0] if found else paths
+    with open_archive(source, on_source_read=seen, source_read_step=0) as reader:
+        assert reader.read("a") == b"a" * 300_000
+    ranges = [(c.read_start, c.position) for c in seen.calls]
+    # The look at the start of each part, for a ``tar -M`` header.
+    for start in (0, len(parts[0]), 2 * len(parts[0])):
+        assert any(
+            begin is not None and begin == start and end - begin >= 512
+            for begin, end in ranges
+        )
+    total = sum(end - (start or 0) for start, end in ranges)
+    assert seen.calls[-1].bytes_read == total
+
+
 def test_a_mixed_volume_list_reports_local_and_remote_parts() -> None:
     fsspec = pytest.importorskip("fsspec")
     fs = fsspec.filesystem("memory")
@@ -1489,3 +1652,23 @@ def test_a_stop_holds_for_replayed_bytes_of_a_piped_url_source() -> None:
             piped.read(10)
     finally:
         piped.close()
+
+
+def test_a_read_left_for_later_takes_no_lock() -> None:
+    """Garbage collection can close a stream inside any allocation, the reporter's own
+    under its lock included. The close leaves its reads there and must not wait."""
+    seen: list[int] = []
+    reporter = SourceReadReporter(lambda p: seen.append(p.bytes_read), None, None, 1)
+
+    def close_in_a_collection() -> None:
+        reporter.read_later(5, 5)
+        reporter.read_later(9, 4)
+
+    with reporter._lock:
+        thread = threading.Thread(target=close_in_a_collection, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+    assert seen == []
+    reporter.read(10, 1)
+    assert seen == [5, 9, 10]

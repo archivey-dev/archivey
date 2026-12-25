@@ -26,6 +26,7 @@ from archivey.config import (
     REWIND_REDECODE_WARN_BYTES,
     ArchiveyConfig,
     ListingLimits,
+    PasswordInput,
     PasswordRequest,
     RarDecompressor,
     RarOptions,
@@ -85,7 +86,7 @@ from tests.conftest import (
     requires_unrar_cli,
 )
 from tests.corruption_util import raises_corruption_not_truncation
-from tests.rar_util import flag_size_unknown
+from tests.rar_util import flag_size_unknown, member_infos, replace_password_checks
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
@@ -838,6 +839,15 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
         assert archive.read("file1.txt") == b"Hello, world!"
 
 
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption__rar4.rar"])
+def test_encrypted_data_leaves_the_archive_flag_false(name: str) -> None:
+    """Only members' data is encrypted: the list of members is not."""
+    with open_archive(_fixture(name)) as archive:
+        secret = archive.get("secret.txt")
+        assert secret is not None and secret.is_encrypted
+        assert archive.info.is_encrypted is False
+
+
 @requires_binary("unrar")
 @pytest.mark.parametrize(
     "name",
@@ -846,7 +856,8 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
 def test_encrypted_data_requires_password(name: str) -> None:
     path = _fixture(name)
     with open_archive(path) as archive:
-        assert archive.info.is_encrypted is True
+        secret = archive.get("secret.txt")
+        assert secret is not None and secret.is_encrypted
         with pytest.raises((EncryptionError, CorruptionError)):
             archive.read("secret.txt")
     with open_archive(path, password="password") as archive:
@@ -1001,6 +1012,144 @@ def test_rar5_tweaked_digest_checked_with_the_password_that_matched() -> None:
         member._raw = dataclasses.replace(raw, blake2sp_hash=bytes(32))
         with raises_corruption_not_truncation(match="blake2sp"):
             reader.read(member)
+
+
+def _damaged_solid_encrypted() -> bytes:
+    """``encryption_solid__.rar`` with one byte flipped near the end of the packed
+    data of its first member."""
+    data = bytearray(_fixture("encryption_solid__.rar").read_bytes())
+    first = member_infos(bytes(data), "password")[0]
+    data[first.data_offset + first.compress_size - 16] ^= 1
+    return bytes(data)
+
+
+@pytest.mark.parametrize("password", ["password", lambda _: "password"])
+@requires("cryptography")
+@requires_binary("unrar")
+def test_rar5_solid_pass_checks_tweaked_digests_from_the_first_member(
+    password: PasswordInput, tmp_path: Path
+) -> None:
+    """A provider is first asked when a read starts ``unrar``, after the pass made the
+    first member's stream: its digest is still checked."""
+    data = _damaged_solid_encrypted()
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        pass_ = iter(reader.stream_members())
+        _, stream = next(pass_)
+        assert stream is not None
+        with pytest.raises(CorruptionError):
+            stream.read()
+    with (
+        open_archive(io.BytesIO(data), password=password) as reader,
+        pytest.raises(CorruptionError),
+    ):
+        reader.extract_all(tmp_path)
+    assert not (tmp_path / "also_secret.txt").exists()
+
+
+@pytest.mark.parametrize("password", ["password", lambda _: "password"])
+@requires("cryptography")
+@requires_binary("unrar", "rar")
+def test_rar5_solid_pass_refuses_a_member_whose_check_rejects_the_password(
+    password: PasswordInput, tmp_path: Path
+) -> None:
+    """``unrar`` writes nothing for such a member, so the bytes at its place are the
+    next member's: ``EncryptionError``, as ``open()`` raises, not those bytes."""
+    for name in "abc":
+        (tmp_path / name).write_bytes(name.encode() * 300)
+    subprocess.run(
+        ["rar", "a", "-idq", "-ma5", "-s", "-ppassword", "t.rar", "a", "b", "c"],
+        cwd=tmp_path,
+        check=True,
+    )
+    other = b"8 bytes!"
+    data = replace_password_checks(
+        (tmp_path / "t.rar").read_bytes(),
+        "password",
+        other + hashlib.sha256(other).digest()[:4],
+        only=1,
+    )
+    with (
+        open_archive(io.BytesIO(data), password=password) as reader,
+        pytest.raises(EncryptionError),
+    ):
+        reader.read("b")
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            if member.name == "a":
+                assert stream.read() == b"a" * 300
+            else:
+                with pytest.raises(EncryptionError):
+                    stream.read()
+
+
+@pytest.mark.parametrize(
+    "name", ["encryption__.rar", "encryption_blake2sp.rar", "encryption_solid__.rar"]
+)
+@requires("cryptography")
+@requires_binary("unrar")
+def test_rar5_tweaked_digest_is_not_unverifiable_with_a_provider(name: str) -> None:
+    """The reads check the digests with the provider's password, so ``STRICT`` opens
+    the archive, as it does with the password given as a string."""
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    path = _fixture(name)
+    with open_archive(path, password="password", config=config) as reader:
+        expected = [reader.read(m) for m in reader.members()]
+    with open_archive(path, password=lambda _: "password", config=config) as reader:
+        assert [reader.read(m) for m in reader.members()] == expected
+        assert not reader.diagnostics.counts.get(DiagnosticCode.DIGEST_UNVERIFIABLE)
+
+
+@pytest.mark.parametrize(
+    "password", [["wrong", "password"], ["password", "wrong"], lambda _: "password"]
+)
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption_solid__.rar"])
+@requires("cryptography")
+@requires_binary("unrar")
+def test_rar5_digest_without_a_password_check_uses_the_password_that_decoded(
+    name: str, password: PasswordInput
+) -> None:
+    """With no usable PswCheck the list is judged by decoding: the digest is keyed with
+    the password that won, so good data reads."""
+    data = replace_password_checks(_fixture(name).read_bytes(), "password")
+    with open_archive(io.BytesIO(data), password="password") as reader:
+        expected = [reader.read(m) for m in reader.members()]
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        assert [reader.read(m) for m in reader.members()] == expected
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        got = [s.read() for _, s in reader.stream_members() if s is not None]
+        assert got == expected
+
+
+@pytest.mark.parametrize("password", [["wrong", "password"], lambda _: "password"])
+@requires("cryptography")
+@requires_binary("unrar")
+def test_rar5_solid_pass_without_a_password_check_still_checks_digests(
+    password: PasswordInput,
+) -> None:
+    """The first member settles the password; a later member whose stored CRC32 does
+    not match its data fails. Only the first member's own CRC judged the password (a
+    RAR archive can hold members under different ones), so the error names both causes."""
+    data = bytearray(
+        replace_password_checks(
+            _fixture("encryption_solid__.rar").read_bytes(), "password"
+        )
+    )
+    info = member_infos(bytes(data), "password")[1]
+    assert info.crc32 is not None
+    start, end = info.header_offset, info.header_offset + info.header_size
+    data[data.index(info.crc32.to_bytes(4, "little"), start, end)] ^= 1
+    data[start : start + 4] = zlib.crc32(data[start + 4 : end]).to_bytes(4, "little")
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        pass_ = iter(reader.stream_members())
+        _, stream = next(pass_)
+        assert stream is not None
+        assert stream.read() == b"This is also secret"
+        _, stream = next(pass_)
+        assert stream is not None
+        with pytest.raises(EncryptionError, match="or the data damaged") as caught:
+            stream.read()
+        assert "crc32" in str(caught.value.__cause__)
 
 
 @requires_binary("unrar")
@@ -1534,6 +1683,126 @@ def test_solid_pass_stays_linear_after_a_member_of_unknown_size(
         name: content
         for name, content in want.items()
         if read_unknown or name != "file1.txt"
+    }
+    assert len(spawns) == 2
+
+
+def _solid_rar5_of(*members: dict[str, object]) -> bytes:
+    """A solid RAR5 archive of ``members``, each the header fields and data that
+    differ from ``basic_solid__.rar``'s second file (compressed, solid)."""
+    from tests.test_audit_rar_iso_dir import (
+        _rar5_build,
+        _rar5_file_blocks,
+        _rar5_parse,
+    )
+
+    blocks = _rar5_parse(_fixture("basic_solid__.rar").read_bytes())
+    files = _rar5_file_blocks(blocks)
+    at = blocks.index(files[0])
+    for block in files:
+        blocks.remove(block)
+    blocks[at:at] = [{**files[1], "extra": b"", "flags": 2, **m} for m in members]
+    return _rar5_build(blocks)
+
+
+def _stored_rar5(name: bytes, data: bytes) -> dict[str, object]:
+    return {
+        "name": name,
+        "unpacked": len(data),
+        "crc": struct.pack("<I", zlib.crc32(data)),
+        "cinfo": 0,
+        "data": data,
+    }
+
+
+def _pass_outcomes(
+    source: Path | io.BytesIO,
+) -> dict[str, bytes | type[ArchiveyError]]:
+    out: dict[str, bytes | type[ArchiveyError]] = {}
+    with open_archive(source) as archive:
+        for member, stream in archive.stream_members():
+            if stream is not None:
+                try:
+                    out[member.name] = stream.read()
+                except ArchiveyError as exc:
+                    out[member.name] = type(exc)
+    return out
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("declared", [15, 25], ids=["fewer", "more"])
+@pytest.mark.parametrize("digest", [True, False], ids=["crc32", "no-digest"])
+def test_solid_pass_refuses_a_stored_member_whose_sizes_differ(
+    tmp_path: Path, declared: int, digest: bool
+) -> None:
+    """``unrar`` writes the smaller of its two sizes, so the member after it is read
+    from there; the member itself is refused, as ``open()`` refuses it."""
+    short = {**_stored_rar5(b"short", b"s" * 20), "unpacked": declared}
+    if not digest:
+        short["crc"] = None
+    after = b"other member's data"
+    path = tmp_path / "solid.rar"
+    path.write_bytes(_solid_rar5_of(short, _stored_rar5(b"after", after)))
+    with open_archive(path) as archive:
+        assert archive.info.is_solid
+        with pytest.raises(CorruptionError):
+            archive.read("short")
+    assert _pass_outcomes(path) == {"short": CorruptionError, "after": after}
+
+
+def _rar5_file_fields(fixture: str) -> list[dict[str, object]]:
+    from tests.test_audit_rar_iso_dir import _rar5_file_blocks, _rar5_parse
+
+    return _rar5_file_blocks(_rar5_parse(_fixture(fixture).read_bytes()))
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("packed", [True, False], ids=["decodes-short", "no-data"])
+def test_solid_pass_gives_a_member_with_no_digest_no_later_members_bytes(
+    tmp_path: Path, packed: bool
+) -> None:
+    """A member that decodes to fewer bytes than its header says, with no digest that
+    would show it, is cut short, as ``open()`` says, and not filled up with the bytes
+    of the member after it. With no packed data at all, it takes no room in the
+    output, and the member after it reads."""
+    short = _rar5_file_fields("hostile_argv__.rar")[0]
+    holds = short["unpacked"]
+    assert isinstance(holds, int)
+    short.update(name=b"short", unpacked=holds + 5, crc=None)
+    if not packed:
+        short.update(data=b"", flags=0)
+    after = b"other member's data"
+    path = tmp_path / "solid.rar"
+    path.write_bytes(_solid_rar5_of(short, _stored_rar5(b"after", after)))
+    with open_archive(path) as archive, pytest.raises(TruncatedError):
+        archive.read("short")
+    got = _pass_outcomes(path)
+    assert got["short"] is TruncatedError
+    if not packed:
+        assert got["after"] == after
+
+
+@requires_binary("unrar")
+def test_solid_pass_reads_a_whole_member_with_no_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It gets a run of its own, which cannot hold another member's bytes, and the
+    members after it keep their place in the pass's one run."""
+    spawns: list[object] = []
+    real = rar_reader.open_unrar_p
+
+    def counted(*args: object, **kwargs: object) -> object:
+        spawns.append(args)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rar_reader, "open_unrar_p", counted)
+    empty, first, second, third = _rar5_file_fields("basic_solid__.rar")[:4]
+    data = _solid_rar5_of(empty, first, {**second, "crc": None}, third)
+    assert _pass_outcomes(io.BytesIO(data)) == {
+        "empty_file.txt": b"",
+        "file1.txt": b"Hello, world!",
+        "subdir/file2.txt": b"Hello, universe!",
+        "implicit_subdir/file3.txt": b"Hello there!",
     }
     assert len(spawns) == 2
 
@@ -2105,6 +2374,7 @@ def test_rar3_service_comment_maps_to_member_comment() -> None:
         pack_lo=len(comment),
         unp_lo=len(comment),
         block_type=0x7A,
+        crc32=zlib.crc32(comment),
     )
 
     with open_archive(
@@ -2130,6 +2400,7 @@ def test_rar3_service_comment_is_weighed_by_the_walk_as_it_attaches() -> None:
         pack_lo=len(comment),
         unp_lo=len(comment),
         block_type=0x7A,
+        crc32=zlib.crc32(comment),
     )
     blob = RAR_ID + main_hdr + file_hdr + service_hdr + comment + end_hdr
 
@@ -2192,6 +2463,7 @@ def test_rar3_service_comment_text_encoding(
         pack_lo=len(stored),
         unp_lo=len(stored),
         block_type=0x7A,
+        crc32=zlib.crc32(stored),
         attributes=attributes,
     )
     with open_archive(
@@ -2277,6 +2549,7 @@ def test_rar3_comments_decode_with_explicit_encoding(
                 pack_lo=len(stored),
                 unp_lo=len(stored),
                 block_type=0x7A,
+                crc32=zlib.crc32(stored),
             )
             + stored
         )
@@ -2296,6 +2569,7 @@ def test_rar3_comments_decode_with_explicit_encoding(
         pack_lo=len(stored),
         unp_lo=len(stored),
         block_type=0x7A,
+        crc32=zlib.crc32(stored),
     )
     data = (
         RAR_ID
@@ -2375,7 +2649,12 @@ def test_rar3_and_zip_comments_agree_on_an_undecodable_byte() -> None:
     stored = b"a\x98b"
     main_hdr, end_hdr = _rar3_main_and_end()
     archive_cmt = _rar3_file_block(
-        b"CMT", flags=0, pack_lo=len(stored), unp_lo=len(stored), block_type=0x7A
+        b"CMT",
+        flags=0,
+        pack_lo=len(stored),
+        unp_lo=len(stored),
+        block_type=0x7A,
+        crc32=zlib.crc32(stored),
     )
     rar_data = RAR_ID + main_hdr + archive_cmt + stored + end_hdr
     zip_buf = io.BytesIO()
@@ -3910,9 +4189,9 @@ def test_rarlab_unrar_at_or_above_floor_is_accepted(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
+    assert cached.banner.is_rarlab is True
     major, minor = (int(p) for p in version_text.split("."))
-    assert cached.version == (major, minor)
+    assert cached.banner.version == (major, minor)
 
 
 def test_rarlab_unrar_below_floor_is_rejected_and_cached(
@@ -3938,8 +4217,8 @@ def test_rarlab_unrar_below_floor_is_rejected_and_cached(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
-    assert cached.version == (5, 91)
+    assert cached.banner.is_rarlab is True
+    assert cached.banner.version == (5, 91)
 
 
 def test_unparseable_rarlab_banner_is_rejected_and_cached(
@@ -3970,8 +4249,8 @@ def test_unparseable_rarlab_banner_is_rejected_and_cached(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
-    assert cached.version is None
+    assert cached.banner.is_rarlab is True
+    assert cached.banner.version is None
 
 
 def test_overlong_banner_version_is_package_not_installed(
@@ -4978,7 +5257,7 @@ def _close_unrar_owned(
         _FakeUnrarProc(rc),  # type: ignore[arg-type]
         named_member=named_member,
         has_verifiable_hash=has_verifiable_hash,
-        encrypted=encrypted,
+        password_in_doubt=lambda: encrypted,
     )
     stream.close()
 
@@ -5011,7 +5290,7 @@ def test_unrar_owned_stream_zero_length_read_is_not_end_of_file() -> None:
         io.BytesIO(b""),
         _FakeUnrarProc(11),  # type: ignore[arg-type]
         named_member=True,
-        encrypted=True,
+        password_in_doubt=lambda: True,
     )
     assert stream.read(0) == b""
     assert stream.readinto(bytearray()) == 0
@@ -5033,7 +5312,7 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_read(
         _FakeUnrarProc(rc),  # type: ignore[arg-type]
         named_member=True,
         has_verifiable_hash=True,
-        encrypted=True,
+        password_in_doubt=lambda: True,
     )
     with pytest.raises(EncryptionError):
         stream.read()
@@ -5052,6 +5331,31 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_close(
             has_verifiable_hash=True,
             encrypted=True,
         )
+
+
+@pytest.mark.parametrize("rc", [2, 3])
+def test_unrar_owned_stream_does_not_blame_a_confirmed_password(rc: int) -> None:
+    """With the password confirmed, no output is damage: the digest check says so, or,
+    without one, the exit code."""
+    _close_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
+    with raises_corruption_not_truncation(match="fatal or CRC"):
+        _close_unrar_owned(rc=rc, named_member=True)
+
+
+@pytest.mark.parametrize("rc", [2, 3])
+def test_unrar_owned_stream_names_both_causes_after_some_output(rc: int) -> None:
+    from archivey.internal.backends.rar.reader import _UnrarOwnedStream
+
+    stream = _UnrarOwnedStream(
+        io.BytesIO(b"some"),
+        _FakeUnrarProc(rc),  # type: ignore[arg-type]
+        named_member=True,
+        password_in_doubt=lambda: True,
+    )
+    with pytest.raises(EncryptionError, match="may be wrong, or the data damaged"):
+        stream.read()
+        stream.read()
+    stream.close()
 
 
 def test_unrar_owned_stream_maps_exit_10_for_named_open() -> None:
@@ -6047,12 +6351,12 @@ def test_rar4_lone_wrong_survivor_fails_on_its_crc(name: str) -> None:
     """A lone survivor of the probe is accepted, as one password is; the CRC catches it.
 
     No full check runs for a single survivor, so the read is what a single wrong
-    password gives: the member's CRC mismatches at its end.
+    password gives: the member's CRC mismatches at its end, which names both causes.
     """
     path = _fixture(name)
     with (
         open_archive(path, password=[_RAR4_PREFIX_SURVIVOR, "wrong"]) as archive,
-        pytest.raises(CorruptionError, match="Digest mismatch"),
+        pytest.raises(EncryptionError, match="may be wrong, or the data damaged"),
     ):
         archive.read("large1.txt")
 

@@ -6,6 +6,8 @@ installed. The read tests use the real package and skip without it.
 
 from __future__ import annotations
 
+import base64
+import dataclasses
 import gc
 import inspect
 import io
@@ -29,18 +31,24 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyError,
     CorruptionError,
+    DiagnosticCode,
     EncryptionError,
     FormatPolicy,
+    PackageNotInstalledError,
+    ResourceLimitError,
     StreamFormat,
     TruncatedError,
     UnsupportedFeatureError,
+    format_availability,
     open_archive,
     open_stream,
 )
-from archivey.config import ProcessIsolation
+from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.exceptions import ResourceUnavailableError
 from archivey.formats import CodecCall
 from archivey.internal import kernels
 from archivey.internal.backends.zip import zipcrypto
+from archivey.internal.config import StreamConfig
 from archivey.internal.kernels import (
     CallSpeedups,
     _select,
@@ -52,10 +60,13 @@ from archivey.internal.kernels.python import (
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs import (
+    Codec,
+    CodecParams,
     decoder_child,
     decoder_worker,
     deps,
     lzop_codec,
+    open_codec_stream,
     unix_compress_decoder as lzw_twin,
 )
 from archivey.internal.streams.codecs.adc_decoder import adc_decompress
@@ -91,12 +102,13 @@ from archivey.internal.streams.codecs.zip_legacy_decoder import (
     decompressor as zip_legacy_decompressor,
 )
 from archivey.speedups import LzwFactory
-from archivey.types import OptionalLibrary
+from archivey.types import FormatSupport, OptionalLibrary
 from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
 from tests.conftest import CPYTHON, requires
 from tests.lha_util import Member, archive
-from tests.streams_util import make_unix_compress
+from tests.streams_util import NonSeekableBytesIO, make_unix_compress
+from tests.test_zip_native_codecs import _build_minimal_zip as build_minimal_zip
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
 
 EXCLUDED = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
@@ -1190,7 +1202,8 @@ def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
 
 def _legacy_zip_bytes() -> bytes:
     """A ZIP with a member of each legacy method: Shrink, Reduce 1 and 4, Implode
-    with both settings, and DCL Implode."""
+    with both settings, by PKZIP 1.01 and with a zero coded after the data, and DCL
+    Implode."""
     from tests.zip_legacy_build import (
         build_zip,
         dcl_implode_entry,
@@ -1207,6 +1220,12 @@ def _legacy_zip_bytes() -> bytes:
             reduce_entry("reduced4.txt", data, factor=4),
             implode_entry("imploded.txt", data, large_window=False, literal_tree=False),
             implode_entry("imploded8k.txt", data, large_window=True, literal_tree=True),
+            implode_entry(
+                "pkzip101.txt", data, large_window=True, literal_tree=False, early=True
+            ),
+            implode_entry(
+                "extra-zero.txt", data, large_window=True, literal_tree=True, after=[0]
+            ),
             dcl_implode_entry("dcl.txt", data, coded=True, window_bits=5),
         ]
     )
@@ -1272,7 +1291,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     the same bytes."""
     raw = _legacy_zip_bytes()
     expected = _read_bytes(raw, OFF)
-    built = _fake_zip_legacy(monkeypatch, zip_legacy=1)
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=2)
     assert _read_bytes(raw) == expected
     assert sorted(set(built)) == [1, 2, 5, 6, 10]
     built.clear()
@@ -1288,10 +1307,307 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
 def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=1)
+    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=2)
     with pytest.raises(CorruptionError) as info:
         _read_bytes(_legacy_zip_bytes())
     assert kernels.caused_by_panic(info.value)
+
+
+def _ppmd_zip(stored: bytes, data: bytes) -> bytes:
+    """A ZIP of one PPMd member: order 6, a 1 MiB model, restore method 0."""
+    header = struct.pack("<H", 5)
+    return build_minimal_zip(b"p.txt", header + stored, data, 98)
+
+
+_PPMD_DATA = b"archivey reads PPMd: " * 6 + bytes(range(40))
+# ``_PPMD_DATA`` as pyppmd writes it, order 6: PPMd7, and PPMd8 with its
+# end mark. The data fits any model, so its size does not change them.
+_PPMD7_1M = base64.b85decode(
+    "0AUjhK1v+b)8z9)vhtM~MT9iHT1(rv4KSkge>$lv-d+R_`LL&%TMYgq9<-XXb|+0x6{XkiVhBM(=Ao0a"
+    "-iK^hv}7*;"
+)
+_PPMD8 = base64.b85decode(
+    "VG|4v^=D*fRU$6z%rH2Ug%qAOc=-YdC-ku}dcSB$v%Rz{8A%-c+5(OEKtz9ZJn%acSN&bq-i>&+5kLsw)"
+    "{EnkAwJvy"
+)
+
+
+def _fake_ppmd(
+    monkeypatch: pytest.MonkeyPatch,
+    raises: BaseException | None = None,
+    revision: int = 1,
+) -> list[tuple]:
+    """A fake package whose ``ppmd.Decompressor`` returns ``_PPMD_DATA`` for any input,
+    or raises ``raises``; returns the arguments of each one built."""
+    module = _fake(monkeypatch, ppmd=revision)
+    _child_kernels(monkeypatch, None)
+    built: list[tuple] = []
+
+    class Decompressor:
+        eof = False
+        unused_data = b""
+
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            built.append((*args, kwargs))
+
+        @property
+        def needs_input(self) -> bool:
+            return not self.eof
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if raises is not None:
+                raise raises
+            self.eof = True
+            return _PPMD_DATA
+
+        def end_input(self) -> None:
+            pass
+
+    module.ppmd = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def _absent_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps, "pyppmd", deps.LazyOptional("pyppmd", present=False))
+
+
+def test_ppmd_reads_through_the_kernel_without_pyppmd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With archivey-speedups, a PPMd member needs neither pyppmd nor a child process,
+    and ``backends_used`` names the package that decoded it."""
+    raw = _ppmd_zip(_PPMD8, _PPMD_DATA)
+    built = _fake_ppmd(monkeypatch)
+    _absent_pyppmd(monkeypatch)
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert reader.read("p.txt") == _PPMD_DATA
+        libraries = [u.name for u in reader.backends_used if u.kind == "library"]
+    assert libraries == ["archivey_speedups"]
+    assert built == [
+        (8, 6, 1 << 20, {"restore_method": 0, "size": len(_PPMD_DATA)}),
+    ]
+
+
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_ppmd_needs_pyppmd_where_the_kernel_cannot_run(
+    case: str, isolated: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _ppmd_zip(_PPMD8, _PPMD_DATA)
+    built = _fake_ppmd(monkeypatch, revision=0 if case == "an old kernel" else 1)
+    _child_kernels(monkeypatch, None)
+    _absent_pyppmd(monkeypatch)
+    config = OFF if case == "switched off" else ArchiveyConfig()
+    if isolated:
+        config = dataclasses.replace(
+            config, process_isolation=ProcessIsolation.NATIVE_DECODERS
+        )
+    with pytest.raises(PackageNotInstalledError, match="pyppmd"):
+        _read_bytes(raw, config)
+    assert built == []
+
+
+@pytest.mark.parametrize(
+    "pyppmd_there", [False, pytest.param(True, marks=requires("pyppmd"))]
+)
+def test_ppmd_with_no_child_for_the_kernel_is_a_shortage(
+    pyppmd_there: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not a missing package, and no advice to run pyppmd in this process: the kernel
+    decodes here under ``KNOWN_CRASHES``."""
+    from archivey.internal.streams.codecs import ppmd_codec, ppmd_decoder
+
+    built = _fake_ppmd(monkeypatch)
+    _child_kernels(monkeypatch, None)
+    if not pyppmd_there:
+        _absent_pyppmd(monkeypatch)
+    for module in (ppmd_codec, ppmd_decoder):
+        monkeypatch.setattr(module, "ppmd_child_unavailable_reason", lambda: "no child")
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(
+        ResourceUnavailableError,
+        match="process_isolation=NATIVE_DECODERS.*KNOWN_CRASHES",
+    ):
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert built == []
+
+
+@requires("pyppmd")
+def test_ppmd_falls_back_to_a_pyppmd_child_when_the_kernel_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_ppmd(monkeypatch)
+    _child_kernels(monkeypatch, None)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    read = _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert list(read.values()) == [_PPMD_DATA]
+    assert built == []
+
+
+def test_ppmd_model_memory_is_checked_before_the_kernel_allocates_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_ppmd(monkeypatch)
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 19))
+    with pytest.raises(ResourceLimitError, match="PPMd8 memory size"):
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert built == []
+
+
+def test_a_panic_in_the_ppmd_kernel_is_corruption_caused_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_ppmd(monkeypatch, PanicException("index out of bounds"))
+    with pytest.raises(CorruptionError) as info:
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA))
+    assert kernels.caused_by_panic(info.value)
+
+
+def test_a_model_the_ppmd_kernel_cannot_allocate_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_ppmd(monkeypatch, MemoryError("cannot allocate the model"))
+    with pytest.raises(ResourceUnavailableError, match="mem_size=1048576") as info:
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA))
+    assert not isinstance(info.value, CorruptionError)
+
+
+_BROTLI_DATA = b"archivey reads Brotli: " * 6
+# ``_BROTLI_DATA`` as brotli 1.2 writes it.
+_BROTLI = base64.b85decode("8;Jn$#cga|&vv$6P$LKe>r{m#SSFCz_E35(OmkfX")
+
+
+def _fake_brotli(
+    monkeypatch: pytest.MonkeyPatch,
+    raises: BaseException | None = None,
+    revision: int = 1,
+) -> list[object]:
+    """A fake package whose ``brotli.Decompressor`` takes ``_BROTLI`` and gives its data
+    and the bytes after it, or raises ``raises``; returns each one built."""
+    module = _fake(monkeypatch, brotli=revision)
+    _child_kernels(monkeypatch, None)
+    built: list[object] = []
+
+    class Decompressor:
+        eof = False
+        unused_data = b""
+        _given = b""
+
+        def __init__(self) -> None:
+            built.append(self)
+
+        @property
+        def needs_input(self) -> bool:
+            return not self.eof
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if raises is not None:
+                raise raises
+            self._given += data
+            if self.eof or len(self._given) < len(_BROTLI):
+                return b""
+            self.eof = True
+            self.unused_data = self._given[len(_BROTLI) :]
+            return _BROTLI_DATA
+
+    module.brotli = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def _absent_brotli(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps, "brotli", deps.LazyOptional("brotli", present=False))
+
+
+def _read_brotli(
+    data: bytes, config: ArchiveyConfig | None = None, *, pipe: bool = False
+) -> tuple[bytes, list[str], int]:
+    """The data of a ``.br``, the libraries that decoded it, and the count of the bytes
+    after its end (0: none reported)."""
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(
+        source, format=ArchiveFormat.BROTLI, config=config, pipe=pipe
+    ) as reader:
+        parts = [s.read() for _, s in reader.stream_members() if s is not None]
+        libraries = [u.name for u in reader.backends_used if u.kind == "library"]
+        after = reader.diagnostics.counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0)
+    return b"".join(parts), libraries, after
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+def test_brotli_reads_through_the_kernel_without_its_package(
+    pipe: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel says where the stream ends, so the bytes after it are reported from a
+    pipe too, and ``backends_used`` names the package that decoded the file."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    speedups = ["archivey_speedups"]
+    assert _read_brotli(_BROTLI, pipe=pipe) == (_BROTLI_DATA, speedups, 0)
+    assert _read_brotli(_BROTLI + b"after", pipe=pipe) == (_BROTLI_DATA, speedups, 1)
+    assert built
+    availability = format_availability(ArchiveFormat.BROTLI)
+    assert availability.support is FormatSupport.FULL
+
+
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
+def test_brotli_needs_its_package_where_the_kernel_cannot_run(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = _fake_brotli(monkeypatch, revision=0 if case == "an old kernel" else 1)
+    _absent_brotli(monkeypatch)
+    with pytest.raises(PackageNotInstalledError, match="brotli"):
+        _read_brotli(_BROTLI, OFF if case == "switched off" else None)
+    assert built == []
+
+
+def test_brotli_with_no_child_for_the_kernel_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a missing package: brotli would need a child too."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(ResourceUnavailableError, match="process_isolation"):
+        _read_brotli(_BROTLI, config)
+    assert built == []
+
+
+@requires("brotli")
+def test_the_brotli_package_is_listed_when_it_decodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_brotli(monkeypatch)
+    assert _read_brotli(_BROTLI, OFF) == (_BROTLI_DATA, ["brotli"], 0)
+    assert built == []
+
+
+def test_brotli_kernel_faults(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_brotli(monkeypatch, PanicException("index out of bounds"))
+    with pytest.raises(CorruptionError) as info:
+        _read_brotli(_BROTLI)
+    assert kernels.caused_by_panic(info.value)
+    _fake_brotli(monkeypatch, MemoryError("cannot allocate the window"))
+    with pytest.raises(ResourceUnavailableError, match="could not allocate its window"):
+        _read_brotli(_BROTLI)
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("stored", [_PPMD7_1M, _PPMD8], ids=["ppmd7", "ppmd8"])
+def test_a_model_pyppmd_cannot_allocate_in_this_process_is_a_shortage(
+    stored: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``ProcessIsolation.NONE``, as in its child and with the kernel."""
+    import pyppmd
+
+    def refuse(*args: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(pyppmd, "Ppmd7Decoder", refuse)
+    monkeypatch.setattr(pyppmd, "Ppmd8Decoder", refuse)
+    variant = 7 if stored is _PPMD7_1M else 8
+    got, error, message = _ppmd_outcome(variant, stored, len(_PPMD_DATA), _PPMD_LIBRARY)
+    assert (got, error) == (b"", ResourceUnavailableError)
+    assert "mem_size=1048576" in message
 
 
 # ── The real package ──────────────────────────────────────────────────────────────────
@@ -2443,6 +2759,234 @@ def test_legacy_zip_members_read_the_same_through_the_zip_legacy_kernel(
             errors.append((type(exc), str(exc)))
     assert len(errors) == 3
     assert errors[0] == errors[1] == errors[2]
+
+
+def _ppmd_outcome(
+    variant: int, stored: bytes, size: int | None, config: StreamConfig
+) -> tuple[bytes, type | None, str]:
+    """The bytes a PPMd stream (order 6, a 1 MiB model) gives in 1000-byte reads, and
+    the error that ends them, if any."""
+    model = (
+        {"ppmd_order": 6, "ppmd_mem_size": 1 << 20}
+        if variant == 8
+        else {"properties": struct.pack("<BL", 6, 1 << 20)}
+    )
+    params = CodecParams(unpack_size=size, pack_size=len(stored), **model)
+    out = bytearray()
+    try:
+        with open_codec_stream(
+            Codec.PPMD, io.BytesIO(stored), params=params, config=config
+        ) as stream:
+            while piece := stream.read(1000):
+                out += piece
+    except ArchiveyError as exc:
+        return bytes(out), type(exc), str(exc)
+    return bytes(out), None, ""
+
+
+_PPMD_KERNEL = StreamConfig(refuse_input_after_end=True)
+_PPMD_CHILD = StreamConfig(
+    refuse_input_after_end=True, process_isolation=ProcessIsolation.NATIVE_DECODERS
+)
+# pyppmd in this process, as 1.3.3 allows; a child per stream would be slower.
+_PPMD_LIBRARY = StreamConfig(
+    refuse_input_after_end=True,
+    process_isolation=ProcessIsolation.NONE,
+    excluded_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS}),
+)
+
+
+@needs_speedups
+@requires("pyppmd")
+@pytest.mark.parametrize("variant", [7, 8])
+def test_ppmd_kernel_agrees_with_pyppmd(variant: int) -> None:
+    """Whole streams read the same with both. For a damaged one both give the same
+    bytes, and the kernel raises wherever pyppmd does. It raises more: it checks the end
+    as 7-Zip does (PPMd7's range code, any symbol in the place of PPMd8's end mark),
+    and it calls a bad symbol damage where pyppmd only stops short."""
+    import pyppmd
+
+    rng = random.Random(41 + variant)
+    refused_by_the_kernel_only = 0
+    for case in range(250):
+        data = b"".join(
+            rng.choice((b"the quick ", b"brown fox\n", bytes([rng.randrange(256)]) * 9))
+            for _ in range(rng.choice((0, 1, 5, 300, 3000)))
+        )
+        if variant == 7:
+            encoder = pyppmd.Ppmd7Encoder(6, 1 << 20)
+            stored = encoder.encode(data) + encoder.flush()
+        else:
+            encoder = pyppmd.Ppmd8Encoder(6, 1 << 20, 0)
+            stored = encoder.encode(data) + encoder.flush(True)
+        whole = _ppmd_outcome(variant, stored, len(data), _PPMD_KERNEL)
+        assert whole == (data, None, ""), case
+        assert _ppmd_outcome(variant, stored, len(data), _PPMD_LIBRARY) == whole, case
+        bad = bytearray(stored)
+        for _ in range(rng.randint(1, 3)):
+            bad[rng.randrange(len(bad))] ^= 1 << rng.randrange(8)
+        for name, damaged, size in (
+            ("flipped", bytes(bad), len(data)),
+            ("cut", stored[: rng.randrange(5, len(stored) + 1)], len(data)),
+            ("tail", stored + rng.randbytes(rng.randint(1, 9)), len(data)),
+            ("size too large", stored, len(data) + rng.randint(1, 300)),
+            ("random", b"\0" + rng.randbytes(rng.choice((4, 60, 3000))), 5000),
+        ):
+            got, error, message = _ppmd_outcome(variant, damaged, size, _PPMD_KERNEL)
+            library = _ppmd_outcome(variant, damaged, size, _PPMD_LIBRARY)
+            # pyppmd can lose the last bytes before the error it raises itself.
+            assert got == library[0] or (
+                "Corrupted input data" in library[2] and got.startswith(library[0])
+            ), (case, name)
+            if library[1] is None and error is not None:
+                refused_by_the_kernel_only += 1
+                assert "after its end" in message or "no end mark" in message
+            else:
+                assert (error is None) == (library[1] is None), (case, name, library)
+            assert error is None or issubclass(error, CorruptionError), (case, name)
+    # About one in ten of the flips, most of them in a stream's last bytes.
+    assert refused_by_the_kernel_only < 60
+
+
+@needs_speedups
+@requires("pyppmd")
+@pytest.mark.parametrize("given", range(4))
+def test_an_empty_ppmd8_member_cut_in_its_start_is_truncated(given: int) -> None:
+    """The input ends before the range coder's four bytes. 7-Zip stores an empty file,
+    so only another writer makes one."""
+    raw = _ppmd_zip(_PPMD8[:given], b"")
+    for config in (None, OFF):
+        with pytest.raises(TruncatedError):
+            _read_bytes(raw, config)
+
+
+@needs_speedups
+def test_ppmd_in_the_child_reads_the_same(child_builds: list[str]) -> None:
+    for variant, stored in ((7, _PPMD7_1M), (8, _PPMD8)):
+        size = len(_PPMD_DATA)
+        for damaged in (stored, stored[:-9], stored + b"x", stored[:20] + stored[30:]):
+            assert _ppmd_outcome(variant, damaged, size, _PPMD_CHILD) == (
+                _ppmd_outcome(variant, damaged, size, _PPMD_KERNEL)
+            )
+        assert _ppmd_outcome(variant, stored, size, _PPMD_CHILD)[:2] == (
+            _PPMD_DATA,
+            None,
+        )
+    assert set(child_builds) == {"ppmd.Decompressor"}
+
+
+@needs_speedups
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="RLIMIT_AS is enforced on Linux"
+)
+@pytest.mark.parametrize("isolation", ["KNOWN_CRASHES", "NATIVE_DECODERS"])
+def test_a_ppmd_model_past_the_address_space_is_a_shortage(isolation: str) -> None:
+    script = f"""
+import io, resource
+from archivey.exceptions import ResourceUnavailableError
+from archivey.config import ProcessIsolation
+from archivey.internal.config import StreamConfig
+from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
+params = CodecParams(ppmd_order=6, ppmd_mem_size=1 << 30, unpack_size=10, pack_size=20)
+config = StreamConfig(process_isolation=ProcessIsolation.{isolation})
+resource.setrlimit(resource.RLIMIT_AS, (700 << 20, 700 << 20))
+try:
+    with open_codec_stream(
+        Codec.PPMD, io.BytesIO(bytes(20)), params=params, config=config
+    ) as stream:
+        stream.read()
+except ResourceUnavailableError as exc:
+    assert "mem_size=1073741824" in str(exc), exc
+    print("ok")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.strip() == "ok", done.stderr
+
+
+def _brotli_outcome(
+    data: bytes, config: StreamConfig, size: int
+) -> tuple[bytes, type | None]:
+    """The bytes a Brotli stream gives in reads of ``size``, and the error that ends
+    them, if any."""
+    out = bytearray()
+    try:
+        with open_codec_stream(Codec.BROTLI, io.BytesIO(data), config=config) as stream:
+            while piece := stream.read(size):
+                out += piece
+    except ArchiveyError as exc:
+        return bytes(out), type(exc)
+    return bytes(out), None
+
+
+@needs_speedups
+@requires("brotli")
+def test_brotli_kernel_agrees_with_the_brotli_package(child_builds: list[str]) -> None:
+    """Good, damaged and cut streams, and ones with bytes after their end: the same
+    error, or none, and the same bytes from the kernel, here and in a child, as from
+    the ``brotli`` package. Before an error the two may give more or fewer of the same
+    bytes, the kernel mostly more."""
+    import brotli
+
+    rng = random.Random(498)
+    kernel = StreamConfig()
+    library = StreamConfig(
+        excluded_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    )
+    child = StreamConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    errors = set()
+    shorter = 0
+    for case in range(120):
+        data = b"".join(
+            rng.choice((b"the quick ", b"brown fox\n", rng.randbytes(9)))
+            for _ in range(rng.choice((0, 1, 5, 300, 9000)))
+        )
+        stored = brotli.compress(
+            data, quality=rng.choice((0, 2, 5, 9)), lgwin=rng.choice((10, 16, 22, 24))
+        )
+        flipped = bytearray(stored)
+        flipped[rng.randrange(len(stored))] ^= 1 << rng.randrange(8)
+        for name, given in (
+            ("whole", stored),
+            ("flipped", bytes(flipped)),
+            ("cut", stored[: rng.randrange(1, len(stored) + 1)]),
+            ("tail", stored + rng.randbytes(rng.randint(1, 9))),
+        ):
+            size = rng.choice((-1, 100, 65536))
+            expected, error = _brotli_outcome(given, library, size)
+            got, kernel_error = _brotli_outcome(given, kernel, size)
+            assert kernel_error is error, (case, name)
+            assert got.startswith(expected) or expected.startswith(got), (case, name)
+            assert error is not None or got == expected, (case, name)
+            if len(got) < len(expected):
+                shorter += 1
+            if case % 10 == 0:
+                assert _brotli_outcome(given, child, size) == (got, error)
+            errors.add(error)
+    assert errors == {None, CorruptionError, TruncatedError}
+    assert shorter <= 3
+    assert set(child_builds) == {"brotli.Decompressor"}
+
+
+@needs_speedups
+@requires("brotli")
+@pytest.mark.parametrize("isolated", [False, True])
+def test_bytes_after_a_brotli_stream_on_a_pipe_are_reported(isolated: bool) -> None:
+    import brotli
+
+    data = b"".join(b"line %d\n" % i for i in range(50_000))
+    config = ISOLATED_CONFIG if isolated else None
+    speedups = ["archivey_speedups"]
+    stored = brotli.compress(data, quality=5)
+    assert _read_brotli(stored, config, pipe=True) == (data, speedups, 0)
+    assert _read_brotli(stored + b"after", config, pipe=True) == (data, speedups, 1)
+    with pytest.raises(CorruptionError):
+        _read_brotli(stored + b"after", OFF, pipe=True)
 
 
 @needs_speedups

@@ -19,8 +19,15 @@ Which reviews are open is what sits at the top level (`ls review/`); each one's
 `brief.md` says what it covers. What a finished review found and decided is in its
 `archive/<date>-<name>/SUMMARY.md`. Read that before re-reviewing an archived area, so the
 budget is not spent re-litigating settled ground. Work a review leaves over is tracked
-internally, not in this directory. `sweep/` is not a review: it holds the conventions for
-the whole-codebase reading pass ([`sweep/README.md`](sweep/README.md)).
+internally, not in this directory.
+
+Two directories stay at the top level without being a review in flight:
+
+- `sweep/` holds the conventions for the whole-codebase reading pass
+  ([`sweep/README.md`](sweep/README.md)).
+- `problem-catalogue/` is a reference: 146 problems any archive library has to solve,
+  stated without archivey's answers
+  ([`SUMMARY.md`](problem-catalogue/SUMMARY.md)). A test keeps its derived file current.
 
 ## Conventions every brief inherits
 
@@ -52,7 +59,7 @@ Briefs reference this section instead of repeating it.
   from code (`file:line`), behaviour-focused (a fix-worthy finding names the
   concrete input/state that triggers it), with a runnable repro where practical.
   **Pause and ask** rather than silently resolving a spec/design discrepancy
-  (`CONTRIBUTING.md` §Working with the specs); a design question no spec covers goes
+  (`CONTRIBUTING.md` §Working with the contract); a design question no spec covers goes
   through `dev-docs/design-rules.md` first.
 
 ## Provenance notes

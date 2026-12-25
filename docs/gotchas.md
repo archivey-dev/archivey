@@ -32,8 +32,9 @@ operation on closed file`.
 ## Reading
 
 **Read each `stream_members` stream inside the loop.** Each stream works only until the loop moves
-on. A stream kept in a list and read after the loop raises `ValueError`. Without `streaming=True`,
-`archive.open(member)` opens a member again later. [Reading once](reading.md#reading-once)
+on. A stream kept in a list and read after the loop raises `ArchiveyUsageError`. Without
+`streaming=True`, `archive.open(member)` opens a member again later. [Reading
+once](reading.md#reading-once)
 
 **Put a `stream_members()` loop that can stop early in a `with` block.**
 
@@ -68,10 +69,11 @@ doesn't either: those members stay `False` for good.
 **Read a solid archive with `stream_members()`.** In a `.tar.xz` or most 7z archives, members are
 compressed together, so reaching a member means decompressing the data before it. `stream_members()`
 decompresses it once. Reading members by name can decompress the same data many times, which is slow
-on a large archive. A `.tar.gz` is cheaper to read by name, because archivey keeps a restart point
-about every MiB while it lists one ([not under PyPy](install.md#pypy)). On a solid 7z or RAR
-archive, archivey records `SOLID_OPEN_REDECOMPRESSES` the first time it decompresses data again.
-[Solid archives](reading.md#solid-archives)
+on a large archive. In most 7z archives, reading them in archive order avoids that, unless you open
+with `seekable_members=True`. A `.tar.gz` is cheaper to read by name, because archivey keeps a
+restart point about every MiB while it lists one ([not under PyPy](install.md#pypy)). On a solid 7z
+or RAR archive, archivey records `SOLID_OPEN_REDECOMPRESSES` the first time it decompresses data
+again. [Solid archives](reading.md#solid-archives)
 
 **Open with `streaming=True` when you process each member once.** It's a promise to read the
 archive once, from start to end. `open()`, `read()` and `members()` then raise, so a read out of

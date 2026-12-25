@@ -9,6 +9,7 @@ HFSX, journals, several volumes, and the damage and limit cases no tool writes.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import random
@@ -39,10 +40,11 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends import dmg_encrypted, udif
+from archivey.internal.backends import apfs, dmg_encrypted, udif
 from archivey.internal.backends.dmg_reader import volume_names
+from archivey.internal.listing_limits import ListingDecodeCount
 from archivey.types import Verification
-from tests import dmg_build as d
+from tests import apfs_build as a, dmg_build as d
 from tests.conftest import requires
 from tests.streams_util import ShortReadBytesIO
 
@@ -760,7 +762,7 @@ def test_a_compressed_hard_link_hides_its_decmpfs_attribute_under_every_name() -
 # ── Several volumes ──────────────────────────────────────────────────────────────────
 
 
-def _volumes(*names: str, apfs: bool = False) -> bytes:
+def _volumes(*names: str, apfs: bool = False, **options: object) -> bytes:
     parts = []
     for name in names:
         hfs = d.write_hfsplus(
@@ -781,7 +783,7 @@ def _volumes(*names: str, apfs: bool = False) -> bytes:
             d.Partition(bytes(container), name="Container", gpt_type=d.APFS_GUID)
         )
     disk = d.write_gpt(parts)
-    return d.write_udif(disk.segments, tables=disk.tables).image
+    return d.write_udif(disk.segments, tables=disk.tables, **options).image
 
 
 def test_several_volumes_list_under_their_names() -> None:
@@ -2530,3 +2532,313 @@ def test_close_during_the_partition_pass_stops_it_within_one_read(
         reader.verify_all()
     # The read the close() ran inside finishes; no further one starts.
     assert len(reads_after_close) == 1, reads_after_close
+
+
+def test_a_property_list_date_that_is_not_a_date_is_corruption() -> None:
+    """``plistlib`` raises ``AttributeError`` for it on some Python versions."""
+    image = _image(
+        [d.Node("a.txt", data=b"hi")],
+        patch_plist=lambda plist: plist.__setitem__("made", "MARK"),
+    )
+    # The same length, so that every offset in the koly block stays right.
+    old, new = b"<string>MARK</string>", b"<date>not-date</date>"
+    assert len(old) == len(new) and image.count(old) == 1
+    with pytest.raises(CorruptionError, match="property list"):
+        _open(image.replace(old, new))
+
+
+def test_a_cut_image_with_its_koly_block_first_is_truncated() -> None:
+    """An old layout keeps its ``koly`` block when the file is cut, so every range that
+    runs past the end was lost to the cut: in the property list, in the data fork, or
+    at the border between them."""
+    image = _image([d.Node("a.txt", data=b"hi")], koly_at_front=True)
+    with _open(image) as reader:
+        assert reader.read("a.txt") == b"hi"
+    plist_at = image.index(b"<?xml")
+    for end in (len(image) - 10, plist_at, plist_at - 600, d.SECTOR):
+        with pytest.raises(TruncatedError, match="past the end"):
+            _open(image[:end])
+
+
+# ── A partition that cannot be read beside volumes that can ──────────────────────────
+
+
+def _is_folder(record: d.CatalogRecord) -> bool:
+    return struct.unpack_from(">h", record.body)[0] == 1
+
+
+def _beside_an_unreadable_run(kind: int, *, volume_too: bool = True) -> bytes:
+    """An HFS+ volume (when ``volume_too``) and a partition whose runs have type
+    ``kind`` and stored bytes that do not decode."""
+    other = b"\x51" * (8 * d.SECTOR)
+    parts = [d.Partition(other, name="other")]
+    if volume_too:
+        volume = d.write_hfsplus([d.Node("a.txt", data=b"intact")]).volume
+        parts.insert(0, d.Partition(volume))
+    disk = d.write_gpt(parts)
+    return d.write_udif(
+        disk.segments,
+        tables=disk.tables,
+        choose=lambda _, data: kind if data[:16] == other[:16] else d.RAW,
+        encode=lambda _, data: data,
+    ).image
+
+
+def test_a_partition_with_an_unknown_run_type_leaves_the_other_volume_readable() -> (
+    None
+):
+    with _open(_beside_an_unreadable_run(0x80000009)) as reader:
+        assert reader.read("a.txt") == b"intact"
+        unlisted = [
+            diag
+            for diag in reader.diagnostics.retained
+            if diag.code is DiagnosticCode.ARCHIVE_UNLISTED_DATA
+        ]
+        assert [diag.context.member_name for diag in unlisted] == ["other"]
+        assert "a partition archivey does not read" in unlisted[0].message
+        assert _codes(reader) == [DiagnosticCode.ARCHIVE_UNLISTED_DATA]
+
+
+def test_a_partition_that_does_not_decode_fails_after_the_other_volume() -> None:
+    seen: list[str] = []
+    with _open(_beside_an_unreadable_run(d.ZLIB)) as reader:
+        with pytest.raises(CorruptionError, match="run"):
+            for member in reader:
+                seen.append(member.name)
+        assert seen == ["a.txt"]
+        # The error stays the listing's: a second one does not pass.
+        with pytest.raises(CorruptionError, match="run"):
+            reader.members()
+
+
+@pytest.mark.parametrize(
+    ("kind", "error"),
+    [(0x80000009, UnsupportedFeatureError), (d.ZLIB, CorruptionError)],
+    ids=["unknown", "damaged"],
+)
+def test_an_unreadable_partition_alone_refuses_the_image(
+    kind: int, error: type[Exception]
+) -> None:
+    with pytest.raises(error, match="run"):
+        _open(_beside_an_unreadable_run(kind, volume_too=False))
+
+
+def test_a_damaged_hfs_plus_header_fails_after_the_other_volume() -> None:
+    good = d.write_hfsplus([d.Node("a.txt", data=b"a")], name="Good").volume
+    bad = bytearray(d.write_hfsplus([d.Node("b.txt", data=b"b")], name="Bad").volume)
+    struct.pack_into(">I", bad, 1024 + 40, 3)  # the block size
+    disk = d.write_gpt([d.Partition(bytes(bad)), d.Partition(good)])
+    image = d.write_udif(disk.segments, tables=disk.tables).image
+    seen: list[str] = []
+    with _open(image) as reader, pytest.raises(CorruptionError, match="block size"):
+        for member in reader:
+            seen.append(member.name)
+    assert seen == ["a.txt"]
+
+
+# ── A folder id in several records ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+def test_an_hfs_folder_reached_twice_is_listed_once_then_corruption(
+    copies: int,
+) -> None:
+    def twins(records: list[d.CatalogRecord]) -> None:
+        raw = "b".encode("utf-16-be")
+        at = next(i for i, r in enumerate(records) if r.name == raw and _is_folder(r))
+        for n in range(copies):
+            twin = copy.deepcopy(records[at + n])
+            twin.name = f"c{n}".encode("utf-16-be")
+            records.insert(at + n + 1, twin)
+
+    nodes = [d.Node("b/x", data=b"x"), d.Node("top", data=b"t")]
+    with _open(_image(nodes, hfs_options={"patch_catalog": twins})) as reader:
+        for _ in range(2):  # a second listing reports it too
+            seen: list[str] = []
+            with pytest.raises(CorruptionError, match="reached twice.*'c0'"):
+                for member in reader:
+                    seen.append(member.name)
+            assert sorted(seen) == ["b/", "b/x", "top"]
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [("pending", "unreplayed journal"), ("external", "external journal")],
+)
+def test_a_volume_refused_for_its_journal_leaves_the_other_volume_readable(
+    state: str, message: str
+) -> None:
+    refused = d.write_hfsplus([d.Node("a.txt", data=b"a")], name="Busy", journal=state)
+    good = d.write_hfsplus([d.Node("b.txt", data=b"b")], name="Good")
+    disk = d.write_gpt(
+        [d.Partition(refused.volume, name="Busy"), d.Partition(good.volume)]
+    )
+    image = d.write_udif(disk.segments, tables=disk.tables).image
+    with _open(image) as reader:
+        assert [m.name for m in reader.members()] == ["b.txt"]
+        assert reader.read("b.txt") == b"b"
+        (found,) = [
+            x
+            for x in reader.diagnostics.retained
+            if x.code is DiagnosticCode.ARCHIVE_UNLISTED_DATA
+        ]
+    assert "Busy" in found.message and message in found.message
+
+
+# ── max_decoded_bytes crossed inside one member's record ─────────────────────────────
+
+
+def _apfs_attribute_in_a_file(node: d.Node, name: str) -> bytes:
+    """``node`` with its attribute ``name`` stored in a data stream, in a run of the
+    image that nothing else of the listing needs."""
+    value: list[bytes] = []
+
+    def written(data: bytes) -> bytes:
+        def patch(records: list) -> None:
+            raw = name.encode() + b"\0"
+            attr = next(
+                r for r in records if r.kind == apfs.XATTR and r.secondary == (raw,)
+            )
+            extent = next(
+                r for r in records if r.kind == apfs.EXTENT and r.path == "store"
+            )
+            # An embedded attribute is its flags, its length and its bytes.
+            value.append(attr.value[4:])
+            size = len(data)
+            inner = struct.pack("<QQQQQQ", extent.oid, size, 1 << 16, 0, size, 0)
+            attr.value = struct.pack("<HH", 0x1, len(inner)) + inner
+
+        # Random bytes after the value, so that the store fills runs of its own.
+        store = data + random.Random(82).randbytes((1 << 16) - len(data))
+        nodes = [node, d.Node("store", data=store)]
+        return a.apfs_dmg(
+            a.write_apfs(nodes, patch_records=patch).container, run_sectors=8
+        )
+
+    written(b"?")  # learns the value
+    return written(value[0])
+
+
+_CAPPED = {
+    "HFS+ symlinks": lambda: (_FIXTURES / "hfs-UDZO.dmg").read_bytes(),
+    "APFS symlink": lambda: _apfs_attribute_in_a_file(
+        d.Node("link", kind="symlink", target="store"), apfs.SYMLINK_XATTR
+    ),
+    "APFS decmpfs": lambda: _apfs_attribute_in_a_file(
+        d.Node("packed", data=b"abc" * 100, compression=3), apfs.DECMPFS_XATTR
+    ),
+}
+
+
+@pytest.mark.parametrize("name", _CAPPED)
+def test_a_listing_over_max_decoded_bytes_is_refused_wherever_it_crosses(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run that crosses the cap may hold a symlink's target, a compressed file's
+    attribute. That is the listing's limit, not damage to the
+    member, so a listing that ends is a whole one."""
+    image = _CAPPED[name]()
+    steps: list[int] = []  # the count after each step, the open's included
+
+    def listed(
+        cap: int | None, *, refused: bool = False
+    ) -> list[tuple[str, int | None, str | None]]:
+        config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
+        with _open(image, config=config) as reader:
+            steps.clear()  # keeps the counts the listing reaches
+            if refused:
+                with pytest.raises(ResourceLimitError, match="max_decoded_bytes"):
+                    reader.members()
+            # After a refusal the runs still cached may let the next listing end.
+            members = reader.members()
+            assert not _codes(reader)
+            return [(m.name, m.size, m.link_target) for m in members]
+
+    draw = ListingDecodeCount.draw
+
+    def recorded(self: ListingDecodeCount, n: int, inner: int | None = None) -> None:
+        draw(self, n, inner)
+        steps.append(self.drawn)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ListingDecodeCount, "draw", recorded)
+        whole = listed(1 << 40)
+    assert steps
+    totals = list(steps)
+    for total in totals:
+        try:
+            assert listed(total - 1, refused=True) == whole
+        except ResourceLimitError:
+            pass
+    assert listed(totals[-1]) == whole
+
+
+class _FailsOnce(io.BytesIO):
+    """A source whose read number ``fail_at`` (counted from 1) raises ``OSError``."""
+
+    reads = 0
+    fail_at = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("the source failed once")
+        return super().read(size)
+
+
+def test_a_volume_name_past_max_decoded_bytes_is_not_an_unnamed_volume() -> None:
+    """The open reads the names, and one the source failed on is read by the listing,
+    under its limit. The names are kept, so one kept as empty would stay."""
+    image = _volumes("One", "Two", codec=d.ZLIB, run_sectors=8)
+    whole = _FailsOnce(image)
+    with open_archive(whole) as reader:
+        opened = whole.reads
+        names = [m.name for m in reader.members()]
+    met = 0
+    for fail_at in range(1, opened + 1):
+        for cap in range(4095, 40_000, 4096):
+            source = _FailsOnce(image)
+            source.fail_at = fail_at
+            limits = ListingLimits(max_decoded_bytes=cap)
+            try:
+                reader = _open_source(source, limits)
+            except ResourceLimitError:
+                continue  # the open's own reads count with the first listing
+            except OSError:
+                break  # the open itself needed that read
+            with reader:
+                for _ in range(8):  # what stays in the run cache lets one end
+                    try:
+                        assert [m.name for m in reader.members()] == names
+                        break
+                    except ResourceLimitError:
+                        met += 1
+    assert met
+
+
+def test_a_refused_listing_leaves_the_archive_info_as_it_was() -> None:
+    # ``info`` names a volume whose catalog is damaged "", before and after a listing
+    # that crossed the limit.
+    good = d.write_hfsplus(
+        [d.Node(f"f{i}.txt", data=bytes([i]) * 5000) for i in range(40)], name="Good"
+    )
+    bad = d.write_hfsplus(
+        [d.Node("b.txt", data=b"b")],
+        name="Bad",
+        patch_catalog_nodes=lambda nodes: nodes[1].__setitem__(8, 0x55),
+    )
+    disk = d.write_gpt([d.Partition(good.volume), d.Partition(bad.volume)])
+    image = d.write_udif(
+        disk.segments, tables=disk.tables, codec=d.ZLIB, run_sectors=8
+    ).image
+    # Enough for what the open decodes, which counts with the first listing.
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=16_383))
+    with _open(image, config=config) as reader:
+        assert reader.info.extra["dmg.volumes"] == ["Good", ""]
+        with pytest.raises(ResourceLimitError, match="max_decoded_bytes"):
+            reader.members()
+        assert reader.info.extra["dmg.volumes"] == ["Good", ""]
+
+
+def _open_source(source: io.BytesIO, limits: ListingLimits):
+    return open_archive(source, config=ArchiveyConfig(listing_limits=limits))

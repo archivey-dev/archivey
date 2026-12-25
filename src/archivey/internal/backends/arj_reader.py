@@ -40,6 +40,7 @@ the exception, until core runs the scan from the format's entry.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import re
 import struct
@@ -48,9 +49,11 @@ import zlib
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, Protocol, cast
 
+from archivey.cost import ListingCost
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
+    MemberHeaderDamageContext,
 )
 from archivey.exceptions import (
     ArchiveyError,
@@ -196,6 +199,10 @@ class _Location(NamedTuple):
     """The parts of a split member after this one, in later volumes."""
     missing: bool = False
     """A part of the member is not in these volumes."""
+    damaged_header: tuple[int | None, int] | None = None
+    """Where this part's header is when that header failed its own check and the walk
+    went on past it: the volume's 0-based position (``None`` for an archive in one
+    file) and the offset in that file. ``None`` for a header that checked."""
 
 
 class _Split:
@@ -246,6 +253,8 @@ class _Header:
         "comment",
         "crc",
         "created",
+        "damage",
+        "damaged_at",
         "end",
         "file_type",
         "flags",
@@ -283,6 +292,11 @@ class _Header:
         self.part_start: int | None = None
         self.end = 0
         """Where the member's stored bytes start."""
+        self.damage: str | None = None
+        """Why the header failed its own check (its CRC-32, or an extended header's),
+        when the caller keeps such a header; ``None`` for a header that checked."""
+        self.damaged_at: tuple[int | None, int] | None = None
+        """``_Location.damaged_header``, once the walk went on past its damage."""
 
 
 def _location(header: _Header) -> _Location:
@@ -294,6 +308,7 @@ def _location(header: _Header) -> _Location:
         header.flags,
         header.modifier,
         header.size,
+        damaged_header=header.damaged_at,
     )
 
 
@@ -333,8 +348,14 @@ class _Headers:
                 f"the ARJ archive ends inside {what} at offset {self._at(pos)}"
             ) from None
 
-    def _read_header(self, offset: int) -> _Header | None:
-        """The header at ``offset``, or ``None`` for the end header."""
+    def _read_header(
+        self, offset: int, *, keep_damaged: bool = False
+    ) -> _Header | None:
+        """The header at ``offset``, or ``None`` for the end header.
+
+        With ``keep_damaged``, a header that fails only a CRC-32 (its own, or an
+        extended header's) is returned with ``damage`` set, and the caller checks
+        where its stored size points. Otherwise it is refused."""
         start = self._read(offset, 4, "a header")
         if start[:2] != _MAGIC:
             raise CorruptionError(
@@ -352,11 +373,11 @@ class _Headers:
             )
         raw = self._read(offset + 4, size + 4, "a header")
         body = raw[:size]
-        if zlib.crc32(body) != int.from_bytes(raw[size:], "little"):
-            raise CorruptionError(
-                f"the ARJ header at offset {self._at(offset)} fails its CRC"
-            )
         header = _Header(offset)
+        if zlib.crc32(body) != int.from_bytes(raw[size:], "little"):
+            header.damage = f"the ARJ header at offset {self._at(offset)} fails its CRC"
+            if not keep_damaged:
+                raise CorruptionError(header.damage)
         first = body[0]
         if not _FIXED_MIN <= first <= size:
             raise CorruptionError(
@@ -408,12 +429,20 @@ class _Headers:
             ext = self._read(pos, length + 4, "an extended header")
             data = ext[:length]
             if zlib.crc32(data) != int.from_bytes(ext[length:], "little"):
-                raise CorruptionError(
+                damage = (
                     "an extended header of the ARJ header at offset "
-                    f"{self._at(offset)} fails "
-                    "its CRC"
+                    f"{self._at(offset)} fails its CRC"
                 )
-            self._apply_extended(header, data)
+                if not keep_damaged:
+                    raise CorruptionError(damage)
+                if header.damage is None:
+                    header.damage = damage
+                # What it holds may no longer parse. That costs the member its
+                # special type, not the listing.
+                with contextlib.suppress(CorruptionError):
+                    self._apply_extended(header, data)
+            else:
+                self._apply_extended(header, data)
             pos += length + 4
         header.end = pos
         if header.file_type == _TYPE_MAIN:
@@ -430,6 +459,9 @@ class _Headers:
                 and not self._source.read_at(data_end - 1, 1)
             )
         if cut:
+            if header.damage is not None:
+                # The size is the damaged header's: the damage is the likelier cause.
+                raise CorruptionError(header.damage)
             raise TruncatedError(
                 "the ARJ archive ends inside the data of the member at offset "
                 f"{self._at(offset)}"
@@ -459,7 +491,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
     """One open ARJ archive."""
 
     # The listing walks the headers through the file: there is no index.
-    member_list_upfront = False
+    listing_cost = ListingCost.REQUIRES_SCANNING
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         source = _payload(source)
@@ -484,15 +516,18 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         pos = self._first_member
         # The current volume's main header.
         volume = self._main
+        volume_index = volume_start = 0
         split: _Split | None = None
         starts_volume = True
         # A part or a volume the set needs is not here: said after the whole listing,
         # as for a RAR set. A gap between two whole members shows only in the names.
         number = _volume_number(volume)
         missing = bool(number) and bool(volume.flags & _FLAG_VOLUME)
+        # The first header that failed its own check, and where the walk went on.
+        went_on: tuple[str, int] | None = None
         while True:
             ended = not self._source.read_at(pos, 1)
-            header = None if ended else self._read_header(pos)
+            header = None if ended else self._read_header(pos, keep_damaged=True)
             if header is None:
                 if ended:
                     self._report_no_end()
@@ -503,18 +538,43 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                     before, number = number, _volume_number(follows)
                     if before is not None and number is not None:
                         missing = missing or number != before + 1
+                    volume_index += 1
+                    volume_start = self._envelope_end(volume, pos + 4)
                     volume, pos, starts_volume = follows, follows.end, True
                     continue
                 if split is not None:
                     yield self._split_record(split, missing=True)
+                damage = ""
+                if went_on is not None:
+                    damage = (
+                        f"{went_on[0]}; the listing went on at offset {went_on[1]}, "
+                        "where its size points, since a header that checks or the end "
+                        "header is there"
+                    )
                 if missing or split is not None or volume.flags & _FLAG_VOLUME:
+                    # Ahead of the damage: the caller can get the volume.
                     raise TruncatedError(
+                        f"{damage}{'; also, ' if damage else ''}"
                         "the ARJ archive is one of a set of volumes, and a volume "
                         "before or after the ones read is missing; open it with "
                         "every volume (.arj, .a01, ...) in one folder, or as a list "
                         "in order"
                     )
+                if damage:
+                    raise CorruptionError(damage)
                 return
+            if header.damage is not None:
+                after = header.end + header.stored
+                if not self._confirms(after):
+                    raise CorruptionError(header.damage)
+                in_set = volume_index > 0 or bool(volume.flags & _FLAG_VOLUME)
+                header.damaged_at = (
+                    volume_index if in_set else None,
+                    # A self-extracting stub can come only before the first volume.
+                    pos - volume_start if volume_index else self._at(pos),
+                )
+                if went_on is None:
+                    went_on = (header.damage, self._at(after))
             if split is not None:
                 goes_on = starts_volume and split.goes_on_in(header)
                 if goes_on:
@@ -545,6 +605,15 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 yield MemberRecord(self._member(header), _location(header))
             starts_volume = False
             pos = header.end + header.stored
+
+    def _confirms(self, offset: int) -> bool:
+        """Whether a damaged header's size, pointing at ``offset``, is confirmed: a
+        header that passes its own checks is there, or the end header."""
+        try:
+            self._read_header(offset)
+        except ArchiveyError:
+            return False
+        return True
 
     def _next_volume(self, volume: _Header, end: int) -> _Header | None:
         """The main header of the volume after ``volume``, whose end header ends at
@@ -633,10 +702,10 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             kind, data = header.unix_special
             if kind == _UX_SYMLINK:
                 member_type = MemberType.SYMLINK
-                link_target = context.decode_name(data)
+                link_target, _ = context.decode_name_and_encoding(data)
             elif kind == _UX_HARDLINK:
                 member_type = MemberType.HARDLINK
-                link_target = context.decode_name(data)
+                link_target, _ = context.decode_name_and_encoding(data)
             else:
                 member_type = MemberType.OTHER
                 special = _UX_SPECIAL_NAMES.get(kind, "unknown")
@@ -714,7 +783,12 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 f"{quoted(member.name)} is split across ARJ volumes, and a volume "
                 "that holds a part of it is missing"
             )
-        for part in (locator, *locator.more):
+        parts = (locator, *locator.more)
+        for part in parts:
+            if part.damaged_header is not None:
+                self._report_damaged(member, part.damaged_header)
+                break
+        for part in parts:
             method = part.method
             if method != _METHOD_STORED and (
                 method not in _METHODS_LZH and method != _METHOD_FAST
@@ -726,6 +800,31 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         if locator.flags & _FLAG_GARBLED:
             return self._garbled(member, locator)
         return self._member_data(member, locator, None)
+
+    def _report_damaged(
+        self, member: ArchiveMember, damaged: tuple[int | None, int]
+    ) -> None:
+        """Report a read of a member listed from the damaged header at ``damaged``
+        (``_Location.damaged_header``)."""
+        volume, offset = damaged
+        where = f"offset {offset}"
+        if volume is not None:
+            where += f" of volume {volume + 1}"
+        self._context.report(
+            DiagnosticCode.MEMBER_HEADER_DAMAGED,
+            f"ARJ member {quoted(member.name)} is listed from a header that failed its "
+            f"own check (at {where}); the header or end header its size points "
+            "at confirmed the size, and the data is still checked against the CRC-32 the header "
+            "stores, but its name, type, mode and times are checked by nothing and may "
+            "be wrong.",
+            MemberHeaderDamageContext(
+                member_name=member.name,
+                format="ARJ",
+                volume_index=volume,
+                header_offset=offset,
+            ),
+            member=member,
+        )
 
     def _member_data(
         self,
@@ -1022,6 +1121,9 @@ class _SplitStream(io.RawIOBase):
         self._index = 0
         self._crc = 0
         self._left = 0
+        # Bytes a read took before a later step of it raised: the next one returns
+        # them first. They are already in ``_crc`` and ``_left``.
+        self._unread = b""
 
     @override
     def readable(self) -> bool:
@@ -1040,6 +1142,9 @@ class _SplitStream(io.RawIOBase):
                     if got:
                         break  # hand back what came before; the next read raises it
                     raise
+                except BaseException:
+                    self._unread = bytes(view[:got])
+                    raise
                 if not data:
                     break
                 view[got : got + len(data)] = data
@@ -1048,6 +1153,9 @@ class _SplitStream(io.RawIOBase):
 
     def _read_some(self, n: int) -> bytes:
         """Up to ``n`` bytes of the current part, or of the next one with any."""
+        if self._unread:
+            data, self._unread = self._unread[:n], self._unread[n:]
+            return data
         while self._index < len(self._parts):
             location = self._parts[self._index]
             if self._part is None:
@@ -1081,8 +1189,9 @@ class _SplitStream(io.RawIOBase):
                     "data damaged"
                 )
             raise CorruptionError(f"{self._name}: part {number} fails its CRC-32")
-        self._close_part()
+        # Before the close, which may raise: this part is read, and never opened again.
         self._index += 1
+        self._close_part()
 
     def _close_part(self) -> None:
         if self._part is not None:
@@ -1194,7 +1303,7 @@ def _payload(source: ReaderSource) -> ReaderSource:
         return source
     scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
     if scan.hit is None:
-        raise scan_miss_error("ARJ", scan)
+        raise scan_miss_error("an ARJ", scan)
     return rebased_source(source, scan.hit.candidate_origin)
 
 

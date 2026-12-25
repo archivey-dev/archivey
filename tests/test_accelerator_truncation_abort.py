@@ -1208,6 +1208,57 @@ def test_a_child_that_cannot_start_falls_back_to_stdlib_under_auto(
                     stream.read()
 
 
+def _answering_nothing(tmp_path: Path, code: str = "exit 0") -> str:
+    """A stand-in for ``sys.executable`` that is not Python: a host program that embeds
+    Python and does its own thing when started."""
+    program = tmp_path / "host-program"
+    program.write_text(f"#!/bin/sh\n{code}\n", encoding="utf-8")
+    program.chmod(0o755)
+    return str(program)
+
+
+@_POSIX
+@pytest.mark.parametrize("code", ["exit 0", "exit 3", "kill -TERM $$"])
+@pytest.mark.parametrize("mode", ["path", "bytesio"])
+@pytest.mark.parametrize("codec", _CHILD_CODECS)
+def test_a_child_that_never_answers_falls_back_to_stdlib_under_auto(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, codec: Codec, mode: str, code: str
+) -> None:
+    """A child that ends before its first reply did not start: ``AUTO`` reads the
+    stream with the standard library and says why once."""
+    monkeypatch.setattr(
+        codecs_module.rapidgzip_select, "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE", 1 << 20
+    )
+    monkeypatch.setattr(sys, "executable", _answering_nothing(tmp_path, code))
+    payload = _payload()
+    data = _compress(codec, payload)
+    path = _write(tmp_path, f"data.{codec.value}", data)
+    config = StreamConfig(
+        seekable=True,
+        use_rapidgzip=AcceleratorMode.AUTO,
+        use_indexed_bzip2=AcceleratorMode.AUTO,
+        compressed_input_size=len(data),
+        expected_decompressed_size=None if codec is Codec.GZIP else len(payload),
+    )
+    source = str(path) if mode == "path" else io.BytesIO(data)
+    with open_codec_stream(codec, source, config=config) as stream:
+        assert not _has_child_stream(stream)
+        assert stream.read() == payload
+
+
+@_POSIX
+@pytest.mark.parametrize("codec", _CHILD_CODECS)
+def test_a_child_that_never_answers_did_not_start_under_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, codec: Codec
+) -> None:
+    monkeypatch.setattr(sys, "executable", _answering_nothing(tmp_path))
+    data = _compress(codec, _payload())
+    with pytest.raises(ResourceUnavailableError, match="before replying") as caught:
+        open_codec_stream(codec, io.BytesIO(data), config=_ON)
+    assert "AcceleratorMode.OFF" in str(caught.value)
+    assert is_no_verdict(caught.value)
+
+
 def _fallback_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     messages = (r.getMessage() for r in caplog.records if r.name == "archivey.streams")
     return [m for m in messages if "gzip, zlib and deflate streams are" in m]
@@ -1414,3 +1465,33 @@ def test_reads_and_seeks_in_any_order_match_the_payload(seed: int) -> None:
                 pos = len(payload) - back
                 assert stream.seek(-back, io.SEEK_END) == pos
             assert stream.tell() == pos
+
+
+@pytest.mark.parametrize("step", ["read", "seek"])
+def test_an_interrupt_after_the_reply_leaves_the_stream_unusable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str
+) -> None:
+    """The child has moved on and the position kept here has not, so the next read would
+    return bytes from further on, with no error even at the end."""
+    data = random.Random(82).randbytes(3_000_000)
+    path = tmp_path / "a.gz"
+    path.write_bytes(gzip.compress(data, 1))
+    name = "_note_received" if step == "read" else "_moved_to"
+    real = getattr(RapidgzipChildStream, name)
+
+    def interrupted(self: RapidgzipChildStream, *args: object) -> None:
+        # The signal arrives once the reply is in, before the position is updated.
+        monkeypatch.setattr(RapidgzipChildStream, name, real)
+        real(self, *args)
+        raise KeyboardInterrupt
+
+    with open_codec_stream(Codec.GZIP, str(path), config=_ON) as stream:
+        assert stream.read(1000) == data[:1000]
+        monkeypatch.setattr(RapidgzipChildStream, name, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            if step == "read":
+                stream.read(300_000)
+            else:
+                stream.seek(2_000_000)
+        with pytest.raises(ArchiveyUsageError, match="interrupted"):
+            stream.read(1000)

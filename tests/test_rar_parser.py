@@ -23,13 +23,18 @@ from archivey.exceptions import (
 from archivey.internal.backends.rar.crypto import (
     RarKdfCache,
     _HeaderDecryptStream,
+    _rar3_key_iv,
     _rar3_s2k,
     _Rar3Sha1,
+    convert_crc_to_mac,
     rar5_data_key,
     rar5_hash_key,
 )
+from archivey.internal.backends.rar.forward import ForwardSource
+from archivey.internal.backends.rar.headers import _Rar3Comment
 from archivey.internal.backends.rar.parser import (
     _settle_rar15_solid,
+    open_forward_walk,
     parse_rar_archive,
     parse_rar_volumes,
 )
@@ -39,8 +44,10 @@ from archivey.internal.backends.rar.rar5 import (
 )
 from archivey.internal.backends.rar.synthetic import solid_chain
 from archivey.internal.backends.sevenzip.aes import SevenZipKeyCache
+from archivey.internal.hashing.blake2sp import blake2sp as blake2sp_hash
 from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.rar_util import _rar3_block
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
@@ -916,6 +923,24 @@ def _rar5_stored(block_type: int, name: bytes, data_size: int) -> bytes:
     return _rar5_block(block_type, body, data_size=data_size)
 
 
+def _rar5_cmt(size: int, packed: int, crc: int | None, *, extra: bytes = b"") -> bytes:
+    """A stored RAR5 ``CMT`` header; ``crc`` is its CRC32, if it has one."""
+    body = (
+        _vint(0 if crc is None else 4)  # file flags
+        + _vint(size)
+        + _vint(0)  # attributes
+        + (b"" if crc is None else struct.pack("<I", crc))
+        + _vint(0)  # compression info: stored
+        + _vint(1)  # host OS: Unix
+        + _vint(3)
+        + b"CMT"
+    )
+    return _rar5_block(3, body, extra=extra, data_size=packed)
+
+
+_RAR5_START = b"Rar!\x1a\x07\x01\x00" + _rar5_block(1, _vint(0))
+
+
 def test_repeated_rar5_main_headers_read_the_quick_open_payload_once() -> None:
     """A second MAIN header must not buy another read of the quick-open payload.
 
@@ -949,18 +974,36 @@ def test_repeated_rar5_main_headers_read_the_quick_open_payload_once() -> None:
     assert source.bytes_read < len(data) + qo_size // 2
 
 
-def _rar3_cmt(pack_size: int, *, flags: int = 0, method: int = 0x30) -> bytes:
+def _rar3_cmt(
+    pack_size: int,
+    *,
+    flags: int = 0,
+    method: int = 0x30,
+    crc: int = 0,
+    size: int | None = None,
+    salt: bytes = b"",
+) -> bytes:
     """A RAR 2.9-4 ``CMT`` SUB header, stored by default, CRC16 correct, LONG_BLOCK
-    clear by default.
+    clear by default. ``crc`` is the comment's CRC32.
 
     Local because ``test_rar_reader._rar3_file_block`` always sets LONG_BLOCK, the one
     flag these tests need clear.
     """
     name = b"CMT"
     fixed = struct.pack(
-        "<LLBLLBBHL", pack_size, pack_size, 3, 0, 0, 29, method, len(name), 0
+        "<LLBLLBBHL",
+        pack_size,
+        pack_size if size is None else size,
+        3,
+        crc,
+        0,
+        29,
+        method,
+        len(name),
+        0,
     )
-    body = struct.pack("<BHH", 0x7A, flags, 7 + len(fixed) + len(name)) + fixed + name
+    fields = fixed + name + salt
+    body = struct.pack("<BHH", 0x7A, flags, 7 + len(fields)) + fields
     return struct.pack("<H", zlib.crc32(body) & 0xFFFF) + body
 
 
@@ -984,7 +1027,7 @@ def test_a_rar3_stored_comment_is_read_whether_or_not_long_block_is_set(
     start, end = _rar3_main_and_end()
     text = b"hello comment"
     flags = 0x8000 if long_block else 0
-    data = start + _rar3_cmt(len(text), flags=flags) + text + end
+    data = start + _rar3_cmt(len(text), flags=flags, crc=zlib.crc32(text)) + text + end
     archive = parse_rar_archive(io.BytesIO(data))
     assert archive.comment == "hello comment"
     assert archive.truncated is None
@@ -1116,6 +1159,215 @@ def test_a_comment_over_the_metadata_budget_is_refused_before_it_is_read(
     with pytest.raises(ResourceLimitError, match="max_metadata_bytes=1024"):
         parse_rar_archive(source, max_metadata_bytes=1024)
     assert source.bytes_read < _BIG_COMMENT
+
+
+def _checked_comment(
+    version: str, text: bytes, declared: bytes, *, blake2sp: bool = False
+) -> bytes:
+    """An archive whose stored ``CMT`` holds ``text`` and whose header has the size
+    and the digest of ``declared``."""
+    crc = zlib.crc32(declared)
+    if version == "rar3":
+        start, end = _rar3_main_and_end()
+        return start + _rar3_cmt(len(text), flags=0x8000, crc=crc) + text + end
+    header = _rar5_cmt(
+        len(declared),
+        len(text),
+        None if blake2sp else crc,
+        extra=_vint(34) + b"\x02\x00" + blake2sp_hash(declared) if blake2sp else b"",
+    )
+    return _RAR5_START + header + text + _rar5_block(5, _vint(0))
+
+
+@pytest.mark.parametrize("digest", ["rar3-crc32", "rar5-crc32", "rar5-blake2sp"])
+def test_a_stored_comment_is_shown_only_when_its_digest_matches(digest: str) -> None:
+    """``unrar`` 7.00 says "Corrupt CMT data block" and shows no comment."""
+    version, algorithm = digest.split("-")
+    good, bad = b"backup of 2019", b"backup of 2010"
+    for text, expected in ((good, "backup of 2019"), (bad, None)):
+        data = _checked_comment(version, text, good, blake2sp=algorithm == "blake2sp")
+        with open_archive(io.BytesIO(data)) as archive:
+            assert archive.info.comment == expected
+            assert archive.members() == []
+
+
+def _hp_rar5(
+    comment: bytes,
+    *,
+    declared: bytes | None = None,
+    tweaked: bool = False,
+    comment_kdf: int = 1,
+) -> bytes:
+    """A RAR5 archive with encrypted headers (password ``pw``) and a stored, encrypted
+    ``CMT``, as ``rar`` 7.00 ``a -hppw -z<file>`` writes it. ``declared``: the text
+    the header's CRC32 is for."""
+    header_salt, data_salt, data_iv = b"H" * 16, b"D" * 16, b"I" * 16
+    header_key = rar5_data_key("pw", header_salt, 1)
+    packed = _aes_cbc_encrypt(
+        rar5_data_key("pw", data_salt, 1),
+        data_iv,
+        comment + bytes(-len(comment) % 16),
+    )
+    crc = zlib.crc32(comment if declared is None else declared)
+    if tweaked:
+        crc = convert_crc_to_mac(crc, rar5_hash_key("pw", data_salt, 1))
+    record = bytes([1, 0, 2 if tweaked else 0, comment_kdf]) + data_salt + data_iv
+    blocks = [
+        (_rar5_block(1, _vint(0)), b""),
+        (
+            _rar5_cmt(
+                len(comment), len(packed), crc, extra=_vint(len(record)) + record
+            ),
+            packed,
+        ),
+        (_rar5_block(5, _vint(0)), b""),
+    ]
+    out = b"Rar!\x1a\x07\x01\x00" + _rar5_block(4, bytes([0, 0, 1]) + header_salt)
+    for index, (header, data) in enumerate(blocks):
+        iv = bytes([index]) * 16
+        out += iv + _aes_cbc_encrypt(header_key, iv, header + bytes(-len(header) % 16))
+        out += data
+    return out
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("tweaked", [False, True], ids=["plain-crc", "tweaked-crc"])
+def test_a_header_encrypted_rar5_archive_shows_its_comment(tweaked: bool) -> None:
+    data = _hp_rar5(b"hello comment here", tweaked=tweaked)
+    with open_archive(io.BytesIO(data), password="pw") as archive:
+        assert archive.info.comment == "hello comment here"
+
+
+@requires("cryptography")
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"declared": b"another comment"},
+        {"comment_kdf": 25},
+    ],
+    ids=["digest-mismatch", "key-cost-over-the-format-limit"],
+)
+def test_an_encrypted_comment_that_cannot_be_read_right_is_none(
+    data: dict[str, object],
+) -> None:
+    """The archive opens as it did before its comment was read at all."""
+    built = _hp_rar5(b"hello comment here", **data)  # type: ignore[arg-type]
+    with open_archive(io.BytesIO(built), password="pw") as archive:
+        assert archive.info.comment is None
+        assert archive.members() == []
+
+
+@requires("cryptography")
+def test_an_encrypted_comment_under_plain_headers_asks_for_no_password() -> None:
+    """No header password was proven, so nothing derives a key for the comment and
+    the password function is not called."""
+
+    def refuse(_request: object) -> str:
+        raise AssertionError("the password was asked for")
+
+    record = bytes([1, 0, 0, 1]) + bytes(32)
+    header = _rar5_cmt(5, 16, zlib.crc32(b"hello"), extra=_vint(len(record)) + record)
+    data = _RAR5_START + header + bytes(16) + _rar5_block(5, _vint(0))
+    with open_archive(io.BytesIO(data), password=refuse) as archive:
+        assert archive.info.comment is None
+
+
+def _hp_rar4(password: str, *blocks: tuple[bytes, bytes], low16: bool = False) -> bytes:
+    """A RAR 2.9-4 archive with encrypted headers; ``blocks`` are ``(header, data)``.
+    ``low16``: under the key ``rar`` for Linux derives."""
+    main = struct.pack("<BHH", 0x73, 0x0080, 13) + bytes(6)  # PASSWORD
+    out = b"Rar!\x1a\x07\x00" + struct.pack("<H", zlib.crc32(main) & 0xFFFF) + main
+    _, end = _rar3_main_and_end()
+    for index, (header, data) in enumerate([*blocks, (end, b"")]):
+        salt = bytes([index]) * 8
+        key, iv = _rar4_key(password, salt, low16=low16)
+        out += salt + _aes_cbc_encrypt(key, iv, header + bytes(-len(header) % 16))
+        out += data
+    return out
+
+
+def _rar4_key(password: str, salt: bytes, *, low16: bool) -> tuple[bytes, bytes]:
+    if not low16:
+        return _rar3_s2k(password, salt)
+    units = [ord(char) & 0xFFFF for char in password]
+    return _rar3_key_iv(struct.pack(f"<{len(units)}H", *units), salt)
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_header_encrypted_rar4_archive_shows_its_stored_comment(
+    damaged: bool,
+) -> None:
+    text = b"hello comment here"
+    salt = b"saltsalt"
+    key, iv = _rar3_s2k("pw", salt)
+    packed = _aes_cbc_encrypt(key, iv, text + bytes(-len(text) % 16))
+    header = _rar3_cmt(
+        len(packed),
+        flags=0x8000 | 0x0004 | 0x0400,
+        crc=zlib.crc32(b"other" if damaged else text),
+        size=len(text),
+        salt=salt,
+    )
+    with open_archive(
+        io.BytesIO(_hp_rar4("pw", (header, packed))), password="pw"
+    ) as archive:
+        assert archive.info.comment == (None if damaged else "hello comment here")
+
+
+@requires("cryptography")
+@requires_unrar_cli()
+def test_a_header_encrypted_rar4_archive_shows_its_compressed_comment() -> None:
+    """``rar`` 6.23 ``a -ma4 -hp -z<file>`` compresses a comment that shrinks, then
+    encrypts it. The data program is given it decrypted, and no password."""
+    fixture = _fixture("comment_compressed__rar4.rar")
+    with open_archive(fixture) as archive:
+        expected = archive.info.comment
+    plain = parse_rar_archive(io.BytesIO(fixture.read_bytes())).comment
+    assert expected and isinstance(plain, _Rar3Comment) and plain.crc32 is not None
+    salt = b"saltsalt"
+    key, iv = _rar3_s2k("pw", salt)
+    packed = _aes_cbc_encrypt(key, iv, plain.packed + bytes(-len(plain.packed) % 16))
+    header = _rar3_cmt(
+        len(packed),
+        flags=0x8000 | 0x0004 | 0x0400,
+        method=plain.compress_type,
+        crc=plain.crc32,
+        size=plain.unpacked_size,
+        salt=salt,
+    )
+    with open_archive(
+        io.BytesIO(_hp_rar4("pw", (header, packed))), password="pw"
+    ) as archive:
+        assert archive.info.comment == expected
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("low16", [False, True], ids=["utf-16", "low-16-bits"])
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_encrypted_rar4_headers_open_with_either_form_of_an_emoji_password(
+    low16: bool, pipe: bool
+) -> None:
+    """``rar`` for Linux hashes the low 16 bits of a character above U+FFFF; a program
+    with 16-bit characters hashes its two UTF-16 units."""
+    password = "\U0001f600pw"
+    member = _rar3_stored_file(b"a.txt", b"hello", flags=0x8000)
+    data = _hp_rar4(password, (member, b"hello"), low16=low16)
+    if pipe:
+        _, walk = open_forward_walk(
+            ForwardSource(io.BytesIO(data)),
+            password=password,
+            kdf_cache=RarKdfCache(),
+            max_members=None,
+            max_metadata_bytes=None,
+        )
+        assert [found.member.filename for found in walk.walk()] == ["a.txt"]
+        return
+    with open_archive(io.BytesIO(data), password=["other", password]) as archive:
+        assert [m.name for m in archive.members()] == ["a.txt"]
+        assert archive.read("a.txt") == b"hello"
+    with pytest.raises(EncryptionError):
+        open_archive(io.BytesIO(data), password="\U0001f600other")
 
 
 def test_a_rar3_comment_is_read_only_from_the_bytes_the_walk_skips() -> None:
@@ -1268,3 +1520,58 @@ def test_rar5_main_header_without_its_volume_number_reads(volume_number: bytes) 
     # Archive flags 0x02: a volume number follows, and the header ends first.
     original, data = _with_main_header(_rar5_block(1, b"\x02" + volume_number))
     assert _names(data) == _names(original)
+
+
+@pytest.mark.parametrize("large", [False, True], ids=["32-bit", "64-bit"])
+def test_a_rar4_member_of_unknown_size_takes_the_size_its_last_part_has(
+    large: bool,
+) -> None:
+    """``rar`` 6.23 ``a -ma4 -v -si`` does not know the size of a member it reads from
+    stdin until the last volume: every part before it holds all ones."""
+    data = bytes(range(256)) * 2
+    parts = (data[:300], data[300:])
+    volumes = []
+    for index, chunk in enumerate(parts):
+        last = index == 1
+        size = len(data) if last else 0xFFFFFFFF
+        high = struct.pack("<LL", 0, 0 if last else 0xFFFFFFFF) if large else b""
+        fixed = struct.pack(
+            "<LLBLLBBHL",
+            len(chunk),
+            size,
+            3,
+            zlib.crc32(data if last else chunk),
+            0x21 << 9 | 1 << 5,
+            29,
+            0x30,
+            8,
+            0o100644,
+        )
+        flags = 0x8000 | (0x0100 if large else 0) | (0x0001 if last else 0x0002)
+        volumes.append(
+            b"Rar!\x1a\x07\x00"
+            + _rar3_block(0x73, 0x0011 | (0 if last else 0x0100), bytes(6))
+            + _rar3_block(0x74, flags, fixed + high + b"data.bin")
+            + chunk
+            + _rar3_block(0x7B, 0x4000 | (0 if last else 0x0001), b"")
+        )
+    with open_archive([io.BytesIO(volume) for volume in volumes]) as archive:
+        (member,) = archive.members()
+        assert member.size == len(data)
+        assert archive.read(member) == data
+
+
+def test_a_large_rar4_member_whose_low_size_word_is_all_ones_has_a_known_size() -> None:
+    """With ``FILE_LARGE`` only both words together mean "unknown"."""
+    fixed = struct.pack(
+        "<LLBLLBBHL", 0, 0xFFFFFFFF, 3, 0, 0x21 << 9 | 1 << 5, 29, 0x33, 1, 0o100644
+    )
+    data = (
+        b"Rar!\x1a\x07\x00"
+        + _rar3_block(0x73, 0, bytes(6))
+        + _rar3_block(0x74, 0x8100, fixed + struct.pack("<LL", 0, 1) + b"a")
+        + _rar3_block(0x7B, 0x4000, b"")
+    )
+    (member,) = parse_rar_archive(io.BytesIO(data)).members
+    assert member.file_size == 0x1FFFFFFFF
+    assert not member.size_unknown

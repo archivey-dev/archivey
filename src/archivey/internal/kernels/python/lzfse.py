@@ -3,8 +3,7 @@
 
 from __future__ import annotations
 
-from archivey.exceptions import CorruptionError
-from archivey.internal.kernels.python._buffers import raw_bytes, sizes
+from archivey.internal.kernels.python._buffers import decompress_sized
 
 
 def decompress(
@@ -19,14 +18,4 @@ def decompress(
     raises ``CorruptionError`` or ``TruncatedError``."""
     from archivey.internal.streams.codecs.lzfse_decoder import lzfse_decompress
 
-    out_size, max_size = sizes(out_size, max_size)
-    if (out_size is None) == (max_size is None):
-        raise TypeError(
-            "lzfse.decompress() takes exactly one of out_size= and max_size="
-        )
-    limit = out_size if out_size is not None else max_size
-    assert limit is not None
-    out = lzfse_decompress(raw_bytes(data), limit)
-    if out_size is not None and len(out) != out_size:
-        raise CorruptionError(f"the data decodes to {len(out)} bytes, not {out_size}")
-    return out
+    return decompress_sized("lzfse", lzfse_decompress, data, out_size, max_size)

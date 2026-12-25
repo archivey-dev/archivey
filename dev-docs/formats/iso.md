@@ -20,7 +20,7 @@ ended. Registers keep the status — this page states the behaviour and links th
 | Access cost | `DIRECT` — every file is one extent (or one run of extents) at an absolute sector |
 | Stream capability | `SEEKABLE` |
 | Core dependencies | None: the core install reads every tree |
-| Refuses | Non-seekable sources (`StreamNotSeekableError`) · raw CD sector images (`.bin`) other than Mode 1 / Mode 2 Form 1, by name, before the tree is parsed (the two data layouts are read through `cd_sectors.cooked_source`) · damaged directory records and descriptors (`CorruptionError`, §4) · a multi-extent file, or a UDF file, whose extents overlap each other (`CorruptionError`) · a UDF tree in a sparable or virtual partition, when the image has no ISO 9660 tree to list instead (`UnsupportedFeatureError`) · reading a zisofs2 member · writing |
+| Refuses | Non-seekable sources (`StreamNotSeekableError`) · raw CD sector images (`.bin`) other than Mode 1 / Mode 2 Form 1, by name, before the tree is parsed (the two data layouts are read through `cd_sectors.cooked_source`) · damaged directory records and descriptors (`CorruptionError`, §4) · a multi-extent file, or a UDF file, whose extents overlap each other (`CorruptionError`) · a UDF tree in a sparable or virtual partition, when the image has no ISO 9660 tree to list instead (`UnsupportedFeatureError`) · reading a zisofs2 member · reading a file stored interleaved, in units with gaps between them (`UnsupportedFeatureError`, §2.3) · writing |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 | `fallback_encoding` | Applied to a Rock Ridge or plain name, or a Rock Ridge link target, whose bytes are not valid UTF-8; without it, such a Rock Ridge name takes its Joliet name when the two line up (§2.2) |
 
@@ -228,7 +228,9 @@ with the square of the depth (24,000 levels in a 50 MB image took 1.2 GB before)
 sum weighs the paths the parser keeps, and the listing weighs the same paths as
 normalized member names (a directory's gains a `/`, a `.` or empty segment is dropped),
 so an ordinary tree's listing weighs at least as much, and only a tree whose names
-normalization shortens can be refused at open first. After it, listing touches only
+normalization shortens can be refused at open first. The ISO 9660 and Joliet trees keep
+no paths: the listing joins each one as it yields it, so a wide directory under a long
+path is weighed a path at a time. After it, listing touches only
 records already in memory.
 
 **The namespace is picked once for the image: Rock Ridge, then UDF, then Joliet, then
@@ -288,20 +290,22 @@ What is ISO-specific in turning a record into a member:
   takes the Joliet name of the same file or directory, with
   `MEMBER_NAME_FALLBACK_ENCODING` (`_joliet_name`). The trees are separate, so the
   match goes through the data: a file by its extent, a directory as the Joliet parent of a
-  non-empty file found in the first 64 records under it. The Joliet name is used only when
-  its ASCII runs equal the stored bytes' (`_ascii_runs_match`), which rejects a Joliet
-  name cut at 64 characters and singles out one of several empty files sharing an extent.
-  Joliet files are indexed by extent and ASCII runs together, because every empty file of
-  a genisoimage image shares one extent: matching each name against all of them made
-  listing quadratic. A record with Rock Ridge entries but no `NM` (RRIP allows it, and an
-  area cut before its `NM` leaves one) lists under its ISO 9660 identifier, `;1` and an
-  empty extension's dot removed (`_iso_ident_name`). An `NM` that spells an empty name
-  does the same, with `member_header_record_skipped` (`record="NM"`), as Linux's isofs
-  falls back: joined into a path, the empty component would list the directory's
-  children one level up. When the ISO 9660 identifier is empty too, no name is left and
-  the empty component collapses as `a//b` does in any format, with
-  `member_name_normalized`. A directory with no such file under it, or a multi-byte
-  legacy name whose trail bytes are ASCII (Shift-JIS), stays escaped. A relative link
+  non-empty file found in the first 64 records under it. `fallback_encoding="auto"`
+  guesses a name only when no Joliet name lines up, and never the volume identifier. The
+  Joliet name is used only when its ASCII runs equal the stored bytes'
+  (`_ascii_runs_match`), which rejects a Joliet name cut at 64 characters and singles
+  out one of several empty files sharing an extent. Joliet files are indexed by extent
+  and ASCII runs together, because every empty file of a genisoimage image shares one
+  extent: matching each name against all of them made listing quadratic. A record with
+  Rock Ridge entries but no `NM` (RRIP allows it, and an area cut before its `NM` leaves
+  one) lists under its ISO 9660 identifier, `;1` and an empty extension's dot removed
+  (`_iso_ident_name`). An `NM` that spells an empty name does the same, with
+  `member_header_record_skipped` (`record="NM"`), as Linux's isofs falls back: joined
+  into a path, the empty component would list the directory's children one level up.
+  When the ISO 9660 identifier is empty too, no name is left and the empty component
+  collapses as `a//b` does in any format, with `member_name_normalized`. A directory
+  with no such file under it, or a multi-byte legacy name whose trail bytes are ASCII
+  (Shift-JIS), stays escaped unless it is guessed. A relative link
   target that falls through is followed from the symlink's directory
   (`_decode_link_target`), and each component that names a record there decodes as that
   record's name does, so a link keeps naming its target's member; an absolute target
@@ -413,7 +417,9 @@ What is ISO-specific in turning a record into a member:
   attribute-change time (POSIX `st_ctime`) goes to `ctime` and never to `created`. That
   is the rule after PR #470; before it, `created` fell back to the attribute-change time.
 - **POSIX fields.** `mode` (permission bits only), `uid` and `gid` come from `PX`, and
-  are `None` outside Rock Ridge. `link_target` is the `SL` path.
+  are `None` outside Rock Ridge. `link_target` is the `SL` path. genisoimage and xorriso
+  store the empty component of a `//` as a ROOT component, so one that is not the first
+  adds a `/` and drops nothing, as in Linux.
 - **Archive info.** `comment` is the primary descriptor's volume identifier, decoded as
   a plain ISO 9660 name is (UTF-8, else `fallback_encoding`, else `surrogateescape`): the
   standard allows only d-characters there, but xorriso 1.5.6 stores `-V` as UTF-8. The
@@ -436,6 +442,15 @@ return more than the file's bytes, so the member promises `bounded=True`. There 
 decoding apart from zisofs, no password and nothing to verify. Seeking is supported when
 `seekable_members=True`.
 
+- **Where the data starts.** A record's extent may begin with an Extended Attribute
+  Record, whose length in blocks is the record's second byte. The data, of a file or a
+  directory, starts after it, and the data length does not count it (ECMA-119 9.1.2 to
+  9.1.4; Linux and `xorriso` do the same, `isoinfo` does not). genisoimage and xorriso
+  write none.
+- **An interleaved file.** A record with an interleave gap size stores its data in units
+  with gaps between them, which hold other files' blocks. No writer is known to make
+  one, so the member lists and its read raises `UnsupportedFeatureError`, as `xorriso`
+  refuses such an image. A file unit size without a gap is contiguous.
 - **A multi-extent file.** The parser joins records into one file only where the flag
   says so: a file record with the multi-extent flag continues into the next record when
   that one has the same identifier and is a file record of the same kind (associated
@@ -508,12 +523,13 @@ a primary volume descriptor, read only the first partition, and could not follow
 metadata partition (UDF 2.50 and later, which Blu-ray discs use).
 
 **What it reads.** The Volume Recognition Sequence (`BEA01`, then `NSR02` or `NSR03`,
-after any `CD001` descriptors). The anchor at block 256, trying 2048-, 512-, 1024- and
+after any `CD001` descriptors), one descriptor every 2048 bytes, or every 4096 on a
+volume with blocks that large. The anchor at block 256, trying 2048-, 512-, 1024- and
 4096-byte blocks, then at the image's last block and 256 before it for 2048. The main
-Volume Descriptor Sequence (the reserve one when the main one does not parse), following
-Volume Descriptor Pointers, keeping the descriptor with the highest sequence number:
-Primary (the volume name), Partition, and Logical Volume (block size, partition maps,
-where the File Set Descriptor is). Type 1 partition maps and the type 2 metadata
+Volume Descriptor Sequence (the reserve one alone when the main one does not parse),
+following Volume Descriptor Pointers, keeping the descriptor with the highest sequence
+number: Primary (the volume name), Partition, and Logical Volume (block size, partition
+maps, where the File Set Descriptor is). Type 1 partition maps and the type 2 metadata
 partition, whose blocks are the data of the metadata file (an Extended File Entry in the
 physical partition). File Entries and Extended File Entries, through strategy-4096
 indirect entries; short and long allocation descriptors; continued allocation
@@ -538,10 +554,10 @@ Joliet name. `raw_name` is the stored bytes without the compression ID, joined b
 (type 5, or 0), a symlink (12), or `OTHER` with `extra["special_file_type"]` for a
 device, FIFO or socket with no data. `mode` is the permission bits: UDF keeps execute 1,
 write 2 and read 4 for other, group and owner at bits 0, 5 and 10, the POSIX order.
-setuid, setgid and sticky live in an extended attribute that is not read. A uid or gid
-of `0xFFFFFFFF` ("not specified") is `None`. The times are the File Entry's
-modification, access and attribute times (`ctime`), plus the creation time of an
-Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
+setuid, setgid and sticky are bits 6, 7 and 8 of the ICB tag's flags (ECMA-167
+4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is `None`. The times are the
+File Entry's modification, access and attribute times (`ctime`), plus the creation time
+of an Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
 symlink's target is its path components, read at open (at most 64 KiB). Hidden File
 Identifiers are listed; deleted ones and the parent entry are not. Two File Identifiers
 naming one File Entry (a hard link) list as two files with the same data, as ISO 9660
@@ -663,9 +679,10 @@ ISO-specific only. General extraction and name hazards are §2.4.
   opens as long as its directories survive, lists the sizes its records declare, and
   raises `TruncatedError` when a read reaches the cut (§2.3). A file wholly before the
   cut reads normally, which is what a partial download can still offer. The image-level
-  signal, a volume space size larger than the source, is used only to label an open
-  that fails: `TruncatedError` when the failing read ran into the end of a cut image,
-  `CorruptionError` otherwise (§2.3).
+  signal, a volume space size larger than the source, is reported at open as
+  `ARCHIVE_EOF_MARKER_MISSING` (§6), and labels an open that fails: `TruncatedError`
+  when the failing read ran into the end of a cut image, `CorruptionError` otherwise
+  (§2.3).
 - **A UDF File Entry's allocation descriptors and lengths are attacker-chosen.** Each
   read the UDF parser makes is one block, or a directory's or symlink's declared data,
   weighed against `max_metadata_bytes` first; a symlink is also capped at 64 KiB, which
@@ -689,7 +706,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 | What you see | Where it lives | More |
 | --- | --- | --- |
-| A truncated image (an interrupted download) opens and lists, and only the files the cut reaches fail, with `TruncatedError` after the bytes that survive | **format** | Nothing in the image says it is complete except the volume space size, which is not checked; files before the cut read normally (§4). A cut that reaches the metadata fails the open, with `TruncatedError` |
+| A truncated image (an interrupted download) opens and lists, and only the files the cut reaches fail, with `TruncatedError` after the bytes that survive | **format** | Only the volume space size says how long the image should be: a shorter file is reported at open (`ARCHIVE_EOF_MARKER_MISSING`; §6 has the exceptions), and files before the cut read normally (§4). A cut that reaches the metadata fails the open, with `TruncatedError` |
 | A damaged image returns damaged bytes | **format** | No checksum exists anywhere in ISO 9660 (§4) |
 | A zisofs2 member raises `UnsupportedFeatureError` on read | **archivey** | Only zisofs version 1 is decoded (§2.2) |
 | A symlink from genisoimage with a long target lists with `link_target=None` | **format** | genisoimage wraps the `SL` length; what follows the cut cannot be trusted (§3) |
@@ -723,6 +740,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | Refuse a looping directory tree in any tree, at open | The parser enters each directory extent once; a loop in a tree archivey does not list (Joliet, UDF) fails the whole open, where DR-2 would hand back the intact ISO 9660 tree. One flipped bit makes that shape. Reopen if a real producer writes a looping tree | Listing the intact tree with a diagnostic |
 | `created` holds only a `TF` creation time | `created` never holds `st_ctime`; the attribute-change time goes to `ctime` | Falling back to the attribute-change time, as before PR #470 |
 | Bytes after the image's end are `ARCHIVE_TRAILING_DATA`, and the end counts the partitions the MBR or GPT lists | Ruled by davitf, 2026-10-10 ("count partitions"). DR-3 reports bytes outside an archive. A hybrid installer image appends an EFI partition and a GPT backup header after the volume space (`xorriso -append_partition`, measured); they belong to the disk image, and a warning on every distro ISO would teach callers to ignore it. A GPT counts only when both its CRCs match, so damage in transfer, or `EFI PART` alone, widens nothing; a protective MBR entry (`0xEE`, often spanning the whole medium) is skipped. An MBR has no checksum, so a crafted MBR or a crafted valid GPT can cover appended bytes, but whoever writes the image can already hide them by declaring a larger volume space. A partition or backup header reaching past the end of the file still counts: a hybrid cut inside its EFI partition would otherwise report its own partition bytes. UEFI allows GPT entry sizes of 128 times a power of two, all accepted; the array read is bounded at 512 KiB | Ending the image at the volume space, as 7-Zip does (it warns on hybrid images); no check; trusting `EFI PART` without its CRCs |
+| An image that ends before its volume space reports `ARCHIVE_EOF_MARKER_MISSING` at open and goes on; up to 150 missing blocks are silent while every listed file is whole; raw images, `.cue` sheets and UDF-only images are not checked | Ruled by davi, 2026-12-23, as part of the comparison of format guarantees: without it a partial download lists whole, and only a read of a lost file shows the cut. Isolyzer, the preservation tool for this check, also takes a file smaller than its volume space as incomplete. The 150 blocks are the padding mkisofs and genisoimage add and count in the volume space, because the end of a disc written track-at-once often cannot be read; a copy that lost only padding lost nothing, and `STRICT` should not refuse it. A data track of a mixed disc may declare the whole disc, which was not checked on real ones. Reopen if a real, whole image declares more than it holds | Refusing at open; no tolerance; checking the UDF partitions, which nobody has measured on real images |
 | A file cut by the end of the image lists its declared length and fails its read at the cut | A partial download keeps every file before the cut readable, and the listing says what the file should hold | `size=None` for cut files; refusing at open when the volume space size exceeds the source, which also refuses the files that survived |
 | An open that fails because a read ran into the end of a cut image is `TruncatedError`; a cut image is one whose volume space, or descriptor set, goes past the end of the file | TAR, RAR and 7z raise `TruncatedError` for a cut header, so a caller handling a partial download sees one type across formats (error-handling spec). A full-length image whose pointer runs past the end stays `CorruptionError`, since its own size says nothing is missing | `TruncatedError` for every read past the end of the file, which would label a wrong pointer in a whole image as a cut |
 

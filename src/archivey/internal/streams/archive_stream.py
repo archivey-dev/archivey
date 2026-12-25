@@ -1,7 +1,7 @@
 """``ArchiveStreamImpl``, archivey's ``ArchiveStream``: wraps a member/codec stream and
 translates raw exceptions.
 
-This is the carrier for the exception-translation contract (see ``error-handling`` and
+This is the carrier for the exception-translation contract (see ``topics/errors.md`` and
 CONTRIBUTING). Any exception raised while opening or reading the wrapped stream is routed
 through a per-library *translator* (raw third-party exception → ``ArchiveyError`` subclass
 or ``None`` to let it propagate), then *stamped* with format/archive/member context.
@@ -772,7 +772,7 @@ class ArchiveStreamImpl(ArchiveStream):
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
-            # publish, as ``reader-concurrency`` asks).
+            # publish, as ``topics/concurrency.md`` asks).
             try:
                 opened.close()
             except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
@@ -1602,6 +1602,25 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted(
             "nearest_resume_offset()", ask_resume_offset, self._inner, target
         )
+
+    def decode_to(self, target: int) -> int:
+        """``binaryio.decode_to`` with its own seek back to the end unreported.
+
+        A layer above asks for the end or for a stretch to be decoded. When the data
+        ends inside the move, the seek back is this method's, not a rewind of the
+        caller's.
+        """
+        return self._counted("decode_to()", self._in_scope, self._decode_to, target)
+
+    def _decode_to(self, target: int) -> int:
+        self._seek(target, io.SEEK_SET)
+        if self._read(1):
+            return target + 1
+        quiet, self._rewind_quiet = self._rewind_quiet, True
+        try:
+            return self._seek(0, io.SEEK_END)
+        finally:
+            self._rewind_quiet = quiet
 
     def _maybe_warn_rewind(self, before: int, after: int) -> None:
         """Report a backward seek that discards an expensive amount of decoded progress.

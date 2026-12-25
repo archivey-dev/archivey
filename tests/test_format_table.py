@@ -62,6 +62,7 @@ _TABLE_ONLY = {
     "salvage",
     "replaceable",
     "speedup_codecs",
+    "optional_codecs",
     "also_decodes",
     "options",
 }
@@ -172,7 +173,8 @@ def test_a_module_entry_s_format_is_the_one_its_backend_reads() -> None:
         if isinstance(entry, ModuleEntry):
             if entry.format is None:
                 # Without a format, the lookups by container skip the entry.
-                assert not entry.replaceable and not entry.speedup_codecs
+                assert not entry.replaceable
+                assert not entry.speedup_codecs and not entry.optional_codecs
                 continue
             backend = load(entry.backend)
             assert isinstance(backend, type) and issubclass(backend, ReadBackend)

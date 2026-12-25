@@ -63,7 +63,9 @@ WORKER = Path(__file__).with_name("decoder_worker.py")
 MAX_IDLE = 4
 # Decoders one child serves before it is ended. A fault that corrupts a child's memory
 # without crashing it at once can surface on a later decoder; a bound on how many it
-# serves bounds how long such a state can live.
+# serves bounds how long such a state can live. The decoders of one stream (a gzip
+# file's members, one after another) count as one: they all decode the same input, and
+# a file cut into many tiny units would otherwise start a process for every 64.
 MAX_DECODERS_PER_CHILD = 64
 # Input a decoder in a reused child records so that it can re-run in a fresh child (see
 # ``DecoderChild``). Past it, the decoder moves to a fresh child at once.
@@ -119,8 +121,11 @@ class _Process:
         # Whether a reply has ever come back: a death before that is a start failure.
         self.answered = False
         self.pid = os.getpid()
-        # Decoders this child finished and was given back from.
+        # What this child finished and was given back from, counted as
+        # ``MAX_DECODERS_PER_CHILD`` counts: a run of one stream's decoders is one.
         self.served = 0
+        # The stream the last decoder belonged to, or ``None`` when it named none.
+        self.stream: object | None = None
 
     def owned(self) -> bool:
         """Whether this process started the child: a process created by ``fork``
@@ -175,23 +180,37 @@ class _Pool:
         self._lock = threading.RLock()
         self._idle: list[_Process] = []
 
-    def take(self, *, fresh: bool = False) -> _Process:
-        """An idle child, or a new one; always a new one when ``fresh``."""
+    def take(self, *, fresh: bool = False, stream: object | None = None) -> _Process:
+        """An idle child, or a new one; always a new one when ``fresh``. The child that
+        last served ``stream`` is taken first, so two streams read in turn keep one
+        each."""
         if fresh:
             return _Process()
         while True:
             with self._lock:
-                process = self._idle.pop() if self._idle else None
+                process = self._pop_idle(stream)
             if process is None:
                 return _Process()
             if process.alive():
                 return process
             process.end()
 
-    def give_back(self, process: _Process) -> None:
+    def _pop_idle(self, stream: object | None) -> _Process | None:
+        """The idle child to take for ``stream``: called under the lock."""
+        if not self._idle:
+            return None
+        if stream is not None:
+            for index, process in enumerate(self._idle):
+                if process.stream is stream:
+                    return self._idle.pop(index)
+        return self._idle.pop()
+
+    def give_back(self, process: _Process, stream: object | None = None) -> None:
         if not process.owned():
             return  # the parent's child, inherited through ``fork``: leave it alone
-        process.served += 1
+        if stream is None or process.stream is not stream:
+            process.served += 1
+            process.stream = stream
         if process.served >= MAX_DECODERS_PER_CHILD:
             process.end()
             return
@@ -238,16 +257,17 @@ if hasattr(os, "register_at_fork"):
 class _Lease:
     """A decoder's hold on its child, given back by :meth:`release` exactly once."""
 
-    def __init__(self, process: _Process, reuse: bool) -> None:
+    def __init__(self, process: _Process, reuse: bool, stream: object | None) -> None:
         self.process: _Process | None = process
         self.reusable = reuse
+        self.stream = stream
 
     def release(self) -> None:
         process, self.process = self.process, None
         if process is None:
             return
         if self.reusable:
-            POOL.give_back(process)
+            POOL.give_back(process, self.stream)
         else:
             process.end()
 
@@ -345,6 +365,8 @@ class DecoderChild:
     lets the child serve another decoder after this one, if it ends cleanly.
     ``setting`` names the ``process_isolation`` value that put this decoder in a child,
     for the error raised when a fresh child is needed part-way and none can start.
+    ``stream`` stands for the stream this decoder decodes a part of: decoders built one
+    after another with the same object count as one toward ``MAX_DECODERS_PER_CHILD``.
 
     A child that served earlier decoders may carry damage one of them left without
     crashing, so its crash or error is not blamed on this decoder at once: the decoder
@@ -380,8 +402,10 @@ class DecoderChild:
         reuse: bool = True,
         setting: str = "NATIVE_DECODERS",
         native_errors: frozenset[str] = frozenset(),
+        stream: object | None = None,
     ) -> None:
         self._codec = codec
+        self._stream = stream
         self._setting = setting
         message: tuple[Any, ...] = (codec, args, kwargs or {})
         self._open_message = marshal.dumps(message)
@@ -403,10 +427,10 @@ class DecoderChild:
         # of the output it got.
         self._log: list[tuple[int, int, tuple[bytes, ...], int]] | None = None
         self._log_size = 0
-        process = POOL.take()
+        process = POOL.take(stream=stream)
         # A one-item list rather than the lease: the finalizer must not hold ``self``,
         # and ``_replace_process`` swaps in a new lease that the finalizer must release.
-        self._holder = [_Lease(process, reuse)]
+        self._holder = [_Lease(process, reuse, stream)]
         self._finalizer = weakref.finalize(self, _release, self._holder)
         try:
             if process.served:
@@ -437,7 +461,7 @@ class DecoderChild:
         """End the current child and take a fresh one."""
         self._lease.reusable = False
         self._lease.release()
-        self._holder[0] = _Lease(POOL.take(fresh=True), self._reuse)
+        self._holder[0] = _Lease(POOL.take(fresh=True), self._reuse, self._stream)
 
     def _open(self) -> None:
         """Send ``OPEN`` and take its two replies (after the import, after the build)."""

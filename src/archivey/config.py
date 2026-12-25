@@ -135,17 +135,19 @@ class ProcessIsolation(Enum):
     KNOWN_CRASHES = "known_crashes"
     """The default: only the decoders seen to crash on some input run in a child
     process: rapidgzip (``use_rapidgzip``), pyppmd (every PPMd
-    member) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
+    member, unless archivey-speedups is installed and decodes it, in the caller's
+    process) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
     in its 2023 releases). Every other decoder runs in the caller's process. Processes
     are reused for later decoders. Measured on one Linux machine
-    (``scripts/investigations/bench_process_isolation.py``), each PPMd decoder costs
+    (``scripts/investigations/bench_process_isolation.py``), each pyppmd decoder costs
     about 1.4 to 2 ms more than in-process: a non-solid 7z of 1024 PPMd members of 4 KiB
     took about twice as long. A ZIP member or a non-solid 7z member has a decoder of its
     own. A solid PPMd folder is one decoder for all its members: it pays that once, and
     about 0.1 to 0.35 ms for each 4 KiB member read from it; the decoded bytes cross
     between processes on top of that, at the copying cost ``NATIVE_DECODERS`` gives for
-    single streams. Where no child process can be started, a PPMd member or a ``.bz3``
-    file raises :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
+    single streams. Where no child process can be started, a PPMd member pyppmd would
+    decode or a ``.bz3`` file raises
+    :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
@@ -541,7 +543,10 @@ class DecoderLimits:
     block, ``.lzma`` and each lzip member — the window each zstd frame declares,
     on ``.zst``, ZIP method 93 and 7z, and twice the decoded size a mozlz4 header
     declares (the decode buffer and its copy), and the block size a ``.bz3`` header
-    declares, at what libbzip3 allocates for it (about 10 times the block size). RAR's
+    declares, at what libbzip3 allocates for it (about 10 times the block size). A ZIP
+    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to
+    a quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
+    RAR's
     dictionary is checked too, before ``unrar`` or ``unar`` is started, at what that
     program allocates for it. ``unar`` writes to the whole declared dictionary, so the
     declared size counts. ``unrar`` writes to it only as output is produced, so the
@@ -718,9 +723,10 @@ class DecoderLimits:
     """Largest PPMd member, in compressed bytes, held and handed to the decoder whole.
     16 MiB.
 
-    The decoder is pyppmd, in a child process unless ``process_isolation`` is
-    ``ProcessIsolation.NONE``. Fed whole, it is asked little after a corrupt member
-    ends early, the state in which it can crash. Fed in pieces, it cannot tell a
+    It applies where pyppmd is the decoder, in a child process unless
+    ``process_isolation`` is ``ProcessIsolation.NONE``. archivey-speedups' decoder is
+    fed in pieces and holds nothing. Fed whole, it is asked little after a corrupt
+    member ends early, the state in which it can crash. Fed in pieces, it cannot tell a
     corrupt stream that ended from a valid one waiting for input. Holding costs memory
     in this process: the held input, and about as much again while it is copied. A
     larger member, and a ZIP member read from a stream that cannot seek with its sizes
@@ -804,12 +810,15 @@ class DecoderLimits:
     header stored compressed). A byte decoded again counts again. The read that crosses
     it raises :exc:`~archivey.exceptions.ResourceLimitError`, which stops an
     extraction. In an archive opened alone, that read decodes one byte past the cap.
-    In a nested archive it can go further: to fill an inner reader's read, the outer
-    reader decodes bytes that count too, after the inner read has sized itself
-    against what is left. Each read is sized against what is left when it starts, so
-    on one thread a nest decodes at most about twice the cap, at any depth. A child
-    whose cap is stricter than its outer readers' stops its own reads at its cap,
-    but the bytes the outer readers decode for it are held only by their cap.
+    In a nested archive it can go further, because to fill an inner reader's read the
+    outer reader decodes bytes that count too: by at most 64 KiB on one thread, at any
+    depth. A step that cannot stop part way (a forward seek, the start of a solid RAR, a
+    7z header stored compressed) is refused when it does not fit, but the outer reader's
+    bytes for it can bring the total to at most about twice the cap. (In a member whose
+    size is not known yet, a seek reads the gap in 64 KiB steps instead, so one that
+    does not fit uses up the cap, as a read does.) A child whose cap
+    is stricter than its outer readers' stops its own reads at its cap, but the bytes
+    the outer readers decode for it are held only by their cap.
 
     The count never refills while the nest lives, so on a reader kept open for long
     (an :class:`~archivey.fsspec.ArchiveyFileSystem`, a reader a server shares) this
@@ -842,10 +851,13 @@ class SpoolLimits:
 
     Some reads need the archive as a file on disk even when the caller passed a stream.
     Today that is RAR: ``unrar`` and ``unar``, the programs that decode member data, take
-    a filesystem path, so a RAR opened from a ``BytesIO`` or another file object is
-    copied to a temporary file (a volume set, to a temporary directory) the first time a
-    member has to go through one of them. The copy is of the whole archive, and it is
-    removed when the reader closes.
+    a filesystem path. For ``unrar``, a member of a RAR opened from a ``BytesIO`` or
+    another file object has its packed bytes copied to a temporary file when it is read,
+    or, in a solid archive, the packed bytes of its solid stream up to it. ``unar`` gets
+    a copy of the whole archive (a volume set, in a temporary directory). A pass
+    (``stream_members()``, ``extract_all()``) copies several members or solid streams at
+    a time, and the whole archive only in the cases ``CostReceipt.notes`` names. Each
+    copy is removed when the reader closes, or sooner.
 
     A source opened from a path is read in place and not copied, with two exceptions
     that are bounded here too. A RAR with a prefix before it (an SFX stub, say) read
@@ -861,14 +873,19 @@ class SpoolLimits:
     max_bytes: int | None = 2**30
     """Most bytes one reader may write to temporary storage. 1 GiB.
 
-    That is the copy of its source, and the sources a solid RAR pass keeps for file
-    copies. A volume set counts as one copy: the limit applies to the total across its
-    volumes. When the size is known before the copy starts, an
-    archive over the limit raises :class:`~archivey.exceptions.ResourceLimitError`
-    before anything is written. Otherwise the copy stops before it passes the limit.
-    Either way the partial copy is removed, and the error names this field. The limit
-    holds for the reader, not per attempt: once a copy is refused, later reads that
-    need it are refused without copying again.
+    That is what it copies from its source, and the sources a solid RAR pass keeps for
+    file copies. With ``unrar`` 7.00 or later, a copy from a stream source that does not
+    fit is written as RAR volumes instead, one on disk and charged at a time, so the
+    member still reads. Any other copy that does not fit raises
+    :class:`~archivey.exceptions.ResourceLimitError`, which names this field: before
+    anything is written when the size is known, and otherwise before the copy passes the
+    limit. What was written is then removed.
+
+    The copy of a member, a solid stream or a batch counts while it is on disk, and one
+    that is refused leaves later copies that fit to go ahead. A copy of the whole
+    archive counts until the reader closes, and a volume set is one such copy. Once a
+    whole copy is refused, later reads that need a copy are refused without copying
+    again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes
@@ -881,10 +898,8 @@ class SpoolLimits:
     a copy does not decode the solid stream again. That file counts only from the
     source's first decoded byte, after any copy of the archive the pass needs, until
     the pass is past the last copy of every source in the file, or ends, and deletes
-    it. Unlike a copy's bytes, which keep counting after the
-    copy is removed, the kept file's bytes then stop counting. A source the limit has
-    no room for is not kept, and its copies decode it again from the archive; that is
-    never refused.
+    it. A source the limit has no room for is not kept, and its copies decode it again
+    from the archive; that is never refused.
     """
 
     max_seek_bytes: int | None = 2**30
@@ -1269,11 +1284,14 @@ class ArchiveyConfig:
     """Salvage mode: ``None``, the default, leaves it off. A :class:`SalvageLimits`
     turns it on, under those caps: where damage ends the default listing, the reader
     searches forward for the next header that passes the format's checks and adds the
-    members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
-    default lists. Content found with no usable header, such as a 7z packed stream, is
-    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``. The listing
-    still ends in the default's error. Nothing proves a found member belongs to the
-    archive, so never use salvage to decide what an archive holds or whether it is safe.
+    members found there, flagged ``MEMBER_FOUND_BY_SCAN``. In an undamaged ZIP it adds
+    the members the archive's index leaves out, flagged ``MEMBER_HIDDEN``. Every member
+    the default lists stays. Content found with no usable header, such as a 7z packed
+    stream, is listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is
+    each part of a damaged ``.gz``, ``.lz``, ``.zst``, ``.lz4``, ``.bz2`` or ``.xz``
+    file that decodes after the damage, as ``data.txt.segment-0002``. The listing still
+    ends in the default's error. Nothing proves a found member belongs to the archive,
+    so never use salvage to decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a
@@ -1304,13 +1322,24 @@ class ArchiveyConfig:
     ZIP, as the ZIP specification says, the host's code page for RAR 1.5-4, and
     surrogate escapes for the others, which keep every stored byte as a lone surrogate.
     Set a code page (``"cp1252"``, ``"cp866"``, ``"shift_jis"``) for archives known to
-    come from one. A byte the codec does not define survives as a lone surrogate, and
+    come from one, or ``"auto"`` for archives of unknown origin (below). A byte the
+    codec does not define survives as a lone surrogate, and
     ``member.raw_name`` keeps the stored bytes. Each name decoded by a fallback is
     reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec it used, since a
     different setting could change it. A RAR5 name that is not UTF-8 gets no such
     report: it keeps its bytes as surrogate escapes, and one in a form no RAR writer
     makes is reported as ``MEMBER_NAME_ENCODING_MISMATCH`` instead. 7z, directory and
     single-file sources decode names another way and do not read it.
+
+    ``"auto"`` guesses the code page of each archive from the names in it that are not
+    valid UTF-8. ``member.name_encoding`` says what it guessed. It works best on scripts
+    other than Latin: a few Japanese, Chinese, Korean or Russian names usually settle
+    it, while ``café.txt`` alone reads the same in too many code pages. A name is
+    guessed from the names listed up to it, so a pipe and a file give the same names,
+    unless a ZIP's two headers for a member disagree on its name or UTF-8 flag. Until
+    those names settle the code page, a name keeps the format's own fallback; the first
+    folder's name often does. A guess can be wrong. Comments and user names are never
+    guessed.
     """
 
     if TYPE_CHECKING:
@@ -1706,7 +1735,6 @@ def _fold_zip_fallback_encoding(config: ArchiveyConfig) -> None:
         check_encoding(
             old,
             call="ArchiveyConfig(zip_unflagged_fallback_encoding=…)",
-            allow_none=False,
         )
         if config.fallback_encoding is not None and config.fallback_encoding != old:
             raise _UsageValueError(

@@ -32,6 +32,8 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.deb_reader",
     "archivey.internal.streams.codecs.unix_compress_codec",
     "archivey.internal.streams.codecs.unix_compress_decoder",
+    "archivey.internal.streams.codecs.zip_legacy_codec",
+    "archivey.internal.streams.codecs.zip_legacy_decoder",
     "archivey.internal.backends.lha_reader",
     "archivey.internal.streams.codecs.lzh_decoder",
     "archivey.internal.streams.codecs.lharc_decoder",
@@ -55,6 +57,7 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzo_codec",
     "archivey.internal.backends.squashfs_reader",
     "archivey.internal.backends.dmg_reader",
+    "archivey.internal.backends.dmg_listing",
     "archivey.internal.backends.dmg_encrypted",
     "archivey.internal.backends.hfsplus",
     "archivey.internal.backends.apfs",
@@ -83,6 +86,7 @@ SAME_PACKAGE = (
     (
         # archivey-dmg: DMG with HFS+, APFS and encryption.
         "archivey.internal.backends.dmg_reader",
+        "archivey.internal.backends.dmg_listing",
         "archivey.internal.backends.dmg_encrypted",
         "archivey.internal.backends.hfsplus",
         "archivey.internal.backends.apfs",
@@ -112,10 +116,12 @@ SAME_PACKAGE = (
         "archivey.internal.backends.deb_reader",
     ),
     (
+        # archivey-legacy-formats: LHA, ARJ, the DOS-era ZIP methods and ``.Z``, whose
+        # table of LZW entries Shrink shares.
         "archivey.internal.streams.codecs.unix_compress_codec",
         "archivey.internal.streams.codecs.unix_compress_decoder",
-    ),
-    (
+        "archivey.internal.streams.codecs.zip_legacy_codec",
+        "archivey.internal.streams.codecs.zip_legacy_decoder",
         "archivey.internal.backends.lha_reader",
         "archivey.internal.streams.codecs.lzh_decoder",
         "archivey.internal.streams.codecs.lharc_decoder",

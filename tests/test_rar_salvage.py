@@ -1,5 +1,5 @@
 """RAR in salvage mode (``ArchiveyConfig(salvage=...)``,
-``openspec/changes/salvage-rar-search``).
+``openspec/changes/archive/2026-12-22-salvage-rar-search``).
 
 Where the default walk stops on damage, the walk searches forward for the next
 header that passes its CRC: a RAR5 header by its CRC-32, a RAR 1.5-4 header by its
@@ -951,6 +951,7 @@ def test_encrypted_headers_record_salvage_unavailable(name: str) -> None:
     assert "encrypted" in record.message
 
 
+@requires("cryptography")
 @requires_binary("rar")
 def test_a_set_salvaged_in_its_plain_volume_says_so_for_its_encrypted_one(
     tmp_path: Path,
@@ -1474,6 +1475,25 @@ def test_a_lost_boundary_on_a_directory_still_refuses() -> None:
         c.found = RarFound("header_search", 0, confirmed=True, searched=True)  # type: ignore[union-attr]
         c.is_directory = True  # type: ignore[union-attr]
         d.found = RarFound("header_search", 0, confirmed=True, searched=False)  # type: ignore[union-attr]
+        error = reader._lost_chain_error(members[3], d)  # type: ignore[attr-defined]
+        assert error is not None and "the lost bytes" in str(error)
+
+
+def test_a_lost_boundary_on_a_stored_member_still_refuses() -> None:
+    """As for a directory: a stored member with a clear solid flag does not restart
+    the decoder. Its own data is copied, so the lost bytes do not matter to it."""
+    from archivey.internal.backends.rar.headers import RarFound
+
+    with open_archive(_RAR / "solid_groups__.rar", config=SALVAGE) as reader:
+        members = reader.members_report().members
+        raws = [m._raw for m in members]
+        c, d = raws[2], raws[3]
+        c.after_lost = "the lost bytes"  # type: ignore[union-attr]
+        c.found = RarFound("header_search", 0, confirmed=True, searched=True)  # type: ignore[union-attr]
+        c.compress_type = 0x30  # type: ignore[union-attr]
+        assert c.is_stored  # type: ignore[union-attr]
+        d.found = RarFound("header_search", 0, confirmed=True, searched=False)  # type: ignore[union-attr]
+        assert reader._lost_chain_error(members[2], c) is None  # type: ignore[attr-defined]
         error = reader._lost_chain_error(members[3], d)  # type: ignore[attr-defined]
         assert error is not None and "the lost bytes" in str(error)
 
@@ -2240,7 +2260,8 @@ def test_a_found_rar5_header_that_fails_after_its_crc_is_damage(
     """Past damage, a header the search found and whose CRC-32 passed can still
     fail when the walk acts on it. That is more damage, not the end of the open:
     it is not listed, the search goes on, and the pass ends in the default's
-    error."""
+    error. A member whose encryption record alone is cut short is listed, as in the
+    default."""
     data = (
         _RAR5_SIGNATURE
         + _RAR5_MAIN
@@ -2253,7 +2274,8 @@ def test_a_found_rar5_header_that_fails_after_its_crc_is_damage(
     listing = _list(_write(tmp_path, data), salvage=True)
     assert listing.names[0] == "a"
     assert listing.names[-1] == "e"
-    assert "h" not in listing.names and "x" not in listing.names
+    assert "h" not in listing.names
+    assert ("x" in listing.names) == (shape == "encryption_record_cut")
     assert type(listing.error) is CorruptionError
     assert "CRC mismatch at offset 30" in str(listing.error)
 

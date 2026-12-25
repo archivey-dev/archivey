@@ -9,9 +9,10 @@
 ## What this is
 
 Archivey is a Python library for reading, streaming, and safely extracting
-archives through a single, uniformly-typed interface. It presents ZIP, TAR (all
-variants), RAR, 7z, ISO 9660, plain directories, and single-file compressed
-streams (GZ/BZ2/XZ/ZST) as first-class, interchangeable objects.
+archives through a single, uniformly-typed interface. Archives (ZIP, TAR, 7z, RAR),
+disk images (ISO, DMG, SquashFS), packages (deb, RPM, macOS `.pkg`), single compressed
+files and plain directories all open as the same reader. `docs/formats.md` has the full
+list, with what each format needs installed.
 
 ## Design authority
 
@@ -44,88 +45,37 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 |------|------------|
 | Python version | 3.11+ |
 | Core dependencies | None (stdlib only) |
-| Optional extras | `[recommended]`, `[seekable]`, `[free-threaded]`, `[all]` — four capability extras, no per-format ones (member codecs are shared across containers). RAR data needs the system `unrar` binary, which no extra can supply (see `packaging-and-extras`); 7z writing is not shipped (no `[7z-write]`) |
+| Optional extras | `[recommended]`, `[seekable]`, `[free-threaded]` and `[all]`, named for what they add, not for a format (member codecs are shared across containers), plus `[bzip3]`, whose library is in none of them. Compressed RAR data needs an outside program, `unrar` or `unar`, which no extra can supply (see `packaging-and-extras`) |
 | OS support | Linux, macOS, Windows |
-| Thread safety | The `ArchiveReader` object is not generally thread-safe. Declared `MemberStreams.CONCURRENT` coordinates first-touch materialization and draining `close()`, then unlocks concurrent `open()` / independent streams (see `reader-concurrency`); free-threaded correctness is covered by the Linux `3.13t` `free-threaded-concurrency` CI job. Writers are not thread-safe. |
-| Concurrency model | Synchronous API only for v1 (async is a deferred follow-on). |
+| Thread safety | One thread at a time by default. A reader opened with `concurrent_operations=True` takes member opens and reads from many threads; a pass over the archive still has the reader to itself, and `close()` never waits for another thread (see `dev-docs/topics/concurrency.md`). CI runs the concurrency tests on free-threaded CPython |
+| Concurrency model | Synchronous API only (async is deferred, ADR 0005) |
 
 ## Capability map
 
 | Capability | Concern |
 |------------|---------|
 | `archive-reading` | `open_archive()`, the caller-facing `ArchiveReader` surface, iteration, random/sequential access, link following, passwords |
-| `reader-concurrency` | `MemberStreams.CONCURRENT`, pass ownership, materialization coordination, draining close, free-threaded / backend lock invariants |
-| `archive-data-model` | `Member`, `ArchiveInfo`, `ArchiveFormat`, `MemberType`, compression types |
-| `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
-| `safe-extraction` | `extract()`, extraction policies, the non-bypassable filter contract, decompression-bomb limits, and extraction progress/result reporting |
+| `archive-data-model` | `ArchiveMember`, `ArchiveInfo`, `ArchiveFormat`, `MemberType`, compression methods |
+| `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
-| `backend-registry` | Backend registration, selection, the `Backend` ABC, optional deps |
-| `error-handling` | The `ArchiveyError` hierarchy and error-translation contract |
+| `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
+| `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
+| `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
 | `diagnostics` | Lifecycle-aware advisory data: stable codes, exact bounded summaries, reader/stream/format/member/extraction aggregates, policy/callback delivery, and typed escalation |
 | `logging` | The `archivey` logger hierarchy (cross-cutting; library never configures handlers) |
-| `format-zip` / `format-tar` / `format-single-file-compressors` / `format-7z` / `format-rar` / `format-iso` / `format-directory` | Per-format behavioral contracts |
-| (ar, deb, lha, rpm, cab, xar, cpio, squashfs) | No spec: the Guarantees section of the handbook page (`dev-docs/formats/ar.md`, `dev-docs/formats/deb.md`, `dev-docs/formats/lha.md`, `dev-docs/formats/rpm.md`, `dev-docs/formats/cab.md`, `dev-docs/formats/xar.md`, `dev-docs/formats/cpio.md`, `dev-docs/formats/squashfs.md`) is the contract, and the format's tests check it |
+| `format-*` | Per-format behavioral contracts, for the formats that still have a spec here |
+| (every other format) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/<format>.md`) is the contract, and the format's tests check it. Where another spec names `format-<x>` or "the format's capability spec" for such a format, read that section |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
-| `seekable-decompressor-streams` | Random access inside single compressed streams (builds on `compressed-streams`) |
 | `testing-contract` | Equivalence matrix, adversarial corpus, round-trip and non-seekable coverage |
+| `fsspec-integration` | Remote archives through fsspec, and an archive as an fsspec file system |
 | `cli` | The `archivey` command-line interface |
 | `packaging-and-extras` | Install-time contract: zero-dep core (incl. native 7z read + RAR metadata), extras→capability mapping, Python/OS matrix, `__version__` |
-| `documentation` | Source-derived API reference (MkDocs + mkdocstrings/Griffe extensions); strict docs build in CI |
 
-**7z/RAR strategy (native-first):** 7z and RAR are read with **native** parsers,
-not `py7zr`/`rarfile`. 7z reading decodes common codecs through stdlib
-`lzma`/`bz2`/`zlib` (zero runtime deps); PPMd/Deflate64 and AES decryption come from
-the `[recommended]` extra, and BCJ2 decodes in pure Python. RAR metadata
-is parsed natively (encrypted RAR5 headers decrypted via `cryptography`) while the
-external `unrar` binary does the proprietary data decompression. `py7zr` and
-`rarfile` serve only as `dev`-group test oracles (see `testing-contract`);
-7z writing is deferred and not shipped as a user-facing extra. Provenance: the `archivey-dev`
-`sevenzip-native-reader` / `rar-native-metadata-reader` explorations (clone per
-`CLAUDE.md`).
-
-## Implementation order
-
-The build sequence is a **clean-slate rewrite** — new code written fresh against
-the specs, with `archivey-dev` as reference-only (leaf format/codec logic is
-ported as isolated units; the spine is written fresh). The table below is the
-pre-0.2.0 plan, kept for history: every phase is done, dropped, or carried by an
-OpenSpec change. `dev-docs/history/PLAN.md` has the detailed, phase-by-phase task list, the layered port-vs-rewrite split,
-the frozen-oracle test strategy, and the per-phase acceptance criteria (each
-phase's "done" is defined as a set of covered spec scenarios). Phases are
-feature/layer milestones, so a phase typically advances several capabilities at
-once. Specs themselves remain order-free; this table is the association.
-
-| Phase | Theme | Primary capabilities advanced |
-|-------|-------|-------------------------------|
-| 1 | Scaffold + spine + new test harness + directory backend | `packaging-and-extras` (pyproject, extras, env matrix, `__version__`); `backend-registry`, `archive-data-model`, `error-handling`, `access-mode-and-cost` (types/contracts written fresh); `format-directory` (the spine's first backend — no codec/detection layer needed); `logging`; `testing-contract` (framework foundations: declarative corpus, on-demand generation + cache, no committed binaries). DEV cloned as a frozen oracle. |
-| 2 | Stream layer (compressed + seekable) | `compressed-streams`, `seekable-decompressor-streams`. (7z/ZIP container codecs `pyppmd`/`inflate64`/AES stage land with Phase 6.) |
-| 3 | Indexed leaf formats | `format-zip`, `format-tar` (random-access **read** + compressed-tar), `format-single-file-compressors`, `format-iso`, `format-detection`, `backend-registry` (selection/degradation + tri-state availability), `access-mode-and-cost` (CostReceipt values). (`format-directory` already landed in Phase 1.) |
-| 4 | TAR streaming & safe extraction | `format-tar` (forward-only `stream_members`), `safe-extraction` (incl. bomb limits + progress/result), `archive-reading` (sequential + `stream_members`) |
-| 5 | Public API finalization, cost surface & diagnostics | `archive-reading`, `reader-concurrency`, `archive-data-model`, `access-mode-and-cost`, `error-handling`; then the `diagnostics-warnings-as-data` follow-on advances `diagnostics`, `logging`, `format-detection`, `safe-extraction`, `compressed-streams`, `seekable-decompressor-streams`, `format-directory`, `format-tar`, and `format-zip` before Phase 6 |
-| 6 | Native 7z reader + native RAR metadata parser (resequenced 2026-07 ahead of writing — see `VISION.md`; fuzzing is an entry gate) | `format-7z`, `format-rar` (native-first: read path imports no third-party lib; `unrar` binary stays for RAR data; `py7zr` for 7z write only); `testing-contract` oracle cross-validation |
-| 7 | CLI (pulled forward: dev tool + safe-extraction demo) | `cli` |
-| 8 | Seekable zstd + blocked gzip (rescoped — the original zst/lz4 *read* goals landed with Phases 2–3; `w:zst` writing moved to the writing phase) | `seekable-decompressor-streams`, `format-single-file-compressors` |
-| 9 | Writing support (not a 1.0 requirement; spec to cover reproducible output + metadata fidelity first) | No capability — the deferred design is `dev-docs/investigations/archive-writing-design.md`; re-specify from there |
-| 10 | Polish, packaging & oracle retirement | `cli`, `packaging-and-extras` (finalize), full `testing-contract` (corpus complete, frozen DEV oracle deleted) (+ cross-cutting: README, final CI tuning — the matrix is stood up in Phase 1; coverage is reported, **not** gated) |
-
-`logging` is cross-cutting and not owned by a single phase — the named-logger
-hierarchy is established in Phase 1 and used by every phase thereafter. Structured
-`diagnostics` is sequenced as a Phase 5 public-API follow-on, before the Phase 6 native
-readers add further advisory paths; logging becomes a policy-controlled projection of
-those values. The new test suite is built incrementally from Phase 1 and becomes the sole
-suite in Phase 10, when the frozen DEV oracle is deleted.
-
-> **Note:** decompression-bomb limits and extraction progress/result reporting
-> were previously separate `bomb-protection` and `progress-and-logging` specs.
-> They have been folded into `safe-extraction` (both are extraction-time
-> guarantees, now scheduled under Phase 4); the cross-cutting logging concern was
-> split out into the standalone `logging` spec.
-
-> **7z/RAR sequencing (resolved):** under the clean-slate approach we do **not**
-> port DEV's `py7zr`/`rarfile` read backends (they would only be thrown away). 7z
-> and RAR reads are marked `xfail`/`skip` until the native readers land in Phase 6;
-> `py7zr`/`rarfile` enter earlier only as `dev`-group test oracles. Those formats
-> are absent from the equivalence matrix until Phase 6.
+**7z and RAR are read by archivey's own parsers**, not by `py7zr` or `rarfile`, which
+serve only as test oracles (`dev-docs/topics/testing.md`). 7z reading needs nothing
+beyond the standard library for the common codecs; PPMd, Deflate64 and AES come from the
+`[recommended]` extra. RAR headers are parsed natively and the outside program decodes
+only the compressed data. ADRs 0001 and 0002 have the reasons.
 
 ## Deferred / out of scope (v1)
 
@@ -137,10 +87,8 @@ These are **decided** deferrals (a conscious "not for v1"):
 - NTFS junction recreation on non-Windows.
 - Async API.
 
-Multi-volume **joining** is **no longer deferred**: `format-rar` and `format-7z` now
-specify reading a split set as one logical archive (RAR volume stitching; 7z volume
-concatenation). See those specs.
+Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
+archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
+"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
 
-For looser, **speculative** "might do later" ideas (native streaming ZIP, libarchive
-backend, pathlib/fsspec navigation, subprocess decompressors, …) see
-`dev-docs/IDEAS.md`.
+For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.

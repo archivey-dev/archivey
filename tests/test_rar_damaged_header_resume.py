@@ -1,5 +1,5 @@
 """A RAR member header that fails its CRC no longer ends the listing
-(``openspec/changes/salvage-step-1``).
+(``openspec/changes/archive/2026-11-21-salvage-step-1``).
 
 The walk follows the damaged header's own sizes, as ``unrar`` does, and goes on when
 the header they point at passes its CRC (RAR5), or the two headers there do (RAR
@@ -463,17 +463,19 @@ def _stored(
     crc: bool = True,
     header_flags: int = 0x02,
     solid: bool = False,
+    method: int = 0,
 ) -> bytes:
     """A stored RAR5 FILE header and its data; ``crc=False`` stores no digest.
     ``header_flags`` are the common header flags (``0x02``: a data area).
     ``solid`` sets the file's own solid flag: it decodes on top of the members
-    before it."""
+    before it. A ``method`` over 0 says the data is compressed, for tests that read
+    only the listing."""
     fields = (
         _vint(4 if crc else 0)  # file flags: CRC32
         + _vint(len(data))
         + _vint(0o100644)
         + (struct.pack("<I", zlib.crc32(data)) if crc else b"")
-        + _vint(0x40 if solid else 0)  # stored, and the file's solid flag
+        + _vint(method << 7 | (0x40 if solid else 0))  # and the file's solid flag
         + _vint(1)  # Unix
         + _vint(len(name))
         + name.encode()
@@ -515,11 +517,17 @@ def test_nine_damaged_headers_in_a_row_stop_the_walk() -> None:
 
 
 def _rar3_stored(
-    name: str, data: bytes, *, pack_size: int | None = None, flags: int = 0
+    name: str,
+    data: bytes,
+    *,
+    pack_size: int | None = None,
+    flags: int = 0,
+    method: int = 0,
 ) -> bytes:
     """A stored RAR 1.5-4 FILE header and its data. ``pack_size`` overrides the
     PACK_SIZE field after the CRC16 is computed over the true one, as damage to it
-    would. ``flags`` are added to the header flags (``0x02``: SPLIT_AFTER)."""
+    would. ``flags`` are added to the header flags (``0x02``: SPLIT_AFTER).
+    ``method`` is as for :func:`_stored`."""
     encoded = name.encode()
 
     def body(size: int) -> bytes:
@@ -531,7 +539,7 @@ def _rar3_stored(
             zlib.crc32(data) & 0xFFFFFFFF,
             0x21 << 9 | 1 << 5,
             29,
-            0x30,  # stored
+            0x30 + method,
             len(encoded),
             0o100644,
         )
@@ -782,33 +790,38 @@ def test_a_digest_less_solid_member_after_the_damage(
             assert DiagnosticCode.DIGEST_UNVERIFIABLE in codes
 
 
+def _marks(data: bytes, config: ArchiveyConfig | None = None) -> dict[str, str | None]:
+    """Each member's solid-damage mark, by name."""
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        reader.members_report()
+        members = reader._archive.members  # type: ignore[attr-defined]
+        return {m.filename: m.after_damaged_header for m in members}
+
+
 @pytest.mark.parametrize("damaged_type", ["member", "service"])
-@requires_binary("unrar")
-def test_a_new_solid_group_after_the_damage_reads_as_intact(
-    damaged_type: str,
+@pytest.mark.parametrize("restarting", ["compressed", "stored"])
+def test_only_a_compressed_member_starts_a_new_solid_group_after_the_damage(
+    damaged_type: str, restarting: str
 ) -> None:
-    """A member with its own solid flag clear starts a new solid stream: the
-    decoder restarts there, so damage before it says nothing about its data. A
-    digest-less member that starts or continues the new group reads with no
-    ``DIGEST_UNVERIFIABLE``, after a damaged member or a skipped SERVICE header."""
-    second = _stored("b.txt", b"bbbb")
+    """A compressed member with its own solid flag clear restarts the decoder, so
+    damage before it says nothing about its group. A stored one with the flag clear
+    is a plain copy: its own bytes are not in doubt, but it restarts nothing, and the
+    compressed member behind it still decodes on top of the damage."""
+    second = _stored("b.txt", b"bbbb", method=3, solid=True)
     if damaged_type == "service":
         second = _flip(second, 5, value=3)
     data = _archive(
-        _stored("a.txt", b"aaaa"),
+        _stored("a.txt", b"aaaa", method=3),
         second,
-        _stored("c.txt", b"cccc", crc=False),
-        _stored("d.txt", b"dddd", crc=False, solid=True),
+        _stored("c.txt", b"cccc", crc=False, method=3 * (restarting == "compressed")),
+        _stored("d.txt", b"dddd", crc=False, method=3, solid=True),
         solid=True,
     )
     if damaged_type == "member":
         data = _damage_name(data, "b.txt")
-    with open_archive(io.BytesIO(data)) as reader:
-        members = {m.name: m for m in reader.members_report().members}
-        assert reader.read(members["c.txt"]) == b"cccc"
-        assert reader.read(members["d.txt"]) == b"dddd"
-        codes = [d.code for d in reader.diagnostics.retained]
-        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
+    marks = _marks(data)
+    assert marks["c.txt"] is None
+    assert marks["d.txt"] == (damaged_type if restarting == "stored" else None)
 
 
 # ---------------------------------------------------------------------------
@@ -1163,25 +1176,39 @@ def test_a_cleared_split_after_does_not_ask_for_another_volume(version: str) -> 
     assert not isinstance(error, TruncatedError)
 
 
-@requires_binary("unrar")
-def test_a_new_solid_group_after_lost_bytes_reads_as_intact() -> None:
-    """Salvage searches past bytes it cannot follow and finds a file that starts a
-    new solid group. The lost bytes cannot reach that group's data, so a
-    digest-less member later in the group reads with no ``DIGEST_UNVERIFIABLE``."""
-    data = _archive(
-        _stored("a.txt", b"aaaa"),
-        _stored("c.txt", b"cccc", crc=False),
-        _stored("d.txt", b"dddd", crc=False, solid=True),
-        solid=True,
-    )
-    # 37 bytes no header search can follow, just before c.txt's header.
-    at = data.rindex(_stored("c.txt", b"cccc", crc=False)[:8])
-    data = data[:at] + bytes(37) + data[at:]
-    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
-        members = {m.name: m for m in reader.members_report().members}
-        assert reader.read(members["d.txt"]) == b"dddd"
-        codes = [d.code for d in reader.diagnostics.retained]
-    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in codes
+@pytest.mark.parametrize("version", ["rar4", "rar5"])
+@pytest.mark.parametrize("restarting", ["compressed", "stored"])
+def test_only_a_compressed_member_starts_a_new_solid_group_after_lost_bytes(
+    version: str, restarting: str
+) -> None:
+    """Salvage searches past bytes it cannot follow. The lost bytes cannot reach a
+    group a compressed member with a clear solid flag starts; they can reach the
+    compressed member behind a stored one, which restarts nothing."""
+    method = 3 if restarting == "compressed" else 0
+    if version == "rar5":
+        files = [
+            _stored("a.txt", b"aaaa"),
+            bytes(37),
+            _stored("c.txt", b"cccc", crc=False, method=method),
+            _stored("d.txt", b"dddd", crc=False, method=3, solid=True),
+        ]
+        data = _archive(*files, solid=True)
+    else:
+        main = struct.pack("<BHH", 0x73, 0x0008, 13) + bytes(6)  # MAIN: solid
+        data = (
+            b"Rar!\x1a\x07\x00"
+            + struct.pack("<H", zlib.crc32(main) & 0xFFFF)
+            + main
+            + _rar3_stored("a.txt", b"a")
+            + bytes(40)
+            + _rar3_stored("c.txt", b"cc", method=method)
+            + _rar3_stored("d.txt", b"ddd", flags=0x10, method=3)
+            + _rar3_end()
+        )
+    marks = _marks(data, SALVAGE)
+    assert set(marks) == {"a.txt", "c.txt", "d.txt"}
+    assert marks["c.txt"] is None
+    assert marks["d.txt"] == ("member" if restarting == "stored" else None)
 
 
 def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
@@ -1201,6 +1228,9 @@ def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
     data = _damage_name(data[:at] + bytes(37) + data[at:], "d.txt")
     with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         members = {m.name: m for m in reader.members_report().members}
+        for member in members.values():
+            # A stored member never restarts the decoder.
+            member._raw.compress_type = 0x33  # type: ignore[union-attr]
         refused = {
             name: reader._lost_chain_error(member, member._raw) is not None  # type: ignore[attr-defined]
             for name, member in members.items()
@@ -1208,33 +1238,12 @@ def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
     assert refused == {"a.txt": False, "x.txt": True, "X.txt": False, "e.txt": False}
 
 
-def test_a_rar4_solid_group_after_lost_bytes_is_not_marked() -> None:
-    """The RAR 1.5-4 walk: a file found past lost bytes that starts a new solid group
-    is not marked, and neither is the next member of its group."""
-    main = struct.pack("<BHH", 0x73, 0x0008, 13) + bytes(6)  # MAIN: solid
-    start = b"Rar!\x1a\x07\x00" + struct.pack("<H", zlib.crc32(main) & 0xFFFF) + main
-    data = (
-        start
-        + _rar3_stored("a.txt", b"a")
-        + bytes(40)
-        + _rar3_stored("c.txt", b"cc")
-        + _rar3_stored("d.txt", b"ddd", flags=0x10)
-        + _rar3_end()
-    )
-    with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
-        reader.members_report()
-        raw = {m.filename: m for m in reader._archive.members}  # type: ignore[attr-defined]
-    assert raw["c.txt"].found is not None
-    assert raw["c.txt"].after_damaged_header is None
-    assert raw["d.txt"].after_damaged_header is None
-
-
 def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     """A solid decode restarts at a file with its own solid flag clear, so a
     member at or after that restart does not decode through an encrypted member
     of an earlier group, and a read of it needs no password for that member. A
-    directory restarts nothing, and neither does a damaged header: its flag may be
-    the damaged byte."""
+    directory or a stored file restarts nothing, and neither does a damaged header:
+    its flag may be the damaged byte."""
     from types import SimpleNamespace
 
     from archivey.internal.backends.rar.reader import RarReader
@@ -1245,12 +1254,16 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
         encrypted: bool = False,
         directory: bool = False,
         damaged: bool = False,
+        stored: bool = False,
     ) -> SimpleNamespace:
         return SimpleNamespace(
             file_solid=solid,
             is_directory=directory,
             is_encrypted=encrypted,
             encryption_unknown=False,
+            is_stored=stored,
+            file_redir=None,
+            is_hardlink_or_copy=False,
             damaged_header=(0, 100) if damaged else None,
         )
 
@@ -1258,6 +1271,7 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     after_secret = member(solid=True)
     folder = member(solid=False, directory=True)
     still_after = member(solid=True)
+    stored = member(solid=False, stored=True)
     damaged = member(solid=False, damaged=True)
     restart = member(solid=False)
     in_new_group = member(solid=True)
@@ -1269,10 +1283,13 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
             after_secret,
             folder,
             still_after,
+            stored,
             damaged,
             restart,
             in_new_group,
         ],
     )
     behind = reader._members_behind_encryption()
-    assert behind == {id(after_secret), id(folder), id(still_after), id(damaged)}
+    assert behind == {
+        id(m) for m in (after_secret, folder, still_after, stored, damaged)
+    }

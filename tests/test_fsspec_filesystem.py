@@ -1,8 +1,9 @@
-"""``archivey.fsspec.ArchiveyFileSystem``, the ``archivey://`` protocol (``fsspec-integration``).
+"""``archivey.fsspec.ArchiveyFileSystem``, the ``archivey://`` protocol.
 
-The tree is the extraction view of the member names (design D3, DR-23a): these tests
-check it against what ``extract_all`` writes, and the file system's lifetime, pickling,
-links, errors and the consumers that motivate it.
+The tree is the extraction view of the member names
+(``dev-docs/topics/remote-archives.md``, DR-23a): these tests check it against what
+``extract_all`` writes, and the file system's lifetime, pickling, links, errors and the
+consumers that motivate it.
 """
 
 from __future__ import annotations
@@ -20,9 +21,9 @@ import time
 import warnings
 import weakref
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
@@ -43,6 +44,8 @@ from archivey.internal.reader_state import LifecycleState  # noqa: E402
 from tests.conftest import case_sensitive  # noqa: E402
 from tests.memory_util import traced_peak  # noqa: E402
 
+T = TypeVar("T")
+
 
 def _collect() -> None:
     """Collect garbage. PyPy can need more than one collection to free a cycle that
@@ -50,6 +53,17 @@ def _collect() -> None:
     references to it."""
     for _ in range(3):
         gc.collect()
+
+
+def _made_with_no_garbage_around(make: Callable[[], T]) -> T:
+    """``make()``, once the garbage other tests left is collected.
+
+    A collection that starts while ``make()`` runs calls their finalizers from its
+    frame. When one raises, pytest keeps the exception until the test ends, and its
+    traceback keeps ``make()``'s frame with every local in it, so what ``make()``
+    dropped would never be collected."""
+    _collect()
+    return make()
 
 
 @pytest.fixture
@@ -422,6 +436,58 @@ _SYMLINKS_BY_WRITTEN_PATH = {
         ],
         ExtractionPolicy.STRICT,
     ),
+    # A ``..`` does not take back a step the disk cannot make: into a name nothing
+    # wrote, or into a file. A trailing ``/`` or ``/.`` asks for a directory.
+    "back from a missing name": (
+        [("file", "f", b"A"), ("sym", "s", "gone/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a name written later": (
+        [
+            ("sym", "s", "later/../f"),
+            ("sym", "via", "s"),
+            ("file", "f", b"A"),
+            ("dir", "later", ""),
+        ],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a file": (
+        [("file", "f", b"A"), ("sym", "s", "f/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "through a broken link": (
+        [
+            ("file", "f", b"A"),
+            ("sym", "s", "f/../f"),
+            ("sym", "t", "gone/../f"),
+            ("sym", "via-s", "s"),
+            ("sym", "via-s-again", "s"),
+            ("sym", "via-t", "t"),
+        ],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a link to a file": (
+        [("file", "f", b"A"), ("sym", "l", "f"), ("sym", "s", "l/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "a file named as a directory": (
+        [
+            ("file", "f", b"A"),
+            ("sym", "slash", "f/"),
+            ("sym", "dot", "f/."),
+            ("sym", "via", "slash"),
+        ],
+        ExtractionPolicy.TRUSTED,
+    ),
+    "a directory named as one": (
+        [
+            ("file", "d/f", b"A"),
+            ("sym", "slash", "d/"),
+            ("sym", "dot", "d/."),
+            ("sym", "back", "d/../d/f"),
+        ],
+        ExtractionPolicy.TRUSTED,
+    ),
 }
 
 
@@ -539,6 +605,46 @@ def test_tree_matches_extraction_on_links_and_collisions(
         # Every path ``info`` answers, not only those ``find`` walks to: ``find``
         # does not descend into a file, so it alone misses ``p/q``.
         assert cached == set(written)
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize("kind", ["sym", "hard"])
+def test_a_symlink_target_is_checked_from_the_stored_name_too(
+    memfs: Any, tmp_path: Path, policy: ExtractionPolicy, kind: str
+) -> None:
+    r"""``c\d -> ../x`` leaves the destination from the name ``c\d``, and not from
+    the ``c/d`` that ``STANDARD`` writes it as. Extraction refuses it for the first.
+    On Windows both names are ``c/d``, so only ``STRICT``, which takes no backslash,
+    refuses it."""
+    entries: list[tuple[str, str, bytes | str]] = [("file", "x", b"hi")]
+    if kind == "sym":
+        entries.append(("sym", "c\\d", "../x"))
+    else:
+        entries += [("sym", "e/s", "../x"), ("hard", "c\\d", "e/s")]
+    data = _tar_entries(entries)
+    memfs.pipe("/d/bs.tar", data)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(dest, policy=policy, on_problem="continue")
+    with ArchiveyFileSystem("memory://d/bs.tar", policy=policy) as fs:
+        assert _listed(fs) == _written(dest)
+        kept = os.name == "nt" and policy is not ExtractionPolicy.STRICT
+        assert fs.exists("c") == kept
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_backslash_in_a_name_or_a_target_is_read_as_the_disk_reads_it(
+    memfs: Any, tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    data = _tar_entries(
+        [("file", "p\\q", b"hi"), ("file", "p/r", b"r"), ("sym", "l", "p\\q")]
+    )
+    memfs.pipe("/d/sep.tar", data)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(dest, policy=policy, on_problem="continue")
+    with ArchiveyFileSystem("memory://d/sep.tar", policy=policy) as fs:
+        assert _listed(fs) == _written(dest)
 
 
 def test_a_name_nested_far_past_the_recursion_limit_is_listed(memfs: Any) -> None:
@@ -898,6 +1004,7 @@ def test_close_closes_the_reader(hostile: str) -> None:
     fs.close()  # a second close does nothing
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_dropped_urls_leave_no_reader_open(memfs: Any) -> None:
     """``cachable = False`` and the finalizer: fsspec's instance cache would otherwise
     keep every reader for the life of the process (design D3, DR-9a)."""
@@ -1443,6 +1550,7 @@ def test_a_callbacks_own_raise_of_its_diagnostic_is_not_replaced(memfs: Any) -> 
     assert caught.value is mine[0]
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collected(
     memfs: Any,
 ) -> None:
@@ -1484,12 +1592,13 @@ def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collecte
         assert not worker.is_alive()
         return weakref.ref(fs), fs.reader._state  # type: ignore[attr-defined]
 
-    fs_ref, state = make()
+    fs_ref, state = _made_with_no_garbage_around(make)
     assert state.lifecycle is LifecycleState.TEARDOWN_COMPLETE
     _collect()
     assert fs_ref() is None
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> None:
     """A file system whose ``on_diagnostic`` callback refers to it, closed, then
     dropped: collection frees it. The close leaves nothing that keeps it alive."""
@@ -1503,11 +1612,12 @@ def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> N
         fs.close()
         return weakref.ref(fs)
 
-    fs_ref = make()
+    fs_ref = _made_with_no_garbage_around(make)
     _collect()
     assert fs_ref() is None
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_an_interrupted_close_still_closes_the_reader_on_collection(
     memfs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1536,6 +1646,7 @@ def test_an_interrupted_close_still_closes_the_reader_on_collection(
         reader.members()
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_close_beside_a_peers_unfinished_close_keeps_the_finalizer(
     memfs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1583,6 +1694,7 @@ def test_a_close_beside_a_peers_unfinished_close_keeps_the_finalizer(
         stream.read(1)
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
     memfs: Any,
 ) -> None:
@@ -1612,7 +1724,7 @@ def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
         fs.close()  # the retry
         return weakref.ref(fs)
 
-    fs_ref = make()
+    fs_ref = _made_with_no_garbage_around(make)
     _collect()
     assert fs_ref() is None
 

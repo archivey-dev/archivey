@@ -21,6 +21,7 @@ behaviour and links the row.
 | Digests | None listed. A frame's content checksum, when present, is checked on read; the legacy LZ4 stream has none |
 | Metadata | None beyond the shared fields |
 | Truncation | Raised, as `TruncatedError`, except for a legacy LZ4 stream cut exactly between blocks, which reads short with no error (§2.3) |
+| Contract | [`single-file.md`](single-file.md#guarantees), Guarantees |
 | Refuses | zstd: a frame whose window is over `DecoderLimits.max_decoder_memory`, as `ResourceLimitError`, or over libzstd's 2 GiB ceiling, as `UnsupportedFeatureError` (§4); a frame that needs a dictionary ("Dictionary mismatch"), as `UnsupportedFeatureError`. LZ4: a frame whose version bits are not `01` (`ERROR_headerVersion_wrong`), as `UnsupportedFeatureError` |
 
 **Three things a reader might expect and will not find.** `member.size` is `None` for a
@@ -103,7 +104,8 @@ content checksum. A frame that ends early is `TruncatedError`; any `ZstdError` i
 `CorruptionError`, except the window refusal, which is `ResourceLimitError` (§4).
 
 **LZ4.** The decompressor is `lz4.frame.LZ4FrameDecompressor`, which checks the content
-and block checksums when present. A frame that ends early is `TruncatedError`; a
+and block checksums when present (a stored block's bytes come out before its checksum is
+read: §5). A frame that ends early is `TruncatedError`; a
 `RuntimeError` whose message starts with "LZ4" is `CorruptionError`. Dependent blocks
 (`lz4 -BD`) decode normally.
 
@@ -149,6 +151,30 @@ points, even when the frame marks them independent (the `lz4` command's default)
 decode that starts inside a frame could not check its xxHash32 checksums, which only
 `lz4.frame` checks. So a backward seek in a one-frame file decodes again from the start.
 A ZIP zstd member is read as a `.zst` file is, with the same seek points and table.
+
+**Salvage: the frames after a damaged one** (`ArchiveyConfig(salvage=SalvageLimits())`,
+`streams/codecs/zstd_segments.py`). A zstd frame's blocks share its window, so a decode
+can start only at a frame: a file of one frame gains nothing. The next frame comes from
+the seek table when there is one, and else from a search for the magic with a clear
+reserved bit; it is decoded to its last block, and its XXH64 is checked when it has one.
+A frame with no checksum passes when it decodes, so its segment is listed as `UNLOCKED`
+or `LENGTH`, not `CHECKSUM`. The seek table has no checksum either: a segment's decoded
+offset is known only when the table and the header of every lost frame agree on that
+frame's size. zstd hands bytes out before the checksum, so a TAR, CPIO or ar walk over a
+damaged `.zst` searches for its next header at every byte.
+
+**Salvage in an LZ4 frame** (`streams/codecs/lz4_segments.py`). The next frame is found
+by its magic, version and header checksum byte. When a frame's blocks are independent,
+as the `lz4` tool writes them, the decode also goes on at the next block of the same
+frame: each block's size is stored before it, and says where the next one starts. liblz4
+decodes only from a frame's start, so those blocks are decoded behind a made-up frame
+header with the same block size and block checksums. The frame's own content checksum
+covers bytes that were lost, so it is not checked, and a segment that starts at a block
+is `CHECKSUM` only when the frame has block checksums (`lz4 -BX`), else `UNLOCKED`.
+Three kinds of damage go on at the next frame only: a damaged block size, a frame with
+linked blocks (`lz4 -BD`, and what Python's `lz4.frame` writes unless told otherwise),
+and damage that no block fails on, which only the content checksum finds. A legacy
+stream has no segments.
 
 ### 2.4 Extract
 
@@ -256,6 +282,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | `member.size` is `None` although the frame header has a content size | **archivey** | One frame's size is not the file's (§1, §7) |
 | A damaged `lz4 -l` file can read with no error | **format** | The legacy stream has no checksum (§2.3) |
 | An `lz4 -l` file cut between two blocks reads short with no error | **format** | The legacy stream has no end mark (§2.3) |
+| Bytes of a block that fails its own checksum can come out before the error | **library** | liblz4 copies a stored (uncompressed) block out as its input arrives and reaches the checksum after it, as xz does with every block. A compressed LZ4 block is checked first. The error always follows |
 | A damaged `--no-check` file reads with no error | **format** | No checksum (§1) |
 | A file `zstd -t` refuses reads, with `ARCHIVE_TRAILING_DATA` | **archivey** | Bytes after the last frame are reported, not refused ([`single-file.md`](single-file.md) §6); `DiagnosticPolicy.STRICT` raises |
 | A backward seek in a single-frame zstd or LZ4 file re-decodes from the start | **format** / **archivey** | zstd: nothing in the stream to resume from. LZ4: a frame's blocks are not used as points, so its checksums stay checked (§2.3) |

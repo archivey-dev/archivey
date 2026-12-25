@@ -4,6 +4,7 @@ about a package that cannot be used."""
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -383,6 +384,25 @@ def test_a_sequential_format_s_taken_pair_leaves_its_extension_out(site: Path) -
     assert len(_provider().problems) == 1
 
 
+def test_an_extension_with_a_taken_one_s_start_is_kept(site: Path) -> None:
+    """``.thing.part`` is no pair made from ``.thing``, whoever has it."""
+    other = {
+        name.replace("zoo_plugin", "zoo_other"): text.replace("zoo_plugin", "zoo_other")
+        .replace('name = "zoo"', 'name = "thing"')
+        .replace("5a4f4f500001", "5448494e47")
+        .replace('[".zoo"]', '[".thing.part"]')
+        for name, text in zoo_package().items()
+    }
+    install(site, "archivey-aaa", other, points="zoo = zoo_other")
+    files = _zoo_with('[".zoo"]', '[".thing", ".thing.part"]')
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    extensions = get_registry().extension_map()
+    assert extensions[".thing"] == ZOO
+    assert extensions[".thing.part"] == ArchiveFormat("thing")
+    assert len(_provider().problems) == 1
+
+
 def test_a_core_signature_at_another_offset_comes_first(site: Path) -> None:
     """A longer signature elsewhere in a ZIP: the owner decides before the length."""
     data = io.BytesIO()
@@ -412,13 +432,23 @@ def test_the_first_package_by_name_keeps_a_name_both_add(site: Path) -> None:
     assert detect_format(io.BytesIO(DATA)).provider == "archivey-aaa"
 
 
-def test_a_longer_signature_goes_first_within_one_package(site: Path) -> None:
-    more = ZOO_MANIFEST + (
-        '\n[[format]]\nname = "zoo-long"\nhandler = "zoo_plugin.reader:ZooHandler"\n'
-        'signatures = [{ offset = 0, hex = "5a4f4f50000177" }]\n'
+@pytest.mark.parametrize("sequential", [False, True])
+def test_a_longer_signature_goes_first_within_one_package(
+    site: Path, sequential: bool
+) -> None:
+    kind = "sequential = true\n" if sequential else ""
+    more = (
+        ZOO_MANIFEST
+        + kind
+        + '\n[[format]]\nname = "zoo-long"\nhandler = "zoo_plugin.reader:ZooHandler"\n'
+        'signatures = [{ offset = 0, hex = "5a4f4f50000177" }]\n' + kind
     )
     install(site, "archivey-zoo", zoo_package(more), points=POINT)
     _load()
+    if sequential:
+        for data, name in ((DATA, "zoo"), (ZOO_MAGIC + b"w" * 9, "zoo-long")):
+            packed = io.BytesIO(gzip.compress(data))
+            assert detect_format(packed).format == ArchiveFormat(name, "gz")
     assert detect_format(io.BytesIO(DATA)).format == ZOO
     assert detect_format(io.BytesIO(ZOO_MAGIC + b"w" * 9)).format == ArchiveFormat(
         "zoo-long"

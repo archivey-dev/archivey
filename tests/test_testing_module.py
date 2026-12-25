@@ -4,6 +4,7 @@ fault it is there for."""
 from __future__ import annotations
 
 import io
+import itertools
 import os
 import tarfile
 import tempfile
@@ -242,6 +243,46 @@ def test_a_limit_the_reader_hides_is_found() -> None:
             self._count = min(self._count, limit or self._count)
 
     _fails("limits", "2 members are listed", Reader)
+
+
+@pytest.mark.parametrize("check", ["reads", "short_reads", "pipe"])
+def test_a_file_listed_twice_is_found(check: str) -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("note.txt", b"hello")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("note.txt", b"hello")
+    sample = FormatSample(out.getvalue(), "zip", {"note.txt": b"hello"})
+    with pytest.raises(AssertionError, match=r"\['note.txt', 'note.txt'\]"):
+        SAMPLE_CHECKS[check](sample)
+
+
+@pytest.mark.parametrize(
+    ("failing", "message"),
+    [
+        (1, "with a file open raised RuntimeError"),
+        (2, "during a pass raised RuntimeError"),
+    ],
+)
+def test_a_reader_that_fails_to_close_with_a_stream_open_is_found(
+    failing: int, message: str
+) -> None:
+    """The check closes two archives, each with a stream open, and names the one whose
+    reader failed."""
+    closes = itertools.count(1)
+
+    class Reader(ToyReader):
+        def close(self) -> None:
+            if next(closes) == failing:
+                raise RuntimeError("a stream is open")
+
+    class Handler(ToyHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
+            return Reader(source, context)
+
+    register_format(Handler)
+    with pytest.raises(AssertionError, match=message):
+        SAMPLE_CHECKS["early_close"](FormatSample(_toya(), "toya", FILES))
 
 
 def test_a_reader_that_cannot_be_closed_early_is_found() -> None:

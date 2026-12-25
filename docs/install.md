@@ -47,10 +47,19 @@ set `process_isolation=ProcessIsolation.NONE`
 
 ### Faster decoders: archivey-speedups
 
-`pip install archivey-speedups` installs archivey's own Rust versions of decoders that archivey
-otherwise runs in Python: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
-compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images. archivey
-uses it whenever it is installed, with the same results and the same errors as without it. It is
+`pip install archivey-speedups` installs archivey's own Rust decoders. They make some of what
+archivey decodes faster and safer, with the same results either way:
+
+- In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
+  compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images.
+- In place of pyppmd: PPMd in 7z and ZIP. pyppmd is C code that has crashed on damaged files, so
+  archivey runs it in a child process. The Rust decoder doesn't need one, which about halves the
+  time for an archive of many small PPMd members, and it reads PPMd without pyppmd installed.
+- In place of the `brotli` package: Brotli files, and Brotli in 7z. The Rust decoder can tell where
+  the Brotli data ends, so a file with other bytes after it also reads from a pipe, and it reads
+  Brotli without `brotli` installed.
+
+archivey uses the package whenever it is installed. It is
 a separate package with its own version, not an extra, and has wheels for CPython 3.11 and later
 and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and ARM64.
 There is no wheel for free-threaded 3.13t, and its source package does not build there: archivey
@@ -126,7 +135,7 @@ or build `unar` 1.10.8 from [The Unarchiver's source](https://github.com/MacPaw/
 
 If your program needs to know at run time which formats work with what's installed,
 [`format_availability()`](api.md#archivey.format_availability) says whether a format is fully
-supported, partly supported (it opens, but some members need a missing package) or not available,
+supported, partly supported (some archives or members need a missing package) or not available,
 and which packages would add the rest. RAR counts as partly supported without RARLAB's `unrar`, even
 when `unar` is installed. To find out, it runs each `unrar` or `rar` on your `PATH` once to read its
 version, whatever `RarOptions.decompressor` says; pass `check_programs=False` to run nothing.

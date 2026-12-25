@@ -17,12 +17,14 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from archivey.exceptions import ResourceUnavailableError
 from archivey.internal.kernels._select import (
     Kernels,
     Latch,
     codec_errors,
     panic_to_corruption,
 )
+from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
     from archivey.internal.kernels import BlockDecompress, Crc16
@@ -275,32 +277,21 @@ class LzwDecompressor(_Guarded):
         return self._k.total_out
 
 
-# ── ZIP legacy methods ────────────────────────────────────────────────────────────────
+# ── ZIP legacy methods and PPMd ──────────────────────────────────────────────────────
 
 
-class ZipLegacyDecompressor(_Guarded):
-    """``zip_legacy.Decompressor``."""
+class _StreamDecompressor(_Guarded):
+    """A decompressor with the :class:`archivey.formats.Decompressor` interface."""
 
     __slots__ = ()
-    _label = "ZIP legacy"
 
     # Its kernel object may be in a decoder child (``release_decoder``).
     holds_decoder_child = True
-
-    def __init__(
-        self, module: Kernels, method: int, size: int | None, flags: int = 0
-    ) -> None:
-        super().__init__(
-            module, lambda: module.zip_legacy.Decompressor(method, size, flags)
-        )
 
     def decompress(
         self, data: bytes | bytearray | memoryview, max_length: int = -1
     ) -> bytes:
         return self._run(lambda: self._k.decompress(data, max_length))
-
-    def end_input(self) -> None:
-        self._run(self._k.end_input)
 
     @property
     def eof(self) -> bool:
@@ -313,6 +304,92 @@ class ZipLegacyDecompressor(_Guarded):
     @property
     def needs_input(self) -> bool:
         return self._k.needs_input
+
+
+class BrotliDecompressor(_StreamDecompressor):
+    """``brotli.Decompressor``."""
+
+    __slots__ = ()
+    _label = "Brotli"
+
+    def __init__(self, module: Kernels) -> None:
+        super().__init__(module, lambda: module.brotli.Decompressor())
+
+    @override
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        try:
+            return super().decompress(data, max_length)
+        except MemoryError as exc:
+            raise ResourceUnavailableError(
+                "The Brotli decoder could not allocate its window (16 MiB at most) or "
+                "its output. A memory limit on this process (a container limit, "
+                "RLIMIT_AS) is the likely cause."
+            ) from exc
+
+
+class _EndInputDecompressor(_StreamDecompressor):
+    """A decompressor with ``end_input()`` too."""
+
+    __slots__ = ()
+
+    def end_input(self) -> None:
+        self._run(self._k.end_input)
+
+
+class ZipLegacyDecompressor(_EndInputDecompressor):
+    """``zip_legacy.Decompressor``."""
+
+    __slots__ = ()
+    _label = "ZIP legacy"
+
+    def __init__(
+        self, module: Kernels, method: int, size: int | None, flags: int = 0
+    ) -> None:
+        super().__init__(
+            module, lambda: module.zip_legacy.Decompressor(method, size, flags)
+        )
+
+
+class PpmdDecompressor(_EndInputDecompressor):
+    """``ppmd.Decompressor``."""
+
+    __slots__ = ("_mem_size",)
+    _label = "PPMd"
+
+    def __init__(
+        self,
+        module: Kernels,
+        variant: int,
+        order: int,
+        mem_size: int,
+        *,
+        restore_method: int = 0,
+        size: int | None = None,
+    ) -> None:
+        self._mem_size = mem_size
+        super().__init__(
+            module,
+            lambda: module.ppmd.Decompressor(
+                variant, order, mem_size, restore_method=restore_method, size=size
+            ),
+        )
+
+    @override
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        try:
+            return super().decompress(data, max_length)
+        except MemoryError as exc:
+            # The first call allocates the model the archive declares.
+            from archivey.internal.streams.codecs.ppmd_child import (
+                model_allocation_message,
+            )
+
+            message = model_allocation_message(self._mem_size)
+            raise ResourceUnavailableError(message) from exc
 
 
 # ── LZH ───────────────────────────────────────────────────────────────────────────────

@@ -57,35 +57,53 @@ on:
     - cron: "7 3 * * *"
   workflow_dispatch:
 
-# A pull request push runs a reduced set of jobs; the merge queue, the daily run and a
-# dispatched run get all of them, except that a merge group whose diff misses every
-# `FULL` path in scripts/ci/ci_scope.py (the library, its tests and the files they read,
-# the dependencies, CI, and every script outside `NOT_FULL`) runs only the pull request
-# set plus the free-threaded 3.15t leg (the `scope` job). Every job below runs on pull
-# requests unless it says otherwise. On a pull request: lint (with the script tests),
-# the `test` and `test-main` legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only,
-# Windows 3.15 [all]), free-threaded 3.13t, the format packages installed from wheels,
-# and one job with the structural benchmark and the LZO check against liblzo2. A pull
-# request whose diff misses every `FULL` path runs lint alone, which runs the script
-# tests. A stacked pull request (its base is another pull request's branch, not main)
-# runs only lint, Linux 3.15 [all], the benchmark job and the format packages: every
-# push to a lower branch is merged up through the stack and re-runs every leg of each
-# one. On 2026-12-22 stacked pull requests used 1,575 of 4,336 runner minutes in six and
-# a half hours, and two pull requests at the front of the merge queue timed out waiting
-# for a runner. GitHub starts no new run when the base merges and the pull request moves
-# to main; the merge queue runs every leg before it merges. Not on a pull request: the
-# `test-queue` legs (3.15 core-only, macOS 3.15, the 3.16 prerelease), 3.15t, the
-# distribution unar packages and PyPy, plus the minimum-versions leg (`test-lowest`)
-# when the group changes the dependencies or CI. A failure in any queued job takes the
-# pull request out of the queue, except in the 3.16 prerelease leg, which is allowed to
-# fail. Only on the daily run and a dispatch (so before each release): the `test-daily`
-# legs (Linux [all] on 3.12, 3.13 and 3.14, macOS and Windows 3.11), the newest
-# dependency releases (`test-newest`), the minimum versions whatever changed, and the
-# link parity soak (`link-parity-soak`). The Atheris fuzz runs nightly in
-# atheris-fuzz.yml, not here. The split exists because the organization's runners are
-# shared (20 jobs at once, 5 of them macOS): full runs on every push kept the queue's
-# runs waiting for a runner until they timed out (2026-10-29). Dispatch this workflow on
-# a branch to run everything before queueing.
+# The daily run and a dispatched run get every job; a pull request push and the merge
+# queue each run a reduced set. A merge group whose diff misses every `FULL` path in
+# scripts/ci/ci_scope.py (the library, its tests and the files they read, the
+# dependencies, CI, and every script outside `NOT_FULL`) also skips macOS and PyPy (the
+# `scope` job). Every job below runs on pull requests unless it says otherwise. On a pull
+# request: lint (with the script tests), the `test`, `test-main` and `test-pull-request`
+# legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only, Windows 3.15 [all]),
+# free-threaded 3.13t, the format packages installed from wheels, and one job with the
+# structural benchmark and the LZO check against liblzo2. A pull request whose diff misses every `FULL` path runs lint alone, which runs
+# the script tests. A stacked pull request (its base is another pull request's branch, not
+# main) runs only lint, Linux 3.15 [all], the benchmark job and the format packages: every
+# push to a lower branch is merged up through the stack and re-runs every leg of each one. On 2026-12-22
+# stacked pull requests used 1,575 of 4,336 runner minutes in six and a half hours, and
+# two pull requests at the front of the merge queue timed out waiting for a runner. GitHub
+# starts no new run when the base merges and the pull request moves to main; the merge
+# queue runs its own set before it merges.
+#
+# The merge queue runs lint, the `test` and `test-main` legs, free-threaded 3.13t core-only
+# and 3.15t with extras, the benchmark job, the format packages, macOS 3.15 (`test-queue`)
+# and PyPy with extras, plus the minimum-versions leg (`test-lowest`) when the group changes
+# the dependencies or CI. A failure in any of them takes the pull request out of the queue.
+# The set is the smallest that still caught what the queue caught: of the 166 groups that
+# failed a test between 2026-11-09 and 12-23, PyPy was the only job to fail in 52, macOS
+# in 34, Windows in 6, 3.15t with extras in 6, and the legs that moved out of the queue on
+# 2026-12-23 in 10: 6 for a change in Debian's unar package, 4 on 3.13t with extras (3
+# from tests that failed at random, 1 from a test that depended on the time). In one more
+# group, two of them caught a real bug that showed at random on any leg.
+#
+# Linux 3.11 [all] and 3.13t with extras run on pull requests to main and on the daily
+# run, not in the queue (so a stacked pull request first meets them in the daily run).
+# Only on the daily run and a dispatch (so before each release): the `test-daily` legs
+# (Linux [all] on 3.12, 3.13 and 3.14, macOS and Windows 3.11, core-only on 3.15 and on
+# the 3.16 prerelease, which is allowed to fail), 3.15t core-only, the distribution unar
+# packages, PyPy's core-only suite, the newest dependency releases (`test-newest`), the
+# minimum versions whatever changed, and the link parity soak (`link-parity-soak`). The
+# Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists because the
+# organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on every
+# push kept the queue's runs waiting for a runner until they timed out (2026-10-29).
+# Dispatch this workflow on a branch to run everything before queueing.
+#
+# In the merge queue, the Linux jobs ask for `ubuntu-26.04`, the image that ubuntu-latest
+# is today, by its own name. Each `runs-on` name appears to have its own line, and the
+# pull requests' jobs wait in ubuntu-latest's: in 69 merge groups from 2026-12-21 to 23,
+# the ubuntu-latest legs waited 17 minutes (median) for a runner, and the ubuntu-24.04 leg
+# created with them 1 minute. docs-checks.yml and approvals-merge-queue.yml do the same.
+# When ubuntu-latest moves to a newer image, change the name in all three.
+#
 # Pull request runs read the Actions caches saved on main, which only the daily run
 # saves now, so after a `uv.lock` change they may install cold until the next daily run
 # (or a dispatch on main).
@@ -105,7 +123,9 @@ jobs:
   # enforced.
   lint:
     name: Lint, type-check & script tests
-    runs-on: ubuntu-latest
+    outputs:
+      ran: ${{ steps.ran.outputs.done }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -131,36 +151,40 @@ jobs:
         run: uv run ty check
       - name: Script tests
         run: uv run --no-sync pytest scripts/tests -q -n auto --no-cov
+      # `gate` reads this. Keep it last.
+      - name: Record that this leg ran
+        id: ran
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
 
   test:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    outputs:
+      ran: ${{ steps.ran.outputs.Linux }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
     # Linux runs on ubuntu-latest (26.04 as of 2026-11), except the 3.11 [all] leg in
-    # `test-main` and the 3.11 [all-lowest] leg in `test-lowest`, which run on
+    # `test-pull-request` and the 3.11 [all-lowest] leg in `test-lowest`, which run on
     # ubuntu-24.04: the min Python and the dependency floor also keep the older LTS
     # image (GCC 13, libarchive 3.7, rpm 4) covered. Their check names say ubuntu-24.04.
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
-    # Windows gets 30: on 2026-11-16 the 3.15 [all] job here took 15m34s in all, and
-    # the 3.11 [all] test step in `test-daily` alone took 18m47s, so that job hit a
-    # 20-minute limit. Linux gets 30 too: on 2026-12-10 the ubuntu 3.15 [all] coverage
-    # leg's test step took 16m58s on a slow runner (13 to 16 minutes for the whole job
-    # on the runs before), and the job hit a 20-minute limit in the property-safety
-    # step after every test had passed.
+    # 30: on 2026-12-10 the ubuntu 3.15 [all] coverage leg's test step took 16m58s on a
+    # slow runner (13 to 16 minutes for the whole job on the runs before), and the job hit
+    # a 20-minute limit in the property-safety step after every test had passed.
     timeout-minutes: 30
-    # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4 vCPUs
-    # on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s serial
-    # with coverage, 1m52s with -n 4 and --no-cov, same results. The distro-unar probe and
-    # the scripts/ci/ci_run_native_modules.py steps are one process by design.
+    # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4
+    # vCPUs on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s
+    # serial with coverage, 1m52s with -n 4 and --no-cov, same results. The distro-unar
+    # probe and the scripts/ci/ci_run_native_modules.py steps are one process by design.
     # Force every uv sync/run in this job onto the matrix interpreter. Without this,
-    # `.python-version` (3.11) wins and "py3.12/3.13/3.14" legs silently re-test 3.11.
-    # The legs split into several jobs, `test` here (every run), `test-main` (not on
-    # stacked pull requests), `test-queue` (not on pull requests), `test-lowest` (the
-    # minimum versions), `test-daily` and `test-newest` (daily and dispatched runs only),
-    # which share these steps through the YAML anchors `test-env` and `test-steps`. Check
-    # names stay `os / pyX / install` in all of them.
+    # `.python-version` (3.11) wins and "py3.12/3.13/3.14" legs silently re-test 3.11. The
+    # legs split into several jobs, `test` here (every run), `test-main` (not on stacked
+    # pull requests), `test-pull-request` (nor in the merge queue), `test-queue` (not on
+    # pull requests), `test-lowest` (the minimum versions), `test-daily` and `test-newest`
+    # (daily and dispatched runs only), which share these steps through the YAML anchors
+    # `test-env` and `test-steps` (`test-queue` has its own env). Check names stay `os /
+    # pyX / install` in all of them.
     env: &test-env
       UV_PYTHON: ${{ matrix.python-version }}
     strategy:
@@ -529,27 +553,63 @@ jobs:
           pytest tests/test_property_safety.py -q -n auto
           ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
+      # The tests that write to disk, again on a disk where `README` and `readme` are one
+      # entry, as on a Mac by default. Otherwise such a disk is met first in the merge
+      # queue's macOS leg (the Windows leg differs: a rename over the entry takes the new
+      # spelling on NTFS and keeps the old one here). A step here and not a job of its own,
+      # so it takes no extra runner. It took 84 s on 4 cores (2026-12-23). The rows without the
+      # `case_ignoring_disk` key skip it. The directory flag (`chattr +F`) can only be set
+      # on an empty directory, and new directories inside inherit it. The `test` line
+      # fails the step if the disk keeps the two spellings apart.
+      - name: Make a case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        run: |
+          truncate -s 6G "$RUNNER_TEMP/case-ignoring.img"
+          mkfs.ext4 -q -O casefold -E encoding=utf8 "$RUNNER_TEMP/case-ignoring.img"
+          sudo mkdir /mnt/case-ignoring
+          sudo mount -o loop "$RUNNER_TEMP/case-ignoring.img" /mnt/case-ignoring
+          sudo mkdir /mnt/case-ignoring/tmp
+          sudo chattr +F /mnt/case-ignoring/tmp
+          sudo chown "$USER" /mnt/case-ignoring/tmp
+          mkdir /mnt/case-ignoring/tmp/probe
+          touch /mnt/case-ignoring/tmp/probe/readme
+          test -e /mnt/case-ignoring/tmp/probe/README
+      - name: Run the extraction, link and CLI tests on the case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        env:
+          TMPDIR: /mnt/case-ignoring/tmp
+        run: >
+          uv run --python ${{ matrix.python-version }} --no-sync
+          pytest tests/test_extraction*.py tests/test_audit_extraction*.py
+          tests/test_cross_os_extraction.py tests/test_*link*.py tests/test_cli*.py
+          -q -n auto --no-cov
+
+      # `gate` reads this through the job's outputs, which name each leg by its system. It
+      # stays last, so that a leg says so only once every step above has passed.
+      - name: Record that this leg ran
+        id: ran
+        shell: bash
+        run: echo "$RUNNER_OS=true" >> "$GITHUB_OUTPUT"
+
   # Whether a run needs the library's tests. A diff that changes none of the paths in
   # `scripts/ci/ci_scope.py` (the library, the plugin packages, the library tests, the
   # dependencies, this CI, and every script outside the folders its NOT_FULL lists)
   # says `full=false`. On a pull request push that skips the library legs of the pull
-  # request set: `test`, `test-main`, `free-threaded-concurrency`, `format-packages`
-  # and `benchmark`
-  # (which also runs the LZO check).
-  # Lint, which runs the script tests, still runs. In the merge queue those legs still
-  # run, on the merged tree, so a script-only pull request is tested once before it
-  # merges; `core=false` there skips the three queue-only jobs: `test-queue`,
-  # `unar-distro-packages` and `pypy`. `core` is false when `full` is, and when the
-  # library paths changed are a format package's alone. A third answer, `lowest`, says
-  # whether the diff changes the dependencies or CI (`DEPS` in that script); in the
-  # merge queue `lowest=false` skips `test-lowest`. The daily run and a dispatch skip
-  # this job and run everything. A skipped or failed scope, and a diff the compare API
-  # cut off, mean the full run. The jobs that wait on it start a few seconds plus a
-  # runner wait later.
+  # request set: `test`, `test-main`, `test-pull-request`, `free-threaded-concurrency`,
+  # `format-packages` and `benchmark` (which also runs the LZO check).
+  # Lint, which runs the script tests, still runs. In the merge queue those legs, except
+  # `test-pull-request`, run on the merged tree whatever changed, so a script-only pull
+  # request is tested once before it merges; `core=false` there skips the two queue-only
+  # jobs, `test-queue` and `pypy`. `core` is false when `full` is, and when the library
+  # paths changed are a format package's alone. A third answer, `lowest`, says whether the
+  # diff changes the dependencies or CI (`DEPS` in that script); in the merge queue
+  # `lowest=false` skips `test-lowest`. The daily run and a dispatch skip this job and run
+  # everything. A skipped or failed scope, and a diff the compare API cut off, mean the
+  # full run. The jobs that wait on it start a few seconds plus a runner wait later.
   scope:
     name: Scope
     if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -588,8 +648,37 @@ jobs:
   # and a dispatched run. Not on a stacked pull request (see the note at the top).
   test-main:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    outputs:
+      linux_ran: ${{ steps.ran.outputs.Linux }}
+      windows_ran: ${{ steps.ran.outputs.Windows }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
+    # 45 for Windows: between 2026-12-14 and 24 its 3.15 leg took 25 minutes (median of
+    # 122 passing runs) and up to 29.9, and on 2026-12-24 a 30-minute limit cut one off
+    # after its main test step had passed in 28. The runners differ that much: about the
+    # same tests took 16 minutes there on the same day. A merge group usually
+    # waits longer for the macOS leg in `test-queue` (36 minutes, median).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
+    env: *test-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One core-only leg, on the min Python, and Windows on the max Python because it
+          # differs most from Linux. The rest are in `test-pull-request`, `test-queue`,
+          # `test-lowest` and `test-daily`.
+          - { os: ubuntu-latest, python-version: "3.11", install: core-only }
+          - { os: windows-latest, python-version: "3.15", install: all }
+    steps: *test-steps
+
+  # The min Python on Linux [all] (`test` has the max), on a pull request to main, the
+  # daily run and a dispatched run. Not in the merge queue: there, no group between
+  # 2026-11-09 and 12-23 failed a test on this leg that passed on every other one.
+  test-pull-request:
+    name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    needs: scope
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30 # see `test`
     env: *test-env
@@ -597,50 +686,42 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The min Python on Linux [all] (`test` has the max), one core-only leg, and
-          # Windows on the max Python because it differs most from Linux. The rest are in
-          # `test-queue`, `test-lowest` and `test-daily`.
-          - { os: ubuntu-latest, python-version: "3.11", install: core-only }
-          - { os: ubuntu-24.04, python-version: "3.11", install: all }
-          - { os: windows-latest, python-version: "3.15", install: all }
+          - { os: ubuntu-24.04, python-version: "3.11", install: all, case_ignoring_disk: true }
     steps: *test-steps
 
-  # The test legs that run only past a pull request: in the merge queue, the daily run
+  # The test leg that runs only past a pull request: in the merge queue, the daily run
   # and a dispatched run (see the note at the top). Same steps as `test`. In the merge
-  # queue, only when `scope` says the group needs them.
+  # queue, only when `scope` says the group needs it.
   test-queue:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    outputs:
+      ran: ${{ steps.ran.outputs.macOS }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
-    runs-on: ${{ matrix.os }}
-    # macOS gets 35: on 2026-11-18 two queue runs of the 3.15 [all] job hit 20 minutes.
-    # One was cut off at 72% of the main test step after 17m40s (about 26 minutes
-    # projected for the whole job); the other passed that step in 17m00s and was cut
-    # off in the PPMd step. Passing runs that day took about 5 to 19 minutes. Linux keeps 20.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 35 || 20 }}
-    # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
-    # release candidate, or a dependency with no wheel for it yet, is not a regression.
-    # A row without the key compares null to true, which GitHub evaluates as false, so
-    # every other row still fails the run. (`test` has no prerelease row.)
-    continue-on-error: ${{ matrix.prerelease == true }}
-    env: *test-env
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
+    # On 2026-12-23 its first five queue runs on Intel took 30 to 38
+    # minutes, and the three longest had stopped at a failed test with steps left to run.
+    # On Apple silicon the same leg took 11 to 19 minutes.
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+      # One test may take 120 seconds on the Intel macOS runner, not the 60 in
+      # pyproject.toml. A Brotli test needed 66 there and stopped three queue runs on
+      # 2026-12-23; 11 more took 30 to 40 seconds.
+      PYTEST_ADDOPTS: --timeout=120
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Zero-dep core on the max Python (`test-main` has the min; the core path barely
-          # varies across point releases, so min/max is enough).
-          - { os: ubuntu-latest, python-version: "3.15", install: core-only }
-          # CPython 3.16 prerelease (3.16.0a1 as of 2026-11-04), allowed to fail. Core-only
-          # for now: the [all] sync fails because cffi 2.1.1 (needed by cryptography) does
-          # not build on 3.16 yet, and an [all] row would stop at install and run no tests.
-          # Move it to `all` once cffi builds there; drop `prerelease` and add the
-          # classifier once 3.16.0 final is out.
-          - { os: ubuntu-latest, python-version: "3.16", install: core-only, prerelease: true }
           # macOS on the max Python (cross-platform path/symlink/junction surface; `test-main`
           # has Windows on the max, `test-daily` both on the min).
-          - { os: macos-latest, python-version: "3.15", install: all }
-    # These rows have no `coverage` key: it evaluates to null, so the steps pass
+          # On Intel: on 2026-12-22 GitHub was short of Apple silicon (macos-latest)
+          # runners. 10 of the queue's 25 runs of this leg got none ("The job was not
+          # acquired by Runner of type hosted"). That held a group up for as long as 90
+          # minutes, and `CI gate` then passed without this leg. No Intel job went
+          # without a runner. `test-daily` keeps a leg on macos-latest.
+          - { os: macos-15-intel, python-version: "3.15", install: all }
+    # This row has no `coverage` key: it evaluates to null, so the steps pass
     # --no-cov. actionlint reports the key as undefined here; that is expected.
     steps: *test-steps
 
@@ -654,9 +735,11 @@ jobs:
   # run, not in the queue (maintainer, 2026-11-09).
   test-lowest:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    outputs:
+      ran: ${{ steps.ran.outputs.Linux }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # 30, as in `test`: on 2026-12-22 installing p7zip took 3 minutes and the tests
     # ran slowly, so a 20-minute limit cut the main test step off at 93%, with no
     # failure up to there. The runs before took 14 to 19 minutes.
@@ -666,7 +749,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-24.04 keeps the older LTS image covered; see `test-main`.
+          # ubuntu-24.04 keeps the older LTS image covered; see `test-pull-request`.
           - { os: ubuntu-24.04, python-version: "3.11", install: all-lowest }
     steps: *test-steps
 
@@ -705,13 +788,16 @@ jobs:
           - { os: ubuntu-latest, python-version: "3.15", install: all-newest }
     steps: *test-steps
 
-  # Linux [all] on the Pythons between min and max, and macOS and Windows on the min, on
-  # the daily run and a dispatched run only (so before each release too: the release
-  # gates dispatch this workflow). The min and max legs bracket the middle Pythons, and
-  # macOS 3.15 and Windows 3.15 cover each platform in the queue, so a failure only
-  # these would catch is rare; in the merge queue they cost five runner slots per pull
-  # request while the organization's 20 shared runners were the bottleneck (maintainer,
-  # 2026-11-09). PyPy stays in the queue: it is the one leg on another interpreter.
+  # Linux [all] on the Pythons between min and max, macOS and Windows on the min, and
+  # core-only on the max and on the next Python's prerelease, on the daily run and a
+  # dispatched run only (so before each release too: the release gates dispatch this
+  # workflow). The min and max legs bracket the middle Pythons, and macOS 3.15 and Windows
+  # 3.15 cover each platform in the queue, so a failure only these would catch is rare; in
+  # the merge queue they cost five runner slots per pull request while the organization's
+  # 20 shared runners were the bottleneck (maintainer, 2026-11-09). The two core-only legs
+  # left the queue on 2026-12-23: from 11-09 on, no group failed a test on only them. PyPy
+  # stays in the queue: it is the one leg on another interpreter, and was the only job to
+  # fail in 52 of 166 failed groups.
   test-daily:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -720,6 +806,11 @@ jobs:
     # the daily runs of 2026-12-20 to 22: Windows 3.11 took 21 to 29m36s of 30 minutes,
     # and Linux up to 18m55s of 20.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'macos-latest' && 35 || 30 }}
+    # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
+    # release candidate, or a dependency with no wheel for it yet, is not a regression.
+    # A row without the key compares null to true, which GitHub evaluates as false, so
+    # every other row still fails the run.
+    continue-on-error: ${{ matrix.prerelease == true }}
     env: *test-env
     strategy:
       fail-fast: false
@@ -730,6 +821,15 @@ jobs:
           - { os: ubuntu-latest, python-version: "3.14", install: all }
           - { os: macos-latest, python-version: "3.11", install: all }
           - { os: windows-latest, python-version: "3.11", install: all }
+          # Zero-dep core on the max Python (`test-main` has the min; the core path barely
+          # varies across point releases, so min/max is enough).
+          - { os: ubuntu-latest, python-version: "3.15", install: core-only }
+          # CPython 3.16 prerelease (3.16.0a1 as of 2026-11-04), allowed to fail. Core-only
+          # for now: the [all] sync fails because cffi 2.1.1 (needed by cryptography) does
+          # not build on 3.16 yet, and an [all] row would stop at install and run no tests.
+          # Move it to `all` once cffi builds there; drop `prerelease` and add the
+          # classifier once 3.16.0 final is out.
+          - { os: ubuntu-latest, python-version: "3.16", install: core-only, prerelease: true }
     steps: *test-steps
 
   # The link parity property test (tests/test_link_parity_property.py) with many more
@@ -800,11 +900,13 @@ jobs:
   # official image (a name with no slash); the names stay Docker Hub's so the job
   # names do not change.
   #
-  # Not on pull requests: the packages change on the distributions' schedule, not ours.
+  # Only on the daily run and a dispatch: the packages change on the distributions'
+  # schedule, not ours. In the merge queue, one change to Debian unstable's package took
+  # four pull requests out on 2026-12-22 that had not caused it, and the job never failed
+  # alone on a change of ours.
   unar-distro-packages:
     name: unar package / ${{ matrix.image }}
-    needs: scope
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     container: mirror.gcr.io/library/${{ matrix.image }}
     timeout-minutes: 15
@@ -880,26 +982,32 @@ jobs:
   #
   # 3.15t: no lz4 wheel for it (checked 2026-11-04, lz4 4.4.5), so lz4 builds from
   # source; cryptography ships cp315 wheels since 50.0 and keeps the GIL disabled there,
-  # as on 3.14t. 3.15t does not run on pull requests; 3.13t does, unless the pull
-  # request is stacked.
+  # as on 3.14t. A pull request to main runs both 3.13t legs, and the merge queue 3.13t
+  # core-only and 3.15t with extras, so each interpreter and each install gets a run
+  # there. The daily run and a dispatch run all four.
   # Only `CI gate` is a required check, so the leg names are free. Every leg that is not
   # `core` takes the extras path, so no axis value can skip both suites.
   free-threaded-concurrency:
     name: >-
       free-threaded-concurrency / py${{ matrix.python }} /
       ${{ matrix.install == 'core' && 'core' || 'core + GIL-safe extras' }}
+    outputs:
+      core_ran: ${{ steps.ran.outputs.core }}
+      extras_ran: ${{ steps.ran.outputs.extras }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python: >-
+        include: >-
           ${{ fromJSON(github.event_name == 'pull_request'
-          && '["3.13t"]'
-          || '["3.13t", "3.15t"]') }}
-        install: [core, extras]
+          && '[{"python": "3.13t", "install": "core"}, {"python": "3.13t", "install": "extras"}]'
+          || github.event_name == 'merge_group'
+          && '[{"python": "3.13t", "install": "core"}, {"python": "3.15t", "install": "extras"}]'
+          || '[{"python": "3.13t", "install": "core"}, {"python": "3.13t", "install": "extras"},
+          {"python": "3.15t", "install": "core"}, {"python": "3.15t", "install": "extras"}]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -964,6 +1072,10 @@ jobs:
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pyppmd --with inflate64 --with brotli --with rapidgzip
           pytest tests/test_lazy_optional_imports.py -q -o addopts=
+      # `gate` reads this. Keep it last.
+      - name: Record that this leg ran
+        id: ran
+        run: echo "${{ matrix.install }}=true" >> "$GITHUB_OUTPUT"
 
   # PyPy. It is still not a supported interpreter (docs/install.md §PyPy), but the whole
   # suite has to pass there, once with the zero-dependency core and once with every
@@ -980,9 +1092,11 @@ jobs:
   # part of the log the GitHub API returns. Not on pull requests.
   pypy:
     name: ${{ matrix.python }} / ${{ matrix.suite }}
+    outputs:
+      ran: ${{ steps.ran.outputs.done }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     # Two legs in parallel, each with its own limit: the suite without optional
     # packages (core-only), and with every one that installs on PyPy (extras). As one
     # job they had grown from 28 minutes (2026-11-14) to about 50 on a slow runner
@@ -1082,15 +1196,21 @@ jobs:
       - name: Failures (with what installed), one line each
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
         run: python3 scripts/ci/junit_failure_lines.py pypy-extras.xml
+      # `gate` reads this. Keep it last.
+      - name: Record that this leg ran
+        id: ran
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
 
   # archivey's wheel and its format packages' installed together in new environments, as
   # users have them: through an extra, with `-e`, as zip files on the path, and archivey
   # alone. Every other job imports both from the tree. About a minute.
   format-packages:
     name: Format packages, installed from wheels
+    outputs:
+      ran: ${{ steps.ran.outputs.done }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -1103,6 +1223,10 @@ jobs:
         run: uv python install 3.11
       - name: Build, install and check
         run: uv run --python 3.11 --no-project python scripts/ci/check_format_packages.py
+      # `gate` reads this. Keep it last.
+      - name: Record that this leg ran
+        id: ran
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
 
   # Two quick Linux checks that share one runner, one Python and one sync, so a pull
   # request pays for the setup once (they used to be two jobs; the setup was most of
@@ -1117,9 +1241,11 @@ jobs:
   #    environment every other job has.
   benchmark:
     name: Benchmark gate (structural) + LZO against liblzo2
+    outputs:
+      ran: ${{ steps.ran.outputs.done }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -1166,20 +1292,55 @@ jobs:
         run: >-
           uv run --no-sync pytest tests/test_squashfs.py tests/test_lzo.py
           tests/test_lzop.py -q --no-cov -rs
+      # `gate` reads this. Keep it last.
+      - name: Record that this leg ran
+        id: ran
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
 
   # The one required check of the merge queue (ruleset on main). It runs only for a
-  # merge_group and fails when any job above failed or was cancelled; a matrix leg with
-  # continue-on-error does not count. On a pull request it is skipped, and the
-  # always-run pr-gate.yml reports the same name as passed, so a docs-only pull request,
-  # which never starts this workflow, can still join the queue. The queue run is the gate.
+  # merge_group and fails when the result of any job above is failure or cancelled. That
+  # misses a leg that never got a runner: on 2026-12-22 the macOS leg showed as cancelled,
+  # its job's result did not, and this job passed (run 51176902044). So every leg says
+  # that it ran, in an output that its last step sets, and this job asks for each one.
+  # `scope` may skip `test-queue`, `test-lowest` and `pypy`; then nothing has to run. A job
+  # added to `needs:` needs such an output too. `scope` itself has none: if it never ran,
+  # every job above runs.
+  #
+  # GitHub counts a skipped job as a passed required check. So this job runs only to
+  # fail: when nothing went wrong it is skipped, and the group does not wait for a runner
+  # that would only say so (17, 38 and 60 minutes on 2026-12-23, behind the pull requests'
+  # jobs). `always()` must stay: without it, a failed job above would skip this one, and
+  # the group would merge.
+  #
+  # On a pull request this job is skipped, and pr-gate.yml reports the same name, so a
+  # docs-only pull request, which never starts this workflow, can still join the queue.
+  # The queue run is the gate.
   gate:
     name: CI gate
-    if: ${{ always() && github.event_name == 'merge_group' }}
-    needs: [scope, lint, test, test-main, test-queue, test-lowest, unar-distro-packages, free-threaded-concurrency, pypy, format-packages, benchmark]
-    runs-on: ubuntu-latest
+    if: >-
+      ${{ always() && github.event_name == 'merge_group' && (contains(needs.*.result, 'failure')
+      || contains(needs.*.result, 'cancelled')
+      || needs.lint.outputs.ran != 'true'
+      || needs.test.outputs.ran != 'true'
+      || needs.test-main.outputs.linux_ran != 'true'
+      || needs.test-main.outputs.windows_ran != 'true'
+      || needs.free-threaded-concurrency.outputs.core_ran != 'true'
+      || needs.free-threaded-concurrency.outputs.extras_ran != 'true'
+      || needs.format-packages.outputs.ran != 'true'
+      || needs.benchmark.outputs.ran != 'true'
+      || (needs.test-queue.result != 'skipped' && needs.test-queue.outputs.ran != 'true')
+      || (needs.test-lowest.result != 'skipped' && needs.test-lowest.outputs.ran != 'true')
+      || (needs.pypy.result != 'skipped' && needs.pypy.outputs.ran != 'true')) }}
+    needs: [scope, lint, test, test-main, test-queue, test-lowest, free-threaded-concurrency, pypy, format-packages, benchmark]
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every job passed
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
-      - run: echo "All CI jobs passed."
+        run: |
+          echo "::error::A job above failed or was cancelled, so this group cannot merge."
+          exit 1
+      - name: Every leg ran
+        run: |
+          echo "::error::A test leg never finished, so this group cannot merge. If GitHub had no runner for it, add the pull request to the queue again."
+          exit 1

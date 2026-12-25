@@ -364,3 +364,38 @@ def test_probe_reads_records_outside_the_span() -> None:
     assert detect_format(source).format is ArchiveFormat.ZIP
     assert source.forward_seeks == 2
     assert source.backward_seeks == 3
+
+
+@pytest.mark.parametrize("source", ["stored-member", "remote"])
+def test_records_outside_the_span_are_read_from_a_stored_member_and_a_remote_file(
+    source: str,
+) -> None:
+    # The probe runs on both, since a seek to their end is cheap, so it must also read
+    # the header its record names. A ZIP larger than the span has it before the span.
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("big.bin", bytes(range(256)) * 400)
+    data = _installer(buffer.getvalue())
+    expected = detect_format(io.BytesIO(data))
+    assert expected.format is ArchiveFormat.ZIP
+    if source == "remote":
+        fsspec = pytest.importorskip("fsspec")
+        memory = fsspec.filesystem("memory")
+        memory.pipe("/pe-tail/setup.exe", data)
+        try:
+            found = detect_format(fsspec.open("memory://pe-tail/setup.exe", "rb"))
+        finally:
+            memory.rm("/pe-tail", recursive=True)
+    else:
+        outer = io.BytesIO()
+        with zipfile.ZipFile(outer, "w", zipfile.ZIP_STORED) as archive:
+            archive.writestr("setup.exe", data)
+        outer.seek(0)
+        with (
+            open_archive(outer, seekable_members=True) as reader,
+            reader.open("setup.exe") as member,
+        ):
+            found = detect_format(member)
+    assert found.format is ArchiveFormat.ZIP
+    assert found.payload_offset == expected.payload_offset
+    assert found.payload_end == expected.payload_end

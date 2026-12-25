@@ -33,18 +33,18 @@ from __future__ import annotations
 
 import io
 import queue
+import secrets
 import subprocess
 import threading
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import BinaryIO, Literal, cast
+from typing import Any, BinaryIO, Literal, cast
 
 from archivey.config import RarDecompressor
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.exceptions import (
     ArchiveyError,
-    CorruptionError,
     EncryptionError,
     ReadError,
     StreamNotSeekableError,
@@ -76,6 +76,7 @@ from archivey.internal.backends.rar.reader import (
     _RollingUnrarStream,
     _share_unknown_copy_size,
     _size_left_unknown,
+    has_stored_digest,
 )
 from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
@@ -83,12 +84,18 @@ from archivey.internal.backends.rar.rolling import (
     VolumeFeeder,
     start_rolling_unrar,
 )
-from archivey.internal.backends.rar.synthetic import SyntheticMember, has_packed_data
+from archivey.internal.backends.rar.synthetic import (
+    SyntheticMember,
+    has_packed_data,
+    marker_member,
+)
 from archivey.internal.backends.rar.unar import uses_no_dictionary
 from archivey.internal.backends.rar.unrar import open_unrar_p
+from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.caller_stop import CallerStop
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
+from archivey.internal.listing_limits import metadata_limit_error
 from archivey.internal.naming import resolve_link_target_name
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidatesExhausted
@@ -101,7 +108,9 @@ from archivey.internal.streams.archive_stream import (
 )
 from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.streamtools import DelegatingStream, SolidBlockReader
+from archivey.internal.streams.streamtools.binaryio import read_exact
 from archivey.internal.streams.streamtools.shared import SharedSource, SharedView
+from archivey.internal.streams.verify import raised_from_corruption
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfo,
@@ -112,9 +121,7 @@ from archivey.types import (
     RarExtra,
 )
 
-#: The longest RAR 1.5-4 symlink target a pass keeps from the source, which is
-#: that member's data. A longer one is reported as unreadable.
-_LINK_TARGET_BYTES = 64 << 10
+_MARKER_BYTES = 16
 # How long the caller's thread waits for the next member before it checks that the
 # thread writing the volumes is still alive.
 _WAIT_SECONDS = 0.1
@@ -239,9 +246,10 @@ class _PaddedSpan:
 
 class _LineCheck:
     """Whether a member's slice of the pass's output is the member's output, by its
-    CRC32. Used after an earlier member failed its check: its output may have had
-    another length than its header says, and then this slice starts in the wrong
-    place."""
+    CRC32, or by the marker after it for a member with no digest
+    (``RarForwardReader._markers``). The CRC32 is used after an earlier member
+    failed its check: its output may have had another length than its header says, and
+    then this slice starts in the wrong place."""
 
     def __init__(
         self,
@@ -255,21 +263,21 @@ class _LineCheck:
         self._matches = matches
         self._on_match = on_match
         self._on_mismatch = on_mismatch
-        # ``None`` until the slice ends, then whether it matched.
-        self._matched: bool | None = None
+        #: ``None`` until the slice ends, then whether it matched.
+        self.matched: bool | None = None
 
     def update(self, data: bytes) -> None:
         """Take the bytes of one read of ``n`` > 0 bytes: none at the end. Every
         read from the one that ends a slice that does not match raises."""
-        if self._matched is None:
+        if self.matched is None:
             self._crc = zlib.crc32(data, self._crc)
             self._left -= len(data)
             if data and self._left > 0:
                 return
-            self._matched = self._left == 0 and self._matches(crc32_digest(self._crc))
-            if self._matched:
+            self.matched = self._left == 0 and self._matches(crc32_digest(self._crc))
+            if self.matched:
                 self._on_match()
-        if not self._matched:
+        if not self.matched:
             raise self._on_mismatch()
 
 
@@ -292,6 +300,9 @@ class _ForwardMemberStream(DelegatingStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        if self._line is not None and self._line.matched:
+            # All read. The check may have read the output past the slice.
+            return b""
         data = super().read(n)
         if n != 0:
             # _PaddedSpan marks the cut before returning any padding, so this
@@ -392,6 +403,10 @@ class _ForwardPass:
                 if entry is not None:
                     position += 1
                     yield entry
+                    marker = reader._markers.get(id(found.member))
+                    if marker is not None:
+                        yield marker_member(position, marker)
+                        position += 1
                 if id(found.member) in self.early:
                     # The caller may be building that member now.
                     with self.building:
@@ -435,7 +450,8 @@ class _ForwardPass:
             named_member=False,
             # Every member is verified on its own, as in the seekable pass.
             has_verifiable_hash=True,
-            encrypted=password is not None,
+            password_in_doubt=reader._any_password_in_doubt,
+            holds_undecryptable=reader._any_encryption_damaged,
         )
         return self.stream
 
@@ -527,7 +543,7 @@ class _ForwardUnrarStream(_RollingUnrarStream):
         feeder: VolumeFeeder,
         volumes: RollingVolumes,
         release: Callable[[], None],
-        **kwargs: bool,
+        **kwargs: Any,
     ) -> None:
         self._fpass = fpass
         source = fpass.source
@@ -615,20 +631,19 @@ class RarForwardReader(RarReader):
                 )
         self._origin = 0
         self._end = None
-        self._program_tail = False
         self._unar_runs = None
         self._members_by_raw = None
         self._unmeasurable = set()
         self._unar_policy = None
-        self._solid_after_unknown = {}
+        self._solid_after_undecodable = {}
         self._members: list[ArchiveMember] = []
         self._dictionary_costs = {}
         self._behind_encryption = set()
-        self._archive_has_encryption = False
         self._cost_notes = ()
         # Member data the walk kept, by offset (``_HeldBytes``), and the members whose
         # data the source cut short, by ``id`` of the parsed member.
         self._held_data: dict[int, bytes] = {}
+        self._held_bytes = 0
         self._cut: set[int] = set()
         # The members written to the volumes, by ``id`` of the parsed member.
         self._fed: set[int] = set()
@@ -650,6 +665,11 @@ class RarForwardReader(RarReader):
         # The member whose failed read leaves ``_pipe_end`` in doubt, until a member
         # placed after it is read whole and matches its CRC32 (``_LineCheck``).
         self._pipe_doubt: str | None = None
+        # Random bytes the volumes hold as a member of their own after each member with
+        # no digest, by ``id`` of the parsed member. The archive cannot know them, so
+        # a slice of the output with them right behind it holds that member's output
+        # and nothing of the next one's.
+        self._markers: dict[int, bytes] = {}
         # How to check the CRC32 of each member placed while in doubt, by ``id`` of
         # the parsed member.
         self._line_checks: dict[int, Callable[[bytes], bool]] = {}
@@ -683,7 +703,6 @@ class RarForwardReader(RarReader):
             )
         if self._archive.has_header_encryption:
             note_crypto_use(self._usage)
-        self._archive_has_encryption = self._archive.has_header_encryption
         self._comment = self._resolve_rar3_comment(self._archive.comment)
 
     def _refuse_without_rolling(self) -> None:
@@ -745,7 +764,7 @@ class RarForwardReader(RarReader):
             excluded=self._excluded,
             max_members=self._config.listing_limits.max_members,
             max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-            name_encoding=self._encoding,
+            name_fallback=self._names,
         )
         gen = public_walk_errors(walk.walk())
         first = next(gen, None)
@@ -782,13 +801,29 @@ class RarForwardReader(RarReader):
             raw.is_symlink
             and raw.file_redir is None
             and raw.is_stored
-            and 0 < found.data_size <= _LINK_TARGET_BYTES
+            # ``_ensure_link_target`` reads no longer one: it reports it by its size.
+            and 0 < found.data_size <= MAX_LINK_TARGET_BYTES
         ):
             # A RAR 1.5-4 symlink's target is its data: kept for
             # ``_ensure_link_target``.
+            self._charge_held(found.data_size)
             data = self._fsource.read_at(found.data_offset, found.data_size)
             if len(data) == found.data_size:
                 self._held_data[found.data_offset] = data
+
+    def _charge_held(self, nbytes: int) -> None:
+        """Hold the member data the walk keeps to ``max_metadata_bytes``. The listing
+        weighs a target once it is read; what is kept for one that is not read yet,
+        or that needs a password, would weigh nothing otherwise."""
+        self._held_bytes += nbytes
+        limit = self._config.listing_limits.max_metadata_bytes
+        if limit is not None and self._held_bytes > limit:
+            raise metadata_limit_error(
+                limit,
+                f"the symlink targets kept from the RAR stream hold {self._held_bytes} "
+                "bytes",
+                owner=None,
+            )
 
     def _forward_entry(
         self, found: ForwardMember, position: int
@@ -826,6 +861,12 @@ class RarForwardReader(RarReader):
             return None
         entry = self._synthetic_entry(raw.filename, raw, position)
         if entry is not None:
+            if (
+                raw.is_payload_file() and raw.file_size and not has_stored_digest(raw)
+            ):  # always RAR5: a RAR 1.5-4 header has a CRC32 field
+                # Before the member is written, as a volume that ends inside it lists
+                # it (``_ForwardPass._release_early``).
+                self._markers[id(raw)] = secrets.token_bytes(_MARKER_BYTES)
             self._fed.add(id(raw))
         return entry
 
@@ -987,9 +1028,6 @@ class RarForwardReader(RarReader):
             self._behind_encryption.add(id(raw))
         if raw.is_encrypted or raw.encryption_unknown:
             self._seen_encrypted = True
-            self._archive_has_encryption = self._archive_has_encryption or (
-                raw.is_encrypted
-            )
         member = self._to_member(raw, len(self._members))
         self._members.append(member)
         self._link_file_copy(member)
@@ -1094,6 +1132,9 @@ class RarForwardReader(RarReader):
         if refusal is not None:
             self._pipe_end = None
             return refuse(refusal)
+        if not has_packed_data(raw):
+            # Not in the volumes, so no output is its, whatever size it declares.
+            return io.BytesIO
         if self._pipe_end is None:
             return refuse(
                 self._not_fed_error(
@@ -1103,14 +1144,23 @@ class RarForwardReader(RarReader):
                 )
             )
         offset = self._pipe_end
+        marker = self._markers.get(id(raw))
         if self._can_direct_read(raw):
             mismatch = self._stored_sizes_error(member, raw)
             if mismatch is not None:
                 # Refused as the seekable reader refuses it. ``unrar`` copies a
                 # stored member up to the smaller of its two sizes, so the output
-                # after it starts there.
+                # after it, its marker first, starts there.
                 self._pipe_end = offset + min(raw.compress_size, raw.file_size)
+                if marker is not None:
+                    self._pipe_end += len(marker)
                 return refuse(mismatch)
+        if marker is not None:
+            assert size is not None
+            at = offset + size
+            self._line_checks[id(raw)] = lambda _: self._marker_is_at(at, marker)
+            self._pipe_end = at + len(marker)
+            return offset
         # An empty slice has no output to place wrongly, and it matches its CRC32
         # wherever it starts, so it is read with no check and leaves the doubt set.
         if self._pipe_doubt is not None and size != 0:
@@ -1122,6 +1172,16 @@ class RarForwardReader(RarReader):
         assert size is not None  # a member of unknown size stops the volumes
         self._pipe_end = offset + size
         return offset
+
+    def _marker_is_at(self, offset: int, marker: bytes) -> bool:
+        """Whether the pass's output holds ``marker`` at ``offset``, which it has
+        been read up to."""
+        fpass = self._fpass
+        assert fpass is not None and fpass.pipe is not None
+        return (
+            read_exact(fpass.pipe().open_member(offset, len(marker)), len(marker))
+            == marker
+        )
 
     def _crc32_check(self, member: ArchiveMember) -> Callable[[bytes], bool] | None:
         """Whether a CRC32 digest of ``member``'s output is the one its header holds,
@@ -1155,8 +1215,9 @@ class RarForwardReader(RarReader):
         so its length is known even when its digest fails."""
         raw = member._raw
         assert isinstance(raw, RarMemberInfo)
+        # The verdict may come mapped to a password error (``_content_error``).
         if (
-            isinstance(error, CorruptionError)
+            raised_from_corruption(error)
             and not self._can_direct_read(raw)
             and self._pipe_end is not None
         ):
@@ -1176,14 +1237,23 @@ class RarForwardReader(RarReader):
         line = None
         if matches is not None:
             doubt = self._pipe_doubt
-            assert doubt is not None and member.size is not None
+            assert member.size is not None
 
             def on_match() -> None:
                 self._pipe_doubt = None
 
             def on_mismatch() -> ArchiveyError:
                 self._pipe_end = None
-                return self._out_of_line_error(member, doubt)
+                if doubt is not None:
+                    return self._out_of_line_error(member, doubt)
+                # Only a marker is looked for with no doubt.
+                return TruncatedError(
+                    f"The output of RAR member {quoted(member.name)}, or of one before "
+                    "it that was not read, is shorter than its header says.",
+                    archive_name=self._archive_name,
+                    member_name=member.name,
+                    source_format=ArchiveFormat.RAR,
+                )
 
             line = _LineCheck(member.size, matches, on_match, on_mismatch)
         return _ForwardMemberStream(stream, check_cut, line)
@@ -1192,6 +1262,8 @@ class RarForwardReader(RarReader):
         self, member: ArchiveMember, raw: RarMemberInfo
     ) -> ArchiveyError | None:
         """Why ``member`` cannot be read with the pass's one password, or ``None``."""
+        if raw.encryption_damaged:
+            return self._encryption_damaged_error(member)
         if not (raw.is_encrypted or raw.encryption_unknown):
             return None
         if self._archive.has_header_encryption:
@@ -1361,7 +1433,7 @@ class RarForwardReader(RarReader):
             is_solid=self._archive.is_solid,
             member_count=len(self._members) if self._fwalk_done else None,
             comment=comment,
-            is_encrypted=self._archive_has_encryption,
+            is_encrypted=self._archive.has_header_encryption,
             is_multivolume=False,
             cost=self._cost_receipt(),
             extra=ArchiveInfoExtra({RarExtra.VOLUME_COUNT: 1}),

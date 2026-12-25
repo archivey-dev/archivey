@@ -12,7 +12,12 @@ name: PR dashboard signal
 # that trigger on public repositories unless an Actions event policy allows it, and each
 # such run ended in `startup_failure`. A `pull_request` or `pull_request_review` run reads
 # the workflow and code from the pull request, so this one does nothing and holds no
-# token. It is never cancelled, so its check on the pull request's head never turns red.
+# token.
+#
+# Its only job is always skipped. The run then finishes within seconds without a machine,
+# and a finished run starts the dashboard whatever its result. The job used to echo a
+# line, and on 2026-12-23 it was 117 of the 392 jobs that waited for a machine, in line
+# with the merge queue's own. A skipped check on the head counts as passing.
 #
 # Only `submitted` reviews: a dismissal changes no label (the dashboard reads the latest
 # review whatever its state).
@@ -28,7 +33,7 @@ permissions: {}
 jobs:
   signal:
     name: Signal the PR dashboard
+    if: false
     runs-on: ubuntu-latest
-    timeout-minutes: 2
     steps:
-      - run: echo "${{ github.event_name }} on pull request ${{ github.event.pull_request.number }}; the PR dashboard runs next."
+      - run: "true"

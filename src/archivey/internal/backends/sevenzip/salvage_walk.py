@@ -49,6 +49,7 @@ from archivey.exceptions import (
 from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
+    ParseWork,
     PlainHeader,
     SevenZipArchive,
     SevenZipCoder,
@@ -56,6 +57,7 @@ from archivey.internal.backends.sevenzip.parser import (
     SevenZipFolder,
     parse_header_prefix,
 )
+from archivey.internal.backends.sevenzip.salvage import RefusedHeaders
 from archivey.internal.config import check_decoder_memory
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import HeaderSearch
@@ -103,6 +105,14 @@ _STREAM_HEADER_SPAN = 1 << 18
 #: C1: 160 KB of 4-byte chunks took 13 s). Random bytes decode about 24 times the
 #: window.
 LEAD_WORK_FACTOR = 64
+#: How many times their bytes the walk's tries of a plain header copy may cost to parse
+#: (``ParseWork``). An LZMA2 stream of 513 to 1536 bytes that do not compress starts as
+#: a plain header does, and each such try fails after a few fields.
+PLAIN_WORK_FACTOR = 8
+#: The walk keeps at most this many streams per member the listing may hold. A BCJ2
+#: folder has four packed streams, so an area of this many may still end in a header
+#: copy that names fewer members.
+STREAMS_PER_MEMBER = 4
 
 
 def _valid_props_class() -> bytes:
@@ -564,7 +574,9 @@ class ContentStream:
     ``start`` and ``end`` bound its packed bytes, counted from the signature header.
     ``size`` is its unpacked size, ``None`` when it is not known (a cut or broken
     chain, an LZMA1 stream). ``read_size`` bounds what its read can give: the size,
-    or what the chunk headers declare, or :data:`UNKNOWN_SIZE`. ``confirmed`` is
+    or what the chunk headers declare, or :data:`UNKNOWN_SIZE`. ``output`` is the most
+    its decoder can give, which sets an LZMA2 stream's dictionary: it is one less than
+    ``read_size`` where the read asks for a byte past a damaged end. ``confirmed`` is
     whether its place confirms it: found at a walk position (offset 32, or where the
     stream before it ended), or by the search with a chain that ends in ``00``. A
     searched chain that runs to the area's end is not confirmed.
@@ -575,6 +587,7 @@ class ContentStream:
     codec: Codec
     size: int | None
     read_size: int
+    output: int
     confirmed: bool = True
 
 
@@ -610,11 +623,20 @@ def stream_from_chain(
     there)."""
     if chain.status == "complete":
         return ContentStream(
-            chain.start, chain.end, "lzma2", chain.unpacked, chain.unpacked, confirmed
+            chain.start,
+            chain.end,
+            "lzma2",
+            chain.unpacked,
+            chain.unpacked,
+            chain.unpacked,
+            confirmed,
         )
     end = area_end if chain.status == "cut" else chain.end
+    # At least one byte more than its whole chunks give, so that its read asks for what
+    # the damage took and raises, instead of ending there as a complete stream does.
+    read_size = max(chain.declared, chain.unpacked + 1)
     return ContentStream(
-        chain.start, end, "lzma2", None, max(chain.declared, 1), confirmed
+        chain.start, end, "lzma2", None, read_size, chain.declared, confirmed
     )
 
 
@@ -652,24 +674,30 @@ def layout_agrees(
 
 
 def _check_copy(
-    start: int, data: bytes, streams: list[ContentStream]
+    start: int,
+    data: bytes | memoryview,
+    streams: list[ContentStream],
+    *,
+    max_members: int | None,
+    refused: RefusedHeaders,
+    work: ParseWork | None = None,
 ) -> HeaderCopy | None:
     """``data`` as a header copy at ``start``: a plain header with at least one file
-    that parses to its ``kEnd`` and whose layout agrees with ``streams``."""
+    that parses to its ``kEnd`` and whose layout agrees with ``streams``. One that
+    names more than ``max_members`` files or folders is none, and its error goes to
+    ``refused`` (:class:`RefusedHeaders`)."""
     try:
-        header, consumed = parse_header_prefix(data, max_members=None)
-    except (
-        CorruptionError,
-        TruncatedError,
-        UnsupportedFeatureError,
-        ResourceLimitError,
-    ):
+        header, consumed = parse_header_prefix(data, max_members=max_members, work=work)
+    except (CorruptionError, TruncatedError, UnsupportedFeatureError):
+        return None
+    except ResourceLimitError as exc:
+        refused.add(exc)
         return None
     if not isinstance(header, PlainHeader) or not header.files:
         return None
     if not layout_agrees(header, start, streams):
         return None
-    return HeaderCopy(start, data[:consumed])
+    return HeaderCopy(start, bytes(data[:consumed]))
 
 
 def _lzma2_decoder(dict_size: int) -> lzma.LZMADecompressor:
@@ -761,14 +789,38 @@ def decode_lzma1_prefix(
 class HeaderBudget:
     """What one walk's header copies may cost: ``cap`` bytes for each copy, and
     ``cap`` bytes decoded across all its LZMA1 candidates together, so that a tail
-    of many candidates that each decode far costs one cap, not one each."""
+    of many candidates that each decode far costs one cap, not one each. The plain
+    ones share one read of the area's end and one bound on their parses
+    (:data:`PLAIN_WORK_FACTOR`). A copy names at most ``max_members`` members; the
+    first error of one that names more is kept in ``refused``."""
 
     cap: int
     left: int = -1
+    max_members: int | None = field(kw_only=True)
+    refused: RefusedHeaders = field(default_factory=RefusedHeaders, kw_only=True)
+    _tail: bytes | None = field(default=None, init=False, repr=False)
+    _tail_start: int = field(default=0, init=False, repr=False)
+    plain_work: ParseWork = field(
+        default_factory=lambda: ParseWork(0), init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.left < 0:
             self.left = self.cap
+
+    def plain_bytes(self, read_at: ReadAt, pos: int, end: int) -> memoryview | None:
+        """The area from ``pos`` to its ``end``, for a plain copy: read once, at the
+        first position tried, as the walk only goes forward. ``None`` when it is more
+        than ``cap`` bytes, or the parses are spent."""
+        if end - pos > self.cap:
+            return None
+        if self._tail is None or pos < self._tail_start:
+            self._tail = read_at(pos, end - pos)
+            self._tail_start = pos
+            self.plain_work.left = PLAIN_WORK_FACTOR * len(self._tail)
+        if self.plain_work.left <= 0:
+            return None
+        return memoryview(self._tail)[pos - self._tail_start :]
 
 
 def _input_for(max_header: int) -> int:
@@ -791,7 +843,13 @@ def _lzma1_copy(
     data = read_at(pos, min(span, _input_for(max_out)))
     decoded = decode_lzma1_prefix(data, max_out, cap)
     header.left -= len(decoded)
-    return _check_copy(pos, decoded, streams)
+    return _check_copy(
+        pos,
+        decoded,
+        streams,
+        max_members=header.max_members,
+        refused=header.refused,
+    )
 
 
 def copy_at(
@@ -805,18 +863,23 @@ def copy_at(
     """The header copy at walk position ``pos``, when one starts there: a plain
     header, or after offset 32 an LZMA1 stream that decodes to one (LZMA1 is tried
     nowhere else after offset 32: its decode cannot tell content from wrong bytes).
-    Each is held to ``header``: its cap, and what is left of the walk's decoding."""
+    Each is held to ``header``: its cap, and what is left of the walk's decoding and
+    parsing."""
     span = end - pos
     head = read_at(pos, min(span, 64))
-    if (
-        len(head) >= 2
-        and head[0] == 0x01
-        and head[1] in _HEADER_SECOND
-        and span <= header.cap
-    ):
-        copy = _check_copy(pos, read_at(pos, span), streams)
-        if copy is not None:
-            return copy
+    if len(head) >= 2 and head[0] == 0x01 and head[1] in _HEADER_SECOND:
+        data = header.plain_bytes(read_at, pos, end)
+        if data is not None:
+            copy = _check_copy(
+                pos,
+                data,
+                streams,
+                max_members=header.max_members,
+                refused=header.refused,
+                work=header.plain_work,
+            )
+            if copy is not None:
+                return copy
     cap = cap or DecoderCap()
     if pos > SIGNATURE_HEADER_SIZE and _lzma1_header_start(head, cap):
         return _lzma1_copy(read_at, pos, span, streams, header, cap)
@@ -1017,6 +1080,25 @@ class StreamFinder:
         self.work_cut = (low, high)
 
 
+def check_stream_count(count: int, max_members: int | None) -> None:
+    """Hold the content members salvage lists to ``ListingLimits.max_members``."""
+    if max_members is not None and count > max_members:
+        raise ResourceLimitError(
+            f"Listing limit reached: max_members={max_members} "
+            f"(7z salvage found {count} streams and no end header)"
+        )
+
+
+def _add_stream(
+    result: WalkResult, stream: ContentStream, max_members: int | None
+) -> None:
+    result.streams.append(stream)
+    if max_members is not None:
+        count = len(result.streams)
+        if count > STREAMS_PER_MEMBER * max_members:
+            check_stream_count(count, max_members)
+
+
 def _cut_in_first_plain_chunk(reader: ChunkReader, chain: Chain) -> bool:
     """Whether the cut ends ``chain`` inside its first chunk, an uncompressed one.
     Its plain bytes have nothing to check, so only the chunk header's ``01`` says a
@@ -1039,19 +1121,25 @@ def _walk_from(
     result: WalkResult,
     header: HeaderBudget,
     cap: DecoderCap,
+    *,
+    lost_start: bool = False,
 ) -> int | None:
     """Walk from ``pos`` while a stream starts at each walk position, adding to
     ``result``. Gives where the search goes on from, or ``None`` when the walk
-    reached the area's end, ran into a cut stream, or found the header copy."""
+    reached the area's end, ran into a cut stream, or found the header copy.
+    ``lost_start`` is :func:`walk_packed_area`'s."""
+    # The first packed stream's place, known by position alone.
+    first = None if lost_start else SIGNATURE_HEADER_SIZE
     while pos < end:
-        copy = copy_at(read_at, pos, end, result.streams, header, cap)
-        if copy is not None:
-            result.copy = copy
-            return None
+        if not lost_start:
+            copy = copy_at(read_at, pos, end, result.streams, header, cap)
+            if copy is not None:
+                result.copy = copy
+                return None
         chain = scan_chain(reader, pos, end)
         if (
             chain is not None
-            and pos == SIGNATURE_HEADER_SIZE
+            and pos == first
             and _cut_in_first_plain_chunk(reader, chain)
         ):
             # At a later walk position, the stream before it ending there confirms
@@ -1062,7 +1150,7 @@ def _walk_from(
         ):
             # A chain that breaks is listed only when an LZMA chunk in it decodes:
             # random or encrypted bytes pass a first chunk header often enough.
-            result.streams.append(stream_from_chain(chain, end))
+            _add_stream(result, stream_from_chain(chain, end), header.max_members)
             if chain.status == "cut":
                 return None
             if chain.status == "broken":
@@ -1070,12 +1158,13 @@ def _walk_from(
                 return chain.broken_at
             pos = chain.end
             continue
-        if pos == SIGNATURE_HEADER_SIZE and lzma1_starts_at(read_at, pos, end, cap):
+        if pos == first and lzma1_starts_at(read_at, pos, end, cap):
             # Unconfirmed: only its position says it is a stream (LZMA1 has no end
             # marker and no chunk headers to check).
-            result.streams.append(
-                ContentStream(pos, end, "lzma", None, UNKNOWN_SIZE, confirmed=False)
+            stream = ContentStream(
+                pos, end, "lzma", None, UNKNOWN_SIZE, UNKNOWN_SIZE, confirmed=False
             )
+            _add_stream(result, stream, header.max_members)
             return pos + 1
         return pos
     return None
@@ -1088,26 +1177,40 @@ def walk_packed_area(
     search: SearchFn,
     claim: ClaimFn,
     cap: DecoderCap,
+    max_members: int | None,
+    refused: RefusedHeaders,
     max_header: int = MAX_NEXT_HEADER_SIZE,
+    lost_start: bool = False,
 ) -> WalkResult:
     """Walk the packed area from offset 32 to ``end``: the streams at walk positions
     and the header copy; when the walk stops before the area's end, the copy in the
     area's tail, then the streams the search finds. A header copy is held to
     ``max_header`` bytes, decoded or plain, and so is the sum of the bytes decoded
     across all the walk's LZMA1 candidates (:class:`HeaderBudget`). Its trial
-    decodes are held to ``cap``."""
+    decodes are held to ``cap``. A copy that names more than ``max_members`` members
+    is passed over, and the first such error is kept in ``refused`` for the caller to
+    raise when no header loads. More than :data:`STREAMS_PER_MEMBER` streams for each
+    of them raise ``ResourceLimitError``; the caller holds the streams it lists to
+    ``max_members`` (:func:`check_stream_count`).
+
+    With ``lost_start`` the archive's first bytes are gone, so nothing starts at
+    offset 32: the search runs from offset 0, and only LZMA2 streams are found. A
+    header copy is not looked for, since its pack positions count from bytes the
+    source no longer has."""
     reader = CachedReader(read_at, end)
     result = WalkResult()
-    header = HeaderBudget(max_header)
-    resume = _walk_from(
-        reader, read_at, SIGNATURE_HEADER_SIZE, end, result, header, cap
-    )
-    if resume is None:
-        return result
-    copy = tail_copy_search(read_at, end, result.streams, claim, header, cap)
-    if copy is not None:
-        result.copy = copy
-        return result
+    header = HeaderBudget(max_header, max_members=max_members, refused=refused)
+    resume: int | None = 0
+    if not lost_start:
+        resume = _walk_from(
+            reader, read_at, SIGNATURE_HEADER_SIZE, end, result, header, cap
+        )
+        if resume is None:
+            return result
+        copy = tail_copy_search(read_at, end, result.streams, claim, header, cap)
+        if copy is not None:
+            result.copy = copy
+            return result
     finder = StreamFinder(read_at, end, cap)
     while resume is not None and resume < end:
         finder.begin()
@@ -1121,11 +1224,15 @@ def walk_packed_area(
             result.streams[0] = replace(first, end=found)
         if chain.status == "cut":
             # Unconfirmed: it does not claim its range, so the search goes on in it.
-            result.streams.append(stream_from_chain(chain, end, confirmed=False))
+            _add_stream(
+                result, stream_from_chain(chain, end, confirmed=False), max_members
+            )
             resume = found + 1
             continue
-        result.streams.append(stream_from_chain(chain, end))
-        resume = _walk_from(reader, read_at, chain.end, end, result, header, cap)
+        _add_stream(result, stream_from_chain(chain, end), max_members)
+        resume = _walk_from(
+            reader, read_at, chain.end, end, result, header, cap, lost_start=lost_start
+        )
     result.work_cut = finder.work_cut
     return result
 
@@ -1172,7 +1279,7 @@ def content_archive(
     for index, stream in enumerate(streams):
         if stream.codec == "lzma2":
             coder = SevenZipCoder(
-                METHOD_LZMA2, 1, 1, bytes((lzma2_dict_prop(stream.read_size),))
+                METHOD_LZMA2, 1, 1, bytes((lzma2_dict_prop(stream.output),))
             )
         else:
             dict_size = lzma1_dictionary(stream.end - stream.start, decoder_limits)
@@ -1224,13 +1331,14 @@ def content_archive(
         comment=None,
         is_solid=False,
         is_header_encrypted=False,
-        has_encrypted_folders=False,
         end_offset=end_offset,
     )
 
 
 __all__ = [
     "LEAD_WORK_FACTOR",
+    "PLAIN_WORK_FACTOR",
+    "STREAMS_PER_MEMBER",
     "TAIL_COPY_SEARCH",
     "UNKNOWN_SIZE",
     "BytesReader",
@@ -1246,6 +1354,7 @@ __all__ = [
     "SearchFn",
     "StreamFinder",
     "WalkResult",
+    "check_stream_count",
     "content_archive",
     "content_name",
     "copy_at",

@@ -9,6 +9,7 @@ from archivey.cli.common import open_for_cli
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import (
+    SalvageFind,
     format_error_detail,
     format_long_listing,
     format_member_details,
@@ -21,7 +22,11 @@ from archivey.diagnostics import Diagnostic, DiagnosticCode, SalvageScanContext
 
 # The codes salvage marks a member it found with; the context names the member.
 _FOUND_CODES = frozenset(
-    {DiagnosticCode.MEMBER_FOUND_BY_SCAN, DiagnosticCode.MEMBER_NAME_UNKNOWN}
+    {
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN,
+        DiagnosticCode.MEMBER_NAME_UNKNOWN,
+        DiagnosticCode.MEMBER_HIDDEN,
+    }
 )
 
 
@@ -54,7 +59,7 @@ def run_list(
     # The members salvage found (--salvage), by member id, with how it found each.
     # Taken from the callback, which sees every record: the reader keeps only a
     # capped number.
-    found: dict[int, str] = {}
+    found: dict[int, SalvageFind] = {}
 
     def note_found(diagnostic: Diagnostic) -> None:
         context = diagnostic.context
@@ -63,7 +68,13 @@ def run_list(
             and isinstance(context, SalvageScanContext)
             and context.member_id is not None
         ):
-            found.setdefault(context.member_id, context.method)
+            found.setdefault(
+                context.member_id,
+                SalvageFind(
+                    context.method,
+                    name_unknown=diagnostic.code is DiagnosticCode.MEMBER_NAME_UNKNOWN,
+                ),
+            )
 
     with open_for_cli(
         archive,

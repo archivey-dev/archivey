@@ -25,7 +25,7 @@ import threading
 import typing
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.diagnostics import (
     ArchiveEofContext,
@@ -41,7 +41,6 @@ from archivey.exceptions import (
 from archivey.formats import PasswordConfirmVerdict, ReaderContext, ReaderSource
 from archivey.internal.backends.udif import (
     DecryptedImageSource,
-    DiskView,
     first_nonzero,
     parse_koly,
 )
@@ -528,19 +527,7 @@ class EncryptedDmgSource(DecryptedImageSource):
         self._ciphers = ciphers
         self._cache: OrderedDict[int, bytes] = OrderedDict()
         self._lock = threading.Lock()
-        length = header.data_size
-
-        def read_at(offset: int, n: int) -> bytes:
-            if offset >= length or n <= 0:
-                return b""
-            return self._read(offset, min(n, length - offset))
-
-        def view(offset: int, n: int | None) -> BinaryIO:
-            span = length - offset if n is None else min(n, length - offset)
-            raw = DiskView(read_at, offset, max(0, span))
-            return io.BufferedReader(raw, buffer_size=64 << 10)
-
-        super().__init__(view, length, None, read_at)
+        super().__init__(self._read, header.data_size)
 
     def _read(self, offset: int, n: int) -> bytes:
         size = self._header.block_size

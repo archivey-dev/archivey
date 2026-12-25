@@ -80,7 +80,8 @@ class FormatSample:
 
     files: Mapping[str, bytes]
     """The name and the content of every regular file, in the order archivey lists
-    them. Other members (directories, links) are not listed here."""
+    them. Other members (directories, links) are not listed here. A sample cannot hold
+    two files of one name: the second one fails the checks."""
 
     password: str | bytes | None = None
     """The password, for an encrypted archive."""
@@ -143,21 +144,26 @@ def _open(sample: FormatSample, source: BinaryIO) -> ArchiveReader:
     return open_archive(source, format=sample.format, password=sample.password)
 
 
-def _walk(archive: ForwardArchiveReader) -> dict[str, bytes]:
+# A name and its bytes for each file met, not a dict: a file listed twice must show.
+_Files = list[tuple[str, bytes]]
+
+
+def _walk(archive: ForwardArchiveReader) -> _Files:
     """The regular files of ``archive``, read in one forward pass."""
-    found: dict[str, bytes] = {}
-    for member, stream in archive.stream_members():
-        if member.is_file and stream is not None:
-            found[member.name] = stream.read()
-    return found
+    return [
+        (member.name, stream.read())
+        for member, stream in archive.stream_members()
+        if member.is_file and stream is not None
+    ]
 
 
-def _expect_files(found: Mapping[str, bytes], sample: FormatSample, how: str) -> None:
+def _expect_files(found: _Files, sample: FormatSample, how: str) -> None:
+    names = [name for name, _ in found]
     _expect(
-        list(found) == list(sample.files),
-        f"{how}, the files are {list(found)}, and not {list(sample.files)}",
+        names == list(sample.files),
+        f"{how}, the files are {names}, and not {list(sample.files)}",
     )
-    for name, content in found.items():
+    for name, content in found:
         _expect(
             content == sample.files[name],
             f"{how}, {quoted(name)} has {len(content)} bytes that are not the "
@@ -172,7 +178,9 @@ def _check_reads(sample: FormatSample) -> None:
         again = [member for member in archive.members() if member.is_file]
         _expect(members == again, "a second listing is different from the first")
         _expect_files(
-            {member.name: archive.read(member) for member in members}, sample, "listed"
+            [(member.name, archive.read(member)) for member in members],
+            sample,
+            "listed",
         )
         for member in reversed(members):
             _expect(
@@ -232,16 +240,16 @@ def _check_pipe(sample: FormatSample) -> None:
             _expect_files(_walk(archive), sample, "from a pipe")
 
 
-def _read_damaged(sample: FormatSample, data: bytes, how: str) -> dict[str, bytes]:
+def _read_damaged(sample: FormatSample, data: bytes, how: str) -> _Files:
     """The files that read without an error in ``data``, a damaged copy. Any error but
     archivey's own is the reader's fault."""
-    found: dict[str, bytes] = {}
+    found: _Files = []
     try:
         with _open(sample, io.BytesIO(data)) as archive:
             for member in archive.members():
                 if member.is_file:
                     try:
-                        found[member.name] = archive.read(member)
+                        found.append((member.name, archive.read(member)))
                     except ArchiveyError:
                         pass
     except ArchiveyError:
@@ -261,7 +269,7 @@ def _check_cut_short(sample: FormatSample) -> None:
     step = max(1, size // _CUTS)
     for length in sorted({*range(0, size, step), *range(max(0, size - 16), size)}):
         how = f"cut to {length} of {size} bytes"
-        for name, content in _read_damaged(sample, sample.data[:length], how).items():
+        for name, content in _read_damaged(sample, sample.data[:length], how):
             _expect(
                 sample.files.get(name, content) == content,
                 f"{how}, {quoted(name)} reads without an error and has the wrong bytes",
@@ -317,23 +325,29 @@ def _check_early_close(sample: FormatSample) -> None:
     """Closing the archive in the middle of a file works, and leaves the caller's
     source open."""
 
-    def open_one(archive: ArchiveReader) -> None:
+    # Each returns what it opened, so that it is still open when the archive closes.
+    def open_one(archive: ArchiveReader) -> object:
         for member in archive.members():
             if member.is_file:
-                archive.open(member).read(1)
-                break
+                stream = archive.open(member)
+                stream.read(1)
+                return stream
+        return None
 
-    def leave_a_pass(archive: ArchiveReader) -> None:
-        for _, stream in archive.stream_members():
+    def leave_a_pass(archive: ArchiveReader) -> object:
+        pass_ = archive.stream_members()
+        for _, stream in pass_:
             if stream is not None:
                 stream.read(1)
-                break
+                return pass_, stream
+        return None
 
     for use, how in ((open_one, "with a file open"), (leave_a_pass, "during a pass")):
         source = io.BytesIO(sample.data)
         archive = _open(sample, source)
+        in_use = None
         try:
-            use(archive)
+            in_use = use(archive)
         finally:
             try:
                 archive.close()
@@ -342,6 +356,7 @@ def _check_early_close(sample: FormatSample) -> None:
                     f"closing the archive {how} raised {type(exc).__name__} ({exc})"
                 ) from exc
         _expect(not source.closed, f"closing the archive {how} closed its source")
+        del in_use
 
 
 SAMPLE_CHECKS: Mapping[str, Callable[[FormatSample], None]] = MappingProxyType(
@@ -443,7 +458,8 @@ def check_extraction_stays_inside(
     finds a reader that writes files by itself, or hands over a name it made safe to
     look at but not to use. It looks in the temporary directory it extracts in, which
     is also the working directory of the process while an archive is open, so a file
-    written by a relative name is found too."""
+    written by a relative name is found too. So do not run it while other threads of the
+    process run tests."""
     built = 0
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

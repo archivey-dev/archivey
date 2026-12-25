@@ -8,11 +8,13 @@ decoded size, stored length and bytes.
 
 from __future__ import annotations
 
+import copy
 import io
 import lzma
 import os
 import struct
 import zlib
+from dataclasses import replace
 
 import pytest
 
@@ -34,12 +36,17 @@ from archivey.exceptions import (
     PluginError,
     ResourceLimitError,
     TruncatedError,
+    UnsupportedFeatureError,
 )
+from archivey.format_policy import FormatPolicy
 from archivey.formats import CodecCall, CodecHandler, Decompressor
+from archivey.internal.kernels import CallSpeedups
 from archivey.internal.streams.codecs import decoder_child
 from archivey.internal.streams.codecs.pbzx_codec import PbzxHandler
 from archivey.internal.streams.codecs.registry import single_file_codec
+from archivey.types import CompressionAlgorithm
 from tests.pbzx_util import make_pbzx, odc_cpio
+from tests.test_format_policy_methods import _one_stream, _xz
 
 _CHUNK = 1 << 12
 
@@ -319,3 +326,108 @@ def test_a_finished_chunk_gives_its_child_back_before_the_next_starts(
             assert sum(c._lease.process is not None for c in made) <= 1
         assert out == data
     assert len(made) >= 2
+
+
+_X86 = [{"id": lzma.FILTER_X86}, {"id": lzma.FILTER_LZMA2}]
+_NO_BCJ = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.BCJ}))
+
+
+@pytest.mark.parametrize("isolation", list(ProcessIsolation))
+def test_a_filter_the_policy_excludes_does_not_run_in_a_chunk(
+    isolation: ProcessIsolation,
+) -> None:
+    """An xz chunk whose block declares x86 BCJ is refused under
+    ``FormatPolicy(exclude={BCJ})``, as the same stream in a ``.xz`` file is; the chunk
+    before it, with no such filter, reads."""
+    plain, filtered = b"a" * _CHUNK, b"archivey" * 100
+    blob = _header()
+    blob += _chunk(len(plain), lzma.compress(plain))
+    blob += _chunk(len(filtered), _xz(filtered, _X86))
+    config = replace(_NO_BCJ, process_isolation=isolation)
+    with open_stream(io.BytesIO(blob), config=config) as stream:
+        assert stream.read(len(plain)) == plain
+        with pytest.raises(UnsupportedFeatureError, match=r"BCJ.*0x04"):
+            stream.read(1)
+
+
+@pytest.mark.parametrize("step", [1, 7, 1 << 16])
+def test_a_core_xz_decompressor_stops_at_an_excluded_filter(step: int) -> None:
+    """The blocks before the refused one decode, however the input is cut, and the
+    refusal is raised without more input. A copy of the call keeps the policy."""
+    data = b"archivey" * 200
+    call = CodecCall(
+        _speedups=CallSpeedups(
+            frozenset(), excluded_methods=frozenset({CompressionAlgorithm.BCJ})
+        )
+    )
+    blob = _one_stream(_xz(data), _xz(data, _X86), _xz(data))
+    for one in (call, copy.deepcopy(call)):
+        decompressor = one.core_decompressor(StreamFormat.XZ)
+        got = bytearray()
+
+        def decode(
+            decompressor: Decompressor = decompressor, got: bytearray = got
+        ) -> None:
+            for at in range(0, len(blob), step):
+                got += decompressor.decompress(blob[at : at + step], 100)
+                while not decompressor.needs_input:
+                    got += decompressor.decompress(b"", 100)
+
+        with pytest.raises(UnsupportedFeatureError, match="BCJ"):
+            decode()
+        assert got == data
+    # A stream with no such filter reads whole, and its end is where it was.
+    decompressor = call.core_decompressor(StreamFormat.XZ)
+    out = b"".join(
+        decompressor.decompress(bytes([byte])) for byte in _one_stream(_xz(data))
+    )
+    assert (out, decompressor.eof) == (data, True)
+
+
+def _unknown_check(xz: bytes) -> bytes:
+    """``xz``, written with a CRC32 check, declaring check ID 2, which liblzma cannot
+    compute and whose field is as long as a CRC32."""
+    flags = b"\x00\x02"
+    footer = xz[-8:-4] + flags
+    return (
+        xz[:6]
+        + flags
+        + struct.pack("<I", zlib.crc32(flags))
+        + xz[12:-12]
+        + struct.pack("<I", zlib.crc32(footer))
+        + footer
+        + b"YZ"
+    )
+
+
+def test_a_chunk_with_a_check_liblzma_cannot_compute_is_reported() -> None:
+    """The data reads, and the reader reports that nothing checked it as often as for
+    the same stream in a ``.xz`` file: not once per chunk or per seek. A policy that
+    raises on it stops the read."""
+    piece = b"a" * _CHUNK
+    xz = _unknown_check(lzma.compress(piece, check=lzma.CHECK_CRC32))
+    blob = _header() + _chunk(_CHUNK, xz) * 3 + _chunk(1, b"a")
+
+    def reported(data: bytes, content: bytes) -> list[DiagnosticCode]:
+        with (
+            open_archive(io.BytesIO(data), seekable_members=True) as reader,
+            reader.open(reader.members()[0]) as stream,
+        ):
+            assert stream.read() == content
+            stream.seek(0)
+            assert stream.read(10) == content[:10]
+            return [d.code for d in reader.diagnostics.retained]
+
+    codes = reported(blob, piece * 3 + b"a")
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE in codes
+    assert codes == reported(xz, piece)
+    strict = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={DiagnosticCode.DIGEST_UNVERIFIABLE}
+        )
+    )
+    with (
+        pytest.raises(DiagnosticRaisedError),
+        open_stream(io.BytesIO(blob), config=strict) as stream,
+    ):
+        stream.read(1)

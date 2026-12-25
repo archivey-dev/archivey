@@ -9,13 +9,8 @@ format plugin's error can pass through a codec that reads its bytes.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from archivey.exceptions import PluginError
 from archivey.internal.providers import CORE_PROVIDER
-
-if TYPE_CHECKING:
-    from archivey.types import OpenName
 
 
 def codec_plugin_error(message: str) -> PluginError:
@@ -27,16 +22,13 @@ def codec_plugin_error(message: str) -> PluginError:
 
 
 def name_plugin_error(
-    error: PluginError, plugin: object, name: OpenName, *, codec: bool = False
+    error: PluginError, plugin: object, provider: str | None, *, codec: bool = False
 ) -> None:
-    """Put the handler class ``plugin``, registered for ``name``, and the package that
-    ships it on ``error``, unless it names a plugin already or is of the other kind."""
+    """Put the handler class ``plugin`` and ``provider``, the package that ships it, on
+    ``error``, unless it names a plugin already or is of the other kind."""
     if error.plugin is not None or error._from_codec is not codec:
         return
-    from archivey.internal.registry import get_registry
-
     cls = plugin if isinstance(plugin, type) else type(plugin)
-    provider = get_registry().provider_of(name)
     if provider == CORE_PROVIDER and not cls.__module__.startswith("archivey."):
         # The caller's own class, in a built-in format's place
         # (``FormatPolicy.replace``).

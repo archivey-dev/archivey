@@ -38,6 +38,7 @@ from archivey.internal.overrides import override
 from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
+    from archivey.detection_cost import TierSkip
     from archivey.diagnostics import Diagnostic, ExtractionReport
     from archivey.types import ArchiveFormat, MemberType, MissingComponent
 
@@ -60,7 +61,7 @@ def _restore_exception(
 ) -> BaseException:
     """Rebuild a pickled or copied exception without calling its ``__init__``.
 
-    ``BaseException``'s own reduce calls ``cls(*self.args)``, which breaks both roots
+    ``BaseException``'s own reduce calls ``cls(*self.args)``, which breaks the roots
     below: ``args[0]`` is the *escaped* message, so a second pass through ``__init__``
     escapes it again, and a subclass with a required keyword argument
     (:class:`DiagnosticRaisedError`) cannot be rebuilt at all. Restoring ``args`` and
@@ -200,6 +201,21 @@ class FormatDetectionError(OpenError):
     succeeded, but the source is not a single-file compressed stream.
     """
 
+    unavailable_tiers: tuple[TierSkip, ...] = ()
+    """The detection steps that were skipped or cut short, each a
+    :class:`~archivey.detection_cost.TierSkip` with its reason, as
+    :attr:`FormatInfo.unavailable_tiers <archivey.detection.FormatInfo.unavailable_tiers>`
+    lists them for a format that was found.
+
+    With a ``BUDGET_EXHAUSTED`` one, a larger ``ArchiveyConfig.detection_budget`` may
+    find the format. With a ``CAPABILITY_UNAVAILABLE`` one, a step could not
+    run on this source or under these limits: a source that can seek, or a larger
+    ``DecoderLimits.max_decoder_memory``, may.
+    With neither, the search the settings ask for was complete, for the packages that
+    are installed and allowed: a probe that lacks its package answers no and is not
+    listed. :func:`~archivey.format_availability` names the missing packages.
+    Empty when a format was detected and this call cannot use it."""
+
 
 class StreamNotSeekableError(OpenError):
     """Source is non-seekable but this format/backend needs seek."""
@@ -280,14 +296,16 @@ class SourceChangedError(ReadError):
     """The remote object an ``fsspec.core.OpenFile`` source names changed while
     archivey was reading it.
 
-    A fetch inside the size read at open came back short: the object is now shorter,
-    so the bytes after that point belong to another object, or to none. Over HTTP an
-    answer that names another size (a ``206`` or ``416`` ``Content-Range``, a whole
-    answer's ``Content-Length``) raises it too, for a longer object as well, and so
-    does one that names another version (``ETag``, ``Last-Modified``). It is not
-    damage, so it is not a :class:`CorruptionError`: reopen the archive and retry. A
-    replacement of the same length is not detected where answers name no version, nor
-    a longer one where they name no size (``SOURCE_CHANGE_UNDETECTABLE``).
+    A fetch inside the size read at open came back short: the object is now shorter, so
+    the bytes after that point belong to another object, or to none. Over HTTP an answer
+    that names another size (a ``206`` or ``416`` ``Content-Range``, a whole answer's
+    ``Content-Length``) raises it too, for a longer object as well, and so does one that
+    names another version (``ETag``, ``Last-Modified``). So does any replacement on S3
+    or Google Cloud Storage, where archivey holds each request to the version seen at
+    open, unless the store still has that version. It is not damage, so it is not a
+    :class:`CorruptionError`: reopen the archive and retry. A replacement of the same
+    length is not detected where answers name no version, nor a longer one where they
+    name no size (``SOURCE_CHANGE_UNDETECTABLE``).
     """
 
 
@@ -413,11 +431,11 @@ class ResourceUnavailableError(ResourceLimitError):
     :class:`~archivey.config.ProcessIsolation` runs only in a child process cannot
     have one (a frozen application, a refused spawn), when a helper program such as
     ``unrar`` or ``unar`` cannot start because the system has no file descriptor,
-    memory or process slot for it, when a PPMd decoder process
-    cannot allocate the member's model (a container memory limit), and when a volume
-    file cannot be opened because the process is out of file descriptors. The data may
-    be valid: read it again with more memory, more descriptors, or where child
-    processes can start. Raising a limit in the config does not help.
+    memory or process slot for it, when no thread can start to run one, when a PPMd
+    decoder process cannot allocate the member's model (a container memory limit), and
+    when a volume file cannot be opened because the process is out of file descriptors.
+    The data may be valid: read it again with more memory, more descriptors, or where
+    child processes can start. Raising a limit in the config does not help.
 
     A subclass of :class:`ResourceLimitError`, so code that catches that type catches
     this one too.
@@ -587,6 +605,11 @@ class PluginError(Exception):
     def _name(self, plugin: str, provider: str | None) -> None:
         self.plugin = plugin
         self.provider = provider
+
+    @override
+    def __reduce__(self) -> tuple[object, ...]:
+        # Pickle and copy without re-running __init__; see _restore_exception.
+        return (_restore_exception, (type(self), self.args), self.__dict__)
 
     @override
     def __str__(self) -> str:

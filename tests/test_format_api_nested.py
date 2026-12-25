@@ -14,6 +14,7 @@ import gzip
 import inspect
 import io
 import lzma
+import random
 import struct
 import tarfile
 import warnings
@@ -66,7 +67,7 @@ from archivey.internal.format_adapter import (
 )
 from archivey.internal.listing_limits import ListingLimitTracker
 from archivey.internal.nesting import NestAccount, NestDraws
-from archivey.types import CompressionAlgorithm
+from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
     NonSeekableBytesIO,
     hold_views,
@@ -899,6 +900,99 @@ def test_a_zero_byte_read_or_skip_leaves_an_open_take_alone() -> None:
     assert forward.offset == 0
     assert taken.read() == b"0123"
     assert forward.read(1) == b"4"
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_damaged_member_of_a_nested_zip_does_not_end_the_pass(
+    boxes: None, pipe: bool
+) -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("one", b"first")
+        archive.writestr("two", b"DAMAGED")
+        archive.writestr("three", b"third")
+    inner = out.getvalue().replace(b"DAMAGED", b"damaged")
+    data = _boxes((b"Z", inner), (b"T", _tar([("four", b"fourth")])))
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    read: dict[str, bytes | None] = {}
+    with open_archive(source, format=BoxesHandler.format, pipe=pipe) as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            try:
+                read[member.name] = stream.read()
+            except CorruptionError:
+                read[member.name] = None
+    assert read == {
+        "0/one": b"first",
+        "0/two": None,
+        "0/three": b"third",
+        "1/four": b"fourth",
+    }
+
+
+def test_a_seek_back_in_a_nested_member_counts_the_members_before_it(
+    boxes: None,
+) -> None:
+    """Inside a compressed layer the inner archive is read forward again to go back."""
+    big = random.Random(5).randbytes(2 << 20)
+    data = gzip.compress(_boxes((b"T", _tar([("big", big), ("small", b"s" * 1000)]))))
+    fmt = ArchiveFormat(ContainerFormat("boxes"), StreamFormat.GZIP)
+    with (
+        open_archive(io.BytesIO(data), format=fmt, seekable_members=True) as reader,
+        reader.open("0/small") as stream,
+    ):
+        stream.read(100)
+        stream.seek(0)
+        assert stream.read() == b"s" * 1000
+        rewinds = [
+            d
+            for d in reader.diagnostics.retained
+            if d.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES
+            and d.context.codec == "BOXES_GZIP"
+        ]
+    # The seek is 100 bytes back, which alone is too little to report.
+    assert len(rewinds) == 1
+
+
+def test_an_encrypted_member_of_a_nested_zip_does_not_end_a_pipes_listing(
+    boxes: None,
+) -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("locked", b"x" * 20)
+        archive.writestr("open", b"text")
+    inner = bytearray(out.getvalue())
+    # The encryption flag of the first member, in both of its headers.
+    inner[6] |= 1
+    inner[inner.index(b"PK\1\2") + 8] |= 1
+    source = NonSeekableBytesIO(_boxes((b"Z", bytes(inner))))
+    with open_archive(source, format=BoxesHandler.format, pipe=True) as reader:
+        assert [m.name for m in reader.members_report().members] == [
+            "0/locked",
+            "0/open",
+        ]
+
+
+def test_a_streaming_pass_over_a_file_reads_nested_archives_once(boxes: None) -> None:
+    """The walk moves past an inner archive its reader has read, and does not read the
+    bytes again."""
+    noise = random.Random(1).randbytes(400_000)
+    data = _boxes((b"T", _tar([("a", noise)])), (b"T", _tar([("b", noise)])))
+    read = 0
+
+    def count(progress: SourceProgress) -> None:
+        nonlocal read
+        read = progress.bytes_read
+
+    with open_archive(
+        io.BytesIO(data),
+        format=BoxesHandler.format,
+        streaming=True,
+        on_source_read=count,
+    ) as reader:
+        got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
+    assert got == {"0/a": noise, "1/b": noise}
+    assert len(data) <= read < len(data) * 1.5
 
 
 class LinksInDataBoxesReader(BoxesReader):

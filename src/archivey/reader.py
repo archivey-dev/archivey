@@ -580,7 +580,7 @@ class ForwardArchiveReader(ABC):
     @property
     @abstractmethod
     def cost(self) -> CostReceipt:
-        """The listing/access cost receipt for this archive (see ``access-mode-and-cost``)."""
+        """The listing/access cost receipt for this archive."""
         ...
 
     @property
@@ -1063,10 +1063,16 @@ class ArchiveReader(ForwardArchiveReader):
         **Cost, when ``reader.cost.access_cost`` is ``SOLID``** (solid 7z/RAR, any
         compressed tar): members share one compression run, so opening one decodes
         every member before it. Doing that for each member in turn is quadratic in the
-        archive size. On a 7z or RAR reader, a call that decodes again what an earlier
-        one decoded reports ``SOLID_OPEN_REDECOMPRESSES`` (recorded once per reader,
-        logged at INFO, raised on every such call if the policy raises on it), and a
-        compressed tar's backward seeks report ``STREAM_REWIND_REDECOMPRESSES``. Prefer
+        archive size, except in archive order on most 7z archives read without
+        ``seekable_members=True``: the reader keeps the last decoder, and goes on from
+        it for a member further on in the same solid block (not in a block whose files
+        share one checksum, or whose password no checksum confirmed). That decoder's
+        memory (for LZMA, the dictionary, often 16 to 64 MiB) is held until another
+        block is read or the reader closes. On a 7z or RAR reader, a call that decodes
+        again what an earlier one decoded reports ``SOLID_OPEN_REDECOMPRESSES``
+        (recorded once per reader, logged at INFO, raised on every such call if the
+        policy raises on it), and a compressed tar's backward seeks report
+        ``STREAM_REWIND_REDECOMPRESSES``. Prefer
         :meth:`~ForwardArchiveReader.stream_members`, which decodes the run once.
 
         Raises:

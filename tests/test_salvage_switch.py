@@ -2,18 +2,22 @@
 
 Salvage needs a seekable file, so ``streaming=True`` is refused before the source is
 read, also when the salvage comes from a ``parent=`` reader's config. A format without a
-salvage search (ZIP here) reads exactly as the default and records
-``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, CPIO, ar, deb,
-RAR) records none on an intact archive. ``salvage=False`` records none of the salvage
-codes. The searches themselves are tested in ``tests/test_tar_salvage.py``,
-``tests/test_salvage_cpio_ar.py`` and ``tests/test_rar_salvage.py``.
+salvage search (a ``.lzma`` file here) reads exactly as the default and records
+``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, ZIP, CPIO, ar, deb, RAR)
+records none on an intact archive. ``salvage=False`` records none of the salvage codes.
+The searches themselves are tested in ``tests/test_tar_salvage.py``,
+``tests/test_zip_salvage.py``, ``tests/test_salvage_cpio_ar.py`` and
+``tests/test_rar_salvage.py``.
 """
 
 from __future__ import annotations
 
+import bz2
 import dataclasses
+import gzip
 import io
 import json
+import lzma
 import shutil
 import tarfile
 import zipfile
@@ -41,9 +45,15 @@ _RAR_FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "basic_nonsolid__.ra
 SALVAGE_CODES = {
     DiagnosticCode.MEMBER_FOUND_BY_SCAN,
     DiagnosticCode.MEMBER_NAME_UNKNOWN,
+    DiagnosticCode.MEMBER_HIDDEN,
     DiagnosticCode.ARCHIVE_REGION_SKIPPED,
     DiagnosticCode.SALVAGE_UNAVAILABLE,
 }
+
+
+def _lzma(path: Path) -> Path:
+    path.write_bytes(lzma.compress(b"alpha" * 1000, format=lzma.FORMAT_ALONE))
+    return path
 
 
 def _zip(path: Path) -> Path:
@@ -88,9 +98,34 @@ def _deb(path: Path) -> Path:
     return path
 
 
+def _bz2(path: Path) -> Path:
+    path.write_bytes(bz2.compress(b"alpha" * 1000))
+    return path
+
+
+def _xz(path: Path) -> Path:
+    path.write_bytes(lzma.compress(b"alpha" * 1000))
+    return path
+
+
+def _gz(path: Path) -> Path:
+    path.write_bytes(gzip.compress(b"alpha" * 1000))
+    return path
+
+
 # The formats with a salvage search, and the suffix each one's file takes.
-_SALVAGING = [(_tar, "tar"), (_cpio, "cpio"), (_ar, "a"), (_deb, "deb"), (_rar, "rar")]
-_SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar"]
+_SALVAGING = [
+    (_tar, "tar"),
+    (_zip, "zip"),
+    (_cpio, "cpio"),
+    (_ar, "a"),
+    (_deb, "deb"),
+    (_rar, "rar"),
+    (_bz2, "bz2"),
+    (_xz, "xz"),
+    (_gz, "gz"),
+]
+_SALVAGING_IDS = [suffix for _, suffix in _SALVAGING]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:
@@ -133,7 +168,7 @@ def test_config_salvage_takes_salvage_limits_or_none(value: object) -> None:
 
 
 @pytest.mark.parametrize(
-    ("make", "suffix"), [(_zip, "zip"), *_SALVAGING], ids=["zip", *_SALVAGING_IDS]
+    ("make", "suffix"), [(_lzma, "lzma"), *_SALVAGING], ids=["lzma", *_SALVAGING_IDS]
 )
 def test_an_intact_archive_reads_the_same_with_salvage(
     make, suffix: str, tmp_path: Path
@@ -142,7 +177,7 @@ def test_an_intact_archive_reads_the_same_with_salvage(
     assert _listing(path, salvage=True) == _listing(path)
 
 
-@pytest.mark.parametrize(("make", "fmt"), [(_zip, "ZIP")], ids=["zip"])
+@pytest.mark.parametrize(("make", "fmt"), [(_lzma, "LZMA_ALONE")], ids=["lzma"])
 def test_a_format_without_salvage_records_unavailable_once(
     make, fmt: str, tmp_path: Path
 ) -> None:
@@ -182,7 +217,7 @@ def test_a_salvage_format_salvages_and_records_no_unavailable(
 
 
 @pytest.mark.parametrize(
-    ("make", "suffix"), [(_zip, "zip"), *_SALVAGING], ids=["zip", *_SALVAGING_IDS]
+    ("make", "suffix"), [(_lzma, "lzma"), *_SALVAGING], ids=["lzma", *_SALVAGING_IDS]
 )
 def test_without_salvage_no_salvage_code_is_recorded(
     make, suffix: str, tmp_path: Path
@@ -198,9 +233,10 @@ def test_without_salvage_no_salvage_code_is_recorded(
 
 def test_strict_does_not_raise_on_salvage_unavailable(tmp_path: Path) -> None:
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
-    path = _zip(tmp_path / "a.zip")
+    path = _lzma(tmp_path / "a.lzma")
     with open_archive(path, config=with_salvage(config)) as reader:
-        assert len(reader.members()) == 2
+        assert reader.members()
+        assert DiagnosticCode.SALVAGE_UNAVAILABLE in reader.diagnostics.counts
     assert not SALVAGE_CODES & ARCHIVE_INTEGRITY_CODES
 
 
@@ -362,6 +398,18 @@ def test_config_salvage_none_is_off(tmp_path: Path) -> None:
             ),
         ),
         (
+            DiagnosticCode.MEMBER_HIDDEN,
+            SalvageScanContext(
+                archive_name="x.zip",
+                member_name="a.txt",
+                member_id=1,
+                format="ZIP",
+                method="unlisted_header",
+                offset=80,
+                confirmed=True,
+            ),
+        ),
+        (
             DiagnosticCode.MEMBER_NAME_UNKNOWN,
             SalvageScanContext(
                 archive_name="x.7z",
@@ -452,7 +500,7 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
 
 
 def test_7z_salvages_and_records_no_unavailable(tmp_path: Path) -> None:
-    """7z has a salvage search (``openspec/changes/salvage-7z``): an intact archive
+    """7z has a salvage search (``dev-docs/formats/7z.md`` §2.6): an intact archive
     reads as without salvage and records none of the salvage codes. Its repairs are
     tested in ``tests/test_sevenzip_salvage.py``."""
     from tests.sevenzip_salvage_util import source_files, write_7z

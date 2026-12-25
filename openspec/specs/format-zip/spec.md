@@ -51,7 +51,7 @@ ended the same way, PKWARE DCL Implode (method 10), decoded in core in pure Pyth
 ended by its own end code, and extended codecs when their backends are
 installed: Deflate64 (method 9, via `[recommended]`/`inflate64`), ZSTD (method 93, and
 20 from APPNOTE 6.3.7), PPMD (method 98, ZIP PPMd8 framing via
-`[recommended]`/`pyppmd`). A missing optional backend SHALL raise
+`archivey-speedups` or `[recommended]`/`pyppmd`). A missing optional backend SHALL raise
 `PackageNotInstalledError`. An unknown/unsupported method id SHALL
 raise `UnsupportedFeatureError`. `format_availability(ZIP)` SHALL report FULL
 when every optional ZIP member codec is installed, else PARTIAL with the missing
@@ -250,11 +250,10 @@ cannot find its end SHALL be passed by the same scan for its descriptor on its s
 bytes, with no key. The scan starts at the last 4 MiB the decode read and counts the
 bytes before them into the size it matches; a decode that read more than that past the
 data's end leaves the descriptor behind the scan's start, and the pass SHALL then end
-with the scan's error. A bit-3 PPMd member is decoded in a child process, like every
-PPMd member, except under `process_isolation=NONE`, which SHALL decode it in-process,
-fed in pieces. Several
-password candidates SHALL be confirmed on a kept prefix of the member's data
-(`archive-reading`, "A unit read once").
+with the scan's error. A bit-3 PPMd member that `pyppmd` decodes runs in a child
+process, like every such PPMd member, except under `process_isolation=NONE`, which SHALL
+decode it in-process, fed in pieces. Several password candidates SHALL be confirmed on a
+kept prefix of the member's data (`archive-reading`, "A unit read once").
 
 `stream_members()` SHALL yield each member with what its local header gives: `mode`,
 `create_system` and `comment` are `None`, `uid` and `gid` are `None` even when the local
@@ -642,26 +641,52 @@ SHALL emit one `ARCHIVE_TRAILING_DATA` with `format="zip"`,
 `expected_marker="zeros_to_eof"`, `observed_kind="nonzero"` and `observed_bytes` the
 offset of that byte past the end. It is a warning by default and raises under
 `DiagnosticPolicy.STRICT` (DR-3). Zero bytes after the end SHALL be silent. Bytes inside
-the declared comment are the comment, whatever they hold. The end record is searched for
-in the last 65 558 bytes before the payload end (`archive-reading`, *Honour detection
-payload_offset at open*), which is the end of the file when there is none. A forced
-`format=ZIP` is passed the same end (`archive-reading`), so it searches the same span and
-reports the same bytes as auto-detect. Bytes at or past
-the payload end are the executable's certificate, not data after the archive, and SHALL
-raise no diagnostic; a non-zero byte between the archive's end and the payload end is
-reported as above. When a longer tail hides the end record, the reader SHALL walk
-the local headers from the start, without decoding any member, to where the members end,
-and step over the directory and the ZIP64 end records there to the end record, which is
-then read as one the search found. Each local header the walk meets SHALL count toward
-`max_members` before its data is passed. A read from a pipe steps over the same records
-after its pass. A stub before the archive moves nothing. 7-Zip 23.01 warns on any tail;
-Info-ZIP `unzip` says nothing.
+the declared comment are the comment, whatever they hold, also when the comment runs
+past the end of the file: an end record inside the comment of an earlier end record that
+names a directory SHALL NOT be taken as the archive's, unless the archive the later
+record claims would hold the earlier one. When both could be read, the reader SHALL
+report `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"`
+and as `offset` the one not used, also when the later record names no directory but its
+own comment ends where the file does. Where the bytes do not show whether a covered
+record is in a comment or is the archive's own, damaged, the end record SHALL be found
+from the members. An end record inside a member's data SHALL NOT decide which one is
+taken, except one that claims an archive from the start of the file while the archive's
+own record names no directory and declares a comment that does not end where the file
+does; a read from a file SHALL report it too when it names a directory and its declared
+comment would hold the record taken. A comment-less end record at the end of the file
+whose archive fills the file is taken without that check. The search SHALL spend at most
+32 reads on checking earlier records against the directories they name (a structural
+bound, not policy: the archive is still read past it), and then find the end record from
+the members, as when a longer tail hides it, checking at most 32 records of its comment
+and reporting a comment that holds more. The end record is searched for in the last 65
+558 bytes before the payload end (`archive-reading`, *Honour detection payload_offset at
+open*), which is the end of the file when there is none. A forced `format=ZIP` is passed
+the same end (`archive-reading`), so it searches the same span and reports the same
+bytes as auto-detect. Bytes at or past the payload end are the executable's certificate,
+not data after the archive, and SHALL raise no diagnostic; a non-zero byte between the
+archive's end and the payload end is reported as above. When a longer tail hides the end
+record, the reader SHALL walk the local headers from the start, without decoding any
+member, to where the members end, and step over the directory and the ZIP64 end records
+there to the end record, which is then read as one the search found. Each local header
+the walk meets SHALL count toward `max_members` before its data is passed. A read from a
+pipe steps over the same records after its pass. A stub before the archive moves
+nothing. 7-Zip 23.01 warns on any tail; Info-ZIP `unzip` says nothing.
+
+A digital signature record (`PK\x05\x05`) between the directory and the end record SHALL
+be passed over, whether or not the end record's directory size counts it. With ZIP64 end
+records it is passed over only when that size counts it.
 
 #### Scenario: ZIP trailing bytes
 
 | Archive | Expected |
 | --- | --- |
 | Ends at its end record, with or without a comment | No diagnostic |
+| A comment that holds an end record, or a whole ZIP | The outer archive's members; one `ARCHIVE_STRUCTURE_INCONSISTENT`; `STRICT` refuses |
+| The same, with a stored member that holds end records declaring the rest of the file as their comment, or with 500 records in the comment | Same |
+| Those records in the member, and a comment that holds none | The archive's members; no diagnostic |
+| A comment that holds `PK\x05\x06` in a text | The members; no diagnostic |
+| A digital signature record before the end record | The members; no diagnostic |
+| The same in an archive with no members | An empty archive |
 | 4096 zero bytes after the end record | No diagnostic; `STRICT` opens it |
 | 0, 100 or 60 000 zero bytes then `JUNK` after the end record or its comment | One `ARCHIVE_TRAILING_DATA`, `observed_bytes` 0, 100 or 60 000; members list and read |
 | A 1000-byte stub before the archive, 7 zero bytes and `JUNK` after it | `observed_bytes` 7 |
@@ -683,14 +708,15 @@ Each member SHALL be what its local header says, as a pipe read lists it before 
 directory: no `mode`, `create_system` or comment; a bit-3 member takes its CRC and
 sizes from its data descriptor, and a read checks the data against them. A member whose
 data the file cuts, or whose descriptor the walk does not find, SHALL be listed last,
-and reading it SHALL raise the walk's error. `ArchiveInfo.member_count` SHALL be
-`None`. With no member before the walk's error, `open_archive` SHALL raise it. A walk
-that meets more local headers than `max_members` SHALL stop there and the archive
-SHALL open; the listing then raises `ResourceLimitError` as when the directory's
-entries cross the limit: a streaming pass, from a file as from a pipe, yields the
-members before it first, and a random-access listing lists none.
-After that streaming pass, `members_report_if_available()` SHALL return `None`, as for
-a pipe read.
+and reading it SHALL raise the walk's error. A member whose local signature alone is
+damaged SHALL be listed and passed as a forward read passes it.
+`ArchiveInfo.member_count` SHALL be `None`. With no member before the walk's error,
+`open_archive` SHALL raise it. A walk that meets more local headers than `max_members`
+SHALL stop there and the archive SHALL open; the listing then raises
+`ResourceLimitError` as when the directory's entries cross the limit: a streaming pass,
+from a file as from a pipe, yields the members before it first, and a random-access
+listing lists none. After that streaming pass, `members_report_if_available()` SHALL
+return `None`, as for a pipe read.
 
 Two shapes read differently from a pipe, which decodes each member as it passes:
 
@@ -723,6 +749,7 @@ Both write the same files.
 | Cut where the directory starts | Three members listed and read, then `TruncatedError` naming the end after 3 members |
 | Cut inside the directory, or right before the end record | Three members, then `TruncatedError`: the stream ends inside the central directory |
 | Cut inside the third member's data | Three members, then `TruncatedError` naming member #2, which its read raises too; the first two read |
+| Cut where the directory starts, the second member's local signature damaged | Three members, then `TruncatedError`; the second one's read raises `CorruptionError` |
 | Cut inside the second local header | One member, then `TruncatedError` naming local header #1 |
 | `JUNK` where the directory should start | Three members, then `CorruptionError`: the bytes after member #2 are not a ZIP header |
 | `JUNK` after a whole directory, where the end record should be | Three members, then `CorruptionError` naming the bytes after the central directory |
@@ -1044,19 +1071,21 @@ confirms nothing for a lone password.
 
 The ZIP backend SHALL decode a member name whose general-purpose bit 11 (UTF-8/EFS flag) is
 **clear** by first attempting UTF-8, and only when the bytes are not valid UTF-8 falling
-back to the caller's `fallback_encoding` when one is set, else to cp437, per APPNOTE. The
-caller's codec SHALL decode with `surrogateescape`; a codec that refuses that handler
-(`idna`) gives way to cp437, which decodes every byte. This sniff SHALL apply only in the
-absence of an authoritative encoding signal: a set bit 11 SHALL be honored as UTF-8 when
-the bytes are valid UTF-8. A name whose bit 11 is set over bytes that are not valid UTF-8
-SHALL decode as an unflagged name that is not valid UTF-8 does, with no Unicode Path field
-consulted. Every name that went past UTF-8 to that fallback, flagged or not, SHALL emit
-`MEMBER_NAME_FALLBACK_ENCODING` on its member, naming the codec used, so the decision is
-observable and escalatable via `DiagnosticPolicy`; a name read as UTF-8 emits none, since
-no setting could change it. A name whose bit 11 its bytes refute SHALL also emit
-`MEMBER_NAME_ENCODING_MISMATCH`, which `DiagnosticPolicy.STRICT` refuses: the header
-contradicts itself. A valid UTF-8 name with bit 11 clear SHALL NOT emit it. Decoding SHALL
-NOT raise a bare `UnicodeDecodeError`.
+back to the caller's `fallback_encoding` when one is set, else to cp437, per APPNOTE.
+Under `fallback_encoding="auto"` the guessed codec takes its place, for the names it can
+decode (`archive-reading`, "Guess an undeclared name encoding on request"). The caller's
+codec SHALL decode with `surrogateescape`; a codec that refuses that handler (`idna`)
+gives way to cp437, which decodes every byte. This sniff SHALL apply only in the absence
+of an authoritative encoding signal: a set bit 11 SHALL be honored as UTF-8 when the
+bytes are valid UTF-8. A name whose bit 11 is set over bytes that are not valid UTF-8
+SHALL decode as an unflagged name that is not valid UTF-8 does, with no Unicode Path
+field consulted. Every name that went past UTF-8 to that fallback, flagged or not, SHALL
+emit `MEMBER_NAME_FALLBACK_ENCODING` on its member, naming the codec used, so the
+decision is observable and escalatable via `DiagnosticPolicy`; a name read as UTF-8
+emits none, since no setting could change it. A name whose bit 11 its bytes refute SHALL
+also emit `MEMBER_NAME_ENCODING_MISMATCH`, which `DiagnosticPolicy.STRICT` refuses: the
+header contradicts itself. A valid UTF-8 name with bit 11 clear SHALL NOT emit it.
+Decoding SHALL NOT raise a bare `UnicodeDecodeError`.
 
 An Info-ZIP Unicode Path extra field (`0x7075`) in the central directory outranks both the
 sniff and the fallback for an unflagged name: when the field is version 1, its
@@ -1122,11 +1151,12 @@ APPNOTE puts a member comment under the same bit 11 as its name, and gives the a
 comment no flag. A member comment whose bit 11 is clear or set over a name that is not
 valid UTF-8 (a flag the name's bytes refute), and the archive comment, SHALL decode as
 an unflagged name does: UTF-8 when the bytes are valid UTF-8, else the caller's
-`fallback_encoding`, else cp437. The fallback steps SHALL be the ones a name uses. A
-byte the chosen codec leaves undefined SHALL survive as a lone surrogate, as it does in
-a name. Any other member comment whose bit 11 is set SHALL decode as UTF-8, with cp437
-for bytes that are not valid UTF-8, and SHALL ignore `fallback_encoding`. A comment is
-not a name, so decoding it SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
+`fallback_encoding`, else cp437. The fallback steps SHALL be the ones a name uses,
+except that a comment is never guessed: under `fallback_encoding="auto"` it takes cp437.
+A byte the chosen codec leaves undefined SHALL survive as a lone surrogate, as it does
+in a name. Any other member comment whose bit 11 is set SHALL decode as UTF-8, with
+cp437 for bytes that are not valid UTF-8, and SHALL ignore `fallback_encoding`. A
+comment is not a name, so decoding it SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
 
 An Info-ZIP Unicode Comment extra field (`0x6375`) in the central directory SHALL be
 read for a member comment whose bit 11 is clear, by the Unicode Path field's rules: when
@@ -1196,3 +1226,47 @@ file does.
 - **THEN** the pass ends at the second member with an error, as it did before this
   rule (`UnsupportedFeatureError` for a STORED member, `CorruptionError` "no data
   descriptor after member #1" for a compressed one); a file read still lists all five
+
+### Requirement: Salvage mode lists the ZIP members nothing else accounts for
+
+In salvage mode a ZIP read from a seekable source SHALL list, besides the default's
+members, each local header in the bytes that no listed member, the central directory or
+the end records account for: past damage, in front of or after the listed archive, or
+between its members. A listed member accounts for its local header, data and data
+descriptor; one whose data nothing confirms, or whose offset points at no local header,
+accounts for its header alone or for nothing. A header counts when it passes the checks
+detection makes and fits in those bytes.
+
+A found member SHALL be what its local header says, as in a ZIP with no end record, and
+be listed in data order among the others. It SHALL be `confirmed` when a ZIP record that
+may follow a member comes after its data (for bit 3, after a data descriptor that states
+the distance from its start), when its data ends where the searched bytes do, or when
+stored data matches its CRC-32. The search SHALL go on after a confirmed member and
+inside any other. A bit-3 member with no such descriptor SHALL be listed with no size,
+and its read SHALL raise `CorruptionError`. No read of a found member SHALL run into the
+next header found or the bytes a listed member accounts for.
+
+When the default's listing raises, or a directory entry's local header cannot be read,
+found members SHALL carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`; else
+`MEMBER_HIDDEN` with `method="unlisted_header"`. A found copy of a listed member's name
+SHALL be current only when the listed copy that would be current cannot be read. Found
+members SHALL count against `max_members`, and their names and extra fields against
+`max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be `None`.
+
+An archive the default refuses at open for damage SHALL open when it holds a local
+header anywhere; its listing SHALL end in that error.
+
+#### Scenario: ZIP salvage
+
+| Archive, salvage on | Expected |
+| --- | --- |
+| Intact, every byte in a member, the directory or the end records | As without salvage; no salvage code |
+| Intact, with other bytes that hold no local header | As without salvage, plus one `ARCHIVE_REGION_SKIPPED` per range |
+| An entry deleted from the directory alone | Listed in its place and read, `MEMBER_HIDDEN`; nothing raised |
+| A ZIP appended to another | Both archives' members; a name in both is current in the appended one |
+| A stored member that is itself a ZIP | Its own members are not listed |
+| No directory, one local header zeroed | The members after it with `MEMBER_FOUND_BY_SCAN`, then the default's error |
+| An entry whose offset points at no header, or whose data overlaps the next member | Its read fails; a header found under its name is the current copy |
+| Two listed copies of a name, the last unreadable, no copy found | The last stays current, as without salvage |
+| Bit-3 member found, its descriptor destroyed | Listed with `size=None`, `confirmed=False`; its read raises; the members after it read |
+| Local headers overlapping under long names, `max_metadata_bytes` crossed | `ResourceLimitError` |

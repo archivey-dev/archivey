@@ -216,6 +216,11 @@ class StreamConfig:
     is a stream that ends there. Other codecs hold nothing back and ignore it. Restart
     points are not kept."""
 
+    child_stream: object | None = field(default=None, compare=False)
+    """Under ``NATIVE_DECODERS``, an object that stands for the one stream this config
+    decodes (``open_codec_stream`` sets it), so the decoder children of a file of many
+    tiny units count them as one decoder (``decoder_child.MAX_DECODERS_PER_CHILD``)."""
+
     @property
     def natives(self) -> Natives:
         """The native decoders ``process_isolation`` selects: in a child process
@@ -223,7 +228,7 @@ class StreamConfig:
         # Imported here: the codecs package imports this module.
         from archivey.internal.streams.codecs.isolated import natives_for
 
-        return natives_for(self.process_isolation)
+        return natives_for(self.process_isolation, self.child_stream)
 
     @property
     def records_restart_points(self) -> bool:

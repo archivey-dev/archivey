@@ -47,13 +47,18 @@ from archivey import (
 from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.diagnostics import (
+    DiagnosticCode,
+    MemberTimestampContext,
+    SymlinkTargetContext,
+)
 from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
     Magic,
     MemberDigest,
     MemberSpan,
+    PasswordConfirmVerdict,
     ReaderArchiveInfo,
     ReaderContext,
     SequentialFormatHandler,
@@ -64,7 +69,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.streams.readahead import ReadAheadStream
-from archivey.types import ContainerFormat
+from archivey.types import ContainerFormat, ExtractionStatus
 from tests.streams_util import (
     CountingBytesIO,
     NonSeekableBytesIO,
@@ -106,6 +111,7 @@ def build_toys(
 
 class ToysReader(SequentialReader):
     link_target_in_data = True
+    unlocked: PasswordConfirmVerdict | None = None
 
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
@@ -127,10 +133,10 @@ class ToysReader(SequentialReader):
             )
             digests = (
                 (MemberDigest("crc32", crc.to_bytes(4, "big")),)
-                if kind is MemberType.FILE
+                if kind is not MemberType.DIRECTORY
                 else ()
             )
-            yield MemberSpan(member, length, digests)
+            yield MemberSpan(member, length, digests, unlocked=self.unlocked)
             stream.skip(_pad(length))
 
 
@@ -401,6 +407,53 @@ def test_a_long_link_target_is_reported(toys: ArchiveFormat, tmp_path: Path) -> 
         assert reader.read("docs/a.txt") == b"alpha\n"
         counts = reader.diagnostics.counts
     assert counts[DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE] == 1
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_link_target_that_fails_its_digest_is_reported(
+    toys: ArchiveFormat, tmp_path: Path, pipe: bool
+) -> None:
+    data = build_toys(_ENTRIES, crcs={2: 1})
+    source = NonSeekableBytesIO(data) if pipe else _write(tmp_path, data)
+    with open_archive(source, pipe=pipe) as reader:
+        listed = {
+            m.name: s.read() if s is not None else m.link_target
+            for m, s in reader.stream_members()
+        }
+        [event] = reader.diagnostics.retained
+    # Only the link is wrong: the members after it still read.
+    assert listed == {"docs/": None, "link": None, **_DATA}
+    assert event.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+    assert isinstance(event.context, SymlinkTargetContext)
+    assert event.context.reason == "target_data_damaged"
+    assert event.context.member_id == 2
+
+
+def test_extracting_a_link_target_that_fails_its_digest_fails_the_link(
+    toys: ArchiveFormat, tmp_path: Path
+) -> None:
+    path = _write(tmp_path, build_toys(_ENTRIES, crcs={2: 1}))
+    with open_archive(path) as reader:
+        report = reader.extract_all(tmp_path / "out", on_error="continue")
+    statuses = {r.member.name: r.status for r in report.results}
+    assert statuses["link"] is ExtractionStatus.FAILED
+    assert statuses["b.bin"] is ExtractionStatus.EXTRACTED
+
+
+def test_a_link_target_that_fails_its_digest_under_an_unconfirmed_password() -> None:
+    class Unconfirmed(ToysReader):
+        unlocked = PasswordConfirmVerdict.INCONCLUSIVE
+
+    with registration_scope():
+        fmt = _variant(Unconfirmed, ContainerFormat("toys-sum16"))
+        data = build_toys(_ENTRIES, crcs={2: 1})
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            link = reader.get("link")
+            assert link is not None
+            assert link.link_target is None
+            [event] = reader.diagnostics.retained
+    assert isinstance(event.context, SymlinkTargetContext)
+    assert event.context.reason == "password_or_damage"
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
@@ -1860,17 +1913,17 @@ def build_decoded(
     entries: list[tuple[str, MemberType, bytes]],
     *,
     sizes: dict[int, int] | None = None,
+    crcs: dict[int, int] | None = None,
 ) -> bytes:
     """Each member's data zlib-compressed; ``sizes`` overrides the listed size (-1 for
-    none)."""
+    none), ``crcs`` the stored CRC-32."""
     out = bytearray()
     for i, (name, kind, payload) in enumerate(entries):
         raw = name.encode()
         stored = zlib.compress(payload)
         size = (sizes or {}).get(i, len(payload))
-        out += _ZHEADER.pack(
-            b"TZ", _CODES[kind], len(raw), len(stored), size, zlib.crc32(payload)
-        )
+        crc = (crcs or {}).get(i, zlib.crc32(payload))
+        out += _ZHEADER.pack(b"TZ", _CODES[kind], len(raw), len(stored), size, crc)
         out += raw + stored
     out += _ZHEADER.pack(b"TZ", b"E", 0, 0, 0, 0)
     return bytes(out)
@@ -1942,7 +1995,7 @@ class _DecodedReader(SequentialReader):
             data = _ZlibMemberStream(stream, stored)
             digests = (
                 (MemberDigest("crc32", crc.to_bytes(4, "big")),)
-                if kind is MemberType.FILE and self.with_digests
+                if kind is not MemberType.DIRECTORY and self.with_digests
                 else ()
             )
             yield MemberSpan(member, 0, digests, data=data, checked=self.checked)
@@ -1983,6 +2036,24 @@ class _OverReading(io.RawIOBase):
     def read(self, n: int = -1, /) -> bytes:
         data = self._inner.read(n) or b""
         return data if n < 0 else data.ljust(n + 1, b"!")
+
+
+@pytest.mark.parametrize(
+    "wrong", [{"crcs": {2: 1}}, {"sizes": {2: 99}}], ids=["digest", "size"]
+)
+def test_a_decoded_link_target_that_fails_its_check_is_reported(
+    decoded: _DecodedFixture, wrong: dict
+) -> None:
+    fmt, _reader = decoded
+    data = build_decoded(_DECODED_ENTRIES, **wrong)
+    with open_archive(io.BytesIO(data), format=fmt) as reader:
+        link = reader.get("link")
+        assert link is not None
+        assert link.link_target is None
+        assert reader.read("c.bin") == _DECODED_DATA["c.bin"]
+        [event] = reader.diagnostics.retained
+    assert isinstance(event.context, SymlinkTargetContext)
+    assert event.context.reason == "target_data_damaged"
 
 
 @pytest.mark.parametrize("name", ["link", "b.bin"], ids=["symlink", "file"])

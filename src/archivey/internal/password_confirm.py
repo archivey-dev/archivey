@@ -45,6 +45,7 @@ from archivey.internal.password import _PasswordCandidates
 from archivey.internal.streams.codecs import Codec
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools.base import DelegatingStream
+from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.internal.streams.verification import (
     KEY_IN_DOUBT,
     VerificationProofs,
@@ -451,6 +452,17 @@ class UnverifiedPasswordReadWatch(DelegatingStream):
         except BaseException:
             # Unlike a failed read, a failed seek need not end the stream: the caller
             # can catch it and read on, so the report stays armed.
+            self._note_failed_seek()
+            raise
+        self._note_moved(position)
+        return position
+
+    def decode_to(self, target: int) -> int:
+        """The inner's own move (``binaryio.decode_to``), tracked as a seek is."""
+        self._checkClosed()
+        try:
+            position = decode_to(self._inner, target)
+        except BaseException:
             self._note_failed_seek()
             raise
         self._note_moved(position)

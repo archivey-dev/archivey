@@ -69,6 +69,27 @@ _BLOCKING_READ_MESSAGE = (
 )
 
 
+def _stall(stream: object) -> BlockingIOError:
+    """The error for a ``None`` that a read of ``stream`` returned: nothing was ready,
+    and the read took nothing."""
+    stall = BlockingIOError(_BLOCKING_READ_MESSAGE)
+    # An id and not the stream, which the error would keep alive.
+    stall.__dict__[_STALL_OF] = id(stream)
+    return stall
+
+
+_STALL_OF = "_archivey_stall_of"
+
+
+def is_stall_of(exc: BaseException, stream: object) -> bool:
+    """Whether ``exc`` was raised for a ``None`` that a read of ``stream`` itself
+    returned, so that read took nothing.
+
+    A ``BlockingIOError`` that ``stream`` raised is not one, nor is a ``None`` below
+    it: an ``io.BufferedReader`` drops what it had gathered when a raw read raises."""
+    return exc.__dict__.get(_STALL_OF) == id(stream)
+
+
 def ask_resume_offset(inner: object | None, target: int) -> int | None:
     """Ask ``inner`` for the decompressed offset a seek to ``target`` would resume from.
 
@@ -258,7 +279,7 @@ def try_readinto(
         # except can verify.
         return None
     if n is None:
-        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+        raise _stall(stream)
     return n
 
 
@@ -270,12 +291,12 @@ def read_blocking(stream: ReadableStream, n: int = -1) -> bytes:
     return ``b""``. archivey's readers pull synchronously and cannot make progress on a
     non-blocking source, so this raises ``BlockingIOError`` instead of fabricating
     ``b""``, which would look like EOF and silently truncate the data. The ``readinto``
-    counterpart is :func:`try_readinto`. :func:`read_exact` writes the same refusal
-    inline, for speed; a change to it belongs in both.
+    counterpart is :func:`try_readinto`. :func:`read_exact` and ``SlicingStream.read``
+    write the same refusal inline, for speed; a change to it belongs in all three.
     """
     data: bytes | None = stream.read(n)
     if data is None:
-        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+        raise _stall(stream)
     return data
 
 
@@ -363,7 +384,12 @@ def readinto_or_read(stream: ReadableStream, b: WriteableBuffer) -> int:
     return n
 
 
-def read_exact(stream: ReadableStream, n: int) -> bytes:
+def read_exact(
+    stream: ReadableStream,
+    n: int,
+    *,
+    give_back: Callable[[bytes], None] | None = None,
+) -> bytes:
     """Read up to ``n`` bytes, treating a short non-empty return as "ask again".
 
     Stops only on empty (EOF) or once ``n`` bytes are gathered. That is the
@@ -372,6 +398,8 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     (nothing ready on a non-blocking stream) is not EOF either, so it raises
     ``BlockingIOError``, as :func:`read_blocking` does. When ``None`` follows a
     short chunk, that chunk has already left the stream and is not returned.
+    The same goes for any raise after a short chunk. ``give_back``, when given, gets
+    those bytes before the raise goes on, for a caller that must keep them for a retry.
 
     This is the *exception*, not the default. Most bounded reads in the stream
     layer issue a plain ``inner.read(n)``, because their inner is full-count
@@ -408,7 +436,7 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     data: bytes | None = stream.read(n)
     if not data:
         if data is None:
-            raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+            raise _stall(stream)
         return b""
 
     # Fast path, and the common one since the source boundary makes every
@@ -431,14 +459,19 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     # chunks: join wins every size, extend by 1.05-1.2x and prealloc by 1.3-1.5x.
     chunks = [data]
     gathered = len(data)
-    while gathered < n:
-        chunk: bytes | None = stream.read(n - gathered)
-        if not chunk:
-            if chunk is None:
-                raise BlockingIOError(_BLOCKING_READ_MESSAGE)
-            break
-        chunks.append(chunk)
-        gathered += len(chunk)
+    try:
+        while gathered < n:
+            chunk: bytes | None = stream.read(n - gathered)
+            if not chunk:
+                if chunk is None:
+                    raise _stall(stream)
+                break
+            chunks.append(chunk)
+            gathered += len(chunk)
+    except BaseException:
+        if give_back is not None:
+            give_back(b"".join(chunks))
+        raise
     if gathered > n:
         # The excess is already consumed and cannot be given back, so this refuses
         # rather than clamps. Off the single-read fast path above, so it costs that
@@ -613,9 +646,7 @@ def _metadata_end_size(stream: object) -> int | None:
         return None
     target = stream
     if isinstance(stream, io.BufferedReader):
-        raw = stream.raw
-        if raw is not None:
-            target = raw
+        target = _under_buffer(stream)
     if isinstance(target, io.BytesIO):
         view = target.getbuffer()
         try:
@@ -681,7 +712,7 @@ def _under_buffer(stream: object) -> object:
     if isinstance(stream, _BUFFER_TYPES):
         raw = stream.raw
         if raw is not None:  # None once detached (see _NonClosingBufferedReader)
-            return raw
+            return raw._inner if isinstance(raw, _CallersRaw) else raw
     return stream
 
 
@@ -892,7 +923,7 @@ def is_stream(obj: object) -> TypeGuard[BinaryIO]:
     write-only (see :func:`_is_write_only`). ``io.TextIOBase`` (``TextIOWrapper``,
     ``StringIO``) does not — ``read()`` returns ``str``, not ``bytes``. A handle that
     can no longer answer, such as a closed one, still qualifies: its first read
-    reports the closed file as the raw ``ValueError`` the error-handling spec lets
+    reports the closed file as the raw ``ValueError`` topics/errors.md lets
     escape. A closed *buffered* writer is the exception, because its ``readable()``
     still answers ``False`` while ``writable()`` raises; it passes too. Anything else
     must expose the full method set in :data:`_IO_METHODS` and a ``closed`` attribute.
@@ -1133,6 +1164,94 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
         return f"BinaryIOWrapper({self._raw!r})"
 
 
+class _CallersRaw(io.RawIOBase):
+    """A caller's ``io.RawIOBase`` for an ``io.BufferedReader`` to read, whose
+    ``readinto`` may refuse.
+
+    A class can define ``readinto`` only to raise from it, with a ``read`` that works.
+    ``BufferedReader`` reads through ``readinto`` alone, so that refusal would end every
+    read of the source. This falls back to ``read``, as :func:`readinto_or_read` does,
+    and otherwise passes each call on unchanged: a non-blocking ``None`` too, which the
+    buffer handles itself.
+
+    :class:`BinaryIOWrapper` is not used because it is for objects that are not an
+    ``io.RawIOBase``: it raises for that ``None``, has no ``fileno``, and never closes.
+    """
+
+    # It changes no byte, so the walks that go down ``_inner`` pass through it.
+    forwards_verification = True
+
+    def __init__(self, raw: io.RawIOBase, *, owns: bool) -> None:
+        super().__init__()
+        self._inner = raw
+        self._owns = owns
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int | None:
+        try:
+            return self._inner.readinto(b)
+        except (NotImplementedError, io.UnsupportedOperation):
+            pass
+        with memoryview(b) as outer, outer.cast("B") as view:
+            data: bytes | None = self._inner.read(len(view))
+            if data is None:
+                return None
+            if len(data) > len(view):
+                raise OverReadError(
+                    f"read({len(view)}) returned {len(data)} bytes; the excess is "
+                    "already consumed and cannot be delivered without losing it"
+                )
+            view[: len(data)] = data
+            return len(data)
+
+    @override
+    def readall(self) -> bytes:
+        # ``None`` when nothing is ready, which typeshed leaves out of this method.
+        return cast(bytes, self._inner.read(-1))
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._inner.seek(offset, whence)
+
+    @override
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    @override
+    def readable(self) -> bool:
+        return self._inner.readable()
+
+    @override
+    def seekable(self) -> bool:
+        return self._inner.seekable()
+
+    @override
+    def fileno(self) -> int:
+        return self._inner.fileno()
+
+    @override
+    def isatty(self) -> bool:
+        return self._inner.isatty()
+
+    @property
+    def name(self) -> Any:
+        return getattr(self._inner, "name")  # noqa: B009 - RawIOBase declares none
+
+    @property
+    def mode(self) -> Any:
+        return getattr(self._inner, "mode")  # noqa: B009 - RawIOBase declares none
+
+    @property
+    @override
+    def closed(self) -> bool:
+        return self._inner.closed
+
+    @override
+    def close(self) -> None:
+        if self._owns:
+            self._inner.close()
+
+
 def ensure_binaryio(obj: object) -> BinaryIO:
     """Return ``obj`` as a ``BinaryIO``, wrapping it only if it doesn't already qualify.
 
@@ -1195,6 +1314,15 @@ class _NonClosingBufferedReader(io.BufferedReader):
             raise ValueError("flush of closed file")
 
 
+def _readinto_is_sound(cls: type[io.RawIOBase]) -> bool:
+    """Whether ``cls.readinto`` is known to work: ``io.FileIO``'s, or a class this
+    package ships. A plugin package's (``archivey_zoo``) is not known: trusting one
+    wrongly breaks the read, and adapting one needlessly costs a call per buffer fill."""
+    return getattr(cls, "readinto", None) is io.FileIO.readinto or (
+        cls.__module__.partition(".")[0] == "archivey"
+    )
+
+
 def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     """Return ``obj`` as a buffered reader; with ``owns``, one whose close closes it.
 
@@ -1213,9 +1341,9 @@ def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     A ``RawIOBase`` whose ``readinto`` is the ``RawIOBase`` default (raises
     ``NotImplementedError``) is also wrapped: ``BufferedReader.read(n)`` drives
     ``readinto``, and a class that only implemented ``read()`` would otherwise
-    raise a bare ``NotImplementedError`` from the buffer. A class that
-    *overrides* ``readinto`` and then refuses is **not** wrapped — that is the
-    MRO probe's trade-off (see the comment at the branch).
+    raise a bare ``NotImplementedError`` from the buffer. A class from outside
+    archivey that *overrides* ``readinto`` may still refuse the call, so it goes
+    through :class:`_CallersRaw`, which then uses ``read``.
     """
     raise_if_text_stream(obj)
     if isinstance(obj, io.BufferedIOBase):
@@ -1226,9 +1354,10 @@ def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     # ArchiveStream opens). Compare the unbound method: the RawIOBase default
     # raises NotImplementedError, so wrap those.
     #
-    # A class that *overrides* readinto and then refuses is not wrapped. The
-    # buffer raises that refusal at read time. A call-based probe would catch
-    # it, at the cost of a skip-decode of a pending solid member at wrap time.
+    # A class that *overrides* readinto can still refuse the call, and only the call
+    # tells, so a class of someone else's is read through an adapter that falls back
+    # to read(). It costs one Python call for each buffer filled. FileIO's readinto
+    # and archivey's own never refuse, so those are read directly.
     #
     # getattr, because PyPy's io.RawIOBase has no readinto attribute at all: there
     # the default lives nowhere, so a subclass without its own readinto has none.
@@ -1236,7 +1365,7 @@ def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
         None,
         getattr(io.RawIOBase, "readinto", None),
     ):
-        raw = obj
+        raw = obj if _readinto_is_sound(type(obj)) else _CallersRaw(obj, owns=owns)
     elif owns:
         raise TypeError(
             f"{type(obj).__name__} is neither buffered nor an io.RawIOBase with a "

@@ -9,9 +9,9 @@ offset of its metadata block from the start of its table and an offset inside th
 decoded block.
 
 The reader trusts nothing it reads: every size is checked against what the format
-allows, the directory walk is a loop that refuses a directory reached twice, and every
-compressed block goes through ``ReaderContext.decompress``, so archivey's decoder limits
-apply, or, for LZ4, through ``lz4.block`` capped at the block's size.
+allows, the directory walk is a loop that leaves out a directory reached twice, and
+every compressed block goes through ``ReaderContext.decompress``, so archivey's decoder
+limits apply, or, for LZ4, through ``lz4.block`` capped at the block's size.
 
 How a listing is built:
 
@@ -22,7 +22,8 @@ How a listing is built:
    inodes, since it needs their listings to go on.
 3. :meth:`SquashfsReader._file_inodes` reads every other inode once, in table order,
    and keeps a packed record of each inode that reads, with a symlink's target beside
-   it. An inode that fails keeps only its reference, and its member raises.
+   it. An inode that fails keeps only its reference and why; the listing leaves its
+   entries out and raises for the first of them at its end.
 4. :meth:`SquashfsReader._make_member` turns each entry into an ``ArchiveMember``. The
    type, mode, mtime and owner (through the id table) come from the inode. A later
    entry that is not a directory and names the inode of an earlier entry is a hard
@@ -45,6 +46,7 @@ import typing
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
+from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, NoReturn
 
 from archivey.exceptions import (
@@ -289,8 +291,39 @@ def _lists_over() -> CorruptionError:
     )
 
 
+def _failed_by(error: ArchiveyError) -> _Failed:
+    return _Failed.DAMAGED if isinstance(error, CorruptionError) else _Failed.STOPS
+
+
+class _Walk:
+    """What the walk over the directories found."""
+
+    __slots__ = ("damage", "entries", "found", "stopped")
+
+    def __init__(self) -> None:
+        self.entries: list[_Entry] = []
+        self.found = 0
+        """The entries met, the directories left out for damage included."""
+        self.damage: CorruptionError | None = None
+        """The first damage the walk went on past."""
+        self.stopped: ArchiveyError | None = None
+        """The error that ended the walk."""
+
+
 # What ``iter_members`` leaves in place of an entry whose member it made.
 _MADE = _Entry(-1, b"", -1, 0, None)
+
+
+class _Failed(Enum):
+    """Why the first pass has no record of an inode."""
+
+    DAMAGED = auto()
+    """The inode, or its file's block list, did not read: the listing leaves its
+    entries out and goes on."""
+    LISTS_OVER = auto()
+    """Damage too: its file's block list did not fit (``_block_list_fits``)."""
+    STOPS = auto()
+    """An error that says nothing of the image, such as a limit: it ends the listing."""
 
 
 class _FileScan(NamedTuple):
@@ -302,14 +335,16 @@ class _FileScan(NamedTuple):
     # A symlink's target, which its member holds anyway: kept beside its record and
     # charged to ``max_metadata_bytes`` as it is kept (``_charge``).
     symlinks: dict[int, bytes]
-    # Inodes that did not read, or files whose block list did not scan: only the
-    # reference, since an error holds its traceback (some 3.5 KiB, uncharged). Its
-    # member reads the inode and the list again and raises (``_raise_again``).
-    failed: set[int]
-    # The first file, in table order, whose block list crossed what the inode table
-    # holds (``_block_list_fits``): it and every file after it were refused there.
-    lists_over: int | None
+    # Inodes that did not read, or files whose block list did not scan, and why: only
+    # that, since an error holds its traceback (some 3.5 KiB, uncharged). The first
+    # such entry reads the inode and the list again to raise it (``_raise_again``).
+    failed: dict[int, _Failed]
     clean: bool  # every inode read, and of the type its entry gives
+
+    def reads(self, entry: _Entry) -> bool:
+        """Whether ``entry``'s inode read, and is of the type the entry gives."""
+        record = self.records.get(entry.ref)
+        return record is not None and _RECORD_HEAD.unpack_from(record)[0] == entry.kind
 
 
 def _decodes_twice(keys: Iterable[tuple[int, int]], capacity: int) -> bool:
@@ -335,13 +370,24 @@ def _decodes_twice(keys: Iterable[tuple[int, int]], capacity: int) -> bool:
     return False
 
 
-def _first_with_inode(entries: list[_Entry]) -> list[int]:
+# In ``_first_with_inode``'s list: a directory, and an entry that makes no member.
+_IS_DIR = -1
+_LEFT_OUT = -2
+
+
+def _first_with_inode(entries: list[_Entry], files: _FileScan) -> list[int]:
     """For each entry, the first entry listed with its inode: itself, or for a hard link
-    the member it names. -1 for a directory."""
+    the member it names. ``_IS_DIR`` for a directory, and ``_LEFT_OUT`` for an entry
+    whose inode did not read or is of another type, which no hard link can name."""
     first: list[int] = []
     firsts: dict[int, int] = {}
     for index, entry in enumerate(entries):
-        first.append(-1 if entry.kind == _DIR else firsts.setdefault(entry.ref, index))
+        if entry.kind == _DIR:
+            first.append(_IS_DIR)
+        elif files.clean or files.reads(entry):
+            first.append(firsts.setdefault(entry.ref, index))
+        else:
+            first.append(_LEFT_OUT)
     return first
 
 
@@ -658,13 +704,17 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         return self._inode_capacity
 
     def _block_list_fits(self, location: FileLocation) -> bool:
-        """Count a file's block list before :meth:`_has_holes` scans it, and whether
-        the lists counted so far still fit in the decoded inode table. In a valid
-        image the files' lists lie in separate bytes of it, so together they fit; a
-        damaged image whose lists overlap would otherwise make the scan quadratic.
-        Once the total crosses it, it stays over: the total only grows."""
-        self._block_list_bytes += location.block_count * 4
-        return self._block_list_bytes <= self._inode_table_capacity()
+        """Whether a file's block list fits in the decoded inode table with the lists
+        counted so far, before :meth:`_has_holes` scans it. In a valid image the files'
+        lists lie in separate bytes of it, so together they fit; a damaged image whose
+        lists overlap would otherwise make the scan quadratic. Only a list that fits is
+        counted, so a damaged size too large for the table refuses its own file and
+        not the files after it."""
+        total = self._block_list_bytes + location.block_count * 4
+        if total > self._inode_table_capacity():
+            return False
+        self._block_list_bytes = total
+        return True
 
     def _has_holes(self, location: FileLocation) -> bool:
         """Whether a file has a block stored with size 0, which reads as zeros.
@@ -727,18 +777,18 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         """
         self._block_list_bytes = 0
         self._charged = 0
-        entries: list[_Entry] = []
+        walk = _Walk()
+        entries = walk.entries
         limits = self._context.config.listing_limits
-        failure: ArchiveyError | None = None
         try:
-            complete = self._walk(entries, limits.max_members)
+            self._walk(walk, limits.max_members)
         except ArchiveyError as exc:
             budget = limits.max_metadata_bytes
             if budget is not None and self._charged > budget:
                 raise  # ``_charge`` refused: making the members would hold more
-            failure, complete = exc, False
+            walk.stopped = exc
         limit = limits.max_members
-        if limit is not None and len(entries) > limit:
+        if limit is not None and walk.found > limit:
             # The walk found more entries than ``max_members`` (it stops one past, or
             # failed on damage after it): refuse before any member, as without
             # ``streaming=True``, rather than yield the first ones.
@@ -747,16 +797,26 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                 f"holds more than {limit} entries)"
             )
         files = self._file_inodes(entries)
-        first = _first_with_inode(entries)
+        first = _first_with_inode(entries, files)
         # The members a hard link names: only their names are kept past their record.
-        targets = {f for i, f in enumerate(first) if f not in (-1, i)}
+        targets = {f for i, f in enumerate(first) if f >= 0 and f != i}
         order: Sequence[int] = range(len(entries))
-        if complete and failure is None:
+        # A damaged image keeps listing order. The listing leaves out what the damage
+        # took, and raises for the first of it at the end.
+        damage = walk.damage
+        if damage is None and walk.stopped is None:
             order = self._in_fragment_order(entries, files, first) or order
-        # A damaged image keeps listing order: it yields the members before the damage,
-        # then raises, as a walk that reads each inode as it goes would.
         names: dict[int, tuple[bytes, str, _Inode | None]] = {}
         for index in order:
+            if first[index] == _LEFT_OUT:
+                entry = entries[index]
+                reason = files.failed.get(entry.ref)
+                if damage is None or reason is _Failed.STOPS:
+                    try:
+                        self._raise_again(entries, entry, reason)
+                    except CorruptionError as exc:
+                        damage = damage or self._left_out(entries, entry, exc)
+                continue
             made = self._make_member(
                 entries, index, files, first[index], names, targets
             )
@@ -765,14 +825,21 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             if entries[index].kind != _DIR:
                 entries[index] = _MADE
             yield made
-        if failure is not None:
-            raise failure
+        if walk.stopped is not None:
+            raise walk.stopped
+        if damage is not None:
+            raise damage
 
-    def _walk(self, entries: list[_Entry], limit: int | None) -> bool:
-        """Append every entry of the tree to ``entries``, in listing order, reading only
-        the directories' inodes. ``False`` when it stopped past ``limit`` entries, which
-        the caller refuses before making any member. Each entry's path is charged
-        (``_charge``) as the walk finds it."""
+    def _walk(self, walk: _Walk, limit: int | None) -> None:
+        """Append every entry of the tree to ``walk.entries``, in listing order, reading
+        only the directories' inodes. It stops once it found more than ``limit``
+        entries, which the caller refuses before making any member. Each entry's path
+        is charged (``_charge``) as the walk finds it.
+
+        A directory whose inode is damaged is left out with what is under it, and a
+        listing that is damaged ends there; the walk goes on with the rest of the tree.
+        A damaged root leaves nothing to go on with."""
+        entries = walk.entries
         budget = self._context.config.listing_limits.max_metadata_bytes
         charged = self._charged
         try:
@@ -787,12 +854,23 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             stack = [(-1, self._entries(_listing(inode)), 0)]
             while stack:
                 parent, listing, prefix = stack[-1]
-                item = next(listing, None)
+                try:
+                    item = next(listing, None)
+                except CorruptionError as exc:
+                    if walk.damage is None:
+                        directory = (
+                            entries[parent]
+                            if parent >= 0
+                            else _Entry(-1, b"", 0, 0, None)
+                        )
+                        walk.damage = self._left_out(entries, directory, exc)
+                    item = None
                 if item is None:
                     stack.pop()
                     continue
-                if limit is not None and len(entries) > limit:
-                    return False
+                walk.found += 1
+                if limit is not None and walk.found > limit:
+                    return
                 name, ref, kind = item
                 path = prefix + len(name)
                 # The member's raw name is the path's bytes, and its name decodes to at
@@ -802,20 +880,24 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                     self._charge(charged - self._charged, "the directory tree's names")
                 entry = _Entry(parent, name, ref, kind, None)
                 if kind == _DIR:
-                    inode = self._inode(ref >> 16, ref & 0xFFFF)
-                    self._check_type(entries, entry, inode.type)
-                    if entry.ref in seen_dirs:
-                        raise CorruptionError(
-                            f"directory {_shown(self._raw_name(entries, entry))} is "
-                            "listed twice"
-                        )
+                    try:
+                        inode = self._inode(ref >> 16, ref & 0xFFFF)
+                        self._check_type(entries, entry, inode.type)
+                        if entry.ref in seen_dirs:
+                            raise CorruptionError(
+                                f"directory {_shown(self._raw_name(entries, entry))} "
+                                "is listed twice"
+                            )
+                    except CorruptionError as exc:
+                        if walk.damage is None:
+                            walk.damage = self._left_out(entries, entry, exc)
+                        continue
                     seen_dirs.add(entry.ref)
                     entry = entry._replace(inode=inode)
                     stack.append(
                         (len(entries), self._entries(_listing(inode)), path + 1)
                     )
                 entries.append(entry)
-            return True
         finally:
             # Every exit, a raise included: a damaged walk's names stay charged.
             self._charged = charged
@@ -848,8 +930,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         """
         records: dict[int, bytes] = {}
         symlinks: dict[int, bytes] = {}
-        failed: set[int] = set()
-        lists_over: int | None = None
+        failed: dict[int, _Failed] = {}
         clean = True
         previous = -1
         inode_type = 0
@@ -862,20 +943,21 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                 previous = ref
                 try:
                     inode = self._inode(ref >> 16, ref & 0xFFFF)
-                except ArchiveyError:
-                    failed.add(ref)
+                except ArchiveyError as exc:
+                    failed[ref] = _failed_by(exc)
                     clean = False
                     continue
                 inode_type, mode, uid, gid, mtime, body = inode
                 if isinstance(body, FileLocation):
                     try:
-                        if lists_over is None and not self._block_list_fits(body):
-                            lists_over = ref
-                        if lists_over is not None:
-                            raise _lists_over()
-                        sparse = self._has_holes(body)
-                    except ArchiveyError:
-                        failed.add(ref)
+                        fits = self._block_list_fits(body)
+                        sparse = fits and self._has_holes(body)
+                    except ArchiveyError as exc:
+                        failed[ref] = _failed_by(exc)
+                        clean = False
+                        continue
+                    if not fits:
+                        failed[ref] = _Failed.LISTS_OVER
                         clean = False
                         continue
                     records[ref] = pack(
@@ -890,20 +972,40 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                     )
             if inode_type != kind:
                 clean = False
-        return _FileScan(records, symlinks, failed, lists_over, clean)
+        return _FileScan(records, symlinks, failed, clean)
 
-    def _raise_again(self, ref: int, lists_over: int | None) -> NoReturn:
-        """Raise the error the first pass met at inode ``ref`` (:class:`_FileScan`):
-        read the inode again, then its block list. The listing stops at this raise,
-        so it costs one read a listing."""
-        inode = self._inode(ref >> 16, ref & 0xFFFF)
-        assert isinstance(inode.body, FileLocation), "only a file's list fails"
-        if lists_over is not None and ref >= lists_over:
+    def _left_out(
+        self, entries: list[_Entry], entry: _Entry, error: CorruptionError
+    ) -> CorruptionError:
+        """What the listing raises at its end for ``error``, the first damage it went on
+        past, at ``entry``. A cut stays a cut."""
+        kind = TruncatedError if isinstance(error, TruncatedError) else CorruptionError
+        name = (
+            "the root directory"
+            if entry.parent < 0 and not entry.name
+            else _shown(self._raw_name(entries, entry))
+        )
+        left_out = kind(
+            f"{error} (at {name}); the listing went on without what the damage took"
+        )
+        left_out.__cause__ = error
+        return left_out
+
+    def _raise_again(
+        self, entries: list[_Entry], entry: _Entry, reason: _Failed | None
+    ) -> NoReturn:
+        """Raise the error the first pass met at ``entry``'s inode, or for its type
+        (``reason`` ``None``): read the inode again, then its block list. The listing
+        asks once, for the first entry it leaves out (and for an error that ends it)."""
+        inode = self._inode(entry.ref >> 16, entry.ref & 0xFFFF)
+        if reason is None:
+            self._check_type(entries, entry, inode.type)
+        elif reason is _Failed.LISTS_OVER:
             raise _lists_over()
-        # Before ``lists_over`` the lists fit, unless the table's size did not read.
-        self._inode_table_capacity()
-        self._has_holes(inode.body)
-        raise AssertionError("a file that failed the first pass read again")
+        elif isinstance(inode.body, FileLocation):
+            self._inode_table_capacity()
+            self._has_holes(inode.body)
+        raise AssertionError("an inode that failed the first pass read again")
 
     def _in_fragment_order(
         self,
@@ -942,9 +1044,11 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         if len({(entry.parent, entry.name) for entry in entries}) < len(entries):
             return None
         tailed = {index for _, _, index in keyed}
-        links = [i for i in range(len(entries)) if first[i] not in (-1, i)]
+        links = [i for i in range(len(entries)) if first[i] not in (_IS_DIR, i)]
         rest = [
-            i for i in range(len(entries)) if i not in tailed and first[i] in (-1, i)
+            i
+            for i in range(len(entries))
+            if i not in tailed and first[i] in (_IS_DIR, i)
         ]
         return rest + [index for _, _, index in sorted(keyed)] + links
 
@@ -991,12 +1095,8 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             assert linked is not None, "a hard link's target is made first"
             kind, mode, uid, gid, mtime, _ = linked
         else:
-            if entry.ref in files.failed:
-                self._raise_again(entry.ref, files.lists_over)
             record = files.records.pop(entry.ref)
             kind, sparse, mode, uid, gid, mtime = _RECORD_HEAD.unpack_from(record)
-        if kind != entry.kind:
-            self._check_type(entries, entry, kind)
         path, name_encoding = self._context.decode_name_and_encoding(raw_name)
         member = ArchiveMember(
             type=MemberType.FILE,
@@ -1031,7 +1131,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             elif kind == _SYMLINK:
                 member.type = MemberType.SYMLINK
                 target = files.symlinks.pop(entry.ref)
-                member.link_target = self._context.decode_name(target)
+                member.link_target, _ = self._context.decode_name_and_encoding(target)
             else:
                 member.type = MemberType.OTHER
                 member.extra[EXTRA_SPECIAL_FILE_TYPE] = _SPECIAL[entry.kind]
@@ -1100,19 +1200,23 @@ class _MetadataCursor:
     def read(self, n: int) -> bytes:
         """The next ``n`` bytes, crossing into the next metadata block as needed."""
         parts = []
-        while n:
-            data, next_pos = self._reader._metadata_block(self._pos)
-            if self.offset > len(data):
+        pos, offset, left = self._pos, self.offset, n
+        while left:
+            data, next_pos = self._reader._metadata_block(pos)
+            if offset > len(data):
                 raise CorruptionError(
-                    f"offset {self.offset} is past a {len(data)}-byte metadata block"
+                    f"offset {offset} is past a {len(data)}-byte metadata block"
                 )
-            chunk = data[self.offset : self.offset + n]
+            chunk = data[offset : offset + left]
             parts.append(chunk)
-            n -= len(chunk)
-            self.offset += len(chunk)
-            self.consumed += len(chunk)
-            if self.offset == len(data):
-                self._pos, self.offset = next_pos, 0
+            left -= len(chunk)
+            offset += len(chunk)
+            if offset == len(data):
+                pos, offset = next_pos, 0
+        # Moved only once every part is read: a retry after a source error reads the
+        # same bytes, not the ones after the parts it had.
+        self._pos, self.offset = pos, offset
+        self.consumed += n
         return b"".join(parts)
 
 

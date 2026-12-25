@@ -18,7 +18,7 @@ Other pages own parts of this, and this page links them rather than repeating th
 - [`docs/errors-and-diagnostics.md`](../../docs/errors-and-diagnostics.md#damaged-archives)
   is the user-facing version, in the "Damaged archives" section.
 - The specs own the requirements: `compressed-streams` (the levels and `verify()`),
-  `archive-data-model` (the member fields), `archive-reading` (`verify_all()`).
+  `archive-reading` (`verify_all()`). The member fields are described here.
 - Each format page owns how its own checks work: what the format stores, where a
   password is confirmed, and its seek points. [`formats/7z.md`](../formats/7z.md),
   [`formats/zip.md`](../formats/zip.md), [`formats/rar.md`](../formats/rar.md),
@@ -237,8 +237,8 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
 
 - **Compressed TAR, CPIO and ar** (`.tar.gz`, `.cpio.xz`, `.a.bz2`, …). When the walk
   reaches the codec's end and its checksum matched over a decode from the start with no
-  gap, every file member reaches `CHECKSUM` (`tar/reader.py`,
-  `format_adapter.py` `_raise_members_the_codec_checked`). A sparse TAR member is left
+  gap, every file member reaches `CHECKSUM` (`base_reader.py`
+  `_raise_members_the_codec_checked`). A sparse TAR member is left
   to its own reads, because its holes are not stored bytes. A file is marked only while
   the codec can still check its content, so an `.xz` whose first stream has no check
   marks nothing. A walk that finds a later frame with no check drops the marked files
@@ -248,7 +248,12 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   `SpanningCheckError` whose cause is the damage). The note lasts as long as the
   reader, since a random-access listing is walked once, and leaves only when the check
   runs (`_spanning_check_ran`). An xz or bzip2 check failure looks like damage to
-  archivey and goes the same way. A failed gzip, zlib, lzip, zstd or LZ4 checksum
+  archivey and goes the same way. A random-access pass that starts while the listing is
+  part-way (the caller left an earlier pass) goes back for the members already listed,
+  so its decode has a gap and the checksum cannot count. `verify_all()` therefore runs
+  the check before it reads members: it finishes a part-way listing first, and decodes
+  the stream once more when a listing ended without the check
+  (`_run_outer_codec_check`). A failed gzip, zlib, lzip, zstd or LZ4 checksum
   (`StreamChecksumError`) returns every listed file (§3.2). A walk the caller cut
   short changes nothing. Listing such an archive on a random-access reader reads it to
   the end, so its members are often at `CHECKSUM` before any read.

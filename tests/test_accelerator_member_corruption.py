@@ -10,14 +10,22 @@ the outcome with the standard library's alone.
 
 from __future__ import annotations
 
+import bz2
 import hashlib
+import io
 import struct
+import tarfile
 from pathlib import Path
 
 import pytest
 
+from archivey import ArchiveFormat, open_archive
 from archivey.config import AcceleratorMode, ArchiveyConfig
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    TruncatedError,
+)
 from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from tests.conftest import requires, requires_binary, run_7z
 from tests.test_audit2_zip import _build_zip, _Entry, _outcome, _raw_deflate
@@ -147,3 +155,67 @@ def test_an_intact_7z_deflate_member_reads_alike_with_rapidgzip_on(
 ) -> None:
     data, _ = _7z_deflate(tmp_path)
     assert set(_outcomes(data, monkeypatch).values()) == {_INTACT}
+
+
+def test_members_before_the_damage_in_a_tar_bz2_read_with_rapidgzip_on() -> None:
+    """The damage is in the last member. The read that meets it hands the stream to the
+    standard library, which decodes again blocks the seek index already gave: a seek
+    back over them is no disagreement between the index and the data."""
+    payload = _PAYLOAD[:1_000_000]
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name in ("first", "last"):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    blob = bytearray(bz2.compress(out.getvalue(), 1))
+    blob[-27] ^= 1
+    for mode in (AcceleratorMode.OFF, AcceleratorMode.ON):
+        with open_archive(
+            io.BytesIO(bytes(blob)),
+            format=ArchiveFormat.TAR_BZ2,
+            config=ArchiveyConfig(use_rapidgzip=mode),
+        ) as reader:
+            # A TAR reads past the damage to find its end, so the listing is a report.
+            report = reader.members_report()
+            assert isinstance(report.error, CorruptionError)
+            first, last = report.members
+            assert reader.read(first) == payload
+            with pytest.raises(CorruptionError):
+                reader.read(last)
+            assert reader.read(first) == payload
+
+
+_SMALL = bytes(range(256)) * 40
+
+
+@pytest.mark.parametrize("whence", [io.SEEK_SET, io.SEEK_END])
+@pytest.mark.parametrize("declared", [0xFFFFFFF0, 20_000])
+@pytest.mark.parametrize("mode", [AcceleratorMode.OFF, AcceleratorMode.ON])
+def test_a_seek_past_the_data_of_a_member_with_a_false_size(
+    mode: AcceleratorMode, declared: int, whence: int
+) -> None:
+    """The seek may raise or leave that to the next read. Every read after it says that
+    the data is cut short, also where the target is past the size that the ratio limit
+    allows: the member decodes to a few bytes. A message never counts bytes nobody read."""
+    entry = _Entry(b"m", _raw_deflate(_SMALL), 8, plain=_SMALL, usize=declared)
+    offset = -100 if whence == io.SEEK_END else declared - 100
+    with (
+        open_archive(
+            io.BytesIO(_build_zip([entry])),
+            config=ArchiveyConfig(use_rapidgzip=mode),
+            seekable_members=True,
+        ) as reader,
+        reader.open("m") as stream,
+    ):
+        try:
+            assert stream.seek(offset, whence) == declared - 100
+        except ArchiveyError as raised:
+            assert type(raised) is TruncatedError
+        for _ in range(2):
+            with pytest.raises(ArchiveyError) as info:
+                stream.read(10)
+            assert type(info.value) is TruncatedError
+            assert "after 0 of" not in str(info.value)
+        stream.seek(5)
+        assert stream.read(10) == _SMALL[5:15]

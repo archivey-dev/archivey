@@ -88,7 +88,8 @@ RELEASE_GATE_WORKFLOWS = (
     "rapidgzip-resume-stress.yml",
     # Pull requests run a reduced set of jobs and the merge queue skips PyPy's core-only
     # suite; a dispatched run includes everything, as the daily run on main does. The
-    # `test-daily` legs (Linux 3.12-3.14, macOS and Windows 3.11) run nowhere else
+    # `test-daily` legs (Linux 3.12-3.14, macOS and Windows 3.11, core-only on 3.15 and
+    # the 3.16 prerelease) and the distribution unar packages run nowhere else
     # before a release, and the minimum versions only when the dependencies change.
     # The `test-newest` legs (every dependency at its newest release, not uv.lock's)
     # run only there too: a release that breaks them breaks a fresh install.
@@ -587,7 +588,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     runner.write(CHANGELOG, changelog)
     runner.run("git", "add", *_names(_pyprojects()))
     runner.run("git", "add", "uv.lock", "CHANGELOG.md")
-    runner.run("git", "commit", "-m", f"Release {version}")
+    runner.run("git", "commit", "-m", f"[release] {version}")
     runner.run("git", "push", "-u", "origin", branch)
     body = (
         f"Sets the version to {version} in every package and dates the CHANGELOG entry.\n\n"
@@ -598,7 +599,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     )
     runner.run(
         "gh", "pr", "create", "--base", "main", "--head", branch,
-        "--title", f"Release {version}", "--body", body,
+        "--title", f"[release] {version}", "--body", body,
     )  # fmt: skip
     if not args.no_testpypi:
         runner.run(
@@ -659,11 +660,11 @@ def cmd_finish(args: argparse.Namespace) -> None:
     runner.run("git", "switch", "-c", branch)
     _write_versions(runner, pyprojects)
     runner.run("git", "add", *_names(_pyprojects()), "uv.lock")
-    runner.run("git", "commit", "-m", f"Start {dev} after the {current} release")
+    runner.run("git", "commit", "-m", f"[release] Start {dev} after {current}")
     runner.run("git", "push", "-u", "origin", branch)
     runner.run(
         "gh", "pr", "create", "--base", "main", "--head", branch,
-        "--title", f"Start {dev}",
+        "--title", f"[release] Start {dev} after {current}",
         "--body", f"Moves main past the {current} release, so installs from main show a"
         " .dev version.\n",
     )  # fmt: skip

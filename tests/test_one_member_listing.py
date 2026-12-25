@@ -575,7 +575,7 @@ def test_a_typing_time_raise_is_raised_again_on_a_walk_walked_again(
             reader.members()
         with pytest.raises(DiagnosticRaisedError) as second:
             reader.members()
-        assert second.value is first.value
+        assert second.value.diagnostic is first.value.diagnostic
         assert reader.diagnostics.counts[_NORMALIZED] == 1
 
 

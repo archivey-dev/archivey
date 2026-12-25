@@ -15,6 +15,23 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
+- Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
+  lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
+  the members its index leaves out, such as those of an archive another one was appended
+  to. The members an undamaged index leaves out carry the new
+  `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
+  carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
+- Salvage mode reads a damaged `.bz2`, `.lz4`, multi-block `.xz`, multi-member `.gz` or
+  `.lz` (joined `.gz` files, BGZF, mgzip, `plzip`) or multi-frame `.zst` file past the
+  damage: each part that decodes again is listed as its own member
+  (`data.txt.segment-0002`), flagged `MEMBER_NAME_UNKNOWN`. A file whose first block is
+  damaged or lost opens too, as the format its name gives (`.tar.bz2`). A damaged
+  `.tar.gz`, `.tar.lz`, `.tar.zst` or `.tar.lz4` of several members, frames or blocks
+  lists the files after the damage, and one of a single member or frame is searched at
+  every byte, so damage that shifts the data no longer hides what follows.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -43,6 +60,9 @@ line. How to write the entry: see
   archives cut short or damaged, from a pipe, from a source that returns a few bytes at
   a time, under listing limits, and with file names that lead outside. It needs no test
   framework.
+- `CodecCall` tells a codec more about a ZIP member: `method_id` (the method number),
+  `method_flags` (the general-purpose flags) and `input_runs_on` (the archive goes on
+  after the member's data, and its size is not known yet).
 - `FormatPolicy(providers={"archivey", "some-plugin"})` lists the packages whose code
   may run in a call, by name. A format or codec from any other is not detected and not
   decoded, inside an archive either. `register_format()` and `register_codec()` take the
@@ -51,13 +71,22 @@ line. How to write the entry: see
 - An installed package can add formats with no call in the program: an entry point in
   the `archivey.plugins` group and an `archivey-manifest.toml` file say what it adds.
   archivey reads the file and runs the package's code only when a call that allows the
-  package needs it. `archivey.formats.list_providers()` and `archivey --version -v` list
-  the packages found and what was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
+  package needs it. A package can add codecs the same way (`[[codec]]`).
+  `archivey.formats.list_providers()` and `archivey --version -v` list the packages
+  found, the formats and compression methods (`ProviderInfo.methods`) of each, and what
+  was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
   `archivey.formats.disable_autoload()` turns this off, and
   `archivey.formats.load_provider()` then loads one package by name.
 - ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
   them, as one archive, with the files split across volumes joined. One volume of a set
   opened without the others now raises `TruncatedError` once its files are listed.
+- A Microsoft cabinet split over several files opens from any one of them, or from a
+  list of them, as one archive, where it raised `UnsupportedFeatureError`. archivey
+  finds the others by the names in the cabinets' headers. With one missing, the files
+  present are listed and `TruncatedError` names it.
+- The cabinet inside a Windows installer (`.exe`) is found and read, where it raised
+  `FormatDetectionError`: IExpress and Microsoft's update packages, and the first
+  cabinet of a WiX bundle.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -97,6 +126,14 @@ line. How to write the entry: see
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
   from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+- `FormatDetectionError.unavailable_tiers` lists the detection steps that were skipped
+  or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
+  that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
+  the format.
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
+  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
+  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
+  what it guessed, and the default is unchanged.
 
 ### Changed
 
@@ -111,6 +148,28 @@ line. How to write the entry: see
   `pip install archivey-package-formats`. There is nothing to import or register.
   `ArchiveFormat.RPM` and `ContainerFormat.RPM` work for this minor release with a
   `DeprecationWarning`; use `archivey_package_formats.RPM`, or `"rpm"`.
+- Bytes after the end of a cabinet, a XAR or a macOS `.pkg` are reported as
+  `ARCHIVE_TRAILING_DATA`, so `DiagnosticPolicy.STRICT` refuses such a file. The
+  signature of a signed cabinet and the ticket stapled to a notarized package are not
+  counted.
+- A XAR that lists one name twice reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as a
+  cabinet does, and `STRICT` refuses it. Two directories with one name are not reported.
+- `STRICT` reads a cabinet that lists one file under two spellings of its name, such as
+  `.\a` and `.\.\a`, as the Visual C++ 2010 installer does. That is now an ordinary
+  `MEMBER_NAME_DUPLICATE`; the same stored name twice is still refused.
+- In a binary or odc CPIO, a file that shares its inode number with an earlier one but
+  has another size, mode, owner or time is listed as a file with its own data. It was
+  listed as a hard link to the earlier file, whose data it then gave.
+- A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
+  it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
+  are normally compressed. A package with uncompressed payloads, or with none, reports it
+  too and costs less to list.
+- **Breaking:** A format plugin's `IndexedReader` declares what its listing costs with
+  `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
+  `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
+  with `REQUIRES_DECOMPRESSION` where the reader decompresses the archive to list it.
+  Opening an archive with a reader that still sets `member_list_upfront` raises
+  `PluginError`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,
@@ -131,6 +190,10 @@ line. How to write the entry: see
 - **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
   detection, so a file it recognises is refused at open instead of being read as another
   plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- On Windows, extraction treats a junction already in the destination as a symlink to a
+  folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
+  itself, where it failed unless the folder it points to was empty. A directory member
+  of the same name is a clash too, where it went into that folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -139,6 +202,9 @@ line. How to write the entry: see
   member went from 28 s to 0.5 s. A member of a compressed TAR keeps too: a seek back
   in it decodes the TAR's stream again. A stream read forward only writes nothing.
   `SpoolLimits(max_seek_bytes=0)` restores the old behaviour.
+- A ZIP's archive comment can hold another end record, or a whole ZIP, without hiding
+  the archive's own members. The second reading is reported as
+  `ARCHIVE_STRUCTURE_INCONSISTENT`, so `DiagnosticPolicy.STRICT` refuses the archive.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
@@ -169,13 +235,30 @@ line. How to write the entry: see
 - An LHA member header that fails its checksum no longer ends the listing when the
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
-  TAR and RAR.
+  TAR and RAR. ARJ does the same.
+- A damaged inode or directory listing in a SquashFS image no longer ends the listing:
+  the entries it holds are left out, the rest of the image is listed, and the listing
+  then ends in `CorruptionError`.
+- An ISO image that ends before the size it declares, such as a partial download, now
+  records `ARCHIVE_EOF_MARKER_MISSING` when it opens, and `STRICT` refuses it. It still
+  lists every file, and the files before the cut still read.
 - A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
   first command past its data, where it often raised `CorruptionError` from the CRC.
   Valid members read the same.
+- A wrong password on a RAR 1.5-4 member that decodes to some bytes raises
+  `EncryptionError`, saying that the password may be wrong or the data damaged, where it
+  raised `CorruptionError` or `TruncatedError`. Those archives store no password check,
+  so damage under the right password reads the same way.
+- A RAR5 member whose encryption record is damaged no longer refuses the archive: it is
+  listed as encrypted, reading it raises `CorruptionError`, and so does the end of the
+  listing.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- An RPM package whose payload is in a compression archivey can't decode opens and
+  lists; only reading a file's data raises `UnsupportedFeatureError`. A file whose
+  digest is of an algorithm archivey doesn't have records `DIGEST_UNVERIFIABLE` when it
+  is read, and `STRICT` refuses that read.
 - **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
   literal now reads as `object`. Use the key's constant for the value's type:
   `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
@@ -183,7 +266,18 @@ line. How to write the entry: see
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
-  open, unless the server redirects.
+  open, unless the server redirects. The same holds for a file replaced on Amazon S3
+  (`s3fs`) or Google Cloud Storage (`gcsfs` 2026.7 or later).
+- **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
+  encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
+  whose members' data alone is encrypted it was `True` and is now `False`: use
+  `any(member.is_encrypted for member in archive.members())`. The line of
+  `archivey info` that shows it is now `enc_headers`.
+- **Breaking:** On a disk that ignores letter case or accents' two Unicode forms, as
+  Windows and macOS disks do, an extraction writes and reports each file and folder
+  under the first spelling the archive used: `docs/b` after `Docs/a` is reported at
+  `Docs/b`. With `policy="trusted"` and `overwrite="replace"`, the first of two files
+  such a disk holds as one is now reported as `overwritten`, not `extracted`.
 
 ### Deprecated
 
@@ -222,6 +316,11 @@ line. How to write the entry: see
 
 ### Fixed
 
+- Bytes appended after a Windows installer that holds its ZIP, 7z or RAR as a resource,
+  as Squirrel's do, are reported as `ARCHIVE_TRAILING_DATA`. They were passed over with
+  the rest of the program.
+- Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
+  file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
   saying a sheet is read only from a local path (its track files are found beside it),
   where it was read as an ISO image and failed as cut short.
@@ -229,16 +328,40 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder and no longer clashes with the symlink. With `OverwritePolicy.REPLACE` the
+  symlink was deleted, and the files went into a new folder in its place.
 - `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
   files whose copies the predicate did not select (since 0.6.2).
 
 ### Performance
 
+- Files of a `.deb` or makeself archive opened out of order no longer decode everything
+  before them each time: 20 files of a 100 MB package in a random order went from 4 s to
+  0.1 s. A `--base64` or encrypted makeself payload reads as before.
 - `import archivey` no longer imports any format's reader: they load on the first call
   that needs the format list (an open, `detect_format`, `format_availability`). The
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- With archivey-speedups installed, PPMd members of 7z and ZIP archives decode with its
+  Rust decoder instead of pyppmd, in the caller's process rather than a child: an
+  archive of many small members reads in about half the time, and PPMd no longer needs
+  pyppmd. `backends_used` then names `archivey_speedups`, and
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
+  that.
+- With archivey-speedups installed, Brotli decodes with its Rust decoder, at about the
+  speed of the `brotli` package, which is no longer needed then. It finds where the
+  Brotli data ends, so a `.br` file with other bytes after it reads from a pipe too, and
+  those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
+  `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
+  plugin asks for the decoder as `speedup("brotli")`.
+- Reading the members of a solid 7z archive in order through `open()` or `read()`
+  decompresses each solid block once, as `stream_members()` does, and no longer once per
+  member. The archive keeps one decompressor in memory between those reads. This does
+  not apply with `seekable_members=True`, or to a block whose files share one checksum
+  or whose password no checksum confirmed. `SOLID_OPEN_REDECOMPRESSES` now reports only
+  a 7z read that does start a block over.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

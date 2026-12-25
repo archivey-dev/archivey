@@ -72,8 +72,8 @@ treated as unknown until PR 2b.
   header there fails; a hint becomes known when that header is confirmed): known
   offsets done in PR 2b (xz's index, and the failed block's sizes when the index is
   lost: the segment counts in decoded offsets at a proven phase, and the walk goes on
-  at `H` when `H ≥ S`, flagging that member `"stream_segment"`). Hinted offsets come
-  with the first codec that gives one (BGZF, mgzip, lzip, zstd, LZ4: tasks 5 to 7).
+  at `H` when `H ≥ S`, flagging that member `"stream_segment"`). Hinted offsets are task
+  2.8.
 - [x] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and
   `clean_span` in the walk's one offset space, so per segment; pass 2 revisits a gap
   in its segment's search position, and its rewind is a seek in that segment; the
@@ -81,8 +81,9 @@ treated as unknown until PR 2b.
   main).
 - [x] 2.1b Extended headers across a gap: `x`/`L`/`K` records dropped (the walk
   resumes at the found header); `g` by #1774's rule.
-- [ ] 2.2 The phase rule for layers that are not count-exact (DEFLATE, LZMA1, zstd,
-  LZ4): unaligned search at any damage in such a layer. PR 2b. In bzip2's segments
+- [x] 2.2 The phase rule for layers that are not count-exact (DEFLATE, LZMA1, zstd,
+  LZ4): unaligned search at any damage in such a layer, plus v7 TAR headers at block
+  starts (built with PR 5). In bzip2's segments
   the phase is that of the header that started the chain the walk is on (2.1); every
   search in a later segment is unaligned, so v7 headers there are found only by
   walking to them.
@@ -99,29 +100,34 @@ treated as unknown until PR 2b.
   expected header past the lost bytes (`"stream_segment"`).
 - [x] 2.6 Tests on `.tar.bz2` (PR 1's codec); a deb's `data.tar.bz2` on a plain file
   (segments run). **PR 2b**: a decoded gzip layer with a byte flip that shifts the
-  count; the deb read forward only (no segments, one search); a member at a hinted
-  offset whose header is not confirmed (`"position"` in `unchecked`); the GNU tar
+  count; the deb read forward only (no segments, one search); the GNU tar
   oracle.
 - [x] 2.7 End-to-end caller tests on a damaged `.tar.bz2` (design §12):
   `members_report()`, `members()` raising, `open()` of a segment-2 member and of a
   member across the gap, `extract_all(on_problem="keep_partial")` and its note; also
   a damaged first block named by `format=` (design §10).
+- [ ] 2.8 Hinted offsets, in a PR after the codecs' own: a stored size is a hint of the
+  lost size, never a known offset alone. BGZF and mgzip (ISIZE, when the member size
+  lands on the next header), lzip (the failed member's trailer, when its member size
+  equals the distance), zstd (`Frame_Content_Size`) and LZ4 (the content size). Tests
+  include a member at a hinted offset whose header is not confirmed (`"position"` in
+  `unchecked`).
 
 ## 3. Single-file segment members (PR 3)
 
-- [ ] 3.1 `<name>.segment-<n>` members, four digits at least, from 0002; `size` from
+- [x] 3.1 `<name>.segment-<n>` members, four digits at least, from 0002; `size` from
   the structure or `None`; no `mtime`.
-- [ ] 3.2 `MEMBER_NAME_UNKNOWN`: `method="content"` (Open question 6), `segment`,
+- [x] 3.2 `MEMBER_NAME_UNKNOWN`: `method="content"` (Open question 6), `segment`,
   `unchecked`.
-- [ ] 3.3 Lazy listing: the one-byte open probe stays; under salvage a damaged first
+- [x] 3.3 Lazy listing: the one-byte open probe stays; under salvage a damaged first
   unit starts the segment search instead of raising; member 1 before any further
   decode; the next member after decoding to the damage; one decode per
   `stream_members()` pass, except each later segment's first unit.
   `ListingCost.REQUIRES_DECOMPRESSION` under salvage (`AccessCost.DIRECT` stays), and
   the `INDEXED` docstring example in `cost.py`.
-- [ ] 3.4 `verifiable`: `CHECKSUM` / `LENGTH` / `UNLOCKED` by the segment's units.
-- [ ] 3.5 Lost start of a compressed stream through `format=` or the extension.
-- [ ] 3.6 Tests: `.bz2` damage matrix through `open_archive`; intact stream in salvage
+- [x] 3.4 `verifiable`: `CHECKSUM` / `LENGTH` / `UNLOCKED` by the segment's units.
+- [x] 3.5 Lost start of a compressed stream through `format=` or the extension.
+- [x] 3.6 Tests: `.bz2` damage matrix through `open_archive`; intact stream in salvage
   mode equals the default; CLI `list --salvage` shows the segment members.
 
 ## 4. xz (PR 4)
@@ -153,33 +159,35 @@ treated as unknown until PR 2b.
 
 ## 5. gzip, BGZF, mgzip (PR 5)
 
-- [ ] 5.1 Member finder and header check (`FHCRC` when set); member CRC-32 and ISIZE.
-- [ ] 5.2 BGZF `BC` and mgzip `MZ` structure steps; ISIZE as a hint of the lost size
-  when the member size lands on the next header, never a known offset alone.
-- [ ] 5.3 Segment 1 through rapidgzip unchanged; later segments through zlib.
-- [ ] 5.4 Tests: concatenated `.gz`, `bgzip` and mgzip fixtures; single-member `.gz`
+- [x] 5.1 Member finder and header check (`FHCRC` when set); member CRC-32 and ISIZE.
+- [x] 5.2 BGZF `BC` and mgzip `MZ` structure steps. ISIZE as a hint of the lost size:
+  task 2.8.
+- [x] 5.3 Segment 1 through rapidgzip unchanged; later segments through zlib.
+- [x] 5.4 Tests: concatenated `.gz`, `bgzip` and mgzip fixtures; single-member `.gz`
   gains nothing.
 
 ## 6. lzip (PR 6)
 
-- [ ] 6.1 Member finder; trailer check; a hint of the lost size from the failed
-  member's trailer when its member size equals the distance.
-- [ ] 6.2 Tests: multi-member `.lz` (generated with archivey's writer or committed
+- [x] 6.1 Member finder; trailer check. The trailer's size as a hint: task 2.8.
+- [x] 6.2 Tests: multi-member `.lz` (generated with archivey's writer or committed
   fixtures; `lzip` is not installed in the container).
 
 ## 7. zstd (PR 7)
 
-- [ ] 7.1 Frame finder and header checks; skippable frames.
-- [ ] 7.2 Seek table as the structure step; its entries and `Frame_Content_Size` are
-  hints, known only when the entry equals the failed frame's `Frame_Content_Size`.
-- [ ] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
+- [x] 7.1 Frame finder and header checks; skippable frames.
+- [x] 7.2 Seek table as the structure step (the hints: task 2.8); its entries and
+  `Frame_Content_Size` are hints, known only when the entry equals the failed frame's
+  `Frame_Content_Size`.
+- [x] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
 
 ## 8. LZ4 (PR 8)
 
-- [ ] 8.1 Frame finder and header checksum byte.
-- [ ] 8.2 Independent blocks: the size chain as the structure step, `lz4.block` decode,
-  block checksums; the content size for one lost block.
-- [ ] 8.3 Tests: independent and linked blocks, with and without block checksums; skip
+- [x] 8.1 Frame finder and header checksum byte.
+- [x] 8.2 Independent blocks: the size chain as the structure step, `lz4.block` decode,
+  block checksums; the content size for one lost block (task 2.8). The blocks are
+  decoded by `lz4.frame` behind a made-up frame header, not by `lz4.block`: the library
+  then checks the block checksums.
+- [x] 8.3 Tests: independent and linked blocks, with and without block checksums; skip
   without the `lz4` package.
 
 ## 9. Docs and close (PR 9)

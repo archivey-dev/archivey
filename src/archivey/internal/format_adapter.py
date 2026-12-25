@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import inspect
 import io
 import logging
 import lzma
@@ -137,7 +138,7 @@ from archivey.internal.salvage import (
     emit_salvage_unavailable,
     requesting_salvage,
 )
-from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
@@ -168,7 +169,6 @@ from archivey.internal.streams.streamtools import (
     SharedSource,
     SlicingStream,
     check_read_size,
-    ensure_bufferedio,
     is_seekable,
     read_arrived,
     read_exact,
@@ -183,7 +183,6 @@ from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
-    drop_spanning_ceiling,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -460,7 +459,7 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> tuple[BinaryIO, Callable[[CorruptionError], ArchiveyError]]:
         """``stream``, unlocked with ``verdict[0]``, watched while that verdict is
         ``INCONCLUSIVE``: closed before its digest, it reports
-        ``ENCRYPTED_MEMBER_UNVERIFIED``, and a digest archivey checks that fails
+        ``ENCRYPTED_MEMBER_UNVERIFIED``, and data that fails its size or digest
         raises the wrong-password-or-damage ``EncryptionError``. ``verdict`` is a
         cell a respawn of the stream updates."""
 
@@ -473,8 +472,8 @@ class _PluginAdapter(BaseArchiveReader):
             if verdict[0] is not PasswordConfirmVerdict.INCONCLUSIVE:
                 return mismatch
             return unverified_data_error(
-                f"{quoted(member.name)} failed its checksum: the password may be "
-                f"wrong, or the data damaged"
+                f"{quoted(member.name)} does not match its size or checksum: the "
+                f"password may be wrong, or the data damaged"
             )
 
         watched = self._watch_unverified_read(
@@ -1390,6 +1389,11 @@ class _PluginAdapter(BaseArchiveReader):
         # The inner archive's reader and packages are listed in the outer reader's
         # ``backends_used``, which is the only one the caller holds.
         reader._usage.report_backends_to(self._usage)
+        random_access = (
+            _OpenNest(reader, data, collector, first)
+            if isinstance(data, _TakenView)
+            else None
+        )
         try:
             pairs = iter(reader.stream_members())
             place = 0
@@ -1413,7 +1417,7 @@ class _PluginAdapter(BaseArchiveReader):
                         first,
                         member,
                         outer,
-                        on_demand=seekable,
+                        nest=random_access,
                     ),
                 )
         finally:
@@ -1491,7 +1495,8 @@ class _PluginAdapter(BaseArchiveReader):
         )
 
     def _name_plugin(self, error: PluginError) -> None:
-        name_plugin_error(error, self._plugin, self._plugin.format.container)
+        provider = get_registry().provider_of(self._plugin.format.container)
+        name_plugin_error(error, self._plugin, provider)
 
     @override
     def _translate_exception(self, exc: Exception) -> ArchiveyError | None:
@@ -1671,9 +1676,14 @@ class IndexedReaderAdapter(_PluginAdapter):
     # detection's ``payload_offset`` and ``payload_end`` (``ReadBackend.open_read``).
     # The reader sees the region as its whole source.
     def __init__(
-        self, *args: Any, region: tuple[int, int | None] = (0, None), **kwargs: Any
+        self,
+        *args: Any,
+        region: tuple[int, int | None] = (0, None),
+        program: ProgramResources | None = None,
+        **kwargs: Any,
     ) -> None:
         self._origin, self._region_end = region
+        self._program = program
         super().__init__(*args, **kwargs)
 
     @override
@@ -1700,6 +1710,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             self._marked_view, shared.size, source.path, shared.read_at
         )
         plugin_source._origin = self._origin
+        plugin_source._program = self._program
         # Only a remote source acts on a hint; elsewhere a reader would gather hints
         # (the ISO reader reads a path table for them) that change nothing.
         if source.is_lone_remote:
@@ -1707,22 +1718,55 @@ class IndexedReaderAdapter(_PluginAdapter):
         plugin_source._progress_reporter = source.progress_reporter
         plugin = self._plugin
         assert isinstance(plugin, IndexedFormatHandler)
-        # What the open decodes (an index) is part of the first listing, as the first
-        # step of a sequential walk is.
-        with self._translated_errors(), self._handle_guard(), self._listing_work():
-            reader = plugin.open(plugin_source, context)
-            reader = self._resolve_returned(
-                reader,
-                key=("open",),
-                run=_call,
-                allow_provider=True,
-                method=f"{type(plugin).__name__}.open()",
+        opened: IndexedReader[Any] | None = None
+        try:
+            # What the open decodes (an index) is part of the first listing, as the
+            # first step of a sequential walk is.
+            with self._translated_errors(), self._handle_guard(), self._listing_work():
+                reader = plugin.open(plugin_source, context)
+                reader = self._resolve_returned(
+                    reader,
+                    key=("open",),
+                    run=_call,
+                    allow_provider=True,
+                    method=f"{type(plugin).__name__}.open()",
+                )
+                if not isinstance(reader, IndexedReader):
+                    self._wrong_reader(reader, "open", "an IndexedReader")
+                opened = reader
+                self._listing_cost = self._declared_listing_cost(reader)
+        except BaseException:
+            # As _close_archive closes: reader, then source. A failing close() must not
+            # replace the error being raised.
+            try:
+                if opened is not None:
+                    with suppress(Exception), self._handle_guard():
+                        opened.close()
+            finally:
+                shared.close()
+            raise
+        self._indexed = opened
+        self._MEMBER_LIST_UPFRONT = self._listing_cost is ListingCost.INDEXED
+        return opened
+
+    def _declared_listing_cost(self, reader: IndexedReader[Any]) -> ListingCost:
+        """The reader's ``listing_cost``, checked: it goes into the public receipt, and
+        decides whether a peek may list the members."""
+        name = type(reader).__name__
+        # A reader written for archivey 0.6 may still say ``False`` here. Ignoring it
+        # would report the default, ``INDEXED``, and let a peek run its whole scan.
+        # Looked up without the reader's own ``__getattr__``, which may answer any name.
+        if inspect.getattr_static(reader, "member_list_upfront", None) is not None:
+            raise self._plugin_error(
+                f"{name} sets member_list_upfront, which archivey no longer reads: "
+                "set listing_cost to a ListingCost instead"
             )
-        if not isinstance(reader, IndexedReader):
-            self._wrong_reader(reader, "open", "an IndexedReader")
-        self._indexed = reader
-        self._MEMBER_LIST_UPFRONT = reader.member_list_upfront
-        return reader
+        cost: object = reader.listing_cost
+        if not isinstance(cost, ListingCost):
+            raise self._plugin_error(
+                f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
+            )
+        return cost
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
         """``ReaderSource.view``: a view of the shared source, marked with its span
@@ -1740,11 +1784,7 @@ class IndexedReaderAdapter(_PluginAdapter):
     @override
     def _cost(self, info: ReaderArchiveInfo) -> CostReceipt:
         return CostReceipt(
-            listing_cost=(
-                ListingCost.INDEXED
-                if self._indexed.member_list_upfront
-                else ListingCost.REQUIRES_SCANNING
-            ),
+            listing_cost=self._listing_cost,
             access_cost=AccessCost.SOLID if info.is_solid else AccessCost.DIRECT,
             stream_capability=StreamCapability.SEEKABLE,
             solid_block_count=None,
@@ -2024,6 +2064,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     # The inner listing settled the target (an empty one it reported): the outer
     # listing does not look for it in the data, nor report it again.
     copy._link_target_resolved = member._link_target_resolved
+    copy._link_target_absent = member._link_target_absent
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     return copy
@@ -2164,13 +2205,18 @@ class _NestedData(io.RawIOBase):
         inner: ArchiveMember,
         outer: ArchiveMember,
         *,
-        on_demand: bool = False,
+        nest: _OpenNest | None = None,
+        repeat: bool = False,
     ) -> None:
         self._stream = stream
-        # The inner reader reads with random access (a view of a seekable source):
-        # the data reads the inner archive only when read, so the outer walk moves
-        # past it without draining it, as a ``data_on_demand`` reader's.
-        self.on_demand = on_demand
+        # The listing read this archive, so what a read finds about the archive as a
+        # whole (bytes after its compressed stream, say) was reported then.
+        self._quiet = collector.archive_reports_muted if repeat else nullcontext
+        # The inner archive, when its reader reads with random access (a view of a
+        # seekable source): it can open the member again while the walk is inside it,
+        # and a walk that passes the data decodes nothing for it. ``None`` when the
+        # inner reader reads forward through the data.
+        self.nest = nest
         self._collector = collector
         self._first = first
         # What the inner reader attaches to its member while the data is read is
@@ -2183,6 +2229,11 @@ class _NestedData(io.RawIOBase):
         """Attach what the inner reader attaches from now on to ``member`` instead:
         the listed member, for data read again (``_reopen_nested``)."""
         self._outer = member
+
+    @property
+    def inner(self) -> ArchiveMember:
+        """The member as the inner reader listed it."""
+        return self._inner
 
     def _pass_on_diagnostics(self) -> None:
         attached = self._inner._diagnostics
@@ -2201,7 +2252,7 @@ class _NestedData(io.RawIOBase):
         stream = self._stream
         assert stream is not None
         try:
-            with self._collector.member_ids_from(self._first):
+            with self._collector.member_ids_from(self._first), self._quiet():
                 data = stream.read(len(buffer))
         finally:
             self._pass_on_diagnostics()
@@ -2214,7 +2265,7 @@ class _NestedData(io.RawIOBase):
             try:
                 stream = self._stream
                 if stream is not None:
-                    with self._collector.member_ids_from(self._first):
+                    with self._collector.member_ids_from(self._first), self._quiet():
                         stream.close()
                     self._pass_on_diagnostics()
             finally:
@@ -2222,9 +2273,58 @@ class _NestedData(io.RawIOBase):
 
 
 def _on_demand(data: object) -> bool:
-    """Whether a span's ``data`` reads its archive only when read
-    (:attr:`_NestedData.on_demand`)."""
-    return isinstance(data, _NestedData) and data.on_demand
+    """Whether the outer walk moves past a span's ``data`` without draining it, as past
+    a ``data_on_demand`` reader's: an inner reader gets past its own members, from a
+    pipe too, also past one it cannot decode."""
+    return isinstance(data, _NestedData)
+
+
+class _OpenNest:
+    """An inner archive a walk is inside, whose reader reads it with random access
+    (``view``, over the outer archive's source)."""
+
+    __slots__ = ("_collector", "_first", "_reader", "_view")
+
+    def __init__(
+        self,
+        reader: BaseArchiveReader,
+        view: _TakenView,
+        collector: DiagnosticCollector,
+        first: int,
+    ) -> None:
+        self._reader = reader
+        self._view = view
+        self._collector = collector
+        self._first = first
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the walk is still inside it: its view is closed with its reader, or
+        ended by a walk that moved on without reading the inner archive to its end."""
+        return not (self._view.ended or self._view.closed)
+
+    def open(self, inner: ArchiveMember, listed: ArchiveMember) -> _NestedData:
+        """The data of ``inner``, a member the inner reader has listed, from its
+        start. What that reader reports while it is read is attached to ``listed``.
+
+        Opened as the inner reader's own pass opens it, lazily and held to the ratio,
+        but beside that pass, which is suspended at a member whose stream is closed:
+        a data walk serves one stream at a time."""
+        reader = self._reader
+        stream = reader._lazy_member_stream(inner, register=False)
+        reader._apply_recovery_level(stream)
+        if reader._reports_member_read(inner):
+            stream = reader._reporting_stream(inner, stream)
+        reader._hold_to_ratio(stream, inner, counted_as=inner)
+        return _NestedData(
+            cast(BinaryIO, stream),
+            self._collector,
+            self._first,
+            inner,
+            listed,
+            nest=self,
+            repeat=True,
+        )
 
 
 class _Nest:
@@ -2342,7 +2442,7 @@ class _Layer:
     __slots__ = ("drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: BinaryIO, shared: SharedSource | None, *, drawn: bool
+        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
     ) -> None:
         self.stream = stream
         self.shared = shared
@@ -2432,6 +2532,7 @@ class _Decoded:
         "index",
         "name",
         "on_demand",
+        "opens_again",
         "prefix",
         "size",
         "stream",
@@ -2451,9 +2552,11 @@ class _Decoded:
         on_demand: bool = False,
     ) -> None:
         self.stream = stream
-        # The data reads its archive only when read (an inner reader with random
-        # access, ``_NestedData.on_demand``): the walk moves past it undrained.
+        # The walk moves past the data undrained (``_on_demand``).
         self.on_demand = on_demand
+        # The member is in an inner archive whose reader has random access
+        # (``_OpenNest``): a seek back opens it again there.
+        self.opens_again = False
         self.checked = checked
         # The span's digests as (name, expected): a rewalk must state the same ones.
         self.digests = _digest_values(digests)
@@ -2539,8 +2642,7 @@ class _ForwardInput(ReadOnlyIOStream):
 
     def __init__(self, stream: BinaryIO) -> None:
         super().__init__()
-        # The walk's buffer: archivey's ReadAheadStream (over a codec, or a parent
-        # layer) or a BufferedReader over the source's arrived view.
+        # The walk's buffer: archivey's ReadAheadStream, or a parent layer.
         self._stream = stream
 
     @override
@@ -2657,20 +2759,51 @@ class _DecodedWindow(ReadOnlyIOStream):
         return data
 
 
+# How many idle data walks an archive keeps (``_return_data_walk``).
+_IDLE_DATA_WALKS = 2
+
+
 class _DataWalk:
     """A walk started over to reach a member's decoded data again (random access):
     its views, the reader's walk, the next member's index and the data it handed out
-    last, which the next step drains."""
+    last, which the next step drains.
 
-    __slots__ = ("current", "next_index", "spans", "walk")
+    ``nest`` is the inner archive it is inside, when that one reads with random
+    access, and ``passed`` the members of it the walk has reached, by index: the walk
+    opens one of them again without starting over (``reopen``)."""
+
+    __slots__ = ("current", "nest", "next_index", "passed", "spans", "walk")
 
     def __init__(self, walk: _Walk, spans: Iterator[MemberSpan]) -> None:
         self.walk = walk
         self.spans = spans
         self.next_index = 0
         self.current: _Decoded | None = None
+        self.nest: _OpenNest | None = None
+        self.passed: dict[int, ArchiveMember] = {}
+
+    def reached(self, index: int, data: object) -> None:
+        """The walk is at the member ``index``, and its span carries ``data``. Data
+        that is not an inner archive's own stream (the reader replaced it) is not
+        noted, so only another walk reaches it again."""
+        if not isinstance(data, _NestedData) or data.nest is None:
+            return
+        if data.nest is not self.nest:
+            self.nest = data.nest
+            self.passed.clear()
+        self.passed[index] = data.inner
+
+    def can_go_back(self) -> bool:
+        """Whether the walk is inside an inner archive it can open members of again."""
+        return self.nest is not None and self.nest.is_open
+
+    def reaches(self, index: int) -> bool:
+        """Whether the member ``index`` is ahead of the walk, or one it passed and can
+        open again."""
+        return self.next_index <= index or (index in self.passed and self.can_go_back())
 
     def close(self) -> None:
+        self.passed.clear()
         try:
             if self.current is not None:
                 self.current.close()
@@ -2735,7 +2868,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         source = self._source
         assert source is not None
         # Streaming: the buffer the walk reads through, made here, so closed here.
-        self._owned_stream: BinaryIO | None = None
+        self._owned_stream: ReadAheadStream | None = None
         # The listing walk: the layer it reads now and its own views (``_new_walk``).
         self._listing_walk = _Walk()
         # The layer of the member a streaming pass yielded last.
@@ -2743,10 +2876,11 @@ class SequentialReaderAdapter(_PluginAdapter):
         # The decoded data (``MemberSpan.data``) of the member the listing walk
         # yielded last, until the walk moves on.
         self._listing_decoded: _Decoded | None = None
-        # Random access: an idle walk started over to reach decoded data, kept so a
-        # member opened next, further on, carries on from it (``_decoded_by_walk``).
+        # Random access: idle walks started over to reach decoded data, the last used
+        # last, kept so that a member opened next carries on from one
+        # (``_decoded_by_walk``).
         self._data_walk_lock = threading.Lock()
-        self._idle_data_walk: _DataWalk | None = None
+        self._idle_data_walks: list[_DataWalk] = []
         # Streams ``ForwardStream.decompress`` opened, closed with the reader. Random
         # access keeps each layer's codec and views by where it starts, so a walk
         # started over reads through the ones it opened before.
@@ -2881,14 +3015,11 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             return
         if self._streaming:
-            # On a pipe, the buffer fills from what has arrived, so a short archive
-            # whose writer keeps the pipe open opens at once (TAR's rule).
-            raw = source if source.seekable() else cast(BinaryIO, source.arrived_view())
             if source.seekable():
                 self._walk_start = source.tell()
-            self._owned_stream = cast(
-                BinaryIO, ensure_bufferedio(self._track_source_seeks(raw))
-            )
+            # Its view goes back to its own place after an inner archive's reader moved
+            # the source (``_layer_forward``).
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -2927,6 +3058,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 self._shared,
                 compressed=self._compressed,
+                stream_format=self._format.stream,
                 layer_name=(
                     self._format.stream.name.lower()
                     if self._compressed
@@ -2947,16 +3079,25 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._walk_step = None
 
     def _random_access_layer(
-        self, walk: _Walk, shared: SharedSource, *, compressed: bool, layer_name: str
+        self,
+        walk: _Walk,
+        shared: SharedSource,
+        *,
+        compressed: bool,
+        stream_format: StreamFormat,
+        layer_name: str,
     ) -> _Layer:
-        """A layer over ``shared`` with a view of its own for ``walk``, named
-        ``layer_name`` in salvage records."""
+        """A layer over ``shared``, which holds what ``stream_format`` decodes to, with
+        a view of its own for ``walk``, named ``layer_name`` in salvage records."""
         # A plain file: a read larger than the buffer rewinds the prefetched tail and
         # returns the file's own bytes. A codec keeps the join, since rewinding it
         # would decode the tail again; and a skip reads through it, which is what a
         # seek of the decoder would do, and finds where the data ends.
         view = ReadAheadStream(
-            shared.view(0, None), _WALK_BUFFER, rewind_oversize=not compressed
+            shared.view(0, None),
+            _WALK_BUFFER,
+            rewind_oversize=not compressed,
+            holds_errors=compressed,
         )
         walk.views.append(view)
         # A codec under ``shared`` draws from the budget: an outer one
@@ -2966,7 +3107,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         )
         if self._salvage_mode.enabled:
             self._walk_salvages[layer.forward] = self._layer_salvage(
-                walk, layer, shared, layer_name
+                walk, layer, shared, stream_format, layer_name
             )
         return layer
 
@@ -2985,7 +3126,12 @@ class SequentialReaderAdapter(_PluginAdapter):
             forward.skip(n)
 
     def _layer_salvage(
-        self, walk: _Walk, layer: _Layer, shared: SharedSource, layer_name: str
+        self,
+        walk: _Walk,
+        layer: _Layer,
+        shared: SharedSource,
+        stream_format: StreamFormat,
+        layer_name: str,
     ) -> WalkSalvage:
         """The salvage search of one random-access layer: reads through views of
         ``shared`` of its own, and moves the walk's stream to what it finds. A walk
@@ -3073,6 +3219,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             # Only the outer codec's layer has segments; a layer the walk starts
             # with ``ForwardStream.decompress`` reads as without them.
             segments=segments,
+            counts_exactly=counts_exactly(stream_format),
         )
 
     def _layer_forward(self, walk: _Walk, layer: _Layer, *, seekable: bool) -> _Layer:
@@ -3133,9 +3280,15 @@ class SequentialReaderAdapter(_PluginAdapter):
             # A plain file of known size clamps the read to what is left, as ``skip``
             # trusts that size: no step copies, so a large honest table (an ar ``//``
             # member) costs one buffer, not the steps and their join.
+            # A member read of a pass comes here too: when a later step raises, the
+            # steps before it go back in the buffer for the retry.
             remaining = size - stream.tell() if seekable and size is not None else None
             return read_within_reach(
-                refusing, n, remaining=remaining, step=_HEADER_READ_STEP
+                refusing,
+                n,
+                remaining=remaining,
+                step=_HEADER_READ_STEP,
+                give_back=stream.unread,
             )
 
         layer.forward = ForwardStream(
@@ -3143,18 +3296,29 @@ class SequentialReaderAdapter(_PluginAdapter):
             skip,
             functools.partial(self._decompress_layer, walk, layer),
         )
-        shared = layer.shared
-        if seekable and shared is not None and not layer.drawn:
+        shared, base = layer.shared if seekable else None, 0
+        if self._walk_start is not None and not layer.drawn:
+            # A streaming walk over a file: its own stream is a view of the source too.
+            assert self._source is not None
+            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+            base = self._walk_start
+            # The inner reader read those bytes: the walk does not read them again.
+            layer.forward._pass_view_fn = stream.seek
+        if shared is not None and not layer.drawn:
             # The archive's own bytes on a seekable source: an inner archive a
             # reader takes (``ForwardStream.take``, ``_view_of_taken``) reads a view of
-            # them, so its reader can go back (maintainer ruling, 2026-11-22).
+            # them, so its reader can go back (maintainer ruling, 2026-11-22). In one
+            # streaming pass too: a decoder that fails then gives every byte before the
+            # damage, as with random access.
             def view(offset: int, n: int) -> BinaryIO | None:
                 size = shared.size
-                if size is None or offset + n > size:
+                if size is None or base + offset + n > size:
                     return None
-                return shared.view(offset, n)
+                return shared.view(base + offset, n)
 
             layer.forward._view_fn = view
+            if self._walk_start is None:
+                layer.forward._seek_fn = stream.seek
         return layer
 
     def _decompress_layer(
@@ -3259,6 +3423,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 shared,
                 compressed=True,
+                stream_format=stream_format,
                 layer_name=stream_format.name.lower(),
             )
         walk.layer = layer
@@ -3355,7 +3520,12 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._listing_decoded = None
                 with self._translated_errors(member.name), guard:
                     self._leave_decoded(decoded)
-                prefix += decoded.consumed
+                data = span.data if isinstance(span, MemberSpan) else None
+                passed = decoded.consumed
+                if isinstance(data, _NestedData) and data.nest is None:
+                    # The inner reader reads past what the caller left.
+                    passed = max(passed, decoded.size or 0)
+                prefix += passed
                 with boundary, guard:
                     span = self._walk_next(walk, winners=self._listing_walk.winners)
                 continue
@@ -3390,47 +3560,16 @@ class SequentialReaderAdapter(_PluginAdapter):
         if size is not None and codec.tell() == size:
             codec.read(1)
 
-    def _raise_members_the_codec_checked(self) -> None:
-        """Raise every listed file to ``CHECKSUM`` once the walk ends at the end of an
-        outer codec whose whole-stream checksum matched (a ``.cpio.gz`` trailer).
+    @override
+    def _outer_codec(self) -> BinaryIO | None:
+        return self._codec_stream
 
-        That checksum covers every decoded byte, so a member whose data is a slice of
-        those bytes is checked, read or not. Data a reader decodes itself
-        (``MemberSpan.data``) or a layer it starts with ``ForwardStream.decompress``
-        is decoded again from those bytes, so it is left to its own reads. A walk
-        cut short raises nothing. When the walk ended without that proof because a
-        frame has no check, the members marked as covered fall to what their own
-        reads reach (``drop_spanning_ceiling``). When the codec has a check and the
-        walk did not reach it, most likely because the archive ends early, that is
-        treated as damage: they keep the ceiling and are failures of every later
-        ``verify_all()`` (``_note_spanning_unreachable``).
-        """
-        codec = self._codec_stream
-        if codec is None:
-            return
-        proofs = ask_verification_proofs(codec)
-        if not (proofs.ended and proofs.content):
-            if proofs.frame_unchecked or not proofs.content_possible:
-                # A frame with no check: no read of this archive can check every
-                # byte, so the members marked as covered fall to what their own
-                # reads reach. That is the format, not damage.
-                for member in self._listed:
-                    drop_spanning_ceiling(member, Verification.LENGTH)
-            else:
-                # The check exists but this walk did not reach it, most likely
-                # because the archive ends early. Treated as damage: the ceiling
-                # stays and the covered members are failures of verify_all().
-                self._note_spanning_unreachable("codec", self._listed, None)
-            return
-        self._spanning_check_ran("codec")
-        for member in self._listed:
-            if self._codec_covers(member):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
+    @override
     def _codec_covers(self, member: ArchiveMember) -> bool:
-        """Whether ``member``'s data is a slice of the outer codec's decoded bytes,
-        which that codec's whole-stream checksum covers: not in a later segment of a
-        damaged stream."""
+        """As the base says, and not in a later segment of a damaged stream. Data a
+        reader decodes itself (``MemberSpan.data``) or a layer it starts with
+        ``ForwardStream.decompress`` is decoded again from the codec's bytes, so it is
+        left to its own reads."""
         record = member._raw
         outer = self._owned_stream if self._streaming else self._shared
         segments = self._salvage_segments
@@ -3623,6 +3762,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                 span.digests,
                 on_demand=_on_demand(data),
             )
+            decoded.opens_again = (
+                isinstance(data, _NestedData) and data.nest is not None
+            )
         forward = layer.forward
         if unlocked is PasswordConfirmVerdict.CONFIRMED and member.is_encrypted:
             # The walk unlocked the member's data with a confirmed password.
@@ -3637,32 +3779,71 @@ class SequentialReaderAdapter(_PluginAdapter):
             and member.link_target is None
             and not member._link_target_resolved
         ):
-            self._read_link_target(member, decoded, forward, length, index)
+            self._read_link_target(member, record, index)
         return member
 
     def _read_link_target(
-        self,
-        member: ArchiveMember,
-        decoded: _Decoded | None,
-        forward: ForwardStream,
-        length: int,
-        index: int,
+        self, member: ArchiveMember, record: _Span, index: int
     ) -> None:
         """Set a symlink's target from its data, for a format that stores it there
-        (``SequentialReader.link_target_in_data``), or report it too long."""
-        if decoded is not None:
+        (``SequentialReader.link_target_in_data``), or report it too long or damaged."""
+        decoded = record.decoded
+        target = b""
+        too_long = decoded is None and record.length > MAX_LINK_TARGET_BYTES
+        if not too_long:
             with self._translated_errors(member.name), self._handle_guard():
-                target = read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
-            if len(target) > MAX_LINK_TARGET_BYTES:
-                self._emit_link_target_too_long(member, member_id=index)
-            else:
-                member.link_target = target.decode("utf-8", errors="surrogateescape")
-        elif length > MAX_LINK_TARGET_BYTES:
+                target = (
+                    record.layer.forward.read_exact(record.length)
+                    if decoded is None
+                    else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
+                )
+        if too_long or len(target) > MAX_LINK_TARGET_BYTES:
             self._emit_link_target_too_long(member, member_id=index)
+            return
+        damage = self._link_target_damage(member, record, target)
+        if damage is None:
+            # The kernel's CPIO writer counts the target's ending NUL in its size. No
+            # target ends in one, so the NULs at the end are the writer's.
+            member.link_target = self._reader_context.decode_name(target.rstrip(b"\0"))
+        elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
+            reason, message = self._locked_link_target_report(
+                member, unverified_data_error(damage.raw_message)
+            )
+            self._emit_link_target_unavailable(
+                member,
+                reason=reason,
+                message=message,
+                target_in_archive=True,
+                member_id=index,
+            )
         else:
-            with self._translated_errors(member.name), self._handle_guard():
-                target = forward.read_exact(length)
-            member.link_target = target.decode("utf-8", errors="surrogateescape")
+            self._report_unreadable_link_target(member, damage, member_id=index)
+
+    def _link_target_damage(
+        self, member: ArchiveMember, record: _Span, target: bytes
+    ) -> CorruptionError | None:
+        """What the checks of a member's data say about ``target``, a symlink's whole
+        data: the span's digests, and the listed size when a reader decoded it."""
+        expected = record.expected if record.expected is not None else member.hashes
+        size = member.size if record.decoded is not None else None
+        if not expected and not record.custom and size is None:
+            return None
+        parts = self._member_parts(
+            io.BytesIO(target),
+            member.name,
+            # Counted where it was read, by the walk.
+            track_output=False,
+            expected_hashes=expected or None,
+            expected_size=size,
+            custom_digests=record.custom,
+        )
+        try:
+            # The hasher can be the plugin's own.
+            with self._handle_guard(), self._member_stream(parts) as stream:
+                stream.read()
+        except CorruptionError as exc:
+            return exc
+        return None
 
     @override
     def _pass_reads_through_walk(self) -> bool:
@@ -3761,8 +3942,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                     rewind = RewindWarning(
                         codec_name=self._format.display_name,
                         suggest_install=False,
-                        # A seek back decodes the members before this one again too.
-                        min_redecode_bytes=decoded.prefix,
+                        # A seek back decodes the members before this one again too,
+                        # except in an inner archive that opens the member again.
+                        min_redecode_bytes=0 if decoded.opens_again else decoded.prefix,
                     )
             elif self._decoded_in_place(decoded):
                 # No handle lock: see ``_SpanWindow`` below.
@@ -3829,7 +4011,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
     ) -> BinaryIO:
         """``decoded``'s data, reached by a walk of its own (random
-        access): the idle one, when it is not past the member yet, or one from the
+        access): an idle one, when it is not past the member yet or is inside the
+        inner archive that holds it (``_DataWalk.reaches``), or one from the
         start of the archive. The members before it are read past, as the listing
         walk does: their decoded data drained, their stored data skipped. With
         ``allow_provider=False`` (a replacement open) a request the walk yields gets
@@ -3839,21 +4022,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         ``winners``, when given, are the winners of the handle's data. A fresh open
         fills them with the walk's; a replacement open walks with them, and takes
         the idle walk only when it unlocked what it passed with the same ones."""
-        with self._data_walk_lock:
-            data_walk, self._idle_data_walk = self._idle_data_walk, None
-        if data_walk is not None and (
-            data_walk.next_index > decoded.index
-            or (
-                winners is not None
-                and not allow_provider
-                and any(
-                    winners.get(key, won) != won
-                    for key, won in data_walk.walk.winners.items()
-                )
-            )
-        ):
-            self._close_data_walk(data_walk)
-            data_walk = None
+        data_walk = self._take_data_walk(
+            decoded.index, None if allow_provider else winners
+        )
         try:
             if data_walk is not None:
                 current, data_walk.current = data_walk.current, None
@@ -3875,11 +4046,14 @@ class SequentialReaderAdapter(_PluginAdapter):
                 if winners is not None and not allow_provider:
                     walk.winners.update(winners)
                 data_walk = _DataWalk(walk, self._new_walk(walk))
-            target = self._walk_to_decoded(
-                data_walk, decoded, allow_provider=allow_provider
-            )
+            if data_walk.next_index > decoded.index:
+                target = self._reopen_passed(data_walk, decoded)
+            else:
+                target = self._walk_to_decoded(
+                    data_walk, decoded, allow_provider=allow_provider
+                )
+                data_walk.next_index = decoded.index + 1
             data_walk.current = target
-            data_walk.next_index = decoded.index + 1
             if verdict is not None:
                 verdict[0] = target.unlocked
             if winners is not None and allow_provider:
@@ -3890,6 +4064,55 @@ class SequentialReaderAdapter(_PluginAdapter):
             if data_walk is not None:
                 self._close_data_walk(data_walk)
             raise
+
+    def _take_data_walk(
+        self, index: int, winners: Mapping[tuple[object, ...], SavedWinner] | None
+    ) -> _DataWalk | None:
+        """An idle walk that reaches the member ``index``, taken off the idle ones:
+        one that has it behind, inside an inner archive, before the one nearest in
+        front of it. With ``winners``, only one that unlocked what it passed with the
+        same passwords. ``None`` when the member needs a walk from the start."""
+        with self._data_walk_lock:
+            idle = [
+                walk
+                for walk in self._idle_data_walks
+                if walk.reaches(index)
+                and (
+                    winners is None
+                    or all(
+                        winners.get(key, won) == won
+                        for key, won in walk.walk.winners.items()
+                    )
+                )
+            ]
+            if idle:
+                best = max(idle, key=lambda walk: walk.next_index)
+                self._idle_data_walks.remove(best)
+                return best
+            passed = [w for w in self._idle_data_walks if not w.can_go_back()]
+            for walk in passed:
+                self._idle_data_walks.remove(walk)
+        # Closed before the new walk opens decoders of its own.
+        for walk in passed:
+            self._close_data_walk(walk)
+        return None
+
+    def _reopen_passed(self, data_walk: _DataWalk, decoded: _Decoded) -> _Decoded:
+        """The data of ``decoded``, a member ``data_walk`` passed inside the inner
+        archive it is in, opened again from there. The walk stays where it is."""
+        assert data_walk.nest is not None
+        data = data_walk.nest.open(
+            data_walk.passed[decoded.index], self._listed[decoded.index]
+        )
+        return _Decoded(
+            self._decoded_stream(data, decoded.index, data_walk.walk.layer),
+            decoded.checked,
+            decoded.index,
+            decoded.size,
+            decoded.name,
+            decoded.unlocked,
+            on_demand=True,
+        )
 
     def _walk_to_decoded(
         self, data_walk: _DataWalk, decoded: _Decoded, *, allow_provider: bool = True
@@ -3937,6 +4160,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                         with suppress(Exception), guard:
                             data.close()
                     raise
+                data_walk.reached(index, data)
                 return _Decoded(
                     self._decoded_stream(data, index, walk.layer),
                     span.checked,
@@ -3949,6 +4173,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             # A member on the way, read past under the name it is listed by.
             name = _listed_name(span)
+            if self._matches_listing(span, index):
+                data_walk.reached(index, data)
             with self._translated_errors(name), guard:
                 if data is not None:
                     self._leave_decoded(
@@ -3966,6 +4192,21 @@ class SequentialReaderAdapter(_PluginAdapter):
                     assert layer is not None
                     self._skip_data(layer.forward, span.data_length)
             index += 1
+
+    def _matches_listing(self, span: MemberSpan, index: int) -> bool:
+        """Whether a walk started over describes the member ``index`` as the listing
+        did. One that does not is left to a walk of its own, which refuses it
+        (``_check_rewalked``)."""
+        if index >= len(self._listed):
+            return False
+        record = self._listed[index]._raw
+        if not isinstance(record, _Span) or record.decoded is None:
+            return False
+        try:
+            self._check_rewalked(span, record.decoded)
+        except PluginError:
+            return False
+        return True
 
     def _leave_decoded(self, decoded: _Decoded) -> None:
         """The walk moves past ``decoded``: read what the caller left of it, so the
@@ -4042,14 +4283,28 @@ class SequentialReaderAdapter(_PluginAdapter):
         return LockedStream(stream, self._handle_lock)
 
     def _return_data_walk(self, data_walk: _DataWalk) -> None:
-        """Keep ``data_walk``, whose stream closed, for the next open, unless one is
-        kept already. Called from that stream's close, which holds the handle lock
-        when one is set (``_plugin_locked``)."""
+        """Keep ``data_walk``, whose stream closed, for the next open. Called from
+        that stream's close, which holds the handle lock when one is set
+        (``_plugin_locked``).
+
+        A walk inside an inner archive with random access is kept beside one more,
+        since it reaches members in front of it and behind it: an open in another
+        inner archive (a ``.deb``'s other tar) must not drop what it can go back to.
+        Any other walk is only good for what is ahead, so the last one replaces it."""
+        dropped: list[_DataWalk] = []
         with self._data_walk_lock:
-            if self._idle_data_walk is None and self._reader_open:
-                self._idle_data_walk = data_walk
-                return
-        self._close_data_walk(data_walk, guard=False)
+            if self._reader_open:
+                kept = []
+                for walk in self._idle_data_walks:
+                    (kept if walk.can_go_back() else dropped).append(walk)
+                kept.append(data_walk)
+                while len(kept) > _IDLE_DATA_WALKS:
+                    dropped.append(kept.pop(0))
+                self._idle_data_walks = kept
+            else:
+                dropped.append(data_walk)
+        for walk in dropped:
+            self._close_data_walk(walk, guard=False)
 
     def _close_data_walk(self, data_walk: _DataWalk, *, guard: bool = True) -> None:
         """Close ``data_walk``; ``guard=False`` when the caller holds the handle lock
@@ -4182,9 +4437,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         """Close the streams this adapter made. Safe to call more than once."""
         try:
             with self._data_walk_lock:
-                idle, self._idle_data_walk = self._idle_data_walk, None
-            if idle is not None:
-                self._close_data_walk(idle, guard=False)
+                idle, self._idle_data_walks = self._idle_data_walks, []
+            for data_walk in idle:
+                self._close_data_walk(data_walk, guard=False)
             decoded, self._listing_decoded = self._listing_decoded, None
             if decoded is not None:
                 with suppress(Exception):
@@ -4422,7 +4677,10 @@ class _PluginBackend(ReadBackend):
                     start_offset, format, archive_name, end_offset, program_resources
                 )
             reader = IndexedReaderAdapter(
-                *common, region=(start_offset, end_offset), **options
+                *common,
+                region=(start_offset, end_offset),
+                program=program_resources,
+                **options,
             )
         # The packages the handler reads with: a plugin's ``requires``.
         for library in (self.OPTIONAL_DEPENDENCY, *self.REQUIRED_MODULES):
@@ -4689,13 +4947,11 @@ def register_found(
                 f"{who}: its signature 0x{data.hex()} at offset {offset} is "
                 f"{owner.display_name}'s"
             )
-    clashes = _taken_extensions(entry)
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
-        for full, owner in clashes.items():
-            # ``.zoo``, or a pair made from it (``.zoo.gz``).
-            if full == ext or full.startswith(f"{ext}."):
-                left_out.setdefault(ext, owner)
+        # ``.zoo``, or a pair made from it (``.zoo.gz``).
+        for owner in _taken_extensions(replace(entry, extensions=(ext,))).values():
+            left_out.setdefault(ext, owner)
     entry = replace(
         entry, extensions=tuple(e for e in entry.extensions if e not in left_out)
     )

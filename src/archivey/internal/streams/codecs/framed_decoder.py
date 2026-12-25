@@ -20,6 +20,9 @@ from archivey.exceptions import TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
 from archivey.internal.plugin_errors import codec_plugin_error
+from archivey.internal.streams.codecs.framed_blocks import (
+    BlockwiseFrameDecompressor,
+)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     BlockState,
@@ -32,6 +35,7 @@ from archivey.internal.streams.decompressor_stream import (
     near_stream_magic,
     release_decoder,
 )
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 from archivey.types import BlockStart
 
 if TYPE_CHECKING:
@@ -369,6 +373,7 @@ class FramedDecoder(BaseDecoder):
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
         self._zero_padding = zero_padding
+        self._blockwise = False
         restart = None
         if start is not None and isinstance(start.state, BlockState):
             restart = BlockStart(
@@ -399,13 +404,29 @@ class FramedDecoder(BaseDecoder):
         # ``_draining`` while its held-back output is still coming (``flush``).
         self._told_end = False
         self._draining = False
+        # A decode raised, or the input ended inside a stream (``damaged_unit_bit``).
+        self._failed = False
         # Past a stream's end: the source offset of the bytes after it, which a
         # damaged further stream's header starts in (``damaged_unit_bit``).
         self._after_stream: int | None = None
 
+    @override
+    def stop_at_units(self) -> None:
+        """Give each zstd or LZ4 frame to its library a block at a time
+        (:class:`BlockwiseFrameDecompressor`, which passes any other stream's input on
+        uncut). Called before the first ``feed``."""
+        self._blockwise = True
+        self._decomp = BlockwiseFrameDecompressor(self._decomp)
+
     def _build(self, restart: BlockStart | None, start: int) -> Decompressor:
         """A decompressor whose first input byte is at ``start`` in the source, built
-        at ``restart`` when that is set. A handler's is given ``reopen_input``, which
+        at ``restart`` when that is set (:meth:`_build_plain`), and given its input a
+        block at a time after :meth:`stop_at_units`."""
+        built = self._build_plain(restart, start)
+        return BlockwiseFrameDecompressor(built) if self._blockwise else built
+
+    def _build_plain(self, restart: BlockStart | None, start: int) -> Decompressor:
+        """The codec's own decompressor. A handler's is given ``reopen_input``, which
         reads the source again from ``start`` when it can seek."""
         if not self._plugin_states:
             return self._new(restart)
@@ -594,6 +615,7 @@ class FramedDecoder(BaseDecoder):
                         assert self.frame_checks is not None
                         self.frame_checks.note(False)
             except Exception as exc:
+                self._failed = True
                 # Bytes decoded before an error are handed back, not lost with it
                 # (spec ``compressed-streams``): the next feed raises. That covers a
                 # damaged next stream's start too, after an earlier stream's output.
@@ -669,6 +691,7 @@ class FramedDecoder(BaseDecoder):
             self._pending_error = TruncatedError(
                 "File is truncated" if self._fed else "File is empty"
             )
+        self._failed = self._failed or self._pending_error is not None
         self._produced += len(output)
         return DecodeOut(output, points)
 
@@ -837,7 +860,8 @@ class FramedDecoder(BaseDecoder):
         """Once a decode raised, the source bit where the unit that failed starts:
         for a damaged further stream header (any codec this decodes), the bytes after
         the ended stream; within a stream, the failed unit's start where the
-        decompressor knows it (``unit_start``: bzip2 one block at a time). Else
+        decompressor knows it (``unit_start``: bzip2 one block at a time), or the
+        stream's start for a codec whose streams are frames (zstd, LZ4). Else
         ``None``, as once the stream ended cleanly. Salvage starts its search for
         the next segment there (``codecs.segments``)."""
         if self._done:
@@ -848,9 +872,28 @@ class FramedDecoder(BaseDecoder):
             at = self._after_stream
             return None if at is None else 8 * at
         unit = getattr(self._decomp, "unit_start", None)
-        if unit is None:
-            return None
-        return 8 * self._stream_comp + unit
+        if unit is not None:
+            return 8 * self._stream_comp + unit
+        return 8 * self._stream_comp if self._failed_in_frame else None
+
+    @property
+    def damaged_unit_offset(self) -> int | None:
+        """The output offset where the frame :attr:`damaged_unit_bit` names starts;
+        ``None`` for a codec whose units are not frames."""
+        if self._between and not self._done and self._frame_check is not None:
+            return self._produced
+        return self._stream_dec if self._failed_in_frame else None
+
+    @property
+    def _failed_in_frame(self) -> bool:
+        """Whether a decode failed inside a frame, of a codec that has them: one whose
+        streams each say whether they carry a check (``frame_check``)."""
+        return (
+            self._failed
+            and self._frame_check is not None
+            and not self._between
+            and not self._done
+        )
 
     @property
     def checks_every_byte(self) -> bool:
@@ -921,21 +964,18 @@ class _ReopenedInput(io.RawIOBase):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._check_open()
-        if whence == io.SEEK_CUR:
-            offset += self._position
-        elif whence == io.SEEK_END:
-            source = self._source
-            back = source.tell()
-            try:
-                offset += source.seek(0, io.SEEK_END) - self._start
-            finally:
-                source.seek(back)
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence {whence}")
-        if offset < 0:
-            raise ValueError("negative seek position")
-        self._position = offset
-        return offset
+        self._position = resolve_seek(
+            offset, whence, pos=self._position, end=self._length
+        )
+        return self._position
+
+    def _length(self) -> int:
+        source = self._source
+        back = source.tell()
+        try:
+            return source.seek(0, io.SEEK_END) - self._start
+        finally:
+            source.seek(back)
 
     @override
     def readinto(self, buffer: Any) -> int:
@@ -973,6 +1013,7 @@ def FramedDecompressorStream(
     plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
+    owns_inner: bool = False,
 ) -> DecompressorStream:
     """Decode a one-stream library decompressor's codec.
 
@@ -1000,4 +1041,5 @@ def FramedDecompressorStream(
         refuse_input_after_end=refuse_input_after_end,
         file_index=file_index,
         source_origin=source_origin,
+        owns_inner=owns_inner,
     )

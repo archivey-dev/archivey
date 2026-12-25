@@ -38,6 +38,7 @@ from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.streams.codecs import Codec, deps, lzop_codec, registry
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 from tests.memory_util import traced_peak
+from tests.streams_util import FailsOnce
 
 SQUASHFS = archivey.ArchiveFormat.SQUASHFS
 DATA = Path(__file__).parent / "fixtures" / "squashfs"
@@ -946,6 +947,106 @@ def test_inodes_that_fail_to_read_are_not_held(tmp_path: Path) -> None:
     assert traced_peak(action) < 3 * 2**20
 
 
+def _bad_inode(number: int) -> bytes:
+    """An inode of a type no image has, the length of :func:`_empty_file`'s."""
+    return _inode_header(99, number) + bytes(16)
+
+
+@pytest.mark.parametrize("which", [0, 2, 4])
+def test_the_listing_goes_on_past_an_inode_that_does_not_read(
+    tmp_path: Path, which: int
+) -> None:
+    names = [b"a", b"b", b"c", b"d", b"e"]
+    inodes = b"".join(
+        (_bad_inode if i == which else _empty_file)(i + 2) for i in range(5)
+    )
+    entries = [(name, 2, 0, i * 32) for i, name in enumerate(names)]
+    image = _flat_image(_metadata(inodes), entries)
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+        left = [n.decode() for i, n in enumerate(names) if i != which]
+        assert [m.name for m in report.members] == left
+        assert type(report.error) is CorruptionError
+        assert "unknown SquashFS inode type 99" in str(report.error)
+        assert repr(names[which].decode()) in str(report.error)
+        assert archive.read("b") == b""
+
+
+def test_a_second_name_of_an_inode_that_does_not_read_is_left_out_too(
+    tmp_path: Path,
+) -> None:
+    """The later entry would be a hard link to a member that is not there."""
+    inodes = _metadata(_bad_inode(2) + _empty_file(3))
+    entries = [(b"a", 2, 0, 0), (b"b", 2, 0, 0), (b"c", 2, 0, 32)]
+    with open_archive(_image(tmp_path, _flat_image(inodes, entries))) as archive:
+        report = archive.members_report()
+        assert [m.name for m in report.members] == ["c"]
+        assert type(report.error) is CorruptionError
+
+
+def test_a_name_left_out_for_its_type_is_no_hard_link_target(tmp_path: Path) -> None:
+    """Of two names of one inode, the first gives it a wrong type: the second is the
+    file, not a link to a member that is not there."""
+    inodes = _metadata(_empty_file(2))
+    entries = [(b"a", 3, 0, 0), (b"b", 2, 0, 0), (b"c", 2, 0, 0)]
+    with open_archive(_image(tmp_path, _flat_image(inodes, entries))) as archive:
+        report = archive.members_report()
+        assert [(m.name, m.type) for m in report.members] == [
+            ("b", MemberType.FILE),
+            ("c", MemberType.HARDLINK),
+        ]
+        assert report.members[1].link_target == "b"
+        assert "listed as type 3" in str(report.error)
+
+
+def test_a_damaged_directory_inode_takes_only_what_is_under_it(tmp_path: Path) -> None:
+    data = _uncompressed()
+    struct.pack_into("<H", data, _inode_offset(data, b"sub"), 99)
+    with open_archive(_image(tmp_path, bytes(data))) as archive:
+        report = archive.members_report()
+        assert {m.name for m in report.members} == {
+            name for name in TYPES if not name.startswith("dir/sub/")
+        }
+        assert "inode type 99" in str(report.error)
+        assert "dir/sub" in str(report.error)
+        assert archive.read("a.txt") == CONTENT["a.txt"]
+
+
+def test_a_damaged_directory_listing_ends_there_only(tmp_path: Path) -> None:
+    """What the directory lists before the damage stays, and so does the rest of the
+    tree."""
+    data = _uncompressed()
+    entry = _entry_offset(data, b"hard.txt")
+    data[entry + 8 : entry + 16] = b"har/.txt"
+    with open_archive(_image(tmp_path, bytes(data))) as archive:
+        report = archive.members_report()
+        names = {m.name for m in report.members}
+        assert {n for n in TYPES if not n.startswith("dir/")} <= names
+        assert "dir/blocks.bin" in names
+        assert "dir/link" not in names
+        assert "is named" in str(report.error)
+
+
+def test_damage_in_the_root_listing_names_the_root(tmp_path: Path) -> None:
+    image = _flat_image(_metadata(_bad_inode(2)), [(b"b/c", 2, 0, 0)])
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+    assert not report.members
+    assert "(at the root directory)" in str(report.error)
+
+
+def test_directories_left_out_count_toward_max_members(tmp_path: Path) -> None:
+    """A tree of nothing but damaged directories is still refused past the limit."""
+    entries = [(b"d%03d" % i, 1, 0, 0) for i in range(50)]
+    image = _flat_image(_metadata(_bad_inode(2)), entries)
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=10))
+    with (
+        open_archive(_image(tmp_path, image), config=config) as archive,
+        pytest.raises(ResourceLimitError, match="max_members=10"),
+    ):
+        archive.members()
+
+
 def test_a_block_list_that_does_not_read_raises_at_its_member(tmp_path: Path) -> None:
     """A file whose 16 000-byte block list fits in what the inode table holds but runs
     past the image's end. The first pass keeps only that it failed; its member scans
@@ -961,15 +1062,19 @@ def test_a_block_list_that_does_not_read_raises_at_its_member(tmp_path: Path) ->
 
 
 def test_a_block_list_longer_than_the_inode_table(tmp_path: Path) -> None:
-    """A size that needs more blocks than the table holds is refused before the scan."""
+    """A size that needs more blocks than the table holds is refused before the scan,
+    and only its own file is: the names of ``a.txt`` are left out."""
     data = _uncompressed()
     inode = _inode_offset(data, b"a.txt")  # extended: the size follows the start
     data[inode + 24 : inode + 32] = struct.pack("<Q", 1 << 40)
-    with (
-        open_archive(_image(tmp_path, bytes(data))) as archive,
-        pytest.raises(CorruptionError, match="block lists"),
-    ):
-        archive.members()
+    with open_archive(_image(tmp_path, bytes(data))) as archive:
+        report = archive.members_report()
+        assert {m.name for m in report.members} == set(TYPES) - {
+            "a.txt",
+            "dir/hard.txt",
+        }
+        assert type(report.error) is CorruptionError
+        assert "block lists" in str(report.error)
 
 
 def test_a_fragment_past_the_table(tmp_path: Path) -> None:
@@ -1285,3 +1390,71 @@ def test_more_members_than_max_members_is_refused_before_any_is_yielded(
             for member, _stream in reader.stream_members():
                 yielded.append(member.name)
         assert yielded == []
+
+
+def _inode(kind: int, number: int) -> bytes:
+    return struct.pack("<HHHHII", kind, 0o644, 0, 0, 0, number)
+
+
+def _image_with_a_split_block_list(first: bytes, second: bytes) -> tuple[bytes, int]:
+    """A SquashFS image of a symlink ``a`` and a file ``b``, and where the inode
+    table's second metadata block starts.
+
+    ``b`` is ``first``, then ``second`` (stored compressed), then two holes. The
+    symlink's target is as long as it takes for the size of the second block, 4 bytes
+    of the file's block list, to lie half in each of the two metadata blocks.
+    """
+    packed = zlib.compress(second)
+    # The zeros keep the inode table out of the read buffer that serves the data.
+    data = first + packed + bytes(256 * 1024)
+    file = _inode(2, 3) + struct.pack("<IIII", 96, 0xFFFFFFFF, 0, 4 * 4096)
+    file += struct.pack("<IIII", len(first) | 1 << 24, len(packed), 0, 0)
+    target = 8192 - 2 - 4 - 32 - 24  # the list's second entry then starts at 8190
+    link = _inode(3, 2) + struct.pack("<II", 1, target) + b"t" * target
+    listing = b"".join(
+        struct.pack("<III", 0, 0, number)
+        + struct.pack("<HhHH", offset, 0, kind, 0)
+        + name
+        for number, name, kind, offset in ((2, b"a", 3, 0), (3, b"b", 2, len(link)))
+    )
+    root = _inode(1, 1) + struct.pack("<IIHHI", 0, 2, len(listing) + 3, 0, 4)
+    table = link + file
+    root_at = len(table) - 8192
+    head, tail = _metadata(table[:8192]), _metadata(table[8192:] + root)
+    inodes = 96 + len(data)
+    directory = inodes + len(head) + len(tail)
+    ids = directory + len(_metadata(listing))
+    id_table = ids + len(_metadata(bytes(4)))
+    none = 0xFFFFFFFFFFFFFFFF
+    superblock = struct.pack(
+        "<IIIIIHHHHHHQQQQQQQQ",
+        0x73717368, 3, 0, 4096, 0, 1, 12, 0, 1, 4, 0,
+        len(head) << 16 | root_at, id_table + 8, id_table, none,
+        inodes, directory, none, none,
+    )  # fmt: skip
+    body = data + head + tail + _metadata(listing) + _metadata(bytes(4))
+    return superblock + body + struct.pack("<Q", ids), inodes + len(head)
+
+
+def test_a_block_list_read_that_raised_loses_no_part_of_an_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A block list entry can lie across two metadata blocks. When the read of the
+    second one raises, the retry reads the entry from its start: from its middle, the
+    size below reads as 0, a hole, and zeros come back for the block's data."""
+    # The second metadata block must have left the cache, which in a real image takes
+    # 64 later ones.
+    monkeypatch.setattr(squashfs_reader, "_METADATA_CACHE", 1)
+    first, second = b"1" * 4096, b"2" * 4096
+    raw, second_metadata_block = _image_with_a_split_block_list(first, second)
+    source = FailsOnce(raw)
+    with open_archive(source) as reader:
+        member = reader.get("b")
+        assert member is not None
+        assert reader.read(member) == first + second + bytes(8192)
+        with reader.open(member) as stream:
+            assert stream.read(4096) == first
+            source.arm(at=second_metadata_block)
+            with pytest.raises(OSError, match="failed once"):
+                stream.read(4096)
+            assert stream.read(4096) == second

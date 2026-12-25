@@ -14,6 +14,7 @@ import io
 import struct
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,15 +35,18 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.udf import (
+    VRS_START,
     Span,
     UdfEntry,
     UdfVolume,
     _crc_itu,
     _Partition,
     decode_dstring,
+    has_volume_recognition,
     udf_timestamp,
 )
 from archivey.types import ArchiveFormat, MemberType
+from tests import udf_builder
 from tests.conftest import (
     requires,
     requires_binary,
@@ -152,6 +156,17 @@ def test_udf_metadata_maps_to_posix() -> None:
         assert member.accessed == WHEN
     with open_archive(io.BytesIO(_udf_only())) as reader:
         assert all(m.created is None for m in reader.members())
+
+
+@pytest.mark.parametrize(
+    ("flag", "bit"), [(0x40, 0o4000), (0x80, 0o2000), (0x100, 0o1000)]
+)
+def test_setuid_setgid_and_sticky_come_from_the_icb_flags(flag: int, bit: int) -> None:
+    """ECMA-167 4/14.6.8: bits 6, 7 and 8 of the ICB tag's flags, as Linux writes and
+    reads them (``ICBTAG_FLAG_SETUID`` and its neighbours)."""
+    image = build_udf(directory("", Node("tool", b"x", icb_flags=flag)))
+    with open_archive(io.BytesIO(image)) as reader:
+        assert reader.get("tool").mode == 0o555 | bit
 
 
 def test_a_udf_member_reads_with_seeks() -> None:
@@ -894,3 +909,138 @@ def test_7z_lists_the_builder_images_the_same_way(tmp_path: Path) -> None:
     with open_archive(io.BytesIO(image)) as reader:
         ours = sorted(m.name.rstrip("/") for m in reader.members())
     assert paths == ours
+
+
+@requires_binary("mkudffs")
+def test_a_mkudffs_volume_with_4096_byte_blocks_opens(tmp_path: Path) -> None:
+    """UDF on a 4K-sector disk: its recognition descriptors are 4096 bytes apart."""
+    image = tmp_path / "empty.udf"
+    image.write_bytes(bytes(8 << 20))
+    subprocess.run(
+        ["mkudffs", "--media-type=hd", "--blocksize=4096", "--label=LBL", str(image)],
+        check=True,
+        capture_output=True,
+    )
+    assert _volume(image.read_bytes()).block_size == 4096
+    with open_archive(image) as reader:
+        assert reader.info.comment == "LBL"
+        assert reader.members() == []
+
+
+def _recognition(*idents: bytes, stride: int) -> bytes:
+    image = bytearray(VRS_START + 80 * stride)
+    for index, ident in enumerate(idents):
+        at = VRS_START + index * stride
+        image[at : at + 7] = b"\0" + ident + b"\x01"
+    return bytes(image)
+
+
+@pytest.mark.parametrize("stride", [2048, 4096])
+def test_the_volume_recognition_sequence_is_found_at_either_step(stride: int) -> None:
+    def found(*idents: bytes) -> bool:
+        data = _recognition(*idents, stride=stride)
+        return has_volume_recognition(lambda at, n: data[at : at + n])
+
+    assert found(b"BEA01", b"NSR02", b"TEA01")
+    assert found(b"BEA01", b"BOOT2", b"NSR03", b"TEA01")
+    assert not found(b"BEA01", b"TEA01")
+    assert not found(b"NSR02")
+
+
+def test_a_plain_iso_image_is_not_searched_for_wider_udf_blocks() -> None:
+    data = _recognition(b"CD001", b"CD001", stride=2048)
+    reads: list[int] = []
+
+    def read_at(at: int, n: int) -> bytes:
+        reads.append(at)
+        return data[at : at + n]
+
+    assert not has_volume_recognition(read_at)
+    assert reads == [VRS_START + i * 2048 for i in range(3)]
+
+
+@pytest.mark.parametrize("descriptors", [1, 2, 3, 4, 5])
+def test_udf_blocks_of_4096_bytes_after_iso_descriptors(descriptors: int) -> None:
+    """ISO 9660 descriptors are 2048 bytes apart also where the UDF ones after them
+    start at 4096-byte blocks, so an odd number of them leaves a gap."""
+
+    def recognised(idents: list[bytes]) -> bool:
+        udf_start = (descriptors + 1) // 2 * 4096
+        data = bytearray(VRS_START + udf_start + len(idents) * 4096)
+        for index in range(descriptors):
+            at = VRS_START + index * 2048
+            data[at + 1 : at + 6] = b"CD001"
+        for index, ident in enumerate(idents):
+            at = VRS_START + udf_start + index * 4096
+            data[at + 1 : at + 6] = ident
+        return has_volume_recognition(lambda at, n: bytes(data[at : at + n]))
+
+    assert recognised([b"BEA01", b"NSR03", b"TEA01"])
+    assert not recognised([b"NSR03", b"TEA01"])
+    assert not recognised([])
+
+
+def test_only_a_place_of_the_wider_step_may_be_unreadable() -> None:
+    """A ``.cue`` sheet refuses a sector of an audio track, and those past a session's
+    descriptors can be in one."""
+    data = _recognition(b"CD001", b"CD001", b"CD001", stride=2048)
+
+    def read_until(end: int) -> Callable[[int, int], bytes]:
+        def read_at(at: int, n: int) -> bytes:
+            if at >= VRS_START + end * 2048:
+                raise CorruptionError("in no data track")
+            return data[at : at + n]
+
+        return read_at
+
+    assert not has_volume_recognition(read_until(4))
+    with pytest.raises(CorruptionError, match="in no data track"):
+        has_volume_recognition(read_until(3))
+
+
+def test_a_udf_volume_with_4096_byte_blocks_lists_and_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(udf_builder, "BLOCK", 4096)
+    image = bytearray(build_udf(directory("", Node("a.txt", b"data" * 2000))))
+    image[16 * 4096 : 19 * 4096] = bytes(3 * 4096)  # where the builder put them
+    for index, ident in enumerate((b"BEA01", b"NSR03", b"TEA01")):
+        at = VRS_START + index * 4096
+        image[at : at + 7] = b"\0" + ident + b"\x01"
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.info.extra["iso.namespace"] == "udf"
+        assert reader.read("a.txt") == b"data" * 2000
+
+
+def test_the_reserve_sequence_does_not_add_to_the_failed_main_one() -> None:
+    """The main sequence lost its second Partition Descriptor, so it fails after its
+    first partition map was read; the reserve one is whole."""
+    image = bytearray(
+        build_udf(directory("", Node("a.txt", b"data" * 500)), metadata=True)
+    )
+
+    def add_partition(first: int, *, lost: bool) -> None:
+        """A second type 1 map and Partition Descriptor in the sequence at ``first``."""
+        partition, volume, end = (
+            bytearray(image[(first + i) * BLOCK : (first + i + 1) * BLOCK])
+            for i in (1, 2, 3)
+        )
+        map_length, maps = struct.unpack_from("<II", volume, 264)
+        volume[440 + map_length : 446 + map_length] = struct.pack("<BBHH", 1, 6, 1, 1)
+        struct.pack_into("<II", volume, 264, map_length + 6, maps + 1)
+        (covered,) = struct.unpack_from("<H", volume, 10)
+        struct.pack_into("<H", volume, 10, covered + 6)
+        struct.pack_into("<H", partition, 22, 1)  # its partition number
+        struct.pack_into("<I", partition, 12, first + 3)
+        struct.pack_into("<I", end, 12, first + 4)
+        for index, descriptor in ((2, volume), (3, partition), (4, end)):
+            image[(first + index) * BLOCK : (first + index + 1) * BLOCK] = retag(
+                descriptor
+            )
+        if lost:
+            image[(first + 3) * BLOCK : (first + 4) * BLOCK] = bytes(BLOCK)
+
+    add_partition(32, lost=True)
+    add_partition(48, lost=False)
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.read("a.txt") == b"data" * 500

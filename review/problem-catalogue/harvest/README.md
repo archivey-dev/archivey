@@ -1,6 +1,6 @@
 # Harvest — per-capability problem drops
 
-Raw output from [Topic 8](../../docs-content/brief.md)'s capability workers, one file per
+Raw output from [Topic 8](../../archive/2026-12-24-docs-content/brief.md)'s capability workers, one file per
 capability, before merging into `../catalogue.md`.
 
 These are **drops, not entries**: unnormalized, possibly duplicated against each other and

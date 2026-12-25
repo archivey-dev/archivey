@@ -23,10 +23,16 @@ import pytest
 
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import PartialDataRecovery, PartialDataRecoveryStr
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    CorruptionError,
+    EncryptionError,
+)
 from archivey.types import Verification
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
+from tests.zipcrypto import build_zipcrypto_zip
 
 _OFF = ArchiveyConfig(recover_partial_data=PartialDataRecovery.OFF)
 
@@ -510,3 +516,31 @@ def test_a_limit_is_never_deferred(how: str, level: PartialDataRecovery) -> None
             with pytest.raises(ResourceLimitError):
                 stream.read()
             break
+
+
+@pytest.mark.parametrize("how", _SOURCES)
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+@pytest.mark.parametrize("n", [100, 1 << 16, -1], ids=["short", "sized", "to_end"])
+def test_all_returns_the_failing_read_of_a_zipcrypto_member(
+    how: str, method: int, n: int
+) -> None:
+    """As for a plain member, with one ZipCrypto password: every byte, then the error
+    that names a wrong password and damage. No read verifies the member."""
+    content = b"hello world, " * 40
+    crc = zlib.crc32(content)
+    # The high byte is the password check's, so only the CRC check fails.
+    data = build_zipcrypto_zip(b"pw", b"bad.bin", content, compression=method).replace(
+        crc.to_bytes(4, "little"), (crc ^ 1).to_bytes(4, "little")
+    )
+    source: Any = NonSeekableBytesIO(data) if how == "pipe" else io.BytesIO(data)
+    with open_archive(
+        source,
+        config=_ALL,
+        password="pw",
+        pipe=how == "pipe",
+        streaming=how == "streaming",
+    ) as archive:
+        for stream in _bad_member(archive, how):
+            assert _read_in_chunks(stream, n) == (content, EncryptionError)
+        (member,) = archive.members_report().members
+        assert member.verified < Verification.LENGTH

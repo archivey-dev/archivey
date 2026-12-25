@@ -3,8 +3,8 @@
 ## What you can open
 
 `open_archive` takes a path, a binary file object or a folder. A folder opens like an archive of the
-files inside it. For a 7z, RAR or ARJ archive split into several volumes, the path of any one of
-them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
+files inside it. For a 7z, RAR, ARJ or CAB archive split into several volumes, the path of any one
+of them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
 hold as open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into
 `.zip.001`, `.zip.002` and so on opens the same way. So does any archive cut into pieces named
 `.part1`, `.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
@@ -68,9 +68,11 @@ detection found, so `False` is not proof that nothing comes first: a file named 
 whose first bytes are neither an archive signature nor a program or `#!` header is taken at its
 name's word, with no search for leading bytes. For a signed Windows
 program, `payload_end` is where its signature starts, and archivey reads the archive only up to
-there. A file in no format archivey knows raises `FormatDetectionError`. The confidence grade is
-for a person reading it and may change between releases, so decide what to do from the format,
-not the grade.
+there. A file in no format archivey knows raises `FormatDetectionError`. If you lowered
+`detection_budget`, look at the error's `unavailable_tiers`: a step with the reason
+`TierSkipReason.BUDGET_EXHAUSTED` means a larger budget may still find a format. The confidence
+grade is for a person reading it and may change between releases, so decide what to do from the
+format, not the grade.
 
 ## Single compressed files
 
@@ -131,6 +133,17 @@ opened and the attempt number. When the password is needed to read an encrypted 
 which 7z and RAR support, `PasswordRequest.member` is `None`. Return a password to try, or `None` to
 give up, which raises `EncryptionError`.
 
+In most encrypted archives, only the data is encrypted: they open and list without a password, and
+reading a member needs one. To find out before you read, check the members:
+
+```python
+with archivey.open_archive("secret.zip") as archive:
+    needs_password = any(member.is_encrypted for member in archive.members())
+```
+
+`archive.info.is_encrypted` answers a different question: whether the members list itself is
+encrypted. It's `False` for an archive like this one.
+
 Archivey hands a RAR password to `unrar` only when the read needs one, and `unrar` would cut a
 password at a line break or a NUL character. So when the password that reaches `unrar` contains
 either, archivey raises `UnsupportedFeatureError` for the archive. It doesn't move on to the next
@@ -162,6 +175,41 @@ SquashFS, CAB, XAR, LHA and ARJ read it. The other formats decode names their ow
 config = archivey.ArchiveyConfig(fallback_encoding="cp1252")
 with archivey.open_archive("old.zip", config=config) as archive:
     ...
+```
+
+If you don't know it, `fallback_encoding="auto"` guesses the encoding of each archive from the names
+in it:
+
+```python
+config = archivey.ArchiveyConfig(fallback_encoding="auto")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    for member in archive:
+        print(member.name, member.name_encoding)  # 資料/説明書.txt cp932
+```
+
+The guess is good at Japanese, Chinese, Korean, Russian, Greek and other scripts that aren't Latin,
+where a few names usually settle it. It rarely settles the accented letters of Western European
+languages, because several encodings turn the same few bytes into believable letters. When the names
+don't settle it, they are decoded as they would be without the option. archivey guesses each name
+from the names listed up to it, so the first ones, often a short folder name, can stay undecoded in
+an archive whose other names come out right. A guess can also be wrong. `member.name_encoding` says
+what it was, and `member.raw_name` still has the stored bytes. Comments and user names are never
+guessed.
+
+To get those first names too, open the archive again with the encoding guessed for the others.
+The three encodings skipped here are the formats' own, used where nothing was guessed:
+
+```python
+import collections
+
+not_guessed = (None, "cp437", "windows-1252", "surrogateescape")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    guesses = collections.Counter(
+        m.name_encoding for m in archive if m.name_encoding not in not_guessed
+    )
+if guesses:
+    encoding = guesses.most_common(1)[0][0]
+    config = archivey.ArchiveyConfig(fallback_encoding=encoding)
 ```
 
 Each name a fallback decoded, the format's or yours, gets a `MEMBER_NAME_FALLBACK_ENCODING`
@@ -281,6 +329,19 @@ read when it opens the file. `extra["deb.package"]` is one: it is in a compresse
 package. Those keys are filled in as the archive is listed, so read `archive.info` after
 `archive.members()`, or after your loop over the members has finished.
 
+To get them without listing the whole package, loop over `archive.stream_members()` and stop once
+`"deb.package"` is in `archive.info.extra`:
+
+```python
+with archivey.open_archive("package.deb") as archive:
+    for member, stream in archive.stream_members():
+        if "deb.package" in archive.info.extra:
+            break
+    print(archive.info.extra.get("deb.package"), archive.info.extra.get("deb.version"))
+```
+
+These details are near the start of the package, so the loop stops before it unpacks the files.
+
 ## macOS sidecar files
 
 A ZIP or TAR made on a Mac often holds AppleDouble sidecars: a `._name` file with the extended
@@ -363,10 +424,10 @@ COMMON_AND_LZ4 = dataclasses.replace(
 ```python
 from archivey.types import OptionalLibrary as L
 
-NO_PPMD = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.PYPPMD, "inflate64"}))
+NO_DEFLATE64 = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.INFLATE64, "lz4"}))
 ```
 
-archivey then reads as if those packages weren't there. A PPMd member raises
+archivey then reads as if those packages weren't there. A Deflate64 member raises
 `PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
 file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
 to the standard library. The error's `missing` names the package, and its `reason` says the policy

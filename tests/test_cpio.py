@@ -396,6 +396,49 @@ def _offset_of(data: bytes, content: bytes) -> int:
     return at
 
 
+def test_a_symlink_target_ends_before_its_nul(tmp_path: Path) -> None:
+    # The kernel's gen_init_cpio counts the target's ending NUL in its size.
+    data = _newc(
+        (b"busybox", _FILE, 1, 1, b"ELF"),
+        (b"sh", _LINK, 2, 1, b"busybox\0"),
+        (b"odd", _LINK, 3, 1, b"a\0b\0"),
+    )
+    with open_archive(io.BytesIO(data)) as reader:
+        assert reader.get("sh").link_target == "busybox"
+        # A NUL inside a target is no terminator: it stays, for extraction to refuse.
+        assert reader.get("odd").link_target == "a\0b"
+        reader.extract_all(tmp_path / "out", members=["busybox", "sh"])
+    assert (tmp_path / "out" / "sh").read_bytes() == b"ELF"
+
+
+def test_a_symlink_target_decodes_as_a_name_does() -> None:
+    """The caller's ``fallback_encoding`` is for every stored name, a target included:
+    decoded otherwise, the link would name no member."""
+    name = "caf\u00e9".encode("latin-1")
+    data = _newc((name, _FILE, 1, 1, b"menu"), (b"link", _LINK, 2, 1, name))
+    config = ArchiveyConfig(fallback_encoding="latin-1")
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        assert reader.get("link").link_target == "caf\u00e9"
+        assert reader.read("link") == b"menu"
+    # Without one, no byte is lost.
+    with open_archive(io.BytesIO(data)) as reader:
+        assert reader.get("link").link_target == "caf\udce9"
+
+
+@pytest.mark.parametrize("nuls", [1, 2, 11])
+def test_a_name_padded_with_nuls(tmp_path: Path, nuls: int) -> None:
+    # gen_init_cpio -a and dracut-cpio pad a name, inside its size, to align the data.
+    pad = b"\0" * (nuls - 1)
+    data = _newc(
+        (b"vmlinux" + pad, _FILE, 1, 1, b"kernel"), (TRAILER + pad, 0, 0, 1, b"")
+    )
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(tmp_path / "out")
+        assert [m.name for m in reader.members()] == ["vmlinux"]
+        assert reader.get("vmlinux").raw_name == b"vmlinux"
+    assert (tmp_path / "out" / "vmlinux").read_bytes() == b"kernel"
+
+
 def test_a_crc_mismatch_raises(tmp_path: Path) -> None:
     data = bytearray((DATA / "gnu-crc.cpio").read_bytes())
     at = _offset_of(bytes(data), CONTENT["dir/blocks.bin"][:64])
@@ -476,6 +519,7 @@ def test_not_a_cpio_archive(tmp_path: Path) -> None:
 
 TRAILER = b"TRAILER!!!"
 _FILE = 0o100644
+_LINK = 0o120777
 
 
 def _newc(*members: tuple[bytes, int, int, int, bytes], nul: bool = True) -> bytes:
@@ -510,21 +554,110 @@ def test_each_newc_name_in_one_inode_reads_the_bytes_stored_with_it(
         assert reader.read("late") == b"LATE!!"
 
 
-def test_a_later_odc_name_in_one_inode_links_whatever_its_size(tmp_path: Path) -> None:
-    """odc stores the data with every name: the first is the file, and a later copy is
-    skipped even when its size differs, as GNU cpio links it."""
-    data = (
-        _odc_member(b"first", b"FIRST", ino=7, nlink=2)
-        + _odc_member(b"second", b"LONGER DATA", ino=7, nlink=2)
-        + _odc_trailer()
+def test_a_later_odc_name_in_one_inode_links_by_its_size(tmp_path: Path) -> None:
+    """odc stores the data with every name, and keeps 18 bits of the inode number: a
+    later file whose data has another size is another file, and its later links name
+    it. One with no data (afio leaves it out) links to the latest file."""
+    data = b"".join(
+        (
+            _odc_member(b"first", b"FIRST", ino=7, nlink=2),
+            _odc_member(b"other", b"LONGER DATA", ino=7, nlink=2),
+            _odc_member(b"first-link", b"FIRST", ino=7, nlink=2),
+            _odc_member(b"other-link", b"LONGER DATA", ino=7, nlink=2),
+            _odc_member(b"empty-link", b"", ino=7, nlink=2),
+            _odc_trailer(),
+        )
     )
     with open_archive(_archive(tmp_path, data)) as reader:
         members = [(m.name, m.type, m.link_target) for m in reader.members()]
-        assert reader.read("second") == b"FIRST"
+        assert reader.read("other") == reader.read("other-link") == b"LONGER DATA"
+        assert reader.read("first-link") == b"FIRST"
     assert members == [
         ("first", MemberType.FILE, None),
-        ("second", MemberType.HARDLINK, "first"),
+        ("other", MemberType.FILE, None),
+        ("first-link", MemberType.HARDLINK, "first"),
+        ("other-link", MemberType.HARDLINK, "other"),
+        ("empty-link", MemberType.HARDLINK, "other"),
     ]
+
+
+@pytest.mark.parametrize("order", ["<", ">"], ids=["bin", "bin-be"])
+def test_an_empty_binary_file_is_not_a_link_to_one_with_data(
+    tmp_path: Path, order: str
+) -> None:
+    """binary stores the data with every name, and no writer leaves it out as afio does
+    in odc, so an empty file is another file, whose later empty links name it."""
+
+    def member(name: bytes, data: bytes, nlink: int = 2) -> bytes:
+        stored = name + b"\0"
+        # magic, dev, ino, mode, uid, gid, nlink, rdev, mtime (2), namesize, size (2)
+        fields = (
+            0o070707,
+            0,
+            7,
+            _FILE,
+            0,
+            0,
+            nlink,
+            0,
+            0,
+            0,
+            len(stored),
+            0,
+            len(data),
+        )
+        header = struct.pack(order + "13H", *fields)
+        return b"".join(part + bytes(len(part) & 1) for part in (header, stored, data))
+
+    raw = b"".join(
+        (
+            member(b"first", b"FIRST"),
+            member(b"empty", b""),
+            member(b"first-link", b"FIRST"),
+            member(b"empty-link", b""),
+            member(TRAILER, b"", nlink=1),
+        )
+    )
+    with open_archive(_archive(tmp_path, raw)) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("first", None),
+            ("empty", None),
+            ("first-link", "first"),
+            ("empty-link", "empty"),
+        ]
+        assert reader.read("empty") == reader.read("empty-link") == b""
+        assert reader.read("first-link") == b"FIRST"
+
+
+@pytest.mark.parametrize("data", [b"", b"OTHER"], ids=["empty", "same-size"])
+@pytest.mark.parametrize(
+    "other",
+    [{"uid": 1000}, {"mode": _FILE ^ 0o100}, {"nlink": 3}, {"mtime": 5}],
+    ids=str,
+)
+def test_odc_files_whose_inodes_differ_are_not_links(
+    tmp_path: Path, data: bytes, other: dict[str, int]
+) -> None:
+    """The names of one file share its owner, mode, link count and time too."""
+    fields = {"ino": 7, "nlink": 2}
+    raw = b"".join(
+        (
+            _odc_member(b"a", b"FIRST", **fields),
+            _odc_member(b"b", data, **(fields | other)),
+            _odc_member(b"b-link", data, **(fields | other)),
+            _odc_member(b"a-link", b"", **fields),
+            _odc_trailer(),
+        )
+    )
+    with open_archive(_archive(tmp_path, raw)) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("a", None),
+            ("b", None),
+            ("b-link", "b"),
+            ("a-link", "a"),
+        ]
+        assert reader.read("b") == reader.read("b-link") == data
+        assert reader.read("a-link") == b"FIRST"
 
 
 def test_empty_newc_links_bind_to_the_data_name_around_them(tmp_path: Path) -> None:
@@ -775,10 +908,17 @@ def test_hostile_headers(tmp_path: Path) -> None:
 
 
 def _odc_member(
-    name: bytes, data: bytes, *, ino: int, uid: int = 0, nlink: int = 1
+    name: bytes,
+    data: bytes,
+    *,
+    ino: int,
+    mode: int = _FILE,
+    uid: int = 0,
+    nlink: int = 1,
+    mtime: int = 0o1234567,
 ) -> bytes:
     stored = name + b"\0"
-    fields = (0, ino, _FILE, uid, 0, nlink, 0, 0o1234567, len(stored), len(data))
+    fields = (0, ino, mode, uid, 0, nlink, 0, mtime, len(stored), len(data))
     widths = (6, 6, 6, 6, 6, 6, 6, 11, 6, 11)
     header = b"070707" + b"".join(
         b"%0*o" % (w, v) for w, v in zip(widths, fields, strict=True)

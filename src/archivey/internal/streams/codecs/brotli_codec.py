@@ -1,10 +1,13 @@
-"""Brotli: ``.br`` files and 7z Brotli coders, decoded by the ``brotli`` package.
+"""Brotli: ``.br`` files and 7z Brotli coders, decoded by archivey-speedups when it can
+run, else by the ``brotli`` package.
 
 Brotli has no magic number, so detection recognizes it with a content probe
 (:func:`probe_brotli`): a walk of the opening meta-block headers (``brotli_framing``),
 then a bounded trial decode through the :class:`~archivey.formats.ProbeContext`.
 
-The decoder is ``brotli.Decompressor``, which the handler names as its native object
+archivey-speedups' decoder (``call.speedup("brotli")``) says where the stream ends. The
+``brotli`` package does not, so :class:`BrotliDecompressor` finds the end for it.
+Its ``brotli.Decompressor`` is the handler's native object
 (``brotli_worker.BrotliNative``), so the caller's process isolation can put it in a
 decoder child; the package is imported only there, because it re-enables the GIL on a
 free-threaded build.
@@ -23,7 +26,13 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError, CorruptionError
-from archivey.formats import CodecCall, CodecHandler, NativeError, ProbeContext
+from archivey.formats import (
+    CodecCall,
+    CodecHandler,
+    Decompressor,
+    NativeError,
+    ProbeContext,
+)
 from archivey.internal.streams.codecs.brotli_framing import (
     CHAIN_DECODE_MARGIN,
     BrotliBlock,
@@ -94,7 +103,8 @@ def probe_brotli(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence
 
 class BrotliDecompressor:
     """One raw Brotli stream's decoder (:class:`~archivey.formats.Decompressor`),
-    on brotli's own incremental decoder.
+    on the ``brotli`` package's own incremental decoder, used when archivey-speedups'
+    cannot run.
 
     Brotli 1.2.0 and later take an output limit per call (the CVE-2025-6176 fix). It is
     block-granular (observed floor ~32 KiB), not a hard byte cap, but it stops one call
@@ -435,7 +445,10 @@ class BrotliHandler(CodecHandler):
     native_errors = ("error",)
 
     @override
-    def decompressor(self, call: CodecCall) -> BrotliDecompressor:
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        make = call.speedup("brotli")
+        if make is not None:
+            return make()
         return BrotliDecompressor(call.native, call.reopen_input())
 
     @override

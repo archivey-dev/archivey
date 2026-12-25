@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import stat
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -572,6 +573,20 @@ def test_a_change_under_a_trimmed_spelling_rechecks_the_link(
     assert calls == ["l"]
 
 
+def test_a_change_under_a_case_variant_with_other_accents_rechecks_the_link(
+    tmp_path: Path,
+) -> None:
+    """U+0390 and its upper case, which is three characters, are one name where case
+    and normalization are ignored (macOS), so a link made at one changes what goes
+    through the other. The index gave them two keys."""
+    root = tmp_path.resolve()
+    watch = _watched(root, ("l", "\u0390/../d"))
+    calls, escapes = _recorder(False)
+    watch.note_change(root / "\u0399\u0308\u0301")
+    watch.recheck(escapes)
+    assert calls == ["l"]
+
+
 def _refuse_unlinking(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make ``os.unlink`` of an entry called ``name`` fail, as a filesystem that
     refuses the removal does."""
@@ -774,6 +789,108 @@ def test_without_inode_numbers_a_link_is_told_apart_by_its_target(
     watch.recheck(escapes)
 
     assert calls == (["l"] if live else [])
+
+
+def test_without_inode_numbers_a_target_is_compared_as_the_bytes_on_disk(
+    tmp_path: Path,
+) -> None:
+    """Two undecodable bytes that a UTF-16 name spells as two surrogates can be valid
+    UTF-8 on disk, where they read back as one letter. The link is still the one that
+    was made, and has to be rechecked."""
+    root = tmp_path.resolve()
+    target = "a/\udcc3\udca9"
+    watch = _watched(root, ("l", target))
+    assert os.readlink(root / "l") == "a/\u00e9"
+    (link,) = watch._by_path.values()
+    link.identity = (0, 0)
+    calls, escapes = _recorder(False)
+    watch.note_change(root / "a")
+    watch.recheck(escapes)
+    assert calls == ["l"]
+
+
+class _Reused:
+    """A stat result with the inode number of an entry that is gone."""
+
+    st_ino = 1
+
+    def __init__(self, st: os.stat_result) -> None:
+        self._st = st
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._st, name)
+
+
+def _reuse_inode(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Give every symlink called one of ``names`` one inode number, as ext4 gives a new
+    symlink the number of the one just removed. Tests that use it never keep two of
+    them at once."""
+    real_lstat = os.lstat
+
+    def lstat(path: str, **kwargs: int) -> object:
+        st = real_lstat(path, **kwargs)
+        named = os.path.basename(os.fspath(path)) in names
+        return _Reused(st) if named and stat.S_ISLNK(st.st_mode) else st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_rooted_link_that_replaced_a_watched_one_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    """``trusted`` keeps ``l -> /etc``. It took the place, and the inode number, of
+    ``l -> a/../x``, and was removed when ``a`` made that first target escape."""
+    _reuse_inode(monkeypatch, "l")
+    dest, _ = _extract(
+        tmp_path,
+        [("l", "sym", "a/../x"), ("l", "sym", "/etc"), ("a", "sym", ".")],
+        streaming=streaming,
+        policy="trusted",
+    )
+    assert os.readlink(dest / "l") == "/etc"
+
+
+@pytest.mark.parametrize("inode", [True, False], ids=["reused", "zero"])
+def test_a_rooted_link_under_a_case_variant_is_not_taken_for_the_watched_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inode: bool
+) -> None:
+    """On a case-insensitive filesystem ``L -> /etc`` replaces ``l -> a/x``. Modelled
+    by making ``l`` reach the entry ``L`` as such a filesystem does."""
+    root = tmp_path.resolve()
+    _reuse_inode(monkeypatch, "l", "L")
+    if not inode:
+        monkeypatch.setattr(_Reused, "st_ino", 0)
+    watch = _watched(root, ("l", "a/x"))
+    (root / "l").unlink()
+    (root / "L").symlink_to("/etc")
+    watch.note_untracked(root / "L")
+    # The name ``l`` reaches ``L`` now.
+    if not (root / "l").is_symlink():
+        (root / "l").symlink_to("/etc")
+    calls, escapes = _recorder(True)
+    watch.note_change(root / "a")
+    outcome = watch.recheck(escapes)
+    assert calls == []
+    assert outcome.escaped == []
+    assert os.readlink(root / "L") == "/etc"
+
+
+def test_a_watched_link_whose_inode_a_later_one_reuses_is_rechecked_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forgetting the link that is gone must not lose the one that has its number."""
+    root = tmp_path.resolve()
+    _reuse_inode(monkeypatch, "l", "m")
+    watch = _watched(root, ("l", "a/x"))
+    (root / "l").unlink()
+    (root / "m").symlink_to("a/y")
+    watch.track(root / "m", "a/y", result_index=1)
+    calls, escapes = _recorder(True)
+    watch.note_change(root / "a")
+    outcome = watch.recheck(escapes)
+    assert calls == ["m"]
+    assert [link.path.name for link in outcome.escaped] == ["m"]
 
 
 def test_a_target_through_a_sibling_directory_is_not_indexed_under_the_root(

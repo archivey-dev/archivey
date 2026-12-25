@@ -25,7 +25,6 @@ beside RAR's in ``rar.crypto`` and WinZip AES's in ``zip.aes``.
 
 from __future__ import annotations
 
-import importlib.util
 import io
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
@@ -42,6 +41,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.streams.lazy_optional import LazyOptional
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
@@ -55,6 +55,10 @@ from archivey.types import ArchiveFormat, MissingComponent, OptionalLibrary
 # The package name surfaced to users, and the single install hint every AES raise site
 # (here and in zip.aes) formats its message from.
 CRYPTO_PACKAGE = OptionalLibrary.CRYPTOGRAPHY
+# Imported when an archive first needs AES, with the module the stages below use.
+_ciphers = LazyOptional(
+    OptionalLibrary.CRYPTOGRAPHY, module="cryptography.hazmat.primitives.ciphers"
+)
 
 
 def note_crypto_use(usage: ResourceUsageRecorder | None) -> None:
@@ -264,12 +268,12 @@ class _CryptographyBackend(CryptoBackend):
 
 
 def _crypto_available() -> bool:
-    """Whether the crypto backend's package is importable.
+    """Whether the crypto backend's package is installed and imports.
 
     Wrapped in a function (rather than an import-time flag) so tests can simulate the
     package being absent by patching this symbol.
     """
-    return importlib.util.find_spec(CRYPTO_PACKAGE) is not None
+    return _ciphers.load() is not None
 
 
 def crypto_missing(
@@ -385,6 +389,11 @@ class AesDecryptStream(ReadOnlyIOStream):
         self._buf = bytearray()
         self._eof = False
         self._pos = 0
+        # Ciphertext a read took from the source before it raised: decrypted first.
+        self._taken = b""
+        # A seek raised with the source moved, so the cipher and the source no longer
+        # go together: the next read restarts at ``_pos`` first.
+        self._restart_due = False
 
     def decoder_layers_below(self) -> tuple[BinaryIO]:
         """``source``, for ``retire_decoder_children``: a 7z folder may decrypt the
@@ -400,6 +409,8 @@ class AesDecryptStream(ReadOnlyIOStream):
         self._raise_if_closed()
         if n == 0:
             return b""
+        if self._restart_due:
+            self._restart_at_position()
         while not self._eof and (n < 0 or len(self._buf) < n):
             # Round the source ask up to a block and gather a short source read,
             # so the stage never holds a partial block before the end and the
@@ -411,7 +422,7 @@ class AesDecryptStream(ReadOnlyIOStream):
                 want = max(n - len(self._buf), 1)
                 extra = want % AES_BLOCK_SIZE
                 ask = want if extra == 0 else want + (AES_BLOCK_SIZE - extra)
-            chunk = read_exact(self._source, ask)
+            chunk = self._read_ciphertext(ask)
             if not chunk:
                 self._buf.extend(self._stage.finalize())
                 self._eof = True
@@ -425,6 +436,23 @@ class AesDecryptStream(ReadOnlyIOStream):
             del self._buf[:n]
         self._pos += len(out)
         return out
+
+    def _read_ciphertext(self, ask: int) -> bytes:
+        """The next ``ask`` bytes of ciphertext, short only at the end. A read that
+        raises after a short one leaves what it took in ``_taken`` for the retry."""
+        taken = self._taken
+        if not taken:
+            return read_exact(self._source, ask, give_back=self._keep_ciphertext)
+        if len(taken) < ask:
+            more = read_exact(
+                self._source, ask - len(taken), give_back=self._keep_ciphertext
+            )
+            taken += more
+        self._taken = taken[ask:]
+        return taken[:ask]
+
+    def _keep_ciphertext(self, data: bytes) -> None:
+        self._taken += data
 
     @override
     def tell(self, /) -> int:
@@ -443,7 +471,7 @@ class AesDecryptStream(ReadOnlyIOStream):
         started, not from the start of the source.
         """
         self._raise_if_closed()
-        return self._cipher_start + self._pos + len(self._buf)
+        return self._cipher_start + self._pos + len(self._buf) + len(self._taken)
 
     @override
     def seekable(self) -> bool:
@@ -518,7 +546,10 @@ class AesDecryptStream(ReadOnlyIOStream):
             if cipher_len is not None:
                 # Source at EOF so a caller inspecting it agrees; this stream
                 # will not read it again (_eof, and restart re-seeks).
+                self._break_from_source()
                 self._source.seek(self._cipher_start + cipher_len)
+            self._restart_due = False
+            self._taken = b""
             self._buf.clear()
             self._eof = True
             self._pos = new_pos
@@ -571,6 +602,34 @@ class AesDecryptStream(ReadOnlyIOStream):
             return None
         return cipher_len - (cipher_len % AES_BLOCK_SIZE)
 
+    def _break_from_source(self) -> None:
+        """Before the source moves: until a restart is done, nothing held here goes
+        with where the source is."""
+        self._buf.clear()
+        self._taken = b""
+        self._eof = False
+        self._restart_due = True
+
+    def _restart_at_position(self) -> None:
+        """Restart at ``_pos`` after a seek that raised. ``_pos`` does not move, also
+        when this raises too."""
+        target = self._pos
+        size = self._plaintext_size()
+        if target and size is not None and target >= size:
+            # Past the end, where a seek has nothing to restart either.
+            self._restart_due = False
+            self._eof = True
+            return
+        block, intra = divmod(target, AES_BLOCK_SIZE)
+        try:
+            if self._restart_at_block(block) and intra:
+                self.read(intra)
+        except BaseException:
+            self._break_from_source()
+            raise
+        finally:
+            self._pos = target
+
     def _restart_at_block(self, block: int) -> bool:
         """Recreate the CBC decryptor so plaintext block ``block`` is next.
 
@@ -578,6 +637,7 @@ class AesDecryptStream(ReadOnlyIOStream):
         EOF). A spent ``DecryptStage`` cannot be reused after ``finalize``;
         every reposition builds a fresh one.
         """
+        self._break_from_source()
         if block == 0:
             iv = self._params.iv
             self._source.seek(self._cipher_start)
@@ -585,15 +645,14 @@ class AesDecryptStream(ReadOnlyIOStream):
             self._source.seek(self._cipher_start + (block - 1) * AES_BLOCK_SIZE)
             iv = read_exact(self._source, AES_BLOCK_SIZE)
             if len(iv) < AES_BLOCK_SIZE:
-                self._buf.clear()
+                self._restart_due = False
                 self._eof = True
                 return False
             # ``read_exact`` left the source at the start of ``block``.
         self._stage = open_aes_decrypt_stage(
             replace(self._params, iv=iv), excluded=self._excluded
         )
-        self._buf.clear()
-        self._eof = False
+        self._restart_due = False
         return True
 
     @override

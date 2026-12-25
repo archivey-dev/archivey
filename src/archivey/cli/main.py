@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import errno
 import functools
+import io
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -33,7 +34,7 @@ from typing import (
 )
 
 import archivey
-from archivey import ArchiveyConfig, ExtractionPolicy, FormatDetectionError
+from archivey import ArchiveyConfig, ExtractionPolicy
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
@@ -50,6 +51,7 @@ from archivey.cli.extract_cmd import run_extract
 from archivey.cli.format import (
     escape_member_name,
     format_error_detail,
+    probe_content_hint,
 )
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
@@ -424,7 +426,8 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     out = common["out"]
     buffer = getattr(out, "buffer", None)
     if buffer is None:
-        # An in-process caller's text-only stream (a StringIO): no bytes can go there.
+        # An in-process caller's text-only stream (a StringIO), or no stdout at all
+        # (`>&-`, `_MissingStdout`): no bytes can go there.
         raise CliError("cat needs a binary standard output", code=EXIT_USAGE)
     # Nothing is written to the text layer first, but flush it anyway so its bytes
     # could never land after the binary ones.
@@ -813,6 +816,10 @@ def _parse_cli_args(
             setattr(args, name, stand_ins[value])
         elif isinstance(value, list):
             setattr(args, name, [stand_ins.get(v, v) for v in value])
+    if hasattr(args, "_reserved_message"):
+        # The verb is refused as not there yet (``_refuse_reserved``), whatever follows
+        # it: "unrecognized arguments" would send the user looking for its syntax.
+        return args
     # A ``--`` left in ``rest`` is the one passed above; tail tokens are positionals.
     rest = [tok for tok in rest if tok != "--"]
     unknown_opts = [
@@ -848,11 +855,13 @@ def main(
     # what it cannot encode; stdout raises, so it gets the same errors handler here.
     # Both streams also go through _DeadPipeWriter, so a closed pipe is a
     # BrokenPipeError on Windows too.
-    escaping = cast(
-        TextIO, _BackslashReplacingWriter(out if out is not None else sys.stdout)
-    )
+    if out is None:
+        out = sys.stdout if sys.stdout is not None else cast(TextIO, _MissingStdout())
+    if err is None:
+        err = sys.stderr if sys.stderr is not None else cast(TextIO, _MissingStderr())
+    escaping = cast(TextIO, _BackslashReplacingWriter(out))
     out_stream = cast(TextIO, _DeadPipeWriter(escaping))
-    err_stream = cast(TextIO, _DeadPipeWriter(err if err is not None else sys.stderr))
+    err_stream = cast(TextIO, _DeadPipeWriter(err))
     # The OSError messages _parse_and_dispatch already printed: a write that failed
     # inside the verb leaves its bytes buffered, so the final flush below fails again
     # on them with the same error, which needs no second line.
@@ -957,9 +966,9 @@ def _parse_and_dispatch(
         return exc.code
     except ArchiveyError as exc:
         print(f"archivey: {format_error_detail(exc)}", file=err)
-        if isinstance(exc, FormatDetectionError) and "always_probe_content" in str(exc):
-            # The library's message names the config field; say what the CLI spells it.
-            print("archivey: on the command line, pass --probe-content", file=err)
+        hint = probe_content_hint(exc)
+        if hint is not None:
+            print(hint, file=err)
         return EXIT_FAIL
     except PluginError as exc:
         # No ArchiveyError, since the archive may be fine; the message names the plugin.
@@ -985,6 +994,23 @@ def _parse_and_dispatch(
         return EXIT_FAIL
     finally:
         sources.reset()
+
+
+class _MissingStdout(io.TextIOBase):
+    """Stands in for a ``sys.stdout`` that is ``None``, as CPython leaves it when fd 1
+    is closed (``>&-``). Output cannot be delivered, so a write fails the run; a verb
+    that writes nothing there (``test``, ``extract``) does not notice."""
+
+    def write(self, text: str, /) -> int:
+        raise OSError(errno.EBADF, "there is no standard output to write to")
+
+
+class _MissingStderr(io.TextIOBase):
+    """Stands in for a ``sys.stderr`` that is ``None`` (``2>&-``), and drops what it is
+    given, as ``print`` and ``argparse`` do: the exit code still says what happened."""
+
+    def write(self, text: str, /) -> int:
+        return len(text)
 
 
 class _BackslashReplacingWriter:

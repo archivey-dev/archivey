@@ -11,6 +11,7 @@ ones the format would allow.
 from __future__ import annotations
 
 import os
+import stat
 import struct
 import subprocess
 import tarfile
@@ -23,16 +24,19 @@ from typing import Any, BinaryIO
 
 import pytest
 
-from archivey import open_archive
-from archivey.config import ArchiveyConfig
+from archivey import ArchiveReader, open_archive
+from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticPolicy,
 )
 from archivey.exceptions import (
+    ArchiveyUsageError,
     CorruptionError,
+    DiagnosticRaisedError,
     FilterRejectionError,
     LinkTargetNotFoundError,
+    ResourceLimitError,
 )
 from archivey.internal.backends import directory_reader
 from archivey.internal.backends.rar import parser as rar_parser
@@ -44,8 +48,13 @@ from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT,
     IO_REPARSE_TAG_SYMLINK,
+    create_junction,
+    is_junction,
+    is_link,
+    junction_reparse_data,
     parse_reparse_data,
     reparse_payload_length,
+    shorten_reparse_data,
 )
 from archivey.types import (
     ArchiveMember,
@@ -89,6 +98,57 @@ def test_junction_buffer_yields_the_target_and_the_flag() -> None:
     assert parsed is not None
     assert parsed.is_junction
     assert parsed.target == "C:/tree/target"
+
+
+def test_a_junction_buffer_is_the_one_windows_lays_out() -> None:
+    target = "C:\\tree\\targ\U0001f600t"
+    data = junction_reparse_data(target)
+    assert data == _reparse_buffer(
+        IO_REPARSE_TAG_MOUNT_POINT, "\\??\\" + target, target
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "real",
+        "\\real",
+        "C:real",
+        "\\\\server\\share\\dir",
+        "\\\\?\\Volume{b75e2c83-0000-0000-0000-602f00000000}\\",
+        "C:\\out\\..\\real",
+        pytest.param("C:\\" + "x" * 9000, id="past-the-buffer-limit"),
+        # Past the 16-bit fields that hold the names' lengths.
+        pytest.param("C:\\" + "x" * 40000, id="past-16-bits"),
+    ],
+)
+def test_a_target_no_junction_can_have_is_refused(target: str) -> None:
+    with pytest.raises(OSError):
+        junction_reparse_data(target)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
+@pytest.mark.parametrize("exists", [True, False], ids=["target", "dangling"])
+def test_a_junction_is_created(tmp_path: Path, exists: bool) -> None:
+    target = tmp_path.resolve() / "real"
+    if exists:
+        target.mkdir()
+        (target / "f").write_bytes(b"x")
+    link = tmp_path / "ln"
+    create_junction(link, str(target))
+    st = os.lstat(link)
+    assert is_junction(st)
+    assert is_link(link, st)
+    assert os.readlink(link).removeprefix("\\\\?\\") == str(target)
+    assert os.path.isdir(link) is exists
+    if exists:
+        assert os.listdir(link) == ["f"]
+
+
+def test_a_junction_that_cannot_be_made_leaves_nothing(tmp_path: Path) -> None:
+    with pytest.raises(OSError):
+        create_junction(tmp_path / "ln", "\\\\server\\share")
+    assert os.listdir(tmp_path) == []
 
 
 def test_symlink_buffer_is_not_a_junction() -> None:
@@ -845,6 +905,133 @@ def test_a_7z_pass_still_reads_a_real_link_buffer_as_a_link(tmp_path: Path) -> N
     assert link.link_target == "C:/target"
 
 
+# A symlink buffer of 64 KiB whose names are both empty, and one that a byte past its
+# declared end makes no link buffer.
+_BIG_NAMELESS = struct.pack("<IHH", IO_REPARSE_TAG_SYMLINK, 0xFFF0, 0) + bytes(0xFFF0)
+_BIG_NO_BUFFER = _BIG_NAMELESS + b"P"
+_BIG_NAMED = (
+    struct.pack("<IHHHHHHI", IO_REPARSE_TAG_SYMLINK, 0xFFF0, 0, 0, 0, 0, 2, 0)
+    + "t".encode("utf-16-le")
+    + bytes(0xFFF0 - 14)
+)
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["members", "stream"])
+@pytest.mark.parametrize(
+    ("buffer", "expected"),
+    [
+        pytest.param(_BIG_NAMELESS, (MemberType.SYMLINK, None), id="nameless"),
+        pytest.param(_BIG_NO_BUFFER, (MemberType.FILE, None), id="no-link-buffer"),
+        pytest.param(_BIG_NAMED, (MemberType.SYMLINK, "t"), id="padded-name"),
+    ],
+)
+def test_reparse_buffers_a_7z_reads_ahead_do_not_pile_up(
+    tmp_path: Path,
+    streaming: bool,
+    buffer: bytes,
+    expected: tuple[MemberType, str | None],
+) -> None:
+    """The reader reads every link of a folder before it resolves the first, up to
+    64 KiB each. It keeps what the parse uses, so the listing stays small."""
+    count = 200
+    attributes = 0x20 | FILE_ATTRIBUTE_REPARSE_POINT
+    archive = tmp_path / "links.7z"
+    _sevenzip_with_members(
+        archive, [(f"l{i}", attributes, buffer) for i in range(count)]
+    )
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1 << 20))
+    members: list[ArchiveMember] = []
+
+    def listing() -> None:
+        with open_archive(archive, streaming=streaming, config=config) as reader:
+            if streaming:
+                for _ in reader.stream_members():
+                    pass
+                members[:] = reader.members_report().members
+            else:
+                members[:] = reader.members()
+
+    listing()  # what the first open imports is not part of the peak
+    assert traced_peak(listing) < 4 << 20
+    assert [(member.type, member.link_target) for member in members] == (
+        [expected] * count
+    )
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["members", "stream"])
+def test_link_targets_a_7z_reads_ahead_count_as_metadata(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The targets kept for later are refused at ``max_metadata_bytes`` before the rest
+    are read, a second call refuses again, and just enough budget lists them all."""
+    count = 50
+    target = b"t" * 4000
+    archive = tmp_path / "links.7z"
+    _sevenzip_with_members(
+        archive,
+        [(f"l{i}", 0x8000 | (0o120777 << 16), target) for i in range(count)],
+    )
+
+    def listing(reader: ArchiveReader) -> list[ArchiveMember]:
+        if not streaming:
+            return reader.members()
+        for _ in reader.stream_members():
+            pass
+        return reader.members_report().members
+
+    def config(cap: int) -> ArchiveyConfig:
+        return ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=cap))
+
+    with open_archive(
+        archive, streaming=streaming, config=config(10 * len(target))
+    ) as reader:
+        # A streaming reader takes one pass only.
+        for _ in range(1 if streaming else 3):
+            with pytest.raises(ResourceLimitError, match="link targets read ahead"):
+                listing(reader)
+    enough = config(count * len(target) + 1000)
+    with open_archive(archive, streaming=streaming, config=enough) as reader:
+        targets = [member.link_target for member in listing(reader)]
+    assert targets == [target.decode()] * count
+
+
+@pytest.mark.parametrize("junction", [False, True], ids=["symlink", "junction"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "C:\\target",
+        "\\??\\C:\\dir",
+        "\\??\\UNC\\srv\\share",
+        "\\??\\\\??\\x",
+        "lone\ud800",
+        "\U0001f600" * 5,
+    ],
+)
+def test_a_shortened_buffer_parses_as_the_whole_one(name: str, junction: bool) -> None:
+    tag = IO_REPARSE_TAG_MOUNT_POINT if junction else IO_REPARSE_TAG_SYMLINK
+    path = name.encode("utf-16-le", errors="surrogatepass")
+    names = struct.pack("<HHHH", 6, len(path), 0, 0)
+    flags = b"" if junction else bytes(4)
+    body = names + flags + b"pad..." + path + bytes(5000)
+    for declared, data in ((len(body), body), (len(body) + 9, body), (1, body)):
+        whole = struct.pack("<IHH", tag, declared, 0) + data
+        short = shorten_reparse_data(whole, MAX_LINK_TARGET_BYTES)
+        assert parse_reparse_data(short) == parse_reparse_data(whole)
+        assert len(short) <= 20 + len(path)
+    assert shorten_reparse_data(b"", MAX_LINK_TARGET_BYTES) == b""
+
+
+@pytest.mark.parametrize("prefix", ["", "\\??\\", "\\??\\UNC\\"])
+def test_a_shortened_name_past_the_cap_stays_past_it(prefix: str) -> None:
+    whole = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "", prefix + "x" * 20_000)
+    short = shorten_reparse_data(whole, MAX_LINK_TARGET_BYTES)
+    parsed = parse_reparse_data(short)
+    assert parsed is not None
+    assert len(parsed.target) > MAX_LINK_TARGET_BYTES
+    assert len(short) < 3 * MAX_LINK_TARGET_BYTES
+
+
 def test_a_unc_symlink_is_blocked_at_extraction(tmp_path: Path) -> None:
     """A UNC target leaves the destination on Windows, so extraction refuses the link
     on every OS.
@@ -874,8 +1061,8 @@ def test_a_unc_symlink_is_blocked_at_extraction(tmp_path: Path) -> None:
 def test_a_stored_junction_buffer_sets_the_flag(tmp_path: Path) -> None:
     """No Windows tool writes this, but the format allows it and the reader handles it.
 
-    This is the one path on which the `archive-data-model` junction promise can be
-    kept, so it is worth having even though the probe found nothing that produces it.
+    This is the one path on which the junction promise of `topics/member-model.md` can
+    be kept, so it is worth having even though the probe found nothing that produces it.
     """
     archive = tmp_path / "stored_junction.zip"
     _zip_with_reparse_member(
@@ -1571,6 +1758,35 @@ def test_a_streaming_symlink_is_written(tmp_path: Path) -> None:
     assert by_name["target.txt"].status is ExtractionStatus.EXTRACTED
 
 
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("\\\\?\\C:\\elsewhere", True),
+        ("\\\\?\\Volume{0c4a4d5e-0000-0000-0000-100000000000}\\", False),
+        ("\\\\?\\Volume{0c4a4d5e-0000-0000-0000-100000000000}\\some\\dir", True),
+        (None, False),  # its target cannot be read, so it may be a mounted volume
+    ],
+    ids=["junction", "mounted-volume", "junction-on-volume-path", "unreadable"],
+)
+def test_a_junction_is_a_link_and_a_mounted_volume_a_directory(
+    monkeypatch: pytest.MonkeyPatch, target: str | None, expected: bool
+) -> None:
+    # Both have the tag of a junction; only the target tells them apart. Simulated:
+    # mounting a volume needs an administrator.
+    def readlink(path: object) -> str:
+        if target is None:
+            raise PermissionError("unreadable")
+        return target
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    st: Any = SimpleNamespace(
+        st_mode=stat.S_IFDIR | 0o777, st_reparse_tag=IO_REPARSE_TAG_MOUNT_POINT
+    )
+    assert is_link("j", st) is expected
+    plain_directory: Any = SimpleNamespace(st_mode=stat.S_IFDIR | 0o777)
+    assert is_link("d", plain_directory) is False
+
+
 def _unavailable_reasons(opened: object) -> list[str]:
     """The `reason` of every `SYMLINK_TARGET_UNAVAILABLE` the reader has emitted."""
     return [
@@ -1578,3 +1794,88 @@ def _unavailable_reasons(opened: object) -> list[str]:
         for d in opened.diagnostics.retained  # type: ignore[attr-defined]
         if d.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
     ]
+
+
+_ORDINARY_CONTENT = b"some file content"
+
+
+@pytest.mark.parametrize("fmt", ["zip", "7z"])
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        pytest.param(
+            _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "a\u202eb", "a\u202eb"),
+            DiagnosticCode.MEMBER_NAME_BIDI_CONTROL,
+            id="bidi",
+        ),
+        pytest.param(
+            _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "", ""),
+            DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
+            id="nameless",
+        ),
+        pytest.param(
+            _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "x" * 9000, "x" * 9000),
+            DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
+            id="too-long",
+        ),
+        pytest.param(
+            _ORDINARY_CONTENT,
+            DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
+            id="not-a-link",
+        ),
+    ],
+)
+def test_a_strict_policy_refuses_a_reparse_target_on_every_listing(
+    tmp_path: Path, fmt: str, data: bytes, code: DiagnosticCode
+) -> None:
+    """The refusal holds for each listing call, and what it is about is one
+    occurrence, so it counts once."""
+    path = tmp_path / f"a.{fmt}"
+    if fmt == "zip":
+        _zip_with_reparse_member(
+            path, name="link", attributes=FILE_ATTRIBUTE_REPARSE_POINT, data=data
+        )
+    else:
+        _sevenzip_with_members(path, [("link", FILE_ATTRIBUTE_REPARSE_POINT, data)])
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(path, config=config) as reader:
+        for _ in range(3):
+            with pytest.raises(DiagnosticRaisedError) as caught:
+                reader.members()
+            assert caught.value.diagnostic.code is code
+        assert reader.diagnostics.counts[code] == 1
+
+
+def test_a_retyped_member_extracts_from_another_readers_callback(
+    tmp_path: Path,
+) -> None:
+    """``extract_all()`` opens a member that turned out to be a file itself, and closes
+    that stream itself: a close a callback may not make is not in play."""
+    inner, outer = tmp_path / "inner.zip", tmp_path / "outer.zip"
+    _zip_with_reparse_member(
+        inner,
+        name="link",
+        attributes=FILE_ATTRIBUTE_REPARSE_POINT,
+        data=_ORDINARY_CONTENT,
+    )
+    with zipfile.ZipFile(outer, "w") as zf:
+        zf.writestr("q", b"q")
+    outcomes: list[bytes | ArchiveyUsageError] = []
+
+    def nested(member: ArchiveMember) -> ArchiveMember:
+        dest = tmp_path / "nested"
+        try:
+            with open_archive(
+                inner, config=ArchiveyConfig(read_link_targets=False)
+            ) as reader:
+                (result,) = reader.extract_all(dest)
+        except ArchiveyUsageError as exc:
+            outcomes.append(exc)
+        else:
+            assert result.path is not None
+            outcomes.append(result.path.read_bytes())
+        return member
+
+    with open_archive(outer) as reader:
+        reader.extract_all(tmp_path / "out", filter=nested)
+    assert outcomes == [_ORDINARY_CONTENT]

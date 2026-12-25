@@ -57,13 +57,14 @@ def _module(name: str) -> str:
 @each_package
 def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
-    the copy has to be right. ``speedup_codecs`` is archivey's alone."""
+    the copy has to be right. ``speedup_codecs`` and ``optional_codecs`` are
+    archivey's alone."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
     assert manifest.compatible
     hinted = [
-        dataclasses.replace(hint, handler="", speedup_codecs=())
+        dataclasses.replace(hint, handler="", speedup_codecs=(), optional_codecs=())
         for hint in HINTED_FORMATS
         if hint.handler == name
     ]

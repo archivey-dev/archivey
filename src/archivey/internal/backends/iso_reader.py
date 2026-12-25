@@ -27,8 +27,8 @@ How a listing is built:
    UTF-16 identifier. Plain ISO 9660 takes its identifier. A Rock Ridge or plain name
    is bytes in no declared charset: it decodes as UTF-8, else with ``fallback_encoding``. A
    Rock Ridge name that neither decodes takes the name of the same file in the Joliet
-   tree, when the two line up. Any other name keeps its bytes as
-   ``surrogateescape``.
+   tree, when the two line up, else the guess of ``fallback_encoding="auto"``. Any
+   other name keeps its bytes as ``surrogateescape``.
 3. :meth:`IsoReader._make_member` turns each entry into an ``ArchiveMember``: mode,
    owner and times come from the Rock Ridge ``PX`` and ``TF`` entries when present, the
    modification time from the directory record's date otherwise.
@@ -60,6 +60,7 @@ from typing import (
     TYPE_CHECKING,
     BinaryIO,
     Literal,
+    NamedTuple,
     TypeVar,
     cast,
 )
@@ -292,6 +293,13 @@ _MIN_GPT_HEADER_SIZE = 92
 # An MBR entry of this type says "a GPT describes this disk" and spans the whole
 # medium, often as 0xFFFFFFFF sectors; it lists no partition of its own.
 _MBR_PROTECTIVE = 0xEE
+
+
+# The blocks an image may lack at its end with no report while its files are whole:
+# the padding mkisofs, genisoimage and xorriso add, which the volume space counts. It is
+# there because reads near the end of a CD track can fail (read-ahead, and the run-out
+# blocks of a track-at-once disc), so a copy of a disc can stop inside it.
+_MAX_MISSING_PADDING = 150
 
 
 def _image_end(fp: BinaryIO, *, volume_end: int, image_length: int) -> int:
@@ -705,6 +713,18 @@ class _ZisofsStream(io.RawIOBase):
                 super().close()
 
 
+class _WalkedFile(NamedTuple):
+    """A file of one directory, held while the directory's files are ordered."""
+
+    name: str
+    raw_name: bytes
+    entry: IsoEntry
+    fallback: str | None
+    # The name without its version, and the version (``IsoReader._split_version``).
+    presented: str
+    version: int | None
+
+
 class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     """Reads an ISO 9660 image: Rock Ridge, UDF, Joliet or plain ISO 9660.
 
@@ -719,9 +739,8 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self._source = source
         self._archive_name = context.archive_name
         self._format = ArchiveFormat.ISO
-        encoding = context.encoding
         config = context.config
-        self._encoding = encoding
+        self._names = context._names
         # The Joliet tree's files by extent, and by extent and the ASCII runs of their
         # name, built the first time a Rock Ridge name is not UTF-8 and ``fallback_encoding``
         # does not decode it. The keys are entries of ``self._volume``, which the
@@ -784,6 +803,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                 self._namespace = "joliet"
             else:
                 self._namespace = "iso9660"
+            self._report_cut()
             self._report_trailing_data()
         except BaseException:
             # No reader is returned for anyone to close, so release the view now. The
@@ -935,6 +955,43 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             ),
         )
 
+    def _report_cut(self) -> None:
+        """Report an image that ends before its volume space does, as a partial
+        download leaves it.
+
+        ``ARCHIVE_EOF_MARKER_MISSING`` with ``expected_marker="end_of_volume_space"``:
+        a warning by default, refused under ``DiagnosticPolicy.STRICT``. Up to
+        ``_MAX_MISSING_PADDING`` missing blocks are silent when every file listed in
+        the primary tree is whole. A raw or ``.cue`` image is not checked: it holds
+        tracks of a disc, and what a data track's volume says of the disc's size was
+        not checked against real ones.
+        """
+        volume = self._volume
+        if volume is None or isinstance(self._source, (CookedSource, DiscSource)):
+            return
+        declared = volume.space_size * volume.block_size
+        missing = declared - self._image_length
+        if missing <= 0 or (
+            not volume.data_cut and missing <= _MAX_MISSING_PADDING * volume.block_size
+        ):
+            return
+        self._context.report(
+            DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING,
+            (
+                f"ISO image is cut short: its volume space is {declared} bytes and the "
+                f"file holds {self._image_length}. The listing is what the image "
+                "declares; reading a file past the cut raises TruncatedError."
+            ),
+            ArchiveEofContext(
+                archive_name=self._archive_name,
+                format="iso",
+                expected_marker="end_of_volume_space",
+                expected_bytes=declared,
+                observed_bytes=self._image_length,
+                observed_kind="short",
+            ),
+        )
+
     def _report_trailing_data(self) -> None:
         """Report a non-zero byte after the end of the image, as DR-3 asks.
 
@@ -1024,23 +1081,24 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         only the later one current. A superseded version is presented by its stored
         spelling (see ``_make_member``), so the two stay apart there.
         """
-        rel = ns_path.lstrip("/")
+        return self._split_relative(ns_path.lstrip("/"))
+
+    def _split_relative(self, rel: str) -> tuple[str, int | None]:
+        """:meth:`_split_version` for a path without its leading ``/``, or for one
+        name of a directory."""
         if self._namespace == "rock_ridge":
             return rel, None
         parent, sep, base = rel.rpartition("/")
         stem, version = _strip_version(base, listed=True)
         return parent + sep + stem, version
 
-    def _version_order(
-        self, item: tuple[str, bytes, IsoEntry, str | None]
-    ) -> tuple[str, int]:
+    @staticmethod
+    def _version_order(file: _WalkedFile) -> tuple[str, int]:
         """Sort key putting each plain-ISO name's versions in ascending order."""
-        presented, version = self._split_version(item[0])
-        return presented, version or 0
+        return file.presented, file.version or 0
 
-    def _group_versions(
-        self, files: list[tuple[str, bytes, IsoEntry, str | None]]
-    ) -> list[tuple[str, bytes, IsoEntry, str | None]]:
+    @staticmethod
+    def _group_versions(files: list[_WalkedFile]) -> list[_WalkedFile]:
         """``files`` in record order, each name's versions together in ascending order.
 
         For Joliet. The versions of one name move to where its first record is, so the
@@ -1049,9 +1107,8 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """
         first_at: dict[str, int] = {}
         keys: list[tuple[int, int]] = []
-        for index, (path, _, _, _) in enumerate(files):
-            presented, version = self._split_version(path)
-            keys.append((first_at.setdefault(presented, index), version or 0))
+        for index, file in enumerate(files):
+            keys.append((first_at.setdefault(file.presented, index), file.version or 0))
         order = sorted(range(len(files)), key=keys.__getitem__)
         return [files[i] for i in order]
 
@@ -1072,13 +1129,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         bytes that are not valid UTF-8 are decoded with ``fallback_encoding`` when the
         caller gave one (that codec), as TAR does for its names, then by the name of
         the Joliet counterpart of the Rock Ridge record ``rr_entry`` when one is given
-        (``_joliet_name``; codec ``""``, since no codec decoded these bytes), and with
-        UTF-8 and ``surrogateescape`` otherwise (``"surrogateescape"``).
-
-        Decoding always returns. A codec ``open_archive`` accepted can still fail on
-        these bytes (``utf-32`` on a length that is not a multiple of four, or
-        ``idna``, which has no ``surrogateescape``); the name then decodes as it would
-        with no ``fallback_encoding``.
+        (``_joliet_name``; codec ``""``, since no codec decoded these bytes), then by
+        the guess under ``fallback_encoding="auto"`` (the guessed codec), and with
+        UTF-8 and ``surrogateescape`` otherwise (``"surrogateescape"``). The Joliet name
+        comes before the guess: the image's writer converted it from the same name.
         """
         known = self._decode_known_and_codec(raw)
         if known is not None:
@@ -1090,6 +1144,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             borrowed = self._joliet_name(rr_entry, raw)
             if borrowed is not None:
                 return borrowed, ""
+        if self._names.guesses:
+            guessed = self._names.decode_path(raw)
+            if guessed is not None:
+                return guessed
         return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def _decode_known(self, raw: bytes) -> str | None:
@@ -1101,17 +1159,11 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """``raw`` as UTF-8 (codec ``None``), else with ``fallback_encoding`` (that
         codec); ``None`` when neither applies."""
         try:
-            return raw.decode("utf-8"), None
+            text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            pass
-        if self._encoding is not None:
-            try:
-                return raw.decode(self._encoding, errors="surrogateescape"), (
-                    self._encoding
-                )
-            except UnicodeError:
-                pass
-        return None
+            return self._names.decode_text(raw)
+        self._names.note_utf8(raw, text)
+        return text, None
 
     def _joliet_name(self, entry: IsoEntry, raw: bytes) -> str | None:
         """The Joliet name of the file or directory a Rock Ridge entry describes.
@@ -1408,45 +1460,64 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         stack: list[tuple[str, bytes, IsoEntry, str | None]] = [("/", b"", root, None)]
         while stack:
             dirpath, raw_dirpath, directory, dir_fallback = stack.pop()
-            # Each listing keeps its own name's provenance beside its path: two
-            # ``CL`` placeholders can resolve to one entry under different names.
+            at_root = dirpath == "/"
+            # Names only: a path is joined as it is yielded, so ``max_metadata_bytes``
+            # weighs each one before the next is built. All of a wide directory's
+            # paths under a long one would take gigabytes. Each listing keeps its own
+            # name's provenance: two ``CL`` placeholders can resolve to one entry
+            # under different names.
             dirs: list[tuple[str, bytes, IsoEntry, str | None]] = []
-            files: list[tuple[str, bytes, IsoEntry, str | None]] = []
+            files: list[_WalkedFile] = []
             for child, named in self._children(directory, use_rr):
-                if (
-                    use_rr
-                    and dirpath == "/"
-                    and child.is_dir
-                    and self._is_rr_moved(child)
-                ):
+                if use_rr and at_root and child.is_dir and self._is_rr_moved(child):
                     continue
                 name, raw_name, fallback = self._entry_name(named)
-                path = self._join(dirpath, name)
-                raw_path = raw_name if dirpath == "/" else raw_dirpath + b"/" + raw_name
                 # A borrowed Joliet name ("") does not hide a codec a shallower
                 # component used: no codec decoded it, but one decoded the path.
                 if fallback is None or (fallback == "" and dir_fallback):
                     fallback = dir_fallback
-                (dirs if child.is_dir else files).append(
-                    (path, raw_path, child, fallback)
+                if child.is_dir:
+                    dirs.append((name, raw_name, child, fallback))
+                    continue
+                # Siblings share their directory's path, so their names alone order
+                # and group them as their paths would; a path's leading ``/`` is
+                # stripped, so in the root the name's own is too.
+                presented, version = self._split_relative(
+                    name.lstrip("/") if at_root else name
+                )
+                files.append(
+                    _WalkedFile(name, raw_name, child, fallback, presented, version)
                 )
             if self._namespace == "iso9660":
                 files.sort(key=self._version_order)
             elif self._namespace == "joliet":
                 files = self._group_versions(files)
             newest: dict[str, int] = {}
-            for path, _, _, _ in files:
-                presented, version = self._split_version(path)
-                if version is not None:
-                    newest[presented] = max(newest.get(presented, version), version)
-            for path, raw_path, entry, fallback in dirs:
+            for file in files:
+                if file.version is not None:
+                    newest[file.presented] = max(
+                        newest.get(file.presented, file.version), file.version
+                    )
+            raw_prefix = b"" if at_root else raw_dirpath + b"/"
+            entered: list[tuple[str, bytes, IsoEntry, str | None]] = []
+            for name, raw_name, entry, fallback in dirs:
+                path, raw_path = self._join(dirpath, name), raw_prefix + raw_name
                 yield path, raw_path, entry, False, fallback
-            for path, raw_path, entry, fallback in files:
-                presented, version = self._split_version(path)
-                superseded = version is not None and version < newest[presented]
-                yield path, raw_path, entry, superseded, fallback
-            for path, raw_path, entry, fallback in reversed(dirs):
-                if entry.children is None or entry.extent in seen_extents:
+                if entry.children is not None:
+                    entered.append((path, raw_path, entry, fallback))
+            for file in files:
+                superseded = (
+                    file.version is not None and file.version < newest[file.presented]
+                )
+                yield (
+                    self._join(dirpath, file.name),
+                    raw_prefix + file.raw_name,
+                    file.entry,
+                    superseded,
+                    file.fallback,
+                )
+            for path, raw_path, entry, fallback in reversed(entered):
+                if entry.extent in seen_extents:
                     continue
                 seen_extents.add(entry.extent)
                 stack.append((path, raw_path, entry, fallback))
@@ -2076,15 +2147,19 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         component that names an entry here decodes the way that entry's own name does,
         Joliet fallback included, so a link to ``caf\\xe9.txt`` reads ``café.txt`` when
         the file lists as ``café.txt``. An absolute target points outside the image and
-        a component that names nothing here has no entry to ask, so both are escaped.
+        a component that names nothing here has no entry to ask, so both are guessed
+        under ``fallback_encoding="auto"`` and escaped otherwise.
         """
         decoded = self._decode_known(target)
         if decoded is not None:
             return decoded
         volume = self._volume
-        if target.startswith(b"/") or volume is None or volume.joliet is None:
+        absolute = target.startswith(b"/")
+        if not self._names.guesses and (
+            absolute or volume is None or volume.joliet is None
+        ):
             return target.decode("utf-8", errors="surrogateescape")
-        directory: IsoEntry | None = entry.parent
+        directory: IsoEntry | None = None if absolute else entry.parent
         parts: list[str] = []
         for component in target.split(b"/"):
             here = self._rock_ridge_child(directory, component)
@@ -2159,6 +2234,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         # cut with TruncatedError. A zisofs file cut there fails at the block that is
         # cut, as a TruncatedError from the decoder.
         entry = locator
+        if entry.interleaved:
+            raise UnsupportedFeatureError(
+                f"ISO member {quoted(member.name)} is stored interleaved, in units with "
+                "gaps between them; reading it is not supported",
+                source_format=self._format,
+                archive_name=self._archive_name,
+            )
         zisofs = None if entry.rr is None else entry.rr.zisofs
         if zisofs is not None:
             refusal = _zisofs_refusal(zisofs)
@@ -2283,7 +2365,11 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         # the space padding the standard defines is removed, and before the decode, so
         # a multi-byte encoding= never meets the padding and a label's own trailing
         # character (a no-break space, say) stays.
-        volume_id = self._decode_bytes_name(self._volume.volume_identifier.rstrip(b" "))
+        # It is never guessed under "auto": it is not a member's name, and what it says
+        # must not depend on whether the members were listed first.
+        volume_id = self._context.decode_name(
+            self._volume.volume_identifier.rstrip(b" ")
+        )
         return ReaderArchiveInfo(
             # ISO 9660 stores no interchange level.
             format_version=None,

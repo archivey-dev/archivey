@@ -935,7 +935,7 @@ def test_explicit_format_bypasses_detection() -> None:
 
 # ---------------------------------------------------------------------------
 # Corrupt / truncated input -> CorruptionError / TruncatedError end-to-end.
-# (Per-format slice of testing-contract's adversarial-corpus requirement, pulled
+# (Per-format slice of the "Mutation" layer in topics/testing.md, pulled
 # forward so the backend wires the codec layer's translation through correctly.
 # gzip is used because it is always available: zero-dep stdlib.)
 # ---------------------------------------------------------------------------
@@ -964,7 +964,7 @@ def test_truncated_gzip_raises_truncated() -> None:
 
 
 def test_truncation_is_caught_as_corruption() -> None:
-    # The error-handling spec's row: data that ends early raises TruncatedError, and
+    # topics/errors.md's row: data that ends early raises TruncatedError, and
     # ``except CorruptionError`` catches it.
     assert issubclass(TruncatedError, CorruptionError)
     full = gzip.compress(b"streamed payload" * 1000)
@@ -1085,7 +1085,8 @@ def test_xz_seek_across_blocks_through_open_archive(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # Open-time validation: a source that is not decodable as the claimed codec raises
-# from open_archive, not from a later read (format-single-file-compressors).
+# from open_archive, not from a later read (dev-docs/formats/single-file.md,
+# Guarantees).
 # ---------------------------------------------------------------------------
 
 
@@ -1495,7 +1496,7 @@ def test_open_with_accelerator_on_reports_a_zlib_header_rapidgzip_refuses(
     compressor = zlib.compressobj(zdict=b"dictionary bytes here")
     path = tmp_path / "data.zz"
     path.write_bytes(compressor.compress(b"payload") + compressor.flush())
-    with pytest.raises(CorruptionError):
+    with pytest.raises(UnsupportedFeatureError, match="preset dictionary"):
         open_archive(path, config=ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON))
 
 

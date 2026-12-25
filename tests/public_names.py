@@ -36,8 +36,8 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
 
 
 # The stub scan's names a reader behind a stub uses until core runs the scan from the
-# entry: the hit validator's outcome and peek, the scan at open, and the file offset
-# for a message.
+# entry: the hit validator's outcome and peek, the scan at open, the file offset
+# for a message, and whether a byte after the archive is the program's.
 _SFX_NAMES = frozenset(
     {
         "VALIDATOR_PEEK_MAX",
@@ -45,6 +45,7 @@ _SFX_NAMES = frozenset(
         "PeekSource",
         "ScanNeedle",
         "ShortPeek",
+        "data_after_program",
         "file_offset",
         "rebased_source",
         "scan_miss_error",
@@ -58,8 +59,8 @@ def assert_only_public_archivey(
 ) -> None:
     """Every archivey name the module imports is public, comes from one of
     ``siblings``, the modules that leave core in the same package, or is one of the
-    salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), which
-    have no plugin hook yet. Core registers the
+    salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), or
+    ``take_watched``, which have no plugin hook yet. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
     carries its own ``override`` shim, as a format from outside would. A module of a
     separate package (``in_core`` false) gets no such exception."""
@@ -83,6 +84,10 @@ def assert_only_public_archivey(
             # 4.8). Until then a reader that may sit behind a stub (LHA) runs the
             # scan for a forced ``format=`` and validates a hit with these names.
             assert name in _SFX_NAMES, name
+            continue
+        if module == "archivey.internal.watched_take":
+            # makeself's digests over an inner archive's stored bytes.
+            assert name == "take_watched", name
             continue
         assert module in public, module
         assert name in public[module], (module, name)

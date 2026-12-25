@@ -104,21 +104,12 @@ class RarPasswords:
             return _password_as_str(password)
         return None
 
-    def checked(
-        self,
-        enc: RarEncryptionInfo,
-        member: ArchiveMember | None,
-        *,
-        ask_provider: bool,
-    ) -> bytes | None:
+    def checked(self, enc: RarEncryptionInfo, member: ArchiveMember) -> bytes:
         """The candidate ``enc``'s PswCheck accepts, found by trying them in order.
 
-        ``enc`` must pass ``rar.reader._psw_check_usable``. With ``ask_provider``
-        this is the ordinary per-unit attempt (known-good, then the list, then the
-        provider) and exhaustion raises ``_PasswordCandidatesExhausted``. Without it,
-        only the concrete candidates are tried and ``None`` means none matched: a
-        caller that must not prompt (building a digest check for a member nobody read
-        yet) still gets the right password when the caller listed it, just not first.
+        ``enc`` must pass ``rar.reader._psw_check_usable``. This is the ordinary
+        per-unit attempt (known-good, then the list, then the provider) and exhaustion
+        raises ``_PasswordCandidatesExhausted``.
         """
         assert enc.check_value is not None
         check_value = enc.check_value
@@ -142,17 +133,7 @@ class RarPasswords:
                 ) from None
             return password
 
-        if ask_provider:
-            found = self.candidates.attempt(member, check)
-        else:
-            for password in self.candidates.iter_candidates():
-                try:
-                    found = check(password)
-                except EncryptionError:
-                    continue
-                break
-            if found is None:
-                return None
+        found = self.candidates.attempt(member, check)
         self._checked[key] = found
         return found
 
@@ -167,7 +148,7 @@ class RarPasswords:
         if not self.candidates.has_passwords():
             return None
         try:
-            found = self.checked(enc, member, ask_provider=True)
+            found = self.checked(enc, member)
         except _PasswordCandidatesExhausted as exc:
             raise EncryptionError(
                 raw_message_of(exc),
@@ -175,7 +156,6 @@ class RarPasswords:
                 member_name=member.name,
                 source_format=ArchiveFormat.RAR,
             ) from exc
-        assert found is not None
         return _password_as_str(found)
 
     def judged(

@@ -33,6 +33,7 @@ from archivey import (
     MemberType,
     ResourceLimitError,
     StreamFormat,
+    TruncatedError,
     open_archive,
 )
 from archivey.config import ArchiveyConfig, DecoderLimits, PasswordRequest
@@ -1209,6 +1210,43 @@ def test_a_data_walk_uses_its_own_verdict(toyw: None, tmp_path: Path) -> None:
         with pytest.raises(EncryptionError) as raised:
             reader.read("a")
     assert is_unverified_data_error(raised.value)
+
+
+def test_short_output_under_an_inconclusive_password_names_both_causes(
+    toyx: type[ToyXReader], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Too few bytes is the same doubt as a wrong checksum, and the message does not
+    say that a checksum failed."""
+    original = ToyXReader.open_member
+
+    def open_member(self: ToyXReader, member: ArchiveMember, locator: Any) -> Any:
+        request = original(self, member, locator)
+        assert isinstance(request, NeedsPassword)
+        then = request.then
+        assert then is not None
+
+        def short(key: bytes, verdict: PasswordConfirmVerdict) -> MemberData:
+            data = then(key, verdict)
+            data.stream.close()
+            cut = self._source.view(locator.offset, locator.size - 2)
+            return data._replace(stream=cut, unlocked=INCONCLUSIVE)
+
+        return request.__class__(
+            request.what,
+            request.check,
+            full_check=request.full_check,
+            member=request.member,
+            then=short,
+        )
+
+    monkeypatch.setattr(ToyXReader, "open_member", open_member)
+    with (
+        open_archive(_one(tmp_path), password="right") as reader,
+        pytest.raises(EncryptionError, match="its size or checksum") as raised,
+    ):
+        reader.read("a.txt")
+    assert is_unverified_data_error(raised.value)
+    assert isinstance(raised.value.__cause__, TruncatedError)
 
 
 def test_an_indexed_respawn_that_becomes_inconclusive_is_watched(

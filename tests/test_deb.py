@@ -8,6 +8,7 @@ import bz2
 import hashlib
 import io
 import lzma
+import random
 import tarfile
 import time
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 import archivey
 from archivey import (
     ArchiveFormat,
+    ArchiveyConfig,
     CorruptionError,
     MemberType,
     ResourceLimitError,
@@ -26,7 +28,7 @@ from archivey import (
     open_archive,
 )
 from archivey.diagnostics import DiagnosticCode, DigestContext
-from archivey.types import HashAlgorithm, Verification
+from archivey.types import ExtractionStatus, HashAlgorithm, Verification
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
@@ -253,6 +255,42 @@ def test_a_wrong_md5_fails_the_read() -> None:
         assert reader.read("usr/b") == FILES["usr/b"]
         with pytest.raises(CorruptionError):
             reader.read("usr/a")
+
+
+@pytest.mark.parametrize("fallback", [None, "cp932", "auto"])
+def test_md5sums_match_names_that_are_not_utf8(fallback: str | None) -> None:
+    # The data tar guesses its names' encoding after md5sums is read.
+    raw_names = [n.encode("cp932") for n in ("usr/呆", "usr/日本語の資料フォルダ.txt")]
+    names = [raw.decode("utf-8", "surrogateescape") for raw in raw_names]
+    good = hashlib.md5(b"good").hexdigest().encode()
+    lines = [good + b"  " + raw_names[0], b"z" * 32 + b"  " + raw_names[1]]
+    package = _deb(
+        control=[("./control", CONTROL), ("./md5sums", b"\n".join(lines))],
+        data=[(f"./{name}", b"bad") for name in names],
+    )
+    config = ArchiveyConfig(fallback_encoding=fallback)
+    with open_archive(io.BytesIO(package), config=config) as archive:
+        checked, unreadable = archive.members()[-2:]
+        assert checked.hashes[HashAlgorithm.MD5] == hashlib.md5(b"good").digest()
+        assert any(
+            d.code is DiagnosticCode.DIGEST_UNVERIFIABLE for d in unreadable.diagnostics
+        )
+        with pytest.raises(CorruptionError):
+            archive.read(checked)
+
+
+def test_blank_lines_before_the_control_fields_are_skipped() -> None:
+    """dpkg-deb builds and shows such a package. The paragraph still ends at the first
+    blank line after a field."""
+    control = b"\n \n" + CONTROL + b"\nPackage: other\n"
+    raw = _deb(control=[("./", None), ("./control", control)])
+    with open_archive(io.BytesIO(raw)) as reader:
+        reader.members()
+        assert dict(reader.info.extra) == {
+            "deb.package": "tiny",
+            "deb.version": "2:1.0-3",
+            "deb.architecture": "amd64",
+        }
 
 
 def _md5sums_package(*lines: bytes) -> bytes:
@@ -1399,3 +1437,66 @@ def test_a_cut_package_raises() -> None:
             for _member, stream in reader.stream_members():
                 if stream is not None:
                     stream.read()
+
+
+def _texts(count: int) -> list[tuple[str, bytes | None]]:
+    """Files whose compressed data is spread over the whole of a small stream."""
+    rnd = random.Random(82)
+    words = [b"alpha", b"beta", b"gamma", b"delta", b"epsilon", b"zeta"]
+    return [
+        (f"m{i}", b" ".join(rnd.choice(words) for _ in range(500)))
+        for i in range(count)
+    ]
+
+
+def _files_read(
+    raw: bytes, *, pipe: bool = False, streaming: bool = False
+) -> list[str]:
+    """The ``m…`` files a pass reads whole before damage ends it."""
+    names: list[str] = []
+    with (
+        pytest.raises((TruncatedError, CorruptionError)),
+        open_archive(_source(raw, pipe), pipe=pipe, streaming=streaming) as reader,
+    ):
+        for member, stream in reader.stream_members():
+            if stream is not None and member.name.startswith("m"):
+                stream.read()
+                names.append(member.name)
+    return names
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("kind", ["gz", "xz"])
+def test_a_cut_package_gives_the_members_before_the_cut(kind: str, pipe: bool) -> None:
+    """As its data tar on its own does, cut at the same byte."""
+    inner = _tar(_texts(40), kind)
+    package = _deb(data=_texts(40), data_kind=kind)
+    cut = len(inner) // 2
+    alone = _files_read(inner[:cut])
+    assert len(alone) > 5
+    assert _files_read(package[: package.index(inner) + cut], pipe=pipe) == alone
+
+
+def test_streaming_a_damaged_package_from_a_file_gives_what_random_access_does() -> (
+    None
+):
+    inner = _tar(_texts(40), "xz")
+    package = _deb(data=_texts(40))
+    start = package.index(inner)
+    for tenth in range(2, 10):
+        damaged = bytearray(package)
+        damaged[start + len(inner) * tenth // 10] ^= 0xFF
+        expected = _files_read(bytes(damaged))
+        assert _files_read(bytes(damaged), streaming=True) == expected, tenth
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_symlink_with_no_target_does_not_stop_extraction(
+    tmp_path: Path, pipe: bool
+) -> None:
+    raw = _deb(data=[("sym@symlink", b""), ("after.txt", b"after")], data_kind="")
+    with open_archive(_source(raw, pipe), pipe=pipe) as reader:
+        report = reader.extract_all(tmp_path)
+    statuses = {result.member.name: result.status for result in report.results}
+    assert statuses["sym"] is ExtractionStatus.LINK_TARGET_UNAVAILABLE
+    assert statuses["after.txt"] is ExtractionStatus.EXTRACTED

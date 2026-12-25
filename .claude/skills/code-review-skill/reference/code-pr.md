@@ -54,9 +54,9 @@ typos. Skim the checklists below as a **mental checklist**, not by loading linke
 external prose (OpenSpec `design.md`, long PR body, `dev-docs/decisions/`, …), that is
 usually **🟡 `[important]` documentation debt in the code** — not proof you should
 have absorbed the design first. A comment that **summarizes *why* inline** and
-optionally points at a spec / decision / exploration is fine; a bare “see design.md”
-with no local reason is not. Specs and design notes explain *why we chose this
-approach*; they are a poor substitute for *why this local path exists*.
+optionally points at a handbook page / decision / exploration is fine; a bare “see
+design.md” with no local reason is not. Handbook pages and design notes explain *why we
+chose this approach*; they are a poor substitute for *why this local path exists*.
 
 **Record what pass 1 found, in the Snapshot's `Pass 1 (cold)` line** (`SKILL.md` §3):
 what the code alone did not explain, with the finding IDs, or `nothing`. Those findings
@@ -106,7 +106,7 @@ versions):
 
 Now open the narrative and contracts:
 
-1. PR description + linked issue / full OpenSpec change (proposal, delta specs,
+1. PR description + linked issue / full OpenSpec change (proposal,
    `design.md`) / `review/` brief or finding. Check each claim the PR body makes (what it
    fixes, tests, leaves alone) against the diff; a claim the diff does not bear out is a
    finding. That covers the **For dummies** section at the top of the body
@@ -119,8 +119,8 @@ Now open the narrative and contracts:
    contract-moving change, run the **values & contracts consistency check** — the same
    checklist proposals get, applied to the resulting behavior. It is the first section of
    [`reviewing-proposals.md`](reviewing-proposals.md), and the only one a code PR needs.
-3. Spec ↔ code ↔ docs: match, intentional revision, or **pause-and-ask** (§Coding and
-   contract checks) — including “self-contained and clear, but disagrees with the
+3. Handbook ↔ code ↔ docs: match, intentional revision, or **pause-and-ask** (§Coding
+   and contract checks) — including “self-contained and clear, but disagrees with the
    capability scenario / invents undecided behavior / breaks format parity.”
 4. Run a command only to reproduce or test a specific claim — not to re-run the
    gates — and then say exactly what you ran (`SKILL.md` §6).
@@ -175,7 +175,7 @@ VISION's other priorities still rank findings, below those two:
 ## "No surprises" — the standing design rule
 
 Behavior differences between formats must be **data** (`None`, explicit enums,
-documented sentinels) — never silent guesses (`openspec/project.md`, `VISION.md`).
+documented sentinels) — never silent guesses (`VISION.md`).
 
 When reviewing cross-backend changes, ask:
 
@@ -199,8 +199,8 @@ those rules PRs in this repo actually break, and how to label a break. Violating
 **review blocker**, not a style nit.
 
 - [ ] **Zero-dep core.** Core, native 7z read and RAR metadata import nothing third-party
-  at runtime; a new dependency lands as an optional extra matching `packaging-and-extras`;
-  optional imports stay lazy at the boundary
+  at runtime; a new dependency lands as an optional extra matching
+  `dev-docs/topics/packaging.md`; optional imports stay lazy at the boundary
 - [ ] **Types.** Public API and what feeds it is typed, the `py.typed` story is preserved,
   Pyrefly *and* ty stay clean, and every suppression is specific and reasoned inline
 - [ ] **Exception translation.** `ArchiveyError` subclasses via the per-reader translator;
@@ -212,8 +212,8 @@ those rules PRs in this repo actually break, and how to label a break. Violating
   consumed count
 - [ ] **Every policy bound is reachable from `ArchiveyConfig`.** A new `_MAX_…` inside a
   parser or reader is a finding *unless* the constant carries a stated structural reason
-  and a spec row (or a handbook Guarantees row where the format has no spec), which
-  CONTRIBUTING allows. Check for that reason before filing
+  and a handbook Guarantees row, which CONTRIBUTING allows. Check for that reason before
+  filing
 - [ ] **Clean-as-you-go, with no deferral.** A "we'll clean this later" shortcut is fixed
   in the PR, or split into its own PR when it is too big to fix in place; it is not parked
   in `dev-docs/IDEAS.md` or anywhere else in the repo. A shortcut with no PR behind it is debt
@@ -226,7 +226,7 @@ those rules PRs in this repo actually break, and how to label a break. Violating
   whose behaviour the PR keeps still needs a test that covers it
 - [ ] **A preview or summary reports from the run's own state**, not a re-derivation from
   per-item results; where the state is handed across the public boundary, the hand-off is
-  public or a recorded spec exception
+  public or a recorded exception
 
 ### The comment rules need a reviewer, not a checker
 
@@ -237,7 +237,7 @@ grep would miss the ones that matter and fire on the ones that do not. Read the 
 
 ### Text that shrinks or moves keeps its guards
 
-When a PR shortens, merges or moves prose (a docstring, spec, doc page, skill or agent
+When a PR shortens, merges or moves prose (a docstring, doc page, skill or agent
 guide), compare old and new sentence by sentence. Every guard ("unless", "only when"),
 quantifier ("most", "at least", "every") and scope word ("on seekable sources", "for ZIP")
 in the old text needs an equivalent in the new. A shortened rule tends to become an
@@ -253,26 +253,32 @@ this PR's" or route it elsewhere. Being in a touched *file* is not the test. A
 "fix it in this PR" on #342, #344 and #349, and "not in this PR" only where the ask was a
 cross-file sweep (#339, #353) — so this one does not need another decision packet.
 
-### Specs
+### The contract
 
-Specs are the best current description of the contract, not holy writ.
+The handbook's Guarantees, the promises in `docs/` and the tests are the contract: the
+best current description of it, not holy writ. `openspec/specs/` holds only rules that
+have not moved to a page yet.
 
-- [ ] Not every change needs one. Bugfixes, refactors, tests, tooling and docs polish
-  usually do not; a spec delta is for a moving **public or cross-format contract**
-- [ ] When a contract does move, the spec and the matching docs move in the **same** change
-- [ ] A new case under an existing requirement comes as a test, not a new scenario or
-  change folder
+- [ ] When a rule changes, its handbook page, the matching user docs and a test change
+  in the **same** PR. Bugfixes, refactors, tests and tooling usually change no rule
+- [ ] No new rule goes into `openspec/specs/`, and a PR that makes a remaining spec line
+  false corrects it
+- [ ] A new case under an existing guarantee comes as a test, not a new row or a change
+  folder
+- [ ] A PR that retires a spec maps **every** requirement and scenario to a row, a test
+  or a drop with its reason (`dev-docs/formats/README.md` §"Moving spec requirements to
+  a page"). Sample the map against the deleted text
 - [ ] Each new or changed guarantee cites its basis: a maintainer ruling, an earlier PR,
-  a design note, or the requirement or DR that implies it. Open the citation: it must
+  a design note, or the rule or DR that implies it. Open the citation: it must
   state this guarantee. A ruling names who decided, when and where (a message, a review
   or an option picked on a decision card), in paraphrase. A card choice may not be
   openable from GitHub; then check that the record names its place and date, and list
   the guarantee in the Snapshot line as "ruling not verified (card)" so the maintainer
   confirms it before merge. A guarantee whose only source is this PR (its text or its
   own OpenSpec change) or behaviour seen in code is a pause-and-ask item (block 3), not
-  a block 2 fix (CONTRIBUTING §"Working with the specs")
-- [ ] A spec that yields a worse outcome gets **revised**, not worked around — surface it
-  instead of contorting the code to satisfy the letter of the doc
+  a block 2 fix (CONTRIBUTING §"Working with the contract")
+- [ ] A guarantee that yields a worse outcome gets **revised**, not worked around —
+  surface it instead of contorting the code to satisfy the letter of the doc
 - [ ] Open threat-model gaps (`dev-docs/threat-model.md` §5 "Open design gaps") are not
   closed by prose alone
 
@@ -286,7 +292,7 @@ tests; do not re-run the suite (`SKILL.md` §6).
 - [ ] Corrupt, truncated, encrypted, wrong-password, empty, weird-named and non-seekable
   cases, especially when the change touches readers or translators
 - [ ] The declarative corpus / conformance sweep where format×shape coverage matters
-  (`testing-contract`)
+  (`dev-docs/topics/testing.md`)
 - [ ] A bug fix has a red–green repro
 - [ ] **A parity promise has its comparison test** (a dry run against a real run, say),
   over every entry point and input spelling it covers, with each stated exception asserted
@@ -344,10 +350,10 @@ looking for. Severity: 🔴 blocking / 🟡 important / 🟢 nit.
 - [ ] No test-only seam in production code: a parameter, hook or `__all__` export that
   exists only so a test can reach in
 
-### Specs & docs (quick)
+### Contract & docs (quick)
 
-- [ ] A spec delta only when the behaviour contract moves, and no new OpenSpec change
-  demanded for a pure refactor or bugfix (§Coding and contract checks)
+- [ ] A handbook row only when a promise changes, and no OpenSpec change demanded for a
+  pure refactor or bugfix (§Coding and contract checks)
 
 ### Red flags — worth a grep on any diff
 

@@ -48,8 +48,9 @@ from archivey.diagnostics import (
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import CallerStop, without_stop_iteration
 from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+from archivey.internal.streams.kept_errors import unraised
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
@@ -266,6 +267,8 @@ class CollectorThreadState(threading.local):
         self.nesting_depth = 0
         # How many ``muted()`` blocks are open.
         self.muted = 0
+        # How many ``archive_reports_muted()`` blocks are open.
+        self.archive_muted = 0
         # The innermost ``replaying()`` block's log and cursor; an inner block saves
         # the outer one and gives it back on exit.
         self.replay: _Replay | None = None
@@ -453,6 +456,22 @@ class DiagnosticCollector:
         finally:
             local.muted = before
 
+    @contextmanager
+    def archive_reports_muted(self) -> Generator[None]:
+        """Like :meth:`muted`, but only for emits that name no member: what they say is
+        about the archive as a whole, and the listing read all of it and said it.
+
+        For reading a member's data again through a decoder of its own, which may meet
+        the end of the archive's stream a second time (``_NestedData``). What the read
+        finds about the member is still delivered."""
+        local = self._local
+        before = local.archive_muted
+        local.archive_muted = before + 1
+        try:
+            yield
+        finally:
+            local.archive_muted = before
+
     @property
     def nesting_depth(self) -> int:
         """How many :meth:`member_ids_from` blocks are open on this thread: how deep
@@ -629,8 +648,7 @@ class DiagnosticCollector:
         member: ArchiveMember | None = None,
         attach_to_member: bool = False,
         logger: logging.Logger | None = None,
-        escalate_as: type[BaseException] | None = None,
-        escalate_message: str | None = None,
+        escalate_as: Callable[..., BaseException] | None = None,
         escalate_kwargs: dict[str, object] | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> Diagnostic:
@@ -663,7 +681,11 @@ class DiagnosticCollector:
         """
         state, context = self._prepare(code, context)
         raising = code in self._policy.raise_on
-        if state.muted:
+        if state.muted or (
+            state.archive_muted
+            and member is None
+            and getattr(context, "member_id", None) is None
+        ):
             return self._muted_emit(
                 state,
                 code,
@@ -671,7 +693,6 @@ class DiagnosticCollector:
                 context,
                 raising,
                 escalate_as,
-                escalate_message,
                 escalate_kwargs,
                 checkpoint,
             )
@@ -713,9 +734,7 @@ class DiagnosticCollector:
         # Only the raise this emit makes is part of what a replay repeats; one out of
         # the logger or the callback, a KeyboardInterrupt included, is not. It is
         # recorded however delivery ends, so a retried walk still stops here.
-        raised = _escalation(
-            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
-        )
+        raised = _escalation(diagnostic, message, raising, escalate_as, escalate_kwargs)
 
         if not ignored:
             state.emitting = True
@@ -758,8 +777,7 @@ class DiagnosticCollector:
         message: str,
         context: DiagnosticContext,
         raising: bool,
-        escalate_as: type[BaseException] | None,
-        escalate_message: str | None,
+        escalate_as: Callable[..., BaseException] | None,
         escalate_kwargs: dict[str, object] | None,
         checkpoint: Callable[[], None] | None,
     ) -> Diagnostic:
@@ -775,7 +793,6 @@ class DiagnosticCollector:
                 message,
                 raising,
                 escalate_as,
-                escalate_message,
                 escalate_kwargs,
             )
         )
@@ -820,16 +837,12 @@ class DiagnosticCollector:
             # A settled log kept no diagnostic; this one is recorded nowhere.
             replayed = _new_diagnostic(code, message, context)
         if emit_log.raised is not None and at in emit_log.raised:
-            again = emit_log.raised[at]
-            # Raising an object adds the frames it passes to its traceback; clear it,
-            # or each repeat makes the stored exception's longer. A replay re-runs the
-            # work up to this emit, so the current path is where this raise happens,
-            # and ``emit`` never regains control after the recording raise to capture
-            # its traceback. (``ArchiveStreamImpl._raise_verdict`` raises a copy caused
-            # by the first raise instead, because it short-circuits without reaching
-            # the damage again.)
-            again.__traceback__ = None
-            state.raise_or_hold(again)
+            # A copy (``_record_raise``). A replay re-runs the work up to this emit, so
+            # the current path is where this raise happens, and it needs no cause that
+            # shows the first one. (``ArchiveStreamImpl._raise_verdict`` raises a copy
+            # caused by the first raise instead, because it short-circuits without
+            # reaching the damage again.)
+            state.raise_or_hold(unraised(emit_log.raised[at]))
         return replayed
 
     def _count_and_retain(
@@ -918,6 +931,9 @@ class DiagnosticCollector:
         except Exception as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own stop: carried past every recovery to the public call
             # (``caller_stop``, S79-C15).
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame
+            # alive.
+            exc = without_stop_iteration(exc)
             mark_diagnostic_delivery(exc)
             stop = CallerStop(exc)
         else:
@@ -942,9 +958,10 @@ class DiagnosticCollector:
         readable; escalation is control flow for a caller who explicitly asked to be
         stopped, and a guard that disarms after firing once is not a guard.
 
-        This is the rule for **every** once-per-stream code (see ``diagnostics``), not a
-        per-code exception. The dedup bookkeeping stays with the emitter, which is what
-        knows the scope; this collector only knows the policy.
+        This is the rule for **every** once-per-stream code (see
+        ``dev-docs/topics/diagnostics.md``), not a per-code exception. The dedup
+        bookkeeping stays with the emitter, which is what knows the scope; this
+        collector only knows the policy.
 
         Nothing is counted, retained, logged or called back, so a caller reading
         ``reader.diagnostics`` sees exactly the one record the first occurrence left. The
@@ -977,19 +994,17 @@ def _escalation(
     diagnostic: Diagnostic,
     message: str,
     raising: bool,
-    escalate_as: type[BaseException] | None = None,
-    escalate_message: str | None = None,
+    escalate_as: Callable[..., BaseException] | None = None,
     escalate_kwargs: dict[str, object] | None = None,
 ) -> BaseException | None:
     """The exception a policy's ``RAISE`` makes for ``diagnostic``, or ``None``.
 
-    An emitter's typed error (``escalate_as``, built from ``escalate_message`` or
-    ``message``, the diagnostic's, and ``escalate_kwargs``) wins over the policy's standard
-    :class:`DiagnosticRaisedError`. Made here only: the callers decide when it is
-    raised, held or recorded for a replay."""
+    An emitter's typed error (``escalate_as``, an exception class or what returns the
+    exception, called with ``message``, the diagnostic's, and ``escalate_kwargs``) wins
+    over the policy's standard :class:`DiagnosticRaisedError`. Made here only: the
+    callers decide when it is raised, held or recorded for a replay."""
     if escalate_as is not None:
-        text = escalate_message if escalate_message is not None else message
-        return escalate_as(text, **(escalate_kwargs or {}))
+        return escalate_as(message, **(escalate_kwargs or {}))
     if raising:
         return DiagnosticRaisedError(message, diagnostic=diagnostic)
     return None
@@ -998,13 +1013,16 @@ def _escalation(
 def _record_raise(
     replay: _Replay | None, logged_at: int | None, raised: BaseException | None
 ) -> None:
-    """Record ``raised`` at index ``logged_at`` of the replay log, for a replay to
-    raise at the same emit."""
+    """Record ``raised``, before it is raised, at index ``logged_at`` of the replay
+    log, for a replay to raise at the same emit.
+
+    A copy: the log outlives the call, and the raised instance's traceback would hold
+    the caller's frames, with every member stream they dropped."""
     if raised is None or replay is None or logged_at is None:
         return
     if replay.log.raised is None:
         replay.log.raised = {}
-    replay.log.raised[logged_at] = raised
+    replay.log.raised[logged_at] = unraised(raised)
 
 
 def _attach_diagnostic(member: ArchiveMember, diagnostic: Diagnostic) -> None:

@@ -130,6 +130,10 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
   tar alone gives). A `FILE` whose normalized name is in the map gets
   `hashes[HashAlgorithm.MD5]`, which the read path checks as it checks any listed digest.
   A hard link's target is normalized, so it names the member the listing has.
+- **After the data tar nothing is read.** Members or other bytes there are not reported,
+  though DR-3 asks for a report: `dpkg-deb` stops at the data tar and installs the
+  package, signing tools append `_gpg` members there, and the walk reads a package
+  forward from a pipe, where looking on would mean reading what follows it.
 - **The two tars stay apart.** A member, a hard link or a symlink that would put
   something from one tar into the other's tree stops the walk with `CorruptionError`.
   [Separation rules](#separation-rules) below has the exact conditions, and [Why the
@@ -138,6 +142,14 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
 - **After the data tar** the walk stops, as `dpkg-deb` does: ar members after it are not
   parsed or listed. Their bytes may still be consumed from the source, since a pipe is
   read through a buffer.
+
+On a seekable source each tar is read with random access. The first open after a listing
+still decodes up to its member: the listing's inner reader is not kept, because that
+would hold every member twice in memory for a caller that only lists (a deliberate
+trade-off). From then on a member opened out of order is reached through the
+compression's restart points. Up to two walks are kept for
+this (`_IDLE_DATA_WALKS`), so reading `DEBIAN/` files between installed ones drops
+neither.
 
 Every inner span is yielded, in order, so the inner reader's member numbers match the
 outer listing (`open_nested`'s contract), and the outer listing checks every name once.

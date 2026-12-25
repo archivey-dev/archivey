@@ -24,6 +24,7 @@ from archivey.config import (
     PasswordInput,
     PasswordRequest,
 )
+from archivey.cost import AccessCost
 from archivey.diagnostics import ARCHIVE_INTEGRITY_CODES, DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -60,8 +61,12 @@ from tests.conftest import (
     requires_binary,
     requires_zstd,
     run_7z,
+    sevenzip_with_riscv,
 )
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.streams_util import FailsOnce
+from tests.test_audit_sevenzip import _aes_encrypt
+from tests.test_sevenzip_parser_hardening import _archive, _coder, _header, _linear
 
 _FILES = {
     "alpha.txt": b"alpha\n" * 100,
@@ -415,6 +420,9 @@ def test_aes_encrypted_archive_roundtrip(tmp_path: Path) -> None:
     _assert_roundtrip(archive, _FILES, password="secret")
     with open_archive(archive) as reader:
         encrypted = next(member for member in reader.members() if member.is_file)
+        assert encrypted.is_encrypted
+        # Only the members' data is encrypted: the list of members is not.
+        assert reader.info.is_encrypted is False
         with pytest.raises(EncryptionError):
             reader.read(encrypted)
 
@@ -803,6 +811,8 @@ def test_header_encrypted_archive_requires_password(tmp_path: Path) -> None:
     with pytest.raises(EncryptionError, match="header"):
         open_archive(archive).close()
     _assert_roundtrip(archive, _FILES, password="secret")
+    with open_archive(archive, password="secret") as reader:
+        assert reader.info.is_encrypted is True
 
 
 def test_header_encrypted_wrong_password_mentions_header(tmp_path: Path) -> None:
@@ -1401,6 +1411,7 @@ def test_unknown_folder_method_is_rejected() -> None:
         _open_pipeline(reader, io.BytesIO(b""), _folder(b"\x99"), password=None)
 
 
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_without_pyppmd_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = _reader_for_unit_tests()
     monkeypatch.setattr(
@@ -1799,6 +1810,7 @@ def test_member_scaled_counts_respect_max_members() -> None:
     parse_header_block(pack, max_members=100)
 
     folders = b"\x01" + pad + bytes.fromhex("04070b") + _sevenzip_uint64(200)
+    folders += b"\x00"  # not external
     with pytest.raises(ResourceLimitError, match="max_members"):
         parse_header_block(folders, max_members=100)
 
@@ -2381,7 +2393,30 @@ def test_infer_nameless_member_name_matrix() -> None:
     assert _infer_nameless_member_name("archive.7z.002") == "archive"
     assert _infer_nameless_member_name("foo.bin") == "foo.bin.uncompressed"
     assert _infer_nameless_member_name("noext") == "noext.uncompressed"
+    # The stem left by `...7z` is `..`, which is not a member name.
+    assert _infer_nameless_member_name("...7z") == "...7z.uncompressed"
     assert _infer_nameless_member_name("") == "data"
+
+
+@requires_binary("7z")
+def test_solid_block_count_counts_only_folders_with_several_members(
+    tmp_path: Path,
+) -> None:
+    """Three files in blocks of two: one solid folder, and one with a single member."""
+    names = ["a.txt", "b.txt", "c.txt"]
+    for name in names:
+        (tmp_path / name).write_bytes(name.encode() * 10)
+    run_7z(["a", "-ms=2f", "mixed.7z", *names], cwd=tmp_path, check=True)
+    run_7z(["a", "-ms=off", "single.7z", *names], cwd=tmp_path, check=True)
+
+    with open_archive(tmp_path / "mixed.7z") as archive:
+        assert archive.info.is_solid is True
+        assert archive.cost.access_cost is AccessCost.SOLID
+        assert archive.cost.solid_block_count == 1
+    with open_archive(tmp_path / "single.7z") as archive:
+        assert archive.info.is_solid is False
+        assert archive.cost.access_cost is AccessCost.DIRECT
+        assert archive.cost.solid_block_count is None
 
 
 @requires_binary("7z")
@@ -3208,6 +3243,19 @@ def test_created_slot_follows_the_writer(
         assert member.ctime is None
 
 
+def test_the_last_access_time_is_accessed() -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    record = replace(
+        _created_slot_record(None), last_access_time=_to_filetime_ticks(1_600_000_100)
+    )
+    with open_archive(io.BytesIO(_EMPTY_7Z)) as reader:
+        assert isinstance(reader, SevenZipReader)
+        member = reader._to_member(record, 0)
+    assert member.accessed == datetime.fromtimestamp(1_600_000_100, tz=UTC)
+
+
 @requires_binary("7z")
 def test_real_7z_cli_created_slot_matches_its_host(tmp_path: Path) -> None:
     """The real writer behind the rule, on whichever host runs the suite."""
@@ -3233,3 +3281,80 @@ def test_real_7z_cli_created_slot_matches_its_host(tmp_path: Path) -> None:
         else:
             assert member.ctime is None
             assert member.created is not None
+
+
+# An instruction of each filter cut before its last byte. The zero byte the AES padding
+# puts there makes the BCJ, SPARC and RISC-V ones whole; the others need another value.
+_CUT_INSTRUCTIONS = {
+    "BCJ": b"\xe8\x10\x20\x30",
+    "SPARC": b"\x40\x00\x11",
+    "RISCV": b"\xef\x10\x20",
+    "ARM": b"\x01\x02\x03",
+    "ARMT": b"\x01\xf0\x02",
+    "ARM64": b"\x11\x22\x33",
+    "PPC": b"\x48\x11\x22",
+    "Delta:4": b"\x01\x02\x03",
+}
+
+
+@requires("cryptography")
+@requires_binary("7z")
+@pytest.mark.parametrize("after", [[], ["-m1=Copy"]], ids=["aes", "aes-copy"])
+@pytest.mark.parametrize("coder", _CUT_INSTRUCTIONS)
+def test_a_filter_over_an_encrypted_stream_does_not_read_the_padding(
+    coder: str, after: list[str], tmp_path: Path
+) -> None:
+    """``7z a -m0=BCJ -p``: the filter reads the AES output, whose last block is padded.
+    The end of the data must come out as stored, not as the start of an instruction."""
+    program = sevenzip_with_riscv() if coder == "RISCV" else "7z"
+    if program is None:
+        pytest.skip("no 7-Zip with the RISC-V filter")
+    payload = bytes(1000) + _CUT_INSTRUCTIONS[coder]
+    (tmp_path / "f.bin").write_bytes(payload)
+    archive = tmp_path / "a.7z"
+    made = run_7z(
+        ["a", "-t7z", f"-m0={coder}", *after, "-psecret", str(archive), "f.bin"],
+        cwd=tmp_path,
+        program=program,
+    )
+    if made.returncode:
+        pytest.skip(f"{program} cannot write {coder}: {made.stderr!r}")
+    with open_archive(archive, password="secret", seekable_members=True) as reader:
+        (member,) = reader.members()
+        assert reader.read(member) == payload
+        with reader.open(member) as stream:
+            stream.read()
+            stream.seek(998)
+            assert stream.read() == payload[998:]
+
+
+@requires("cryptography")
+def test_a_seek_in_an_encrypted_member_that_raised_leaves_the_right_bytes_at_tell() -> (
+    None
+):
+    """A seek moves the ciphertext source, then reads the block before the target. When
+    that read raises, the cipher and the position are still the old ones."""
+    payload = random.Random(82).randbytes(400_000)  # past one read buffer
+    packed = _aes_encrypt(payload, "secret")
+    source = FailsOnce(
+        _archive(
+            packed,
+            _header(
+                # AES properties: NumCyclesPower 0, no salt, zero IV.
+                folders=[_linear([_coder(b"\x06\xf1\x07\x01", props=b"\x00")])],
+                coder_unpack_sizes=[[len(payload)]],
+                pack_sizes=[len(packed)],
+                names=["a"],
+                folder_crcs=[zlib.crc32(payload)],
+            ),
+        )
+    )
+    with open_archive(source, password="secret", seekable_members=True) as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            assert stream.read(100) == payload[:100]
+            source.arm()
+            with pytest.raises(OSError, match="failed once"):
+                stream.seek(300_000)
+            at = stream.tell()
+            assert stream.read(300) == payload[at : at + 300]

@@ -1,7 +1,10 @@
 # format-plugins Specification
 
 ## Purpose
-TBD - created by archiving change format-policy. Update Purpose after archive.
+
+`archivey.formats` is the public surface a format or stream plugin is written against:
+what the plugin declares, how detection and selection treat it, and the services its
+reader gets for nested archives, passwords, limits and decoders.
 
 ## Requirements
 
@@ -51,6 +54,11 @@ chain of more than nine archives, the outermost included and readers opened with
 `open_archive(..., parent=)` counted too (`MAX_NESTED_DEPTH` is 8 levels below the
 outermost), SHALL be refused with `UnsupportedFeatureError`.
 
+When `data` is a `take` stream over a seekable source and random access, the inner
+reader SHALL read it with random access. A member opened after the listing SHALL then
+be reached without starting the outer walk again, when an idle walk is still inside
+that member's inner archive.
+
 #### Scenario: nested reads
 
 - **WHEN** a call is made as each row says
@@ -60,6 +68,7 @@ outermost), SHALL be refused with `UnsupportedFeatureError`.
 | --- | --- |
 | A walk yields the spans of a `.tar` and a `.tar.xz`, renamed, read from a pipe | The renamed members, their bytes, no diagnostics |
 | The same with random access, members opened out of order | The same bytes |
+| A `.deb` or makeself file, gzip inside, its files opened in a random order after the listing | The files' bytes; one walk after the listing's; each jump back reads what it reads in the `.tar.gz` alone |
 | An inner TAR header with an unknown type, third member listed | One `MEMBER_TYPE_UNKNOWN`, `member_id` 2, attached to that member |
 | The same name twice across two inner archives | One `MEMBER_NAME_DUPLICATE` |
 | An inner archive shorter than its `take` | The walk resumes after the taken bytes |
@@ -281,32 +290,6 @@ return `False` on a context archivey did not build.
 | `exclude={LZVN}`, `check_compression_allowed(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
 | `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` whose message names `what` |
 | A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |
-
-### Requirement: A reader source joins spans, scans past the end and passes hints
-
-`ReaderSource.view_spans(spans)` SHALL return one seekable stream reading each
-`(offset, length)` span in turn, `length` zero bytes for an offset of `None`, and
-closing it SHALL close the views it made. A span that runs past the source's end SHALL
-end the stream there (on a source of unknown size, reading into it SHALL raise
-`TruncatedError` instead); no byte SHALL show at another span's place.
-`ReaderSource.first_nonzero(start, length)` SHALL return the position in the source of
-the first non-zero byte at or after `start`, within `length` bytes
-(`archivey.formats.DEFAULT_TRAILING_SCAN`, 1 MiB, by default), or `None`.
-`ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
-`will_read(start, end)` SHALL then do nothing. `read_progress(name, size)` SHALL return
-`None` when the caller passed no `on_source_read`.
-
-#### Scenario: source helpers
-
-| Case | Expected |
-| --- | --- |
-| `view_spans([(10, 4), (None, 3)])` | bytes 10 to 13, then 3 zero bytes |
-| `view_spans([])` | an empty stream |
-| `view_spans([(0, 3), (size - 4, 10), (0, 2)])`, size known | the first 3 bytes, then the last 4, then the end |
-| A view fails part-way | the views already made are closed |
-| `first_nonzero` over zeros to the end | `None` |
-| A local file | `max_read_hints == 0` |
-| A `.cue` sheet read with `on_source_read` | each track file's reads reported |
 
 ### Requirement: A reader source joins spans, scans past the end and passes hints
 
@@ -650,15 +633,17 @@ A handler declares a `StreamFormat` of its own as its `stream_format`, and its
 `decompressor(call)` returns a decoder with the interface of `bz2.BZ2Decompressor`.
 The `CodecCall` it is given SHALL carry the `size` and `properties` a format reader
 passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, during a
-detection probe only, the probe's output bound.
-After `register_codec()`, archivey SHALL read the format as a single compressed file,
-around a TAR, around each sequential plugin format registered before or after it, in
-`open_stream()` and in `ReaderContext.decompress()`, and `detect_format`,
-`format_availability`, the format lists and `format=` SHALL know it. The decoder's
-output SHALL be held to the decoder limits and the ratio guard, and its end of data
-SHALL follow the rules of the built-in one-stream codecs (truncation, zero padding,
-further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar the codec
-unless it lists its provider.
+detection probe only, the probe's output bound. For a ZIP member it SHALL also carry the
+member's method number (`method_id`) and general-purpose flags (`method_flags`), and
+`input_runs_on` SHALL be true where the input goes on after a member whose size the
+reader does not know. After `register_codec()`, archivey SHALL read the format as a
+single compressed file, around a TAR, around each sequential plugin format registered
+before or after it, in `open_stream()` and in `ReaderContext.decompress()`, and
+`detect_format`, `format_availability`, the format lists and `format=` SHALL know it.
+The decoder's output SHALL be held to the decoder limits and the ratio guard, and its
+end of data SHALL follow the rules of the built-in one-stream codecs (truncation, zero
+padding, further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar
+the codec unless it lists its provider.
 
 #### Scenario: a registered codec
 
@@ -670,6 +655,8 @@ unless it lists its provider.
 | A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat("lha", "toy")` |
 | The stream cut short | `TruncatedError` |
 | `ReaderContext.decompress(data, StreamFormat("toy"), size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
+| A ZIP member of method 5 (Reduce, factor 4) | `CodecCall.method_id == 5`, `method_flags` the member's flags; `None` and `0` for a file, and for `ReaderContext.decompress` |
+| A Shrink member with a data descriptor, read from a pipe | `CodecCall.input_runs_on`, `size` `None`: the decoder raises `UnsupportedFeatureError` |
 | The inner-TAR probe decodes the codec | `CodecCall.probe_bound` set; `None` on a read |
 | A module in `requires` missing | `FormatSupport.NONE` with the handler's install hint |
 | `open_stream(format=StreamFormat("toy"))` before `register_codec()` | `ArchiveyUsageError` before the source is read, as `open_archive` refuses an unregistered format |
@@ -840,8 +827,10 @@ index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
 `CodecCall.core_decompressor(StreamFormat.XZ)` SHALL return a decompressor for one xz
 stream: bytes after its end in `unused_data`, a dictionary over the call's
 `max_decoder_memory` refused with `ResourceLimitError` before liblzma allocates it, the
-dictionary the first block declares noted to the caller's resource usage, the decoder
-run in a decoder child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
+dictionary the first block declares noted to the caller's resource usage, a block that
+runs a filter the format policy excludes refused, a check liblzma cannot compute
+reported with `DIGEST_UNVERIFIABLE` as for a `.xz` file, the decoder run in a decoder
+child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
 raised as `ArchiveyError` subclasses. It SHALL give back its decoder child when its xz
 stream ends, and archivey SHALL give back one it still holds when the member stream
 closes, as for `CodecCall.speedup`. Any other stream format SHALL raise
@@ -920,9 +909,10 @@ that can seek, a new, independent seekable reader of that decompressor's input f
 first byte it is fed (also after a restart) to the end of the data, past the stream's
 end; reading it SHALL NOT move the decode, and it is valid only during the active
 decode. It SHALL return `None` over data that cannot seek (a pipe), and for a call built
-outside a decode. Brotli SHALL use it to tell bytes after its stream (trailing data)
-from damage (`CorruptionError`), and over a pipe SHALL raise the error `brotli` gives
-for any byte after the stream, however the bytes arrive.
+outside a decode. Brotli SHALL use it where the `brotli` package decodes, to tell bytes
+after its stream (trailing data) from damage (`CorruptionError`), and over a pipe SHALL
+then raise the error `brotli` gives for any byte after the stream, however the bytes
+arrive.
 
 #### Scenario: reading the input again
 
@@ -932,7 +922,7 @@ for any byte after the stream, however the bytes arrive.
 | the same from a pipe | `None` |
 | `CodecCall().reopen_input()` | `None` |
 | a `.br` file with bytes appended | the payload, then `ARCHIVE_TRAILING_DATA` |
-| the same from a pipe | `CorruptionError` |
+| the same from a pipe | `CorruptionError` with the `brotli` package; with `archivey-speedups` as from a file |
 
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
@@ -987,7 +977,8 @@ format packages SHALL run them on their readers.
 | Has a probe and no signature, and the probe refuses the format's own archive | `detection` | `AssertionError` |
 | Is detected as its own format, while the sample says `detected=False` | `detection` | `AssertionError` |
 | Known by its extension only, and its bytes are detected as another format; the sample says `detected=False` | `detection` | Passes |
-| Raises when it is closed with a file open | `early_close` | `AssertionError` |
+| Raises when it is closed with a file open, or with a pass suspended | `early_close` | `AssertionError` |
+| Lists or passes a file twice | `reads`, `short_reads`, `pipe` | `AssertionError` |
 | Any reader that works, on an archive with no members | every check | Passes |
 | Has a probe that takes a text file | `check_not_detected()` | `AssertionError` naming the kind of file |
 | Any, given by a name no format goes by | `check_not_detected()` | `ArchiveyUsageError` |

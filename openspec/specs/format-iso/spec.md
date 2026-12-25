@@ -285,10 +285,13 @@ found under it; its name is used only when its ASCII runs equal those of the sto
 A relative `SL` target that falls through the same way SHALL be followed from the
 symlink's directory, and each component that names a record there SHALL decode as that
 record's name does. The diagnostic's `fallback_encoding` SHALL be empty, since no decode
-of the stored bytes produced the name. Failing all of that, the bytes SHALL decode as
-UTF-8 with `errors="surrogateescape"`. A member whose Rock Ridge or plain stored path is
-not valid UTF-8 SHALL carry `MEMBER_NAME_FALLBACK_ENCODING`, whose `fallback_encoding`, and
-the member's `name_encoding`, name the codec that decoded the deepest path component a
+of the stored bytes produced the name. Under `fallback_encoding="auto"` the guess
+(`archive-reading` "Guess an undeclared name encoding on request") SHALL come after the
+Joliet name, and a relative `SL` target SHALL be guessed a component at a time. Failing
+all of that, the bytes SHALL decode as UTF-8 with `errors="surrogateescape"`. A member
+whose Rock Ridge or plain stored path is not valid UTF-8 SHALL carry
+`MEMBER_NAME_FALLBACK_ENCODING`, whose `fallback_encoding`, and the member's
+`name_encoding`, name the codec that decoded the deepest path component a
 fallback codec decoded (`"surrogateescape"` for escapes), the one that component decoded
 with alone, not one the joined path's bytes would take. When every component that is not
 UTF-8 took a Joliet name, the `fallback_encoding` SHALL be empty and `name_encoding`
@@ -304,7 +307,7 @@ stored bytes in the Rock Ridge and plain namespaces. `ReadBackend.USES_ENCODING`
 `ArchiveInfo.comment` is the primary volume descriptor's volume identifier, its trailing
 spaces removed, and SHALL decode as a plain ISO 9660 identifier does: UTF-8 first, else
 `fallback_encoding`, else UTF-8 with `errors="surrogateescape"`, in every namespace. It SHALL NOT
-borrow the Joliet descriptor's volume identifier.
+borrow the Joliet descriptor's volume identifier, and it is never guessed.
 
 #### Scenario: ISO name decoding
 
@@ -418,6 +421,30 @@ checksum, so its entries are taken as written, as the volume space size is.
 | `EFI PART` header with a bad header or entry CRC, or an out-of-range entry count or size, listing a partition past the file, then `b"JUNK"` | `ARCHIVE_TRAILING_DATA` at the volume space's end | `DiagnosticRaisedError` |
 | Protective MBR entry (`0xEE`) spanning the whole medium, then `b"JUNK"` | `ARCHIVE_TRAILING_DATA` at the volume space's end | `DiagnosticRaisedError` |
 | Non-zero byte at 1 MiB or more past the end | Nothing | Opens |
+
+### Requirement: Report an ISO image that ends before its volume space
+
+At open, an image whose file ends before its volume space does (the primary volume
+descriptor's volume space size times its logical block size) SHALL emit one
+`ARCHIVE_EOF_MARKER_MISSING` with `format="iso"`,
+`expected_marker="end_of_volume_space"`, `observed_kind="short"`, `expected_bytes` the
+declared size and `observed_bytes` the file's. It is a warning by default and raises
+under `DiagnosticPolicy.STRICT`. The listing and the reads are unchanged: every file is
+listed at its declared length, and only a file the cut reaches raises `TruncatedError`.
+
+Up to 150 missing blocks SHALL be silent when no file of the primary tree runs past the
+end of the image: mkisofs and genisoimage pad with 150 blocks that the volume space
+counts, and a copy of a disc written track-at-once can lose its last ones. A raw sector
+image, a `.cue` sheet's disc and a UDF-only image are not checked.
+
+#### Scenario: ISO image ending early
+
+| Case | Default policy | `STRICT` |
+| --- | --- | --- |
+| Image cut 151 blocks or more before the end of its volume space, no file cut | `ARCHIVE_EOF_MARKER_MISSING`; every file reads | `DiagnosticRaisedError` |
+| Image cut inside a file, however few bytes are missing | `ARCHIVE_EOF_MARKER_MISSING`; that file raises `TruncatedError`, the files before it read | `DiagnosticRaisedError` |
+| Image missing 1 to 150 blocks of padding | Nothing | Opens |
+| Whole image | Nothing | Opens |
 
 ### Requirement: Weigh every parsed directory tree against one image-wide metadata budget
 

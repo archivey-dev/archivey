@@ -32,10 +32,10 @@ the first two.
 
 Damage can look like something else, and then the exception names what it looks like. In an
 encrypted member, a format with no reliable password check can't tell damaged data from a wrong
-password, so it raises `EncryptionError`. That's the case for 7z, and for the old ZIP encryption,
-whose check is a single byte. WinZip AES and RAR 5 check the password on its own, so damage there
-raises `CorruptionError`. A damaged header field that nothing else checks, such as a ZIP entry's
-compression method, can look like a feature archivey doesn't support and raise
+password, so it raises `EncryptionError`. That's the case for 7z, for RAR 4 and older, and for the
+old ZIP encryption, whose check is a single byte. WinZip AES and RAR 5 check the password on its
+own, so damage there raises `CorruptionError`. A damaged header field that nothing else checks, such
+as a ZIP entry's compression method, can look like a feature archivey doesn't support and raise
 `UnsupportedFeatureError`. Either way, you can't use the file.
 
 If reading fails and the format was only a guess, the exception has `format_unconfirmed=True`. That
@@ -145,7 +145,11 @@ and also to a TAR file opened with `streaming=True`: there the error says to ope
 LHA works the same way. When an LHA header fails its checksum, archivey takes the member's size
 from it and goes on if the header at that position is intact, or if the archive ends there. The
 damaged member is listed and records `MEMBER_HEADER_DAMAGED` on each read, and its data is still
-checked against its CRC-16.
+checked against its CRC-16. ARJ does the same, with a CRC-32.
+
+A SquashFS image stores each file's details in its own place, so when some of them are damaged,
+archivey leaves those files out, lists the rest, and then raises an exception that names the first
+one it left out. When a folder's details are damaged, everything inside it is left out too.
 
 Where the format stores a checksum for each member, reading a member from start to end checks it,
 and the read that reaches the end raises if the data is damaged. If you stop early, nothing is
@@ -222,7 +226,7 @@ member, reports its own.
 !!! warning "Experimental"
     `Verification`, `verified`, `verifiable`, `stream.verify()`, `reader.verify_all()` and the
     `VerifyReport` it returns are experimental and outside the
-    [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
+    [stability policy](versioning.md): any release, a patch
     release included, may change or remove them, their levels, names or meaning. The checks
     themselves are not experimental: a read that fails one raises as before, whatever level
     the stream reports.
@@ -373,8 +377,9 @@ a `.tar.zst` of several frames, and nothing says which ones, so archivey reports
 than pass a damaged file. On a streaming reader `verify_all()` is the one pass, and
 `members_report()` returns what it listed without reading again.
 
-`report.diagnostics` holds the diagnostics recorded during the call; the ones recorded earlier,
-such as while opening or listing the archive, stay in `reader.diagnostics`. Diagnostics don't make
+`report.diagnostics` holds the diagnostics from listing the archive, whether you listed it before
+the call or not, and those recorded while checking the members. Other earlier ones, such as those
+from detecting the format or reading a member, stay in `reader.diagnostics`. Diagnostics don't make
 `ok` false: your [diagnostic policy](#raising-or-quieting-a-diagnostic)
 decides which ones are errors, and one it raises on stops `verify_all()` with
 `DiagnosticRaisedError`.

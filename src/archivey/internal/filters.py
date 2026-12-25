@@ -232,6 +232,84 @@ def resolve_as_replaced(
     )
 
 
+def resolves_through_itself(path: Path) -> bool:
+    """Whether the way ``path`` is spelled passes through an entry inside the
+    directory it resolves to: ``out/L/..`` where ``out/L`` is a directory or a link to
+    one in ``out``, ``out/L`` where that is a link to ``out``, or a symlink to either.
+    Such a spelling names another directory once that entry is replaced. An entry that
+    does not exist counts too.
+
+    While ``path`` does not exist, a missing folder on the way that will not hold it
+    counts as ``path`` itself, as nothing can tell yet whether it is the same directory
+    (``OUT/a/../../out`` on a case-insensitive volume). So ``new/q/../../out`` can be
+    True now and False once both exist: a caller that creates ``path`` asks first.
+
+    Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
+    """
+    passed: list[str] = []
+    if os.name == "nt":
+        root = os.fspath(_resolve_with_pathlib(path))
+        passed = _names_passed_on_windows(path)
+    else:
+        root = _realpath_posix(os.path.join(os.getcwd(), path), str(path), seen=passed)
+    prefix = os.path.normcase(os.path.join(root, ""))
+    if any(os.path.normcase(name).startswith(prefix) for name in passed):
+        return True
+    # One directory can have two spellings that no text rule sees as one: ``OUT`` and
+    # ``out`` on a case-insensitive volume, or a bind mount. So it is asked by identity.
+    folders: set[str] = set()
+    for name in passed:
+        folder = os.path.dirname(name)
+        while folder not in folders:  # each folder once, however deep the path is
+            folders.add(folder)
+            folder = os.path.dirname(folder)
+    identity = _directory_identity(root)
+    if identity is not None:
+        return any(_directory_identity(folder) == identity for folder in folders)
+    # The directory is still to be created, so nothing can tell yet whether another
+    # missing folder on the way is the same one (``OUT/a/../../out``). It counts as the
+    # same, unless it is a folder that will hold the directory.
+    return any(
+        not prefix.startswith(os.path.normcase(os.path.join(folder, "")))
+        and _directory_identity(folder) is None
+        for folder in folders
+    )
+
+
+def _directory_identity(path: str) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the directory at ``path``, or ``None`` where it cannot be
+    read or the filesystem has no inode numbers."""
+    try:
+        st = os.stat(long_path(path))
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _names_passed_on_windows(path: Path) -> list[str]:
+    """Each entry that resolving ``path`` passes through, those inside a link's target
+    included, with the directory that holds it resolved. A ``name/..`` is dropped by
+    text first, from a target too, as Windows does. ``path`` is known to resolve."""
+    passed: dict[str, None] = {}
+    follow = [os.path.abspath(path)]
+    while follow:
+        spelled = Path(follow.pop())
+        for name in (spelled, *spelled.parents):
+            if not name.name:
+                continue
+            folder = _resolve_with_pathlib(name.parent)
+            entry = os.path.join(folder, name.name)
+            if entry in passed:
+                continue
+            passed[entry] = None
+            try:
+                target = plain(os.readlink(long_path(entry)))
+            except (OSError, ValueError):
+                continue  # not a link, or missing
+            follow.append(os.path.abspath(os.path.join(folder, target)))
+    return list(passed)
+
+
 def _realpath_posix(
     path: str,
     asked: str,
@@ -239,13 +317,15 @@ def _realpath_posix(
     start: str = "",
     replaced: Callable[[str, os.stat_result], bool] | None = None,
     replacement: str = "",
+    seen: list[str] | None = None,
 ) -> str:
     """``os.path.realpath(path)`` that raises instead of guessing (see
     :func:`resolve_or_raise_on_loop`). ``path`` is absolute; ``asked`` is the path
     the caller passed, for the error. With ``start``, an absolute path already
     resolved, ``path`` is relative to it and the walk begins there. With
     ``replaced``, a name it accepts is a symlink to ``replacement``
-    (:func:`resolve_as_replaced`)."""
+    (:func:`resolve_as_replaced`). ``seen`` gets each name the walk looks at, missing
+    ones included."""
     rest = path.split("/")[::-1]
     resolved = start.rstrip("/")
     follows = 0
@@ -257,6 +337,8 @@ def _realpath_posix(
             resolved = resolved[: resolved.rfind("/")]
             continue
         candidate = f"{resolved}/{name}"
+        if seen is not None:
+            seen.append(candidate)
         try:
             # Every filesystem call under the destination goes through ``long_path``
             # (identity on POSIX; ``test_filesystem_calls_take_the_long_path_form``
@@ -479,6 +561,21 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     return member.replace(name=name, link_target=disk_target)
 
 
+def _names_root(name: str) -> bool:
+    """Whether ``name``, which has no ``..`` segment, is the destination itself: empty,
+    or nothing but ``.`` segments. Split at ``\\`` only where it is a separator, unlike
+    ``..``: ``TRUSTED`` on POSIX writes ``.\\.`` as a file of that name. ``STANDARD``
+    writes a ``\\`` as ``/``, so its caller checks the rewritten name again. On Windows a
+    segment of only dots and spaces adds nothing either, as Win32 trims it: ``out\\...``
+    is ``out``."""
+    if _BACKSLASH_SEPARATES:
+        name = name.replace("\\", "/")
+    return all(
+        segment in ("", ".") or (_TRIMS_NAMES and not segment.strip(". "))
+        for segment in name.split("/")
+    )
+
+
 def check_name_shape(member: ArchiveMember) -> None:
     """The checks of :func:`check_universal` that need no destination.
 
@@ -510,8 +607,7 @@ def check_name_shape(member: ArchiveMember) -> None:
             "Path traversal ('..') in member name", member_name=name
         )
 
-    rel = name.rstrip("/")
-    if member.type != MemberType.DIRECTORY and rel in ("", "."):
+    if member.type != MemberType.DIRECTORY and _names_root(name):
         raise FilterRejectionError(
             "Member name refers to the extraction root",
             member_name=name,
@@ -1159,7 +1255,8 @@ def extracted_top_segment(name: str) -> str:
 
 def extracted_top_key(name: str) -> str:
     """:func:`extracted_top_segment`, folded as :func:`collision_key` folds a name under
-    ``STANDARD``: NFC, case-folded, and a trailing dot or space trimmed.
+    ``STANDARD``: case and Unicode normalization folded, and a trailing dot or space
+    trimmed.
 
     Two names with the same key can land in one directory: ``STRICT`` trims the trailing
     dot or space, Win32 trims it too, and a case-insensitive filesystem (Windows, and
@@ -1263,6 +1360,24 @@ def sanitize_names(member: ArchiveMember) -> ArchiveMember:
     return member.replace(**changes) if changes else member
 
 
+# Whether ``\`` separates the segments of a path here. A module attribute, so a test
+# can take the Windows path on POSIX.
+_BACKSLASH_SEPARATES = os.sep == "\\"
+
+
+def folded_name(name: str) -> str:
+    """``name`` without its case and Unicode normalization: Unicode's canonical
+    caseless match (The Unicode Standard, D145), composed.
+
+    Decomposed before it is case-folded, and not only composed after: U+0390 folds to
+    three characters, while its upper case composes to two that fold to two others, so
+    folding the composed form keeps apart two spellings that macOS takes for one."""
+    if name.isascii():
+        return name.lower()
+    decomposed = unicodedata.normalize("NFD", name)
+    return unicodedata.normalize("NFC", decomposed.casefold())
+
+
 def collision_key(name: str, policy: ExtractionPolicy) -> str:
     """A key for a member's ``name`` that two names share whenever extraction with
     ``policy`` may write them to one file, on some filesystem.
@@ -1278,7 +1393,9 @@ def collision_key(name: str, policy: ExtractionPolicy) -> str:
 
     ``STRICT``/``STANDARD`` fold case and Unicode normalization so ``README``/``readme`` and
     NFC/NFD ``café`` collide on every platform; ``TRUSTED`` keys on the exact name (defer to
-    the local OS). Separators are normalized so ``a/b`` and ``a\\b`` share a key.
+    the local OS). ``a/b`` and ``a\\b`` share a key under ``STRICT`` and ``STANDARD``,
+    which write a ``\\`` as ``/`` or refuse it, and under ``TRUSTED`` on Windows, where
+    it is a separator. On POSIX ``TRUSTED`` writes them as two files.
 
     A trailing dot or space on a segment is dropped from the key too: Win32 trims it, so
     ``foo.`` and ``foo`` are one file on Windows. ``STRICT`` has already rewritten the name;
@@ -1288,10 +1405,11 @@ def collision_key(name: str, policy: ExtractionPolicy) -> str:
     ``apply_name_policy`` refuses under both policies but which reaches ``_physical_key``
     under ``TRUSTED`` (it keys as ``STANDARD``).
     """
-    rel = name.replace("\\", "/").rstrip("/")
     if policy is ExtractionPolicy.TRUSTED:
-        return rel
-    folded = unicodedata.normalize("NFC", rel).casefold()
+        if _BACKSLASH_SEPARATES:
+            name = name.replace("\\", "/")
+        return name.rstrip("/")
+    folded = folded_name(name.replace("\\", "/").rstrip("/"))
     if not folded.endswith((".", " ")) and "./" not in folded and " /" not in folded:
         return folded
     return "/".join(segment.rstrip(". ") or segment for segment in folded.split("/"))

@@ -18,9 +18,10 @@ keep the status; this page states the behaviour and links the row.
 | Access cost | `DIRECT` for a plain tar. `SOLID` for a compressed one, with `is_solid=True` and `solid_block_count=1` |
 | Stream capability | `SEEKABLE` or `FORWARD_ONLY`, taken from the source |
 | Core dependencies | None. Plain, gzip, bzip2, xz, lzma-alone, zlib, lzip and `.Z` read on a zero-dependency install |
-| Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
+| Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
 | Encryption | None in the format. A password is accepted in every form and never consulted; a concrete one emits `PASSWORD_ARGUMENT_UNUSED` |
 | Refuses | Random access on a non-seekable source · a start offset, so no prefixed or self-extracting tar · writing. Device, FIFO and socket members list as `OTHER` and are blocked at extraction by the shared filter |
+| Contract | Cost, the end of the archive, damage and sparse files: [Guarantees](#guarantees) below. Member metadata, names, header encodings and salvage mode: the [`format-tar`](../../openspec/specs/format-tar/spec.md) spec |
 
 **Four things a reader might expect and will not find.** `ArchiveInfo.member_count` is
 always `None`, because nothing short of the walk knows it (§1). Listing a `.tar.gz`
@@ -29,6 +30,51 @@ backwards in the decompressor (§2.3). A plain tar has no checksum over member d
 flipped byte in a member comes back as a wrong byte with no error (§4). And a pre-POSIX
 "v7" tar has no magic at all, so detection finds it by its first header's checksum
 (`PROBABLE`, §2.1).
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows, and the numbered rules they link to by name: [End
+rules](#end-rules), [Damaged header rules](#damaged-header-rules) and [Sparse
+rules](#sparse-rules). The table does not cover member metadata, names, header encodings
+and salvage mode, whose contract is the
+[`format-tar`](../../openspec/specs/format-tar/spec.md) spec. Rows also promised in the
+public docs (`docs/formats.md`, TAR; the `DiagnosticCode` reference) change only
+together with them. Anything else on this page describes how the reader behaves today
+and may change. Behaviour every reader shares (how a listing that ends in an error
+delivers its members, listing limits, path safety, `OnError`, which member a hard link
+names and how it is extracted, concurrent reads) is not repeated here. "Both modes"
+means random access and a streaming pass, from a file or a pipe. The rows describe the
+default listing: salvage mode goes on past damage that ends it.
+
+**Cost and access**
+
+| Guarantee | Why |
+| --- | --- |
+| A plain tar reports `REQUIRES_SCANNING` and `DIRECT`; a compressed one, whatever its compressor, `REQUIRES_DECOMPRESSION` and `SOLID` | The caller chooses by cost before reading. There is no index, and compression wraps the whole archive (§1) |
+| `stream_members()` and `extract_all()`, called before the archive was listed, decode a compressed tar once. Opening members one by one can decode earlier bytes again | A listing before the pass would decode it twice |
+| `extract_all()` writes every hard link in that one pass. Only a selection that takes a link and leaves out its source costs a second one, however many such links there are | The source always comes before the link, so nothing has to be planned. A compressed tar is then decoded twice at most |
+| On a compressed tar, `MemberStreams.CONCURRENT` gains no speed | There is one decompressor, so there is nothing to run in parallel |
+
+**The end of the archive and damage**
+
+| Guarantee | Why |
+| --- | --- |
+| Both modes give the same members, and end in the same error or report, for the same bytes, except where a row or a rule names a forward-only limit | One archive gives one answer (DR-5) |
+| A header that does not parse, and that [Damaged header rules](#damaged-header-rules) do not follow, ends the listing with `CorruptionError` after the members before it, whatever the diagnostic policy and whatever comes after it. What counts as such a header: [End rules](#end-rules) 1 | A complete tar never has one there, so a quiet end would hide the members behind it (DR-1). The members before it are whole (DR-2) |
+| An archive with no trailer, or with part of one, lists and reads, and reports `ARCHIVE_EOF_MARKER_MISSING`; `STRICT` refuses it | A complete tar written without a trailer and a tar cut exactly between two members are the same bytes, so neither "fine" nor "damaged" can be proved |
+| A zero block followed by a block that is not zero, after at least one member, is the same report with `expected_marker="second_zero_block"` | The members ended at the zero block, so the listing is whole. GNU tar and 7-Zip list it with a warning (DR-6; §6) |
+| A tar cut inside a header or inside member data raises `TruncatedError` when the walk or a read reaches the cut, whatever the policy. A read with a size returns the bytes before the cut, and the next read raises; a read with no size raises and returns nothing | The caller can keep what the archive has, and never takes part of a member for the whole |
+| The first non-zero byte after the trailer, up to 1 MiB past it (4 MiB inside a compressor that can carry a checksum), is reported as `ARCHIVE_TRAILING_DATA`, and nothing after it is listed. Zeros there are silent. `STRICT` refuses the archive | Zeros are the padding every `tar` writes. Other bytes can be a second archive, which the caller should know about (DR-3; §6). The limit keeps the check from decoding a tail of any size (DR-9) |
+| When the bytes after the trailer are zeros, or there are none, a failed checksum of the compressed stream is never passed over in silence: the reader raises `CorruptionError`, or reports `DIGEST_UNVERIFIABLE` when it cannot tell whether the check passed ([End rules](#end-rules) 4 to 6) | On a compressed tar it is the only check over the members' data, and it can come after the last member is read |
+| A header that fails only its checksum is followed when the block that its size points at confirms it. The member lists, each read of it reports `MEMBER_HEADER_DAMAGED`, the members after it list, and the pass ends in `CorruptionError` ([Damaged header rules](#damaged-header-rules)) | One changed byte in a name should not cost every later member (DR-2). The report says that the header's other fields can be wrong too |
+
+**Sparse files**
+
+| Guarantee | Why |
+| --- | --- |
+| A sparse member reads as its logical bytes, with zeros in the holes, in the old GNU form and in PAX 0.0, 0.1 and 1.0 | The caller gets the file that was archived |
+| A map that is damaged raises `CorruptionError`; a sound map that archivey does not serve, with chunks out of order or overlapping, raises `UnsupportedFeatureError`. Neither error comes after some of the member's bytes ([Sparse rules](#sparse-rules)) | Wrong bytes in the right place look like a good file (DR-1). GNU tar reads the second kind, so it is not damage (DR-4; §6) |
 
 ## 1. Shape
 
@@ -149,11 +195,15 @@ can use an accelerator and a static ratio. A random-access walk reads through a 
 with Python's default buffer size. The view seeks the shared stream before a read when
 the handle is not already there, so a member read never moves the walk. A streaming walk
 is the only reader of the forward stream, buffered, and member data is read through it.
+The buffer is a `ReadAheadStream` too (`BaseArchiveReader._buffered_forward_source`): an
+`io.BufferedReader` drops the bytes it took when a later read of the source raises, and
+the caller's next read would then start past them.
 On a plain tar from a pipe, that buffer fills from what has arrived
 (`ArchiveSource.arrived_view`), while its own reads still gather a whole block. So a
 short tar whose writer keeps the pipe open opens at once, and its members can be read.
 The listing still waits at its end: the trailing-data scan reads up to 1 MiB past the
-trailer, so it waits for more bytes or for the end of the source
+trailer (4 MiB through gzip, bzip2, xz, zstd, LZ4, lzip or zlib), so it waits for more
+bytes or for the end of the source
 ([`docs/formats.md`](../../docs/formats.md#tar-and-compressed-tar)). A compressed tar
 from a pipe fills the same buffer from what the codec has decoded of what has arrived
 (`fill_arrived`, through the codec stream's `read_ahead`), so it opens at once too
@@ -171,9 +221,7 @@ reading as a cut (`TarWalker._read_header_bytes`, `_discard`). For the same reas
 random-access codec stream does not repeat its first
 error after a seek (`open_codec_stream(repeat_verdict=False)`): its views seek before
 a read when the handle is not already there. Each member stream keeps its own. What a cut
-member's reads return is the contract in the TAR spec's requirement "Detect truncated TAR
-archives": a sized read gives the readable prefix and the next read raises, and a read
-with no size raises with nothing.
+member's reads return is in the Guarantees.
 
 **A random-access member view stops at the end of the archive** and then returns no
 bytes. `MemberDataView` (`internal/walk_handoff.py`, shared with the sequential
@@ -204,72 +252,100 @@ clean end.
 `ZERO_BLOCK` (the first trailer block), `REJECTED` (a block, or a chain of headers, that
 does not parse; `reason` says what), `ABSENT` (the stream ended where a header should
 start) or `SHORT` (it ended inside a header block). The reason is the same in both access
-modes and needs no extra read, so both modes run the same EOF check (`_verify_tar_eof`),
-in this order. An `x`, `X`, `L` or `K` header right before a zero block describes no
-member; the walk ends on the zero block as usual, as GNU tar 1.35 lists such an archive,
-with no diagnostic. Damage inside one member's headers is not a `TarEnd` and raises
-during iteration: `TruncatedError` when the stream ends inside a header, an extended
-header's data or right after an extended header, and `CorruptionError` for a PAX `size`
-(or `GNU.sparse.size`, `GNU.sparse.realsize`) that is not a number or is past
-2**63 - 1, or a PAX sparse map that does not parse. The digit count is checked before
-the number is converted, so a value of thousands of digits is that same refusal.
+modes and needs no extra read, so both modes run the same check (`_verify_tar_eof`).
 
-  1. The walk stopped on a header that does not parse (a bad checksum or number field, a
-     negative size, PAX records that do not parse, a bad number in an old GNU sparse
-     extension block, or an extended header followed by a block that is not a header),
-     and that it could not follow (a header that only fails its checksum is followed
-     when the block its size points at confirms it: §6, `salvage-step-2-tar`).
-     The listing was cut short, so it is `CorruptionError` whatever the diagnostic
-     policy and whatever follows: more members, nothing, or a zero block (a member whose
-     data starts with 512 zero bytes, which step 2 would take for the second trailer
-     block).
-  2. A stream that ran out where a header should start, or inside one, emits
-     `ARCHIVE_EOF_MARKER_MISSING` under the ordinary policy, a warning by default. After
-     a zero block the check reads the next block, the second trailer block. A null
-     block is a good trailer, and a short or empty read is reported as above. A
-     non-null block after a zero block, with at least one member listed, means the
-     listing is whole and only the end-of-archive marker is damaged, so it is
-     `ARCHIVE_EOF_MARKER_MISSING` (`expected_marker="second_zero_block"`,
-     `observed_kind="nonzero"`) under the ordinary policy, as GNU tar ("A lone zero
-     block") and 7-Zip list it with a warning (maintainer ruling, 2026-10-06), and step 3
-     runs from the block after it. With no member before the zero block it is
-     `CorruptionError`, with `expected_marker="two_zero_blocks"`.
-     When the last member parsed is a `DIRTYPE` header with a size (not an old-style
-     directory, whose blocks the walker skipped by size) and the walk stopped on a
-     zero block inside the span that size declares, the directory is reported with
-     `MEMBER_DATA_IGNORED` before the block is read
-     (`_report_directory_span`): the zero block is either its declared span, read as
-     the marker, or the trailer after blocks never written. A stop at or past the
-     span's end (an extended-header chain filled it) reports nothing. The trailer is
-     then reported as above.
-  3. After a good trailer, or a damaged second block, scan up to 1 MiB for a non-zero
-     byte and emit `ARCHIVE_TRAILING_DATA` at the first one. Zeros pass, because `tar`
-     pads to 10 KiB records. On a compressed tar the tail is decompressed to look at it,
-     and the first non-zero byte ends the scan on every codec: past it the scan cannot
-     tell whether it is still in the listed members' compressed stream (§6). A tail that
-     does not decode never raises; on a codec with no whole-stream checksum it ends the
-     scan silently, and on one that can carry a checksum it is reported as below. Junk
-     after the compressed stream is reported by the codec as `ARCHIVE_TRAILING_DATA`. A
-     stream cut before its footer (`TruncatedError` in the scan) never reached its
-     checksum, so on every codec that can carry one it is `DIGEST_UNVERIFIABLE`
-     (`reason="trailing_stream_truncated"`); a plain `.gz` with the same cut raises
-     `TruncatedError` on its read. A whole-stream checksum that fails there (gzip CRC-32
-     or ISIZE, zlib Adler-32, zstd or lz4 content checksum, lzip CRC-32) raises
-     `CorruptionError`: it covers the members already read, and with `tar -b128` padding
-     (64 KiB) the scan is where it is reached. When the scan stops at 1 MiB with the
-     compressed stream still going, that checksum was never checked, and
-     `DIGEST_UNVERIFIABLE` (`reason="trailing_scan_limit"`) says so. An xz integrity
-     check fails with liblzma's generic "Corrupt input data", and a bzip2 block CRC with
-     the same "Invalid data stream" as any bad bzip2 input; a junk tail gives both too,
-     so on those two a tail that does not decode may be a failed check over the members.
-     On every codec with a checksum, a tail that does not decode in any other way (a
-     damaged deflate stream past the trailer) is `DIGEST_UNVERIFIABLE`
-     (`reason="trailing_decode_failed"`), worded as "whether the checksum passed cannot
-     be told": the failing bytes may be in the members' own stream, or in a further
-     compressed member whose predecessor's checksum already passed (§6). The same check
-     can instead be reached while the last member is read, when the codec has already
-     read to the stream's end; that read raises `CorruptionError`. Which one happens
-     depends on the codec's input chunking, so on member size.
+#### End rules
+
+These rules are part of the guarantees about the end of the archive: each numbered rule
+is a promise.
+
+1. These do not parse as a header: a block with a bad checksum; a `mode`, `uid`, `gid`,
+   `size`, `mtime` or checksum field that is no number; a negative size; PAX records
+   whose lengths do not land on their newlines; an old GNU sparse map or real size with
+   a number that is none, or is out of range; and an extended header followed by a block
+   that is not a header. A zero block right after an `x`, `X`, `g`, `L` or `K` header is
+   the trailer, as GNU tar reads it.
+2. Damage inside one member's headers raises where the walk meets it: `TruncatedError`
+   when the stream ends inside a header, inside an extended header's data or right after
+   an extended header, and `CorruptionError` for a PAX `size`, `GNU.sparse.size` or
+   `GNU.sparse.realsize` that is no number or is past 2**63 - 1. A size that puts the
+   next header past the largest file that the filesystem can hold is `TruncatedError`,
+   on every OS.
+3. A block that is not zero after a zero block, with no member before them, is
+   `CorruptionError`. The report on the end marker says what was seen: in
+   `expected_marker`, `"two_zero_blocks"` or `"second_zero_block"`, and in
+   `observed_kind`, `"absent"`, `"short"` or `"nonzero"`. A header refused by rule 1
+   raises `CorruptionError` even when the policy ignores that report or raises on it.
+4. The bytes after the trailer are read only when the trailer was whole or only its
+   second block was damaged. On a compressed tar this decodes them, and a checksum over
+   the members that fails there raises `CorruptionError`. When the tail does not decode
+   for another reason, the listing stands and no error is raised.
+   A compressor that fails before the trailer's second block has been read raises its own
+   error: with no record padding, a checksum over the members is reached there.
+5. When the scan has met no byte that is not zero, and on a compressor whose format can
+   hold a checksum of the whole stream or of its blocks, `DIGEST_UNVERIFIABLE` says why
+   the check over the members is not known to have passed: `trailing_scan_limit` (the 4
+   MiB ended first; `tar -b 4096` pads up to 2 MiB), `trailing_stream_truncated` (the
+   stream was cut before its end) or `trailing_decode_failed` (the tail does not decode,
+   and it cannot be told whether the bytes that failed belong to the members' stream).
+   bzip2 and xz give a failed check and junk the same error, so on them a failed check
+   that is met after the trailer is the last of these.
+6. A check that the compressor reaches while the last member is read raises
+   `CorruptionError` from that read. When the scan stops at a byte that is not zero,
+   nothing is said about the checksum: the bytes can belong to a second compressed file
+   whose predecessor was already checked (§6). Junk after the compressed stream itself
+   is reported under the compressor's name in `format`.
+
+#### How the end rules are applied
+
+- When the last member parsed is a `DIRTYPE` header with a size (not an old-style
+  directory, whose blocks the walker skipped by size) and the walk stopped on a zero
+  block inside the span that size declares, the directory is reported with
+  `MEMBER_DATA_IGNORED` before the block is read (`_report_directory_span`): the zero
+  block is either its declared span, read as the marker, or the trailer after blocks
+  never written. A stop at or past the span's end (an extended-header chain filled it)
+  reports nothing. The trailer is then reported as above.
+- GNU tar calls the damaged second block "A lone zero block" (maintainer ruling,
+  2026-10-06).
+- On a compressed tar the first non-zero byte ends the scan on every codec: past it the
+  scan cannot tell whether it is still in the listed members' compressed stream (§6).
+- The checksums that can fail in the scan are gzip CRC-32 and ISIZE, zlib Adler-32, zstd
+  and lz4 content checksums and lzip CRC-32. With `tar -b128` padding (64 KiB) the scan
+  is where they are reached. A plain `.gz` cut before its footer raises `TruncatedError`
+  on its read instead. An xz check fails with liblzma's generic "Corrupt input data",
+  and a bzip2 block CRC with the same "Invalid data stream" as any bad input.
+- Whether the scan or the last member's read meets a check depends on the codec's input
+  chunking, so on member size.
+- The digit count of a PAX number is checked before it is converted, so a value of
+  thousands of digits is the same refusal as rule 2's.
+
+#### Damaged header rules
+
+These rules are part of the guarantee about a header that fails its checksum: each
+numbered rule is a promise.
+
+1. A header is followed only when its checksum does not match or is no number, all its
+   other fields parse, and it has the `ustar` magic (POSIX or old GNU). A v7 tar has no
+   magic, so it is never followed: member data could pass for such a header. A
+   compressed tar follows these rules too.
+2. The block where the next header should start must confirm it: a header that passes
+   its checksum and has the magic, or the trailer with only zeros after it to the end of
+   the archive, up to 1 MiB.
+3. An extended header (`x`, `g`, `L`, `K`) is followed in the same way. Up to 8 damaged
+   headers in a row are followed, confirmed by the block after the last one.
+4. When anything in the chain does not hold, the walk stops at its first damaged header,
+   with the error it gives without these rules. The bytes are not searched for another
+   header: that is what salvage mode does.
+5. Listing such a member reports nothing; every read of it reports
+   `MEMBER_HEADER_DAMAGED` with the header's offset. `STRICT` refuses that member and
+   reads the others. The error at the end names the first four followed headers and
+   counts the rest.
+6. A forward-only walk holds the member's data to look at the block after it, at most 4
+   MiB. Past that it stops at the damage, and the error says how to read the rest: from
+   a pipe, save the archive to a file; from a file opened with `streaming=True`, open it
+   without `streaming=True`.
+
+#### Header fields and member metadata
 
 **Header numbers.** An octal field is read as GNU tar 1.35's `from_header` reads it:
 one leading NUL skipped (an old writer put it there when the previous field
@@ -349,16 +425,19 @@ otherwise. Without `fallback_encoding` the fallback is UTF-8 with `surrogateesca
 the process locale's codec, so a listing does not depend on the locale. A name that
 went through the fallback emits `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used
 (`"surrogateescape"` when none was given), as every format does: a different
-`fallback_encoding` could change that name and no other. A PAX record is decoded
-strictly as UTF-8 first and falls back to the archive codec (with `surrogateescape`)
-only when that fails, so `fallback_encoding` changes a PAX name only when its bytes are
-not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header or in a global
-header before it that no later global header reset, declares no encoding and is read
-as a ustar field is. UTF-8 is
-tried before the codec for ASCII too, so an ASCII name never reaches it: `cp037` read
-`abc` as `/ÂÄ`, and `utf-16` failed the open. A codec that fails on bytes that are not
-UTF-8 (`utf-16` on an odd byte count, `utf-7` on a bad `+` shift, `idna`) gives way to
-the UTF-8 escape decode, as in ZIP, RAR and ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same rule.
+`fallback_encoding` could change that name and no other. With `fallback_encoding="auto"`
+the codec is guessed from the names and link targets so far
+(`internal/name_encoding.py`); `uname` and `gname` are neither guessed nor evidence. A
+PAX record is decoded strictly as UTF-8 first and falls back to the archive codec (with
+`surrogateescape`) only when that fails, so `fallback_encoding` changes a PAX name only
+when its bytes are not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header
+or in a global header before it that no later global header reset, declares no encoding
+and is read as a ustar field is. UTF-8 is tried before the codec for ASCII too, so an
+ASCII name never reaches it: `cp037` read `abc` as `/ÂÄ`, and `utf-16` failed the open.
+A codec that fails on bytes that are not UTF-8 (`utf-16` on an odd byte count, `utf-7`
+on a bad `+` shift, `idna`) gives way to the UTF-8 escape decode, as in ZIP, RAR and
+ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same
+rule.
 
 PAX records combine as GNU tar 1.35 combines them, which is not quite what POSIX says or
 what `tarfile` does; each difference below would frame or name a member differently from
@@ -515,40 +594,57 @@ target and the next read returns `b""`, as in every other format. In a streaming
 and in a random-access pass whose walk is still running, the member is read through the
 walk's own stream (`TarWalker.open_data`). A sparse member is a `SparseStream` over
 either: it serves the logical bytes, zeros in the holes, and reads the stored stream only
-inside a chunk. A sparse member cut in its stored data, wherever the cut lands (inside a
-chunk, at a chunk's first byte, or in the hole before one), is a truncation like a plain
-member's cut: a sized read returns the logical bytes before the cut, holes included, and
-the next read raises `TruncatedError`.
+inside a chunk. A sparse member cut in its stored data is a cut member as in the
+Guarantees, wherever the cut lands (inside a chunk, at a chunk's first byte, or in the
+hole before one): the bytes before the cut are the logical ones, holes included.
 
-**A sparse map is checked against the member's sizes first.** Every map is parsed during
-the walk, a PAX 1.0 map from the first blocks of the data area, so a map that does not
-parse fails the listing in every encoding. When the member is opened (streaming: on its
-first read, so a consumer that skips it is unaffected), `validate_sparse_map` raises
-`CorruptionError` for a negative entry, a chunk that ends past the logical size (even an
-empty one), a logical size past 2**63 - 1 (no file's size), or chunks that do not add up
-to exactly the bytes the member stores. The walker knows the stored size exactly, so a
-map that names 1 to 511 bytes fewer than the member stores is refused too: bytes inside
-a member that nothing names are damage (DR-3), and GNU tar 1.26 to 1.35 and bsdtar write
-the exact sum in every encoding (maintainer decision, 2026-10-10). GNU tar 1.35 extracts
-such a member without the unnamed bytes. An empty entry past the logical size loses no
-bytes; it is refused because the map contradicts its own declared size (DR-1). GNU tar
-1.35 refuses a chunk past the logical size in old GNU and PAX 1.0, and reads it in PAX
-0.0 and 0.1.
+#### Sparse rules
 
-**An out-of-order or overlapping map is `UnsupportedFeatureError`.** GNU tar 1.35 reads
-both, writing each chunk at the offset the map gives. Serving the chunks in logical order
-on the streaming path would mean buffering up to the member's logical size (DR-9). The
-map is valid data archivey does not serve, so it is unsupported, not corrupt (DR-4); a
-map that is also damaged raises `CorruptionError`. Only crafted archives are known to
+These rules are part of the guarantees about sparse files: each numbered rule is a
+promise.
+
+1. Every map is parsed while the archive is listed, and counted against
+   `max_metadata_bytes` before its entries are kept: one over the limit raises
+   `ResourceLimitError`.
+2. A PAX map that does not parse raises `CorruptionError` during the listing: a value
+   that is no decimal number or is past 2**63 - 1, a 0.0 record with more than one
+   number, an odd count of numbers in a 0.1 map, or a number of more than 20 digits in a
+   1.0 map. An old GNU map that does not parse is a header that does not parse ([End
+   rules](#end-rules) 1).
+3. A member whose own `GNU.sparse.major` is 1 or more is read as 1.0, whatever its minor
+   version and whatever 0.x records it has too. A major of 0, or one that is no number,
+   with no 0.x map raises `CorruptionError`.
+4. The map is compared with the member's sizes before any of its data is returned: when
+   it is opened, or on the first read in a streaming pass, so skipping the member costs
+   nothing. A negative entry, a chunk (an empty one too) that ends past the logical
+   size, a logical size past 2**63 - 1, or chunks that do not add up to exactly the
+   bytes stored raise `CorruptionError`.
+5. Chunks out of order or overlapping raise `UnsupportedFeatureError`, when rule 4 finds
+   nothing. Empty chunks are not held to an order.
+
+#### How the sparse rules are applied
+
+**Rule 4's exact sum.** `validate_sparse_map` makes the check. The walker knows the
+stored size exactly, so a map that names 1 to 511 bytes fewer than the member stores is
+refused too: bytes inside a member that nothing names are damage (DR-3), and GNU tar
+1.26 to 1.35 and bsdtar write the exact sum in every encoding (maintainer decision,
+2026-10-10). GNU tar 1.35 extracts such a member without the unnamed bytes. An empty
+entry past the logical size loses no bytes; it is refused because the map contradicts
+its own declared size (DR-1). GNU tar 1.35 refuses a chunk past the logical size in old
+GNU and PAX 1.0, and reads it in PAX 0.0 and 0.1.
+
+**Rule 5's unsupported maps.** GNU tar 1.35 reads both, writing each chunk at the offset
+the map gives. Serving the chunks in logical order on the streaming path would mean
+buffering up to the member's logical size (DR-9). Only crafted archives are known to
 hold such a map, and there is no plan to support it; revisit if a real archive appears
 (§6). Empty entries are exempt from the order check, since GNU tar ends a map with
 `(realsize, 0)` and the old GNU header pads its slots with `(0, 0)`. One function makes
 all of these checks for the four encodings (old GNU and PAX 0.0, 0.1, 1.0), since the
 walker turns each into the same `SparseMap` of offsets and lengths.
 
-**The major version chooses a PAX sparse encoding.** A member's own `GNU.sparse.major` of
-1 or more (or its own `GNU.sparse.realsize` with a major of 1 or more) makes it 1.0,
-whatever 0.x records it also carries. GNU tar 1.35 reads it so: with a `GNU.sparse.size`
+**Rule 3, the major version chooses a PAX sparse encoding.** A
+member's own `GNU.sparse.realsize` with a global major of 1 or more counts as its own
+major. GNU tar 1.35 reads it so: with a `GNU.sparse.size`
 it lists the realsize, and with a `GNU.sparse.map` it warns and still reads the 1.0 map.
 Without such a major, the 0.x records choose: `GNU.sparse.map` is 0.1, then
 `GNU.sparse.size` or `GNU.sparse.offset`/`numbytes` is 0.0. A 1.0 member with no
@@ -557,6 +653,8 @@ Without such a major, the 0.x records choose: `GNU.sparse.map` is 0.1, then
 chunk ending past the stored size is damage, as GNU tar calls it malformed. A realsize of
 0 is kept, so a chunk ends past it and the member fails, as in GNU tar. An empty
 `GNU.sparse.realsize` is damage, as GNU tar and `tarfile` both refuse it.
+
+#### How the bytes are read
 
 **Only an old GNU header holds sparse slots.** Typeflag `S` under ustar or v7 magic is a
 regular file of its stored size, with the ustar prefix joined to its name: in a ustar header
@@ -625,8 +723,7 @@ reference to a file already archived: tarfile's `_find_link_target` searches onl
 members before the link and takes the last match, and `tar(1)` links to what it has
 already written. The base reader never looks forward for a hardlink's target, for any
 format, so a hardlink whose only same-named member comes after it has no
-`link_target_member`, and opening or extracting it raises `LinkTargetNotFoundError`, in
-random access as in a streaming pass. A symlink is a path, not a reference, and resolves
+`link_target_member`. A symlink is a path, not a reference, and resolves
 to the last member of that name either way.
 
 **`MemberStreams.CONCURRENT`** puts one lock around every read of the shared byte
@@ -651,11 +748,12 @@ TAR's own.
 **Hardlinks are resolved by a pull-based coordinator.** The source always comes first in
 a tar (a hardlink with no earlier source has no target, §2.3), so an unfiltered
 `extract_all()` links every hardlink in one pass with `os.link()`. A `members` selector or `filter` can select a link and exclude its source.
-Then a seekable reader makes one second pass for all such links together, and a
-forward-only one records each as a failure under `OnError`. A cross-device link falls
-back to copying from a path already written, as does a link past the filesystem's
-link-count limit (1024 names for one file on NTFS). The full matrix is in
-[`format-tar`](../../openspec/specs/format-tar/spec.md).
+Then a seekable reader makes the second pass of the Guarantees. When `os.link()` cannot
+link (`safe-extraction`), the coordinator tries the paths already written newest first,
+and copies when each fails with `EXDEV` (another device), or at the first that fails
+with `EMLINK` (the link-count limit; Windows `winerror` 1142, 1024 names on NTFS), so
+chained links on another device link to the first copy there. It never lists the archive
+to plan ahead.
 
 **A hardlink gets what its source gets.** The `linkname` is a member name, never a path:
 extraction links to the file the end of the link chain was written to, and does not
@@ -680,7 +778,14 @@ opened from a path is checked against the file's size; one read from a stream is
 live against compressed bytes consumed, once `live_ratio_activation_threshold` (256 MiB)
 has been written, which is why a piped `.tar.gz` bomb stops mid-pass. The floor exists
 because a disk image whose data starts with a long blank run reads as a bomb until the
-data after that run arrives; from a path the same file passes on the whole-file ratio. A plain tar has nothing to decompress and is checked against the archive size. A member read through `open()` or `stream_members()` gets a ratio guard of its own only when it is sparse; every other member's data is its own bytes of the stream, and is counted toward the archive-wide total at its size (§6).
+data after that run arrives; from a path the same file passes on the whole-file ratio.
+The padding after the end-of-archive marker is left out of the number, as far as the
+trailing scan reads it, and the walk's buffer does not read into it when that would pass
+the limit, so padding does not change the verdict. A plain tar has nothing to decompress
+and is checked against the archive size. A member read through `open()` or
+`stream_members()` gets a ratio guard of its own only when it is sparse; every other
+member's data is its own bytes of the stream, and is counted toward the archive-wide
+total at its size (§6).
 
 **`extract_all` is one forward pass in both modes.** Random access does not list the
 archive first: `TarReader._list_before_extraction` leaves the listing to the pass,
@@ -818,7 +923,7 @@ ours.
 | A device, FIFO or socket header with a non-zero size, its own or a PAX one, is `CorruptionError` at the header | The typeflag is the structure, so the entry has no data. The reader refuses the header. Ignoring the size and reading the next header right after this one, as GNU tar and libarchive do, would parse non-zero declared bytes as a header, and an all-zero payload would look like the end-of-archive marker and drop every later member without a word. Refusing makes both shapes the same damage. A PAX `size` is refused too, although GNU tar 1.35 skips the bytes it declares and extracts the entry (measured 2026-10-30): only a crafted archive puts one there, and one rule for the typeflag keeps the reader simple (DR-5a) | Reporting the size and resyncing at the next header, as GNU tar does ("Skipping to next header", exit 2) and as DR-1 would prefer. Not done for a crafted-only shape |
 | An unknown typeflag that declares data is a `FILE` of that size; one with no data stays `OTHER`; both report `MEMBER_TYPE_UNKNOWN` (davi, 2026-10-17, project thread decision card; the diagnostic at his request the same day) | GNU tar 1.35 extracts such a member as a regular file, 7-Zip 23.01 lists and extracts it as a file (both measured on `9` and `z`) and `tarfile` keeps its size; listed as `OTHER` with no size, its bytes were unreachable, since `open()` refuses an `OTHER` member. The data area is the structure (DR-25). The type byte stays in `extra["tar.type"]`, and the report says what was not understood, as GNU tar's warning does. Advisory: `STRICT` would refuse an archive GNU tar extracts. `V` and `M` are known GNU types; the next row covers them | `OTHER` with the data skipped, as the native reader shipped (its design's "unknown typeflags stay `OTHER`", superseded by this row); an empty `FILE` for a sized-0 header, as GNU tar writes, which would make an empty file of an entry nothing says is one |
 | A `V` (volume header) or `M` (multi-volume continuation) header stays `OTHER` with no `size`; data its size declares is skipped by size and not reported | The typeflag says what the data is, so the data does not decide the type as it does for an unknown typeflag (DR-25). GNU tar knows both and extracts neither. A `V` names the volume; GNU tar writes it with size 0 and skips data declared on one without a word. An `M` holds the tail of a file whose start is in an earlier volume; GNU tar refuses to extract it ("Cannot extract -- file is continued from another volume", exit 2). A volume opened alone is read alone, so an `M` listed as a `FILE` would deliver a fragment as a whole file, a wrong answer (DR-1). No writer is known to put data on a `V`; an `M` with data is the tail of a real file, and its bytes go unreported (measured 2026-10-17: GNU tar 1.35 and 7-Zip 23.01 on a 5-byte `V` and `M`) | Listing them as `FILE`, as 7-Zip 23.01 does (it extracts both): an `M` file would be a fragment. Reporting the declared bytes, as DR-3 reports a directory's data, needs a maintainer ruling and is not done here. Reopen if the maintainer rules that their bytes are reported |
-| Read a GNU `tar -M` set given as volumes (a list, or `x.tar.partN` names) as one archive: drop each later volume's `V` label and `M` continuation header, and check each join during the walk (`tar/multivolume.py` `StitchedTar`; maintainer request, 2026-12-18) | Dropped, they leave the archive GNU tar wrote, so the TAR reader reads it with no change. Each `M` header becomes a join: where its volume starts in the joined archive, its `offset` and its `size`. The reader's `_step` checks every member it walks against the joins inside it: in its data, `offset + size` is the member's size and `size` the bytes left from the join (for a sparse `S` member the offset counts logical bytes, the size stored bytes, so both still hold); among its headers (an `L` record cut by the boundary, a header that is the last block of a volume) the offset is 0. Strictly inside a member with data the `M` name must also equal the member's name cut to 100 bytes, as GNU tar checks ("is not continued on this volume"): offset 0 alone cannot tell `header-last` from a boundary volume after a gap (`same-size`, `cut-chain`, review round 3). At a member boundary the name is not checked (the `M` names the next member with data, after a directory or link), but the offset must be 0: a missing volume that ended inside a member whose data holds a TAR header at the cut, such as a TAR inside the TAR, would otherwise list the inner files as the outer archive's (`nested`, review round 4; GNU tar 1.35 lists them). In a labelled set the offset is not checked there: GNU 1.35 with `-V` sometimes writes a non-zero offset at a boundary and reads the set back (fuzz seed, 2026-12-18), and the labels already number the volumes. A failing join in a set with no `M` header and no label anywhere (a plain TAR cut by `split` under other names, given as a list) raises the generic `UnsupportedFeatureError`, not `TruncatedError`. A volume join among headers that do not parse is a gap. GNU tar writes no `M` until it has started a member with data, which depends on where its record ends: a volume can start with a link's or directory's own header (`links`), inside the long-name record of a link or directory (`link-chain`, `link-chain-data`), with the long-name record of a member with data after a member with none (`dir-long`), or with the end-of-archive marker, whatever follows; from a member-with-data's own header on, it writes one. So a volume with no `M` joins among headers before the header of a member with data (anywhere before the data of a sparse one, whose map sits between), or continues nothing, and one that joins at the header of a member with data, or inside its data, is a gap (review round 5: a TAR inside a plain TAR cut by `split`, with a part missing, would otherwise list the inner files; this still holds where the cut lands on an inner member's own header, not where it lands on an inner `L` record, see below). Until 2026-12-22 a member with data walked anywhere after a volume with no `M` was refused, which refused real sets GNU reads back (a random sample of 224 multi-volume sets: 19 refused before, 2 after, both ones GNU tar 1.35 cannot read back either). Not seen, as GNU tar 1.35 does not see them: a missing volume that both started and ended between members or among the headers before a member's data (its `M`, if any, names a later member), and one that ended inside a member's data where the next volume, with no `M`, opens on bytes that read as the long-name record of a member with data, such as an inner `L` record of a TAR stored inside the TAR (the walk then lists the inner members after the cut as the outer archive's; nothing in the bytes tells it from `dir-long`, `test_a_gap_ending_inside_a_tar_in_the_tar_at_a_long_name_is_not_seen`); `-V` labels ("LABEL Volume N") number the volumes and catch both. Before a sparse member that starts a volume, GNU 1.35 writes the `M` offset as the logical size less the stored size, not 0 (`sparse-boundary`); that offset is accepted at a boundary when offset plus size is the member's size and size its stored size. Parts named as one cut file (`x.tar.partN`) with no `M` header and no label are read as plain byte slices (the same bytes): a `split` of a plain TAR can start a part anywhere. Measured on about 690 fuzzed GNU tar 1.35 sets (long names on files, links and directories, sparse members, `-V`), each read whole and with volumes dropped or swapped (2026-12-18): every set archivey reads, GNU tar 1.35 reads too. GNU tar 1.35 with `-V` sometimes writes an `M` with offset 0 in the middle of a member (it then refuses its own set, "This volume is out of sequence"); archivey refuses it as well. A first volume that starts with an `M` is missing the ones before. A last volume after which the walk meets no end-of-archive marker is missing the ones after, where GNU tar would ask for the next volume: a cheap tail check at open, and the reader raising `TruncatedError` instead of `ARCHIVE_EOF_MARKER_MISSING` for a stitched set (zero member data can fill the tail). A plain `split` cut never starts a volume with a checksummed `M` header, so byte slices are not mistaken for volumes. A second volume with no `M` header joins only if the first ends without a whole end-of-archive marker; zero blocks ending the first may be a member's data instead (a zero-filled file ending on the volume boundary, as GNU 1.35 writes it; Codex review, 2026-12-20), so its headers tell: open reads at most 16 of them, and past them the set is stitched with that end unsure and the reader's walk refuses the list (`StitchedTar.check_end`) if it meets a whole marker inside the first volume. So two whole TARs in a list are refused at open when the first has fewer than 16 members, otherwise when the members are listed, after `extract_all` has written the first one's files | Checking each `M` at open against the header its offset points back to (the first version): it refused complete sets with long names, dataless members and sparse members, and missed a gap before an offset-0 volume. Teaching the walker to read an `M` header in the middle of member data: every TAR read would pay for a case only volume sets have. Reading GNU tar's POSIX-format sets (`g` headers with `GNU.volume.*` records): refused with `UnsupportedFeatureError` until a real one is seen. Walking every first-volume header at open to tell zero data from an end marker: work at open in proportion to the archive (DR-15b; Codex review) |
+| Read a GNU `tar -M` set given as volumes (a list, or `x.tar.partN` names) as one archive: drop each later volume's `V` label and `M` continuation header, and check each join during the walk (`tar/multivolume.py` `StitchedTar`; maintainer request, 2026-12-18) | Dropped, they leave the archive GNU tar wrote, so the TAR reader reads it with no change. Each `M` header becomes a join: where its volume starts in the joined archive, its `offset` and its `size`. The reader's `_step` checks every member it walks against the joins inside it: in its data, `offset + size` is the member's size and `size` the bytes left from the join (for a sparse `S` member the offset counts logical bytes, the size stored bytes, so both still hold); among its headers (an `L` record cut by the boundary, a header that is the last block of a volume) the offset is 0. Strictly inside a member with data the `M` name must also equal the member's name cut to 100 bytes, as GNU tar checks ("is not continued on this volume"): offset 0 alone cannot tell `header-last` from a boundary volume after a gap (`same-size`, `cut-chain`, review round 3). At a member boundary the name is not checked (the `M` names the next member with data, after a directory or link), but the offset must be 0: a missing volume that ended inside a member whose data holds a TAR header at the cut, such as a TAR inside the TAR, would otherwise list the inner files as the outer archive's (`nested`, review round 4; GNU tar 1.35 lists them). In a labelled set the offset is not checked there: GNU 1.35 with `-V` sometimes writes a non-zero offset at a boundary and reads the set back (fuzz seed, 2026-12-18), and the labels already number the volumes. A failing join in a set with no `M` header and no label anywhere (a plain TAR cut by `split` under other names, given as a list) raises the generic `UnsupportedFeatureError`, not `TruncatedError`. A volume join among headers that do not parse is a gap. GNU tar writes no `M` until it has started a member with data, which depends on where its record ends: a volume can start with a link's or directory's own header (`links`), inside the long-name record of a link or directory (`link-chain`, `link-chain-data`), with the long-name record of a member with data after a member with none (`dir-long`), or with the end-of-archive marker, whatever follows; from a member-with-data's own header on, it writes one. So a volume with no `M` joins among headers before the header of a member with data (anywhere before the data of a sparse one, whose map sits between), or continues nothing, and one that joins at the header of a member with data, or inside its data, is a gap (review round 5: a TAR inside a plain TAR cut by `split`, with a part missing, would otherwise list the inner files; this still holds where the cut lands on an inner member's own header, not where it lands on an inner `L` record, see below). Until 2026-12-22 a member with data walked anywhere after a volume with no `M` was refused, which refused real sets GNU reads back (a random sample of 224 multi-volume sets: 19 refused before, 2 after, both ones GNU tar 1.35 cannot read back either). Not seen, as GNU tar 1.35 does not see them: a missing volume that both started and ended between members or among the headers before a member's data (its `M`, if any, names a later member), and one that ended inside a member's data where the next volume, with no `M`, opens on bytes that read as the long-name record of a member with data, such as an inner `L` record of a TAR stored inside the TAR (the walk then lists the inner members after the cut as the outer archive's; nothing in the bytes tells it from `dir-long`, `test_a_gap_ending_inside_a_tar_in_the_tar_at_a_long_name_is_not_seen`); `-V` labels ("LABEL Volume N") number the volumes and catch both. Before a sparse member that starts a volume, GNU 1.35 writes the `M` offset as the logical size less the stored size, not 0 (`sparse-boundary`); that offset is accepted at a boundary when offset plus size is the member's size and size its stored size. It writes the same offset when a directory or a link opens the volume and the next member with data is sparse (`sparse-after-dir`), also inside the link's long-name record (`sparse-after-link`); a sparse member that is all hole counts here too, with size 0 (`hole-after-dir`). The walk then keeps that `M` and compares its name, size and offset with the members up to the next one with data (`PendingJoins`; a random sample of 695 sets (`-S -M`), 2026-12-22: 35 that GNU tar reads back were refused before, none after; with a volume left out or two swapped, no set is read that was refused before). GNU tar names a member in one `M` only, so once a volume has announced a member with data, a later volume that opens at that member's own header has no `M` (`sparse-named`, also for a member that is not sparse; `named-in-long-name`, where the `M` stands inside that member's own `L` record), and one that opens among its headers may name the member after it (`sparse-named-next`): `PendingJoins.announced` keeps the `M` headers passed since the last member's data, and only a member named there gets this (1,000 random sets of many directories between members, 2026-12-22: none that GNU tar reads back is refused). Parts named as one cut file (`x.tar.partN`) with no `M` header and no label are read as plain byte slices (the same bytes): a `split` of a plain TAR can start a part anywhere. Measured on about 690 fuzzed GNU tar 1.35 sets (long names on files, links and directories, sparse members, `-V`), each read whole and with volumes dropped or swapped (2026-12-18): every set archivey reads, GNU tar 1.35 reads too. GNU tar 1.35 with `-V` sometimes writes an `M` with offset 0 in the middle of a member (it then refuses its own set, "This volume is out of sequence"); archivey refuses it as well. A first volume that starts with an `M` is missing the ones before. A last volume after which the walk meets no end-of-archive marker is missing the ones after, where GNU tar would ask for the next volume: a cheap tail check at open, and the reader raising `TruncatedError` instead of `ARCHIVE_EOF_MARKER_MISSING` for a stitched set (zero member data can fill the tail). A plain `split` cut never starts a volume with a checksummed `M` header, so byte slices are not mistaken for volumes. A second volume with no `M` header joins only if the first ends without a whole end-of-archive marker; zero blocks ending the first may be a member's data instead (a zero-filled file ending on the volume boundary, as GNU 1.35 writes it; Codex review, 2026-12-20), so its headers tell: open reads at most 16 of them, and past them the set is stitched with that end unsure and the reader's walk refuses the list (`StitchedTar.check_end`) if it meets a whole marker inside the first volume. So two whole TARs in a list are refused at open when the first has fewer than 16 members, otherwise when the members are listed, after `extract_all` has written the first one's files | Checking each `M` at open against the header its offset points back to (the first version): it refused complete sets with long names, dataless members and sparse members, and missed a gap before an offset-0 volume. Teaching the walker to read an `M` header in the middle of member data: every TAR read would pay for a case only volume sets have. Reading GNU tar's POSIX-format sets (`g` headers with `GNU.volume.*` records): refused with `UnsupportedFeatureError` until a real one is seen. Walking every first-volume header at open to tell zero data from an end marker: work at open in proportion to the archive (DR-15b; Codex review) |
 | AppleDouble sidecars (`._name`, `__MACOSX/`) stay ordinary members with no marking key (davi, 2026-10-16, project thread) | Marked by name alone, a key adds nothing over the name filter in `docs/formats.md` and also marks a real file named `._x` | `extra["macos.resource_of"]` set from the name (#839, closed). Reopen with a mark that checks the AppleDouble magic in the data (`IDEAS.md`) |
 | Walk one header per pull | Each member is registered, and counted against the caps, before the next header is parsed, so the caps bound what the walker parses, not only what archivey keeps | Batches of headers per lock hold, which come back only if the listing benchmark needs them |
 | An old GNU sparse real size that is negative or past 2**63 - 1 refuses the header and stops the walk | The real size is the member's listed size, and there is no honest one to list. The walk already stops on an old GNU sparse map slot it cannot read, so every old GNU sparse number is treated alike. The shape is crafted (no writer stores such a value), and DR-5a allows the stricter rule for it. Read as it stands, a negative size with an empty map lists as an empty file with no error | Listing the member with size 0 and reading on, as GNU tar 1.35 does, which serves a size the archive does not hold. Listing it with no size and a diagnostic, which would be the same change for every number field whose damage ends the walk |
@@ -921,8 +1026,8 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
   (old GNU, PAX 0.0, 0.1 and 1.0)
 - Python [`tarfile`](https://docs.python.org/3/library/tarfile.html), the fixture writer
   and the differential test's second reader
-- Specs: [`format-tar`](../../openspec/specs/format-tar/spec.md) (the EOF matrix, the
-  hardlink matrix and the lock boundary in full) ·
+- Specs: [`format-tar`](../../openspec/specs/format-tar/spec.md) (member metadata,
+  names, header encodings and salvage mode) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
 - Registers: [`threat-model.md`](../threat-model.md) O1, O15 ·

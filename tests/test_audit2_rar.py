@@ -211,6 +211,35 @@ def test_file_copy_extracts_as_an_independent_file_on_every_path(
     assert os.stat(first).st_ino != os.stat(second).st_ino
 
 
+@requires_binary("unrar")
+@pytest.mark.parametrize("streaming", [False, True])
+def test_file_copy_of_a_refused_source_is_written(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The source's name is refused, not its bytes: the copy has a safe name of its own.
+    Built from a fixture: redirect type 4 (hard link) becomes 5 (file copy), and both
+    the source and the copy's stored target become an absolute path."""
+    fixture = Path(__file__).parent / "fixtures" / "rar" / "hardlinks_solid__.rar"
+    blocks = _rar5_parse(fixture.read_bytes())
+    files = _rar5_file_blocks(blocks)
+    source = next(b for b in files if b["name"] == b"file1.txt")
+    link = next(b for b in files if b["name"] == b"subdir/hardlink_to_file1.txt")
+    source["name"] = b"/ile1.txt"
+    redir = b"\x0d\x05\x04\x00\x09file1.txt"
+    assert link["extra"].count(redir) == 1
+    link["extra"] = link["extra"].replace(redir, b"\x0d\x05\x05\x00\x09/ile1.txt")
+    path = tmp_path / "refused.rar"
+    path.write_bytes(_rar5_build(blocks))
+    dest = tmp_path / "out"
+    with open_archive(path, config=_UNRAR_ONLY, streaming=streaming) as reader:
+        report = reader.extract_all(dest, on_problem="continue")
+    status = {r.member.name: r.status.value for r in report.results}
+    assert status["/ile1.txt"] == "blocked"
+    copy_name = "subdir/hardlink_to_file1.txt"
+    assert status[copy_name] == "extracted"
+    assert (dest / copy_name).read_bytes() == b"Hello 1!"
+
+
 @requires_binary("rar")
 @requires_binary("unrar")
 def test_file_copy_without_a_matching_source_is_a_typed_error(tmp_path: Path) -> None:
@@ -529,6 +558,63 @@ def test_externally_killed_decompressor_is_not_reported_as_truncation(
     assert not isinstance(info.value, CorruptionError), repr(info.value)
     if signame == "SIGKILL":
         assert isinstance(info.value, ResourceUnavailableError), repr(info.value)
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("streaming", [False, True])
+def test_unrar_out_of_memory_is_not_reported_as_truncation(
+    streaming: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unrar`` exits 8 (``RARX_MEMORY``) when it cannot allocate the dictionary. That
+    says nothing about the data, so it is no verdict on the archive."""
+    from archivey.internal.backends.rar import unrar as rar_unrar
+
+    real_spawn = rar_unrar.spawn_for_stdout
+
+    def out_of_memory(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        return real_spawn(
+            [sys.executable, "-c", "raise SystemExit(8)"], *args, **kwargs
+        )
+
+    monkeypatch.setattr(rar_unrar, "spawn_for_stdout", out_of_memory)
+    with (
+        open_archive(
+            _fixture("seek_respawn_solid__.rar"),
+            config=_UNRAR_ONLY,
+            streaming=streaming,
+        ) as archive,
+        pytest.raises(ResourceUnavailableError, match="memory"),
+    ):
+        for _, stream in archive.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+@requires_binary("unrar")
+def test_unrar_out_of_memory_raises_from_close_after_a_partial_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``unrar`` gave some bytes and exited 8 by itself before the caller closed the
+    stream: archivey did not stop it, so the close reports it."""
+    from archivey.internal.backends.rar import unrar as rar_unrar
+
+    real_spawn = rar_unrar.spawn_for_stdout
+    started: list[Any] = []
+
+    def partial(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        script = "import os; os.write(1, b'x'); os._exit(8)"
+        spawned = real_spawn([sys.executable, "-c", script], *args, **kwargs)
+        started.append(spawned[0])
+        return spawned
+
+    monkeypatch.setattr(rar_unrar, "spawn_for_stdout", partial)
+    with open_archive(_fixture("seek_respawn_solid__.rar"), config=_UNRAR_ONLY) as ar:
+        member = next(m for m in ar if m.is_file and m.size)
+        stream = ar.open(member)
+        assert stream.read(1) == b"x"
+        started[0].wait(timeout=30)
+        with pytest.raises(ResourceUnavailableError, match="memory"):
+            stream.close()
 
 
 # --- R23: the RAR5 archive comment is read by its unpacked size ----------------

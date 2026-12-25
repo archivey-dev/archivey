@@ -45,8 +45,14 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
         solid PPMd folder is decoded as one, so it pays that once, plus about 0.1 to 0.35 ms for
         each 4 KiB member read from it.
 
+        With [archivey-speedups](install.md#faster-decoders-archivey-speedups) installed, archivey
+        decodes PPMd with its own Rust decoder instead, in your process and without that cost. Every
+        access to the decoder's memory is checked, so damaged data ends in an error, not a crash.
+
 - **Running out of memory raises `MemoryError`, not an `ArchiveyError`,** so it's never mistaken for
-  a damaged archive. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by
+  a damaged archive. PPMd is the exception: an archive declares how much memory each PPMd member's
+  model takes, and when the system can't allocate it, the read raises `ResourceUnavailableError`,
+  which says so. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by
   default. Everything else needs memory on top of that: the rest of your program, archivey itself,
   other archives open at the same time, and other members read at once, each with its own decoder.
   If memory is tight, such as in a container or on a server that opens many archives, a lower limit
@@ -124,10 +130,11 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   index at the end says which members the extraction keeps. The extraction limits count what's
   staged while it's there, so a member that's then not extracted, one your `filter` drops
   included, can still stop the extraction under `max_entries` or `max_extracted_bytes`, where the
-  same archive read from a file completes. The name checks and `on_problem="stop"` run on each
-  member's name as the pass meets it, so a hostile archive is refused before the rest of it is
-  decoded, and the extraction can stop for a member the index would have left out. A run that stops
-  before the index leaves nothing of its own in the destination.
+  same archive read from a file completes. Files that "skip" or "error" keeps out because they
+  already exist don't use up `max_entries`, up to that many of them. The name checks and
+  `on_problem="stop"` run on each member's name as the pass meets it, so a hostile archive is
+  refused before the rest of it is decoded, and the extraction can stop for a member the index would
+  have left out. A run that stops before the index leaves nothing of its own in the destination.
 - **An archive you open on its own has its own limits.** A small archive can hold archives that each
   expand up to the limit, and those can hold more, so the total grows with every level you open.
   Open an archive found inside another with `outer.open_nested(member)`, or with `parent=` set to
@@ -200,9 +207,10 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   same file gives you members that other tools and archivey's default reading don't list. A header
   of an archive stored inside a member passes too, and a crafted file can put one anywhere.
   Extraction checks every found member as it checks any other, so the guarantees at the top of this
-  page still hold. TAR (compressed or not), CPIO, ar (a `.deb` package's outer layer among them),
-  RAR and 7z have salvage support; every other format reads as it does without salvage and records
-  `SALVAGE_UNAVAILABLE`.
+  page still hold. In an undamaged ZIP, salvage also lists what the archive's index leaves out. TAR
+  (compressed or not), ZIP, CPIO, ar (a `.deb` package's outer layer among them), RAR, 7z, and
+  single `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` files have salvage support; every other
+  format reads as it does without salvage and records `SALVAGE_UNAVAILABLE`.
 
 ## Decoders in a child process
 
@@ -210,13 +218,15 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 costs only the member being read:
 
 - **`ProcessIsolation.KNOWN_CRASHES`**, the default, isolates the decoders that have crashed on
-  some input: rapidgzip and pyppmd, and libbzip3 (`.bz3`), which fixed several memory-safety
-  bugs in 2023. The decoders it leaves in your process cost nothing extra;
-  each PPMd member, or each solid PPMd folder, costs about 1.4 to 2 ms more, and each 4 KiB
-  member read from a solid PPMd folder about 0.1 to 0.35 ms, with the copying of larger members
-  on top ([why every PPMd member](#where-the-guarantees-stop)). Where no child process can start, such as in a frozen
-  application, a PPMd member raises `ResourceUnavailableError`, and rapidgzip gives way to the standard
-  library's decoder with one warning; a `.bz3` file raises `ResourceUnavailableError` too.
+  some input: rapidgzip and pyppmd (not used when
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups) decodes PPMd), and libbzip3
+  (`.bz3`), which fixed several memory-safety bugs in 2023. The decoders it leaves in your process
+  cost nothing extra; each PPMd member, or each solid PPMd folder, costs about 1.4 to 2 ms more, and
+  each 4 KiB member read from a solid PPMd folder about 0.1 to 0.35 ms, with the copying of larger
+  members on top ([why every PPMd member](#where-the-guarantees-stop)). Where no child process can
+  start, such as in a frozen application, a PPMd member raises `ResourceUnavailableError`, and
+  rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
+  `ResourceUnavailableError` too.
 - **`ProcessIsolation.NATIVE_DECODERS`** also isolates zlib, bz2, lzma, zstd, lz4, brotli,
   inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's cramjam, google-crc32c and
   crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
@@ -232,8 +242,8 @@ costs only the member being read:
   [`scripts/investigations/bench_process_isolation.py`](https://github.com/archivey-dev/archivey/blob/main/scripts/investigations/bench_process_isolation.py)
   in the repository measures these costs on your machine.
 - **`ProcessIsolation.NONE`** decodes everything in your process. It's for trusted files, tests,
-  and places that can't start processes. A damaged or crafted PPMd member can crash your process,
-  and so can a crafted `.bz3` file; rapidgzip isn't used.
+  and places that can't start processes. A damaged or crafted PPMd member can crash your process
+  when pyppmd decodes it, and so can a crafted `.bz3` file; rapidgzip isn't used.
 
 AES decryption and checksums always run in your process. A child that crashes raises
 `CorruptionError`, and one killed from outside raises `ResourceUnavailableError` (SIGKILL, most
@@ -328,7 +338,8 @@ in the repository measures what each limit costs in time and memory on your mach
 - **`decoder_limits.max_ppmd_held_input`**, default 16 MiB, caps the largest PPMd member
   that's held and handed to the decoder whole. A larger one is fed in pieces, which
   `process_isolation` keeps in a child process. It costs up to twice the limit in memory
-  while a PPMd member decodes, 32 MiB at the default.
+  while a PPMd member decodes, 32 MiB at the default. With archivey-speedups installed nothing is
+  held, so the limit isn't used.
 - **`spool_limits.max_bytes`**, default 1 GiB, caps the temporary disk space for RAR archives.
   `unrar` and `unar` need the archive as a file. Each `unrar` read of a member of an archive that
   is not solid copies that member's packed bytes into a small RAR file (mode 0600, removed when
@@ -390,10 +401,12 @@ totals from the outermost reader's config:
 - `DecoderLimits.max_nest_decoded_bytes`, if you set it: a fixed amount of decoding work for the
   whole upload, whatever its size. It counts every byte decoded, again each time it is decoded
   again, including bytes decoded only to get past a member, and it never refills. It is off by
-  default. The read that goes over it can pass it by the bytes the outer archives decode to
-  fill that read. On one thread, a nest decodes at most about twice the cap, however deep it
-  goes. A cap set on an inner reader stops that reader's reads, but the outer readers decode
-  for it up to their own cap.
+  default. On one thread, reads pass it by at most 64 KiB, however deep the nest goes. A forward
+  seek, the start of a solid RAR, or a 7z header stored compressed decodes in one go: it is refused
+  when it doesn't fit, but what the outer archives decode for it can bring the total to about twice
+  the cap. In a member whose size is not known yet, a seek reads the gap in 64 KiB steps instead, so
+  one that doesn't fit uses up the cap, as a read does. A cap set on an inner reader stops that
+  reader's reads, but the outer readers decode for it up to their own cap.
 
 Going over a total raises `ResourceLimitError`, and an extraction stops there. The parent can
 already be closed, so you can extract an upload first and open what you find afterwards. With no

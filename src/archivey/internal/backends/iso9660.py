@@ -193,9 +193,10 @@ class IsoEntry:
 
     ``offset`` is the image offset of its first directory record, its identity. The
     fields after it are that record's, except ``extents``, which holds every record's
-    ``(block, declared length)`` in on-disc order. A directory's ``children`` are its
-    entries in on-disc order, ``.`` and ``..`` left out; ``None`` for a file, and for a
-    directory the walk did not enter (one a Rock Ridge ``CL`` entry stands in for).
+    ``(first data block, declared length)`` in on-disc order. A directory's ``children``
+    are its entries in on-disc order, ``.`` and ``..`` left out; ``None`` for a file,
+    and for a directory the walk did not enter (one a Rock Ridge ``CL`` entry stands in
+    for).
     """
 
     offset: int
@@ -209,6 +210,10 @@ class IsoEntry:
     # A directory whose ``..`` record carries a Rock Ridge ``PL`` entry: a deep
     # directory relocated under ``rr_moved``, listed where a ``CL`` entry points.
     parent_linked: bool = False
+    # Whether a record of the file stores its data in units with gaps between them
+    # (ECMA-119 6.4.3.2), which archivey does not read: its extents would return the
+    # gaps, which hold other files' blocks.
+    interleaved: bool = False
 
     @property
     def is_dir(self) -> bool:
@@ -301,6 +306,8 @@ class IsoVolume:
         # file: pycdlib took the volume to end there when its volume space size
         # said less (Office XP images do), and the trailing-data check still does.
         self.data_end = 0
+        # Whether a file the primary tree lists runs past the end of the image.
+        self.data_cut = False
         self._sp_skip = 0
         self._saw_rrip = False
         self._has_rr_entries = False
@@ -490,15 +497,18 @@ class IsoVolume:
         )
 
     def _extent_and_length(self, record: bytes, what: str) -> tuple[int, int]:
+        """The first block of a record's data, and the data's length in bytes."""
         extent, extent_be = _both_endian_32(record, 2)
         if extent != extent_be:
             raise self._corrupt(
                 f"a {what}'s extent reads {extent} little-endian and {extent_be} "
                 "big-endian"
             )
-        # The data length is read little-endian only: images in the wild get the
-        # big-endian copy wrong (pycdlib, isofs and 7-Zip all read it so).
-        return extent, int.from_bytes(record[10:14], "little")
+        # The data starts after the extended attribute record, whose length in blocks
+        # is the second byte; the data length does not count it (ECMA-119 9.1.2 to
+        # 9.1.4). The data length is read little-endian only: images in the wild get
+        # the big-endian copy wrong (pycdlib, isofs and 7-Zip all read it so).
+        return extent + record[1], int.from_bytes(record[10:14], "little")
 
     # --- directories ------------------------------------------------------------
 
@@ -656,6 +666,7 @@ class IsoVolume:
                 and entry.is_associated == continuing.is_associated
             ):
                 pending.append(entry.extents[0])
+                continuing.interleaved |= entry.interleaved
             else:
                 if continuing is not None:
                     continuing.extents = tuple(pending)
@@ -705,6 +716,7 @@ class IsoVolume:
             extents=((extent, length),),
             rr=rr,
             parent=directory,
+            interleaved=record[27] != 0 and length > 0 and not flags & FLAG_DIRECTORY,
         )
 
     def _note_data_end(self, entry: IsoEntry) -> None:
@@ -712,8 +724,12 @@ class IsoVolume:
             return
         block, length = entry.extents[0]
         end = block * self.block_size + length
-        if length and end <= self._image_length:
+        if not length:
+            return
+        if end <= self._image_length:
             self.data_end = max(self.data_end, end)
+        else:
+            self.data_cut = True
 
     # --- System Use (SUSP and Rock Ridge) ---------------------------------------
 
@@ -966,22 +982,21 @@ def _symlink_target(components: list[tuple[int, bytes]]) -> bytes | None:
     """An ``SL`` target from its components (RRIP 1.12 4.1.3.1), every ``SL`` entry's
     together; ``None`` when the last component says it continues.
 
-    A component flagged CONTINUE runs on into the next one; CURRENT is ``.``, PARENT
-    ``..``, and ROOT starts the target again at ``/``.
+    A component flagged CONTINUE runs on into the next one; CURRENT is ``.`` and PARENT
+    ``..``. ROOT is an empty component: the ``/`` of an absolute target when it is
+    first, and later on the empty one of a ``//``, which genisoimage and xorriso store
+    so. Linux reads both as one more ``/``.
     """
     parts: list[bytes] = []
     continued = False
     for flags, data in components:
-        if flags & 8:  # ROOT
-            parts = [b""]
-            continued = False
-            continue
-        name = b"." if flags & 2 else b".." if flags & 4 else data
+        root = bool(flags & 8)
+        name = b"" if root else b"." if flags & 2 else b".." if flags & 4 else data
         if continued:
             parts[-1] += name
         else:
             parts.append(name)
-        continued = bool(flags & 1)
+        continued = bool(flags & 1) and not root
     if continued:
         return None
     if parts == [b""]:

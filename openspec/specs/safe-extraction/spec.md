@@ -15,7 +15,7 @@ results. It is the caller-facing path for putting archive contents on disk.
 | `access-mode-and-cost` | `extract_all()` as a forward-pass method and streaming legality |
 | `diagnostics` | Diagnostic values, retention budgets, watermarks, extraction outcome codes |
 | `error-handling` | Exception classes and ordered diagnostic/exception behavior |
-| `format-tar` | TAR hardlink ordering, link recovery, and TAR-specific extraction constraints |
+| TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | How many passes over a TAR the hardlinks of an extraction cost |
 ## Requirements
 ### Requirement: Per-Reader Extract-All Helper
 
@@ -167,7 +167,8 @@ escape, as `..\x` is; `TRUSTED` keeps it. A HARDLINK target rooted by a single `
 names a member, so it gets what that member gets. A Windows symlink or junction's
 target is normalized before this check in ZIP, 7z and RAR5 alike (`\` to `/`, the
 `\??\` prefix dropped, `UNC\` to `//`), so `\??\C:\Windows` is checked as
-`C:/Windows`.
+`C:/Windows`. A name that is neither a drive path nor `UNC\` after that prefix, such as
+a mounted volume's (`\??\Volume{guid}\`), keeps it as `//?/`, so it is refused too.
 
 **Bidi overrides are rejected by the *policy*, not universally.** Every other
 constraint in this requirement meets one of two criteria: the **write itself** is
@@ -380,17 +381,18 @@ There is no extract-all flag to force writing non-current revisions; callers tha
 
 A streaming pass learns that a member is shadowed only when the later same-name member
 arrives. So does a random-access TAR extraction, which is one forward pass too
-(`format-tar`); everything below about a streaming pass holds for it, except that it can
-read a hardlink's source again. At that point it SHALL report the earlier member `SUPERSEDED`, before the later
-member reaches the filter, and stop counting it against `max_entries` and
-`max_extracted_bytes`. Its bytes stay counted while a hardlink written in between still
-holds them, and the archive-wide ratio still counts its decoded bytes. What the
-earlier member wrote in this run SHALL stay in place until the later member is done, so
-a later member that lands at the same path replaces it atomically under any overwrite
-policy; if the later member does not land there, the earlier member's entry SHALL then be
-removed. If the filesystem refuses that removal, a warning is logged and the entry stays
-the run's own: other names still collide with it, and the next member of the same name
-may replace it. A directory that other members were written into stays, as their parent.
+(TAR's handbook page); everything below about a streaming pass holds for it, except that
+it can read a hardlink's source again. At that point it SHALL report the earlier member
+`SUPERSEDED`, before the later member reaches the filter, and stop counting it against
+`max_entries` and `max_extracted_bytes`. Its bytes stay counted while a hardlink written
+in between still holds them, and the archive-wide ratio still counts its decoded bytes.
+What the earlier member wrote in this run SHALL stay in place until the later member is
+done, so a later member that lands at the same path replaces it atomically under any
+overwrite policy; if the later member does not land there, the earlier member's entry
+SHALL then be removed. If the filesystem refuses that removal, a warning is logged and
+the entry stays the run's own: other names still collide with it, and the next member of
+the same name may replace it. A directory that other members were written into stays, as
+their parent.
 
 Results and the tree on disk then match random access, except where something that
 happened before the later member arrived depended on the earlier member. A streaming pass
@@ -574,10 +576,10 @@ scan to find them: a seekable source gets one conditional second pass after the 
 pass, and a forward-only source makes the orphaned link unrecoverable and therefore a
 per-member failure governed by `OnError`. When a free member list exists
 (`members_report_if_available()`), the coordinator MAY plan recovery into the first
-pass instead, as `format-tar` describes; archivey does not, so recovering an orphan in
-a solid archive decodes the solid stream a second time. A hardlink that merely precedes
-its selected source is linked after the source is written, with one read and one
-bomb-limit count for the source bytes.
+pass instead, writing the excluded source's bytes at the first selected link's path;
+archivey does not, so recovering an orphan in a solid archive decodes the solid stream a
+second time. A hardlink that merely precedes its selected source is linked after the
+source is written, with one read and one bomb-limit count for the source bytes.
 
 A link held back for the second pass SHALL be made at its place in archive order as an
 empty placeholder file, which the second pass fills with the source's bytes, so the
@@ -761,11 +763,24 @@ records a `NOT_OVERWRITTEN` result and is not a failure. Existence checks SHALL 
 `lstat` semantics so dangling symlinks count as existing entries. `REPLACE` SHALL
 be atomic wherever the platform permits, and SHALL never write through a symlink.
 
+On Windows, a junction already in `dest` SHALL be treated as a symlink to a directory:
+the policy meets the link and not what it points to, `REPLACE` removes the junction
+alone, and a DIRECTORY member does not merge through it. A volume mounted in a folder
+is stored as a junction too, and is a directory, as a mount point is on POSIX. So is an
+entry stored as a junction whose target cannot be read.
+
+`dest` itself MAY be a symlink or a junction to a directory. No member replaces, renames
+or clashes with it: a `./` member merges into the directory it leads to, under every
+policy.
+
 FILE and HARDLINK replacement SHALL be atomic: the new entry is built beside the
 destination (a temp file for FILE data, a temp link for HARDLINK), metadata is
 applied to it, and `os.replace()` moves it onto the destination. A failure part-way
 through preserves the existing entry and discards only the temp. `os.replace()`
 moves the entry itself, so a destination symlink is replaced rather than followed.
+Windows moves no file over a directory symlink or a junction, so there `REPLACE` removes
+that link once the temp is complete, just before the move: a member that fails while it
+is read or checked leaves the link.
 
 Under `ERROR`, `SKIP` and `RENAME`, a FILE or HARDLINK whose name the existence check
 found free SHALL land only while the name is still free, so an entry another writer
@@ -838,14 +853,12 @@ into it, which would still report `EXTRACTED`, and the caller's own files when t
 directory was already there. When a member of this run wrote the removed directory, under
 any spelling that reaches it (through a directory symlink of the caller's, under every
 policy, or a case variant on a case-insensitive filesystem, under `STRICT` and `STANDARD`),
-that member's result SHALL be revised to `OVERWRITTEN`. Under `TRUSTED` the coordinator keys
-on the exact path and defers to the local OS (see the O2 collision requirement), so a case
-variant there is not recognized and the earlier result is not revised. Outside
+that member's result SHALL be revised to `OVERWRITTEN`, and so SHALL it under `TRUSTED`
+for a case variant that the filesystem makes the same directory. Outside
 `TRUSTED`, the replacing member collided with that directory (see the O2 collision
 requirement), so its `collided_with` names it and `AbortOn.NAME_COLLISION` fires before
 the directory is removed. Under `TRUSTED` there is no collision event: `collided_with`
-stays `None` and the abort does not fire, while the earlier result is still revised when
-the replacing member spells the directory's path exactly.
+stays `None` and the abort does not fire, while the earlier result is still revised.
 
 A DIRECTORY member whose destination is a directory that was there before the run (the
 destination root, for a `./` member, when the call did not create it, or any directory
@@ -858,8 +871,7 @@ compared as Windows would store it (`0o777`, or `0o555` without owner write): a 
 member over a writable directory reports no `kept_mode`. A directory this run wrote or
 created is recognized under any spelling that reaches it, under every policy: through a
 directory symlink of the caller's, and a case variant on a case-insensitive
-filesystem. A case variant on a filesystem that reports inode 0 for every entry cannot be
-told from another directory, and is taken for one that was there before the run.
+filesystem.
 
 A HARDLINK is made against the path its source member was written to only while that
 path still holds the source's content. Once a later member replaces that path, the path
@@ -1155,10 +1167,10 @@ member, `members_done` = the number of members fully completed *before* this one
 and a non-decreasing `member_bytes_written` that has not yet reached the member's
 size. Each processed member SHALL additionally produce a terminal report in which
 `member_bytes_written` equals the member's `size` (or, when `size` is unknown,
-the final observed byte count), so a consumer can always complete a per-member
-progress bar. Members without a streamed body (directories, symlinks, hardlinks)
-SHALL produce a single report with `member_bytes_written == 0`. The reporting
-frequency is bounded by the extraction copy chunk size; when `on_progress` is
+the final observed byte count), and no report before it SHALL say so, so a consumer can
+always complete a per-member progress bar. Members without a streamed body (directories,
+symlinks, hardlinks) SHALL produce a single report with `member_bytes_written == 0`. The
+reporting frequency is bounded by the extraction copy chunk size; when `on_progress` is
 `None`, no additional per-chunk work is performed beyond existing byte counting.
 
 #### Scenario: progress matrix
@@ -1167,6 +1179,7 @@ frequency is bounded by the extraction copy chunk size; when `on_progress` is
 | --- | --- |
 | `extract_all(..., on_progress=cb)` | `cb` called with cumulative bytes, per-member bytes, and counters |
 | Large FILE member streamed | `cb` invoked multiple times with non-decreasing `member_bytes_written`, ending at the member `size` |
+| A member of exactly two copy chunks, its size stored or unknown | Two reports; only the last gives the full size |
 | FILE member smaller than one copy chunk | `cb` invoked once with `member_bytes_written == size` |
 | Directory / symlink / hardlink member | Single report with `member_bytes_written == 0` |
 | Member with unknown `size` (late-bound / streaming) | `member_bytes_written` still reported; terminal report equals final observed byte count |
@@ -1282,8 +1295,9 @@ with no target (`archive-reading`, "Link targets stored as member data are read 
 when configured").
 
 `requested_path` carries the destination the coordinator intended before
-overwrite/rename resolution; it equals `path` for an ordinary write, and
-`requested_path != path and status == EXTRACTED` marks a member that
+overwrite/rename resolution; it equals `path` for an ordinary write, one that landed
+under an earlier spelling of the same entry included (see "one spelling for each
+entry"), and `requested_path != path and status == EXTRACTED` marks a member that
 `OverwritePolicy.RENAME` moved (see the cross-platform name-safety requirement): either
 the member was renamed itself, or it lies inside a DIRECTORY member that was, and kept
 its path relative to that directory. An anti-item inside a renamed directory reports the
@@ -1366,7 +1380,7 @@ are the per-result outcome.
 | Same pair under `SKIP` | `A.txt` stays `EXTRACTED`; `a.txt` is `NOT_OVERWRITTEN` with `requested_path` set |
 | Same pair under `RENAME` | Both `EXTRACTED`; second has `requested_path != path` |
 | Same pair under `ERROR` | `A.txt` stays `EXTRACTED`; `a.txt` is `FAILED` with the error |
-| Same pair under `TRUSTED` | No collision event; local OS behavior; no `OVERWRITTEN` |
+| Same pair under `TRUSTED` | No collision event; local OS behavior. Where the filesystem makes both names one file and `REPLACE` applies, `A.txt` is revised to `OVERWRITTEN` and `a.txt` is `EXTRACTED` with `path` and `requested_path` `A.txt` |
 | Result ordering after a retroactive revision | Results stay in member-processing order; only the revised member's fields change |
 
 ### Requirement: One problem setting (on_problem)
@@ -1524,11 +1538,17 @@ from its staged data:
   SHALL be removed when the run ends, whatever the outcome; one the filesystem refuses
   to remove stays, with a warning.
 - The bomb limits SHALL count staged data as decoded output, and each staged file
-  toward `max_entries`, when it is staged: a staged file is an entry on disk. A staged
+  toward `max_entries`, when it is staged: a staged file is an entry on disk. One the
+  overwrite policy (`SKIP`, `ERROR`) looks set to keep out, as the destination holds an
+  entry at the name its local header gives, SHALL count toward `max_entries` only when
+  it is placed after all, and at most `max_entries` such members SHALL go uncounted: the
+  staging directory never holds more than twice `max_entries` files. So a second
+  extraction into the same folder counts only what it writes, as from a file. A staged
   member that is not placed SHALL stop counting toward `max_extracted_bytes` and
-  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a staged
-  member adds nothing to any count; a member placed with no staged data (a directory, a
-  link, an empty file) SHALL count toward `max_entries` when it is placed.
+  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a member
+  counted while it was staged adds nothing to any count; a member placed with no staged
+  data (a directory, a link, an empty file) SHALL count toward `max_entries` when it is
+  placed.
 
 Where the two reads MAY differ (DR-5a, shapes only crafted archives have): the
 descriptor mismatch and the reversed pair fail a member the extraction from a file
@@ -1538,7 +1558,8 @@ local header's name and accepted on the directory's fails, its data not staged; 
 does a member whose local name ends in a backslash, which the pass takes for a folder,
 when the directory makes it a file with data; and the bomb limits count what the pass
 stages, so a member staged and then not placed can still stop a run under
-`max_entries` or `max_extracted_bytes`, a member the filter skips included.
+`max_extracted_bytes`, or under `max_entries` unless the destination already held its
+name, a member the filter skips included.
 
 #### Scenario: ZIP from a pipe, settled at the end of the pass
 
@@ -1687,6 +1708,9 @@ decoder error after a read already returned bytes in the same call is held for t
 next read, so the prefix of a cut stream is kept; a seek, even a refused one, drops
 it. `max_ratio=None` turns it off. An `extract_all` call's decodes SHALL be held to the
 same reader limits: `limits=` holds no ratio field, so no call lifts or tightens it.
+The bounded look at what follows a TAR's trailer (at most 4 MiB and one read more) SHALL
+NOT count: a tape's padding is zeros, which compress about 1000:1, so counting it
+refused intact archives (DR-1, DR-4).
 
 #### Scenario: compressed container decode matrix
 
@@ -1708,11 +1732,13 @@ guard. The counter protects against inode/per-directory/syscall bombs made of ma
 tiny entries and is independent of byte and ratio limits.
 
 Only members that will create disk entries SHALL count: selector exclusions, user
-filter skips, and members dropped before writing do not increment the counter. The
+filter skips, and members dropped before writing, those that `SKIP` or `ERROR` keeps out
+because the destination exists included, do not increment the counter. The
 exception is a ZIP read from a pipe, whose pass stages a file for each member the
 selection may take before the filter runs ("A ZIP extracted from a non-seekable source
 is settled at the end of the pass"): each staged file counts while it is on disk, and
-stops counting if its member is not placed.
+stops counting if its member is not placed. One whose name the destination already
+holds under `SKIP` or `ERROR` counts only if it is placed, up to `max_entries` of them.
 Every written FILE, DIR, SYMLINK, and HARDLINK counts. This is a global resource
 guard and halts even under `OnError.CONTINUE`. The same limit separately bounds the
 symlink rechecks of "Symlink Escape Re-Validated at Extraction Time".
@@ -1804,7 +1830,8 @@ keyed off `ExtractionPolicy`, so the same archive yields the same logical outcom
 rules compose with — and never bypass — the non-bypassable path-safety constraints.
 
 **Collision determinism (O2).** Under `STRICT` and `STANDARD`, the coordinator SHALL track
-a `casefold(NFC(path))` key per written destination, with a trailing dot or space dropped
+a key per written destination that ignores case and Unicode normalization
+(`NFC(casefold(NFD(path)))`), with a trailing dot or space dropped
 from each segment that has other characters (Win32 trims it, so `foo.` and `foo` are one
 file there), and treat a second member resolving to the same key as an existing
 destination on **all** platforms. The key is taken on where
@@ -1838,7 +1865,25 @@ SHALL NOT silently merge distinct members on case-insensitive filesystems: the e
 member's result SHALL be revised to `ExtractionStatus.OVERWRITTEN` so the merge is
 observable in `results`. Under `TRUSTED` the coordinator SHALL key on the exact `Path`
 and defer to the local OS (today's behavior), so genuinely distinct files on a
-case-sensitive filesystem both extract.
+case-sensitive filesystem both extract. `a\x` and `a/x` are distinct there on POSIX. A
+member whose entry a later one replaces under `REPLACE` is still revised to
+`OVERWRITTEN`, as a directory is, with no collision event: at the same path (`/a`,
+re-rooted, then `a`), or under another name the filesystem gives that entry (a case
+variant, an 8.3 short name).
+
+**One spelling for each entry.** Under every policy, when the filesystem makes two
+spellings of a name one entry (case, Unicode normalization, or both, by the rule of the
+directory it is in), the coordinator SHALL use, for each component of a member's path,
+the spelling by which this run first named that entry, for as long as the entry exists.
+Every member written there is reported in that spelling: `Docs/a`, then `docs/b`, land
+at `Docs/a` and `Docs/b`. It SHALL ask the filesystem, not infer the rule from the
+platform, and two names the filesystem keeps apart SHALL keep their own spellings. An
+entry that was there before the run keeps the spelling it has on disk, which a result
+can spell differently. A member that lands under an earlier spelling is not a rename, so
+its `requested_path` equals its `path`. A name `RENAME` derives is made from the
+member's own spelling (`README`, then `readme`: `readme (1)`). Finding the spelling
+SHALL cost a fixed number of lookups for each new name, however many names of one
+directory fold alike.
 
 `OverwritePolicy` SHALL add a `RENAME` member that extracts a colliding entry under a
 deterministic derived name, using the same collision key, for archives with intentional
@@ -1936,8 +1981,9 @@ rewritten name then collides and is renamed).
 
 | Case | `STRICT` / `STANDARD` | `TRUSTED` |
 | --- | --- | --- |
-| `README` and `readme` in one archive | Second is a collision event on all platforms; `OverwritePolicy` applied; `requested_path` recorded | Local OS behavior (both extract on a case-sensitive FS) |
-| `longfilename.txt`, then `LONGFI~1.TXT`, on a Windows volume with 8.3 names | Second is a collision event with the first (same file identity); under `REPLACE` the first is revised to `OVERWRITTEN` | Local OS behavior (the second meets a file already there) |
+| `README` and `readme` in one archive | Second is a collision event on all platforms; `OverwritePolicy` applied; `requested_path` recorded | Local OS behavior (both extract on a case-sensitive FS; elsewhere the second meets a file already there, and under `REPLACE` the first is revised to `OVERWRITTEN`) |
+| `Docs/a`, then `docs/b` | Written as named on a case-sensitive FS; `Docs/a` and `Docs/b` on a case-insensitive one | Same |
+| `longfilename.txt`, then `LONGFI~1.TXT`, on a Windows volume with 8.3 names | Second is a collision event with the first (same file identity); under `REPLACE` the first is revised to `OVERWRITTEN` | Local OS behavior (the second meets a file already there; under `REPLACE` the first is revised to `OVERWRITTEN`) |
 | NFC `café` and NFD `café` | Treated as a collision on all platforms | Local OS behavior |
 | Member named `NUL` / `COM1` / `COM¹` / `CONIN$` | Rejected on all platforms (typed error) | Written if the OS allows |
 | Trailing dot/space (`foo.`, `foo `) | `STRICT` strips to portable spelling (`foo`), `presented_name="foo."`, `rewrites == {PORTABLE_NAME}`; `STANDARD` keeps faithful; either way `foo.` beside `foo` is a collision event on all platforms | Written if the OS allows |
@@ -1950,7 +1996,7 @@ rewritten name then collides and is renamed).
 | A name with a control byte (`line\nbreak`) | `STRICT`: `FilterRejectionError`, `BLOCKED`; `STANDARD`: `%XX` per control (`line%0Abreak`), `presented_name` keeps the stored name | Written if the OS allows (refused on Windows) |
 | Symlink `l -> sub/file` (on Windows) | Created with target `sub\file`; resolves as on POSIX | Same |
 | A member stored `0o444`, then a later member of the same name under `REPLACE` | Replaced on every OS | Same |
-| `REPLACE` with a casefold collision | Not a silent merge; earlier member revised to `OVERWRITTEN` | Local OS behavior |
+| `REPLACE` with a casefold collision | Not a silent merge; earlier member revised to `OVERWRITTEN` | The same where the filesystem makes both names one file, with no collision event; otherwise both extract |
 | `RENAME` with a collision (case/NFC or exact) | Second entry written as `name (1)` before the suffix; `requested_path` = intended name | Same |
 | Filter rename, then a portable rewrite | `member.name`, `presented_name`, and `path.name` are all three spellings | Faithful bytes attempted |
 
@@ -2093,11 +2139,15 @@ the directory that holds `dest`, MAY be refused where a real extraction accepts 
 bytes a real extraction counts for copying a hardlink across a filesystem boundary
 inside `dest` are not counted. And a directory of `dest` gains its owner's read,
 write and search bits in the scratch directory, so a refusal that comes from its
-permissions MAY appear only in a real extraction; a symlink of `dest` that the OS will
-not create there is copied as an empty file; an entry that cannot be copied (the
-scratch filesystem is full, or the name is too long there) is left out; and a path
-whose links expand past `PATH_MAX` cannot be resolved and is refused, so where the
-scratch directory's path and `dest`'s differ in length, a member whose resolution
+permissions MAY appear only in a real extraction; a link that `dest`'s filesystem will
+not create (exFAT, a network share that refuses symlinks) MAY fail only in a real
+extraction, as nothing is created there to find out; a symlink of `dest` that the OS
+will not create in the scratch directory is copied as an empty file (a junction whose
+target is a path on a drive is copied as a junction, which needs no privilege; any other
+junction is copied as a symlink, with the same exemption); an entry that cannot be
+copied (the scratch filesystem is full, or the name is too long there) is left out; and
+a path whose links expand past `PATH_MAX` cannot be resolved and is refused, so where
+the scratch directory's path and `dest`'s differ in length, a member whose resolution
 passes that limit in only one of them MAY be refused in only one of the two runs. The
 scratch directory is on the temp directory's filesystem, so where that filesystem folds
 case and `dest`'s does not, or the other way round, a name in another case MAY meet a
@@ -2171,21 +2221,30 @@ decodes, summed across its levels and its threads; `None` disables it.
 - **Bytes.** Every byte a member stream delivers (a read, `stream_members()`, an
   extraction's writes) SHALL count, and so SHALL the gap a forward seek skips past the
   furthest offset reached, and the byte a compressed single file's open-time check
-  decodes. A seek whose target is known SHALL be refused before the decoder moves when
-  the gap does not fit; a seek to an end the stream cannot size SHALL read to it,
-  counted. A read that would cross the cap SHALL ask its decoder for at most one byte
-  past what is left, then raise the always-stop `ResourceLimitError`, so an extraction
-  stops at that member. A buffer's read-ahead over a source that cannot seek SHALL be
-  capped the same way. In a nest of one level, the crossing read SHALL decode at most
-  one byte past the cap. In a deeper nest, the bytes an outer level decodes to fill an
-  inner read count too, after the inner read has sized itself, so the crossing read
-  MAY pass the cap by those bytes. Every read SHALL be sized against what is left when
-  it starts, so on one thread the count SHALL stay at or under about twice the cap at
-  any depth. That cap is the one the outer readers size their reads against: a child
-  that sets a stricter cap SHALL stop its own reads at it, and the bytes its outer
-  readers decode for it MAY reach their own cap. Readers on several threads MAY each
-  overshoot by one read. Once spent, the nest SHALL refuse every later read before it
-  decodes.
+  decodes. The part of a gap past the stream's end is not decoded and SHALL NOT count.
+  On a stream whose size is known, a seek SHALL be refused before the decoder moves when
+  the gap does not fit. On one whose size is not known yet (a compressed member not read
+  to its end), the seek SHALL read through the gap in steps, counted and held to the cap
+  as a read is, before the decoder itself seeks, and stop at the stream's end; a seek to
+  the end SHALL do the same. Damage a seek to a position meets on the way is raised by
+  the next read, as with no cap. A read that would cross the cap SHALL ask its decoder
+  for at most one byte past what is left, then raise the always-stop
+  `ResourceLimitError`, so an extraction stops at that member. A buffer's read-ahead
+  over a source that cannot seek SHALL be capped the same way. In a nest of one level,
+  the crossing read SHALL decode at most one byte past the cap. In a deeper nest, the
+  bytes an outer level decodes to fill an inner read count too, after the inner read has
+  sized itself. So under a cap a read SHALL be served in steps of at most 64 KiB, each
+  sized against what is left, and on one thread reads SHALL pass the cap by at most one
+  step, at any depth. Stepping SHALL NOT change what the caller sees: a read returns its
+  full count, from a source that cannot seek too, and a decoder that fails after some
+  bytes gives those bytes short and fails on the next read, as without a cap. A step
+  that decodes in one go (a forward seek's gap, the start of a solid RAR, a 7z header
+  stored compressed) MAY pass the cap by what the outer levels decode for it, so the
+  count SHALL stay at or under about twice the cap. That cap is the one the outer
+  readers size their reads against: a child that sets a stricter cap SHALL stop its own
+  reads at it, and the bytes its outer readers decode for it MAY reach their own cap.
+  Readers on several threads MAY each overshoot by one step. Once spent, the nest SHALL
+  refuse every later read before it decodes.
 - **Skipped bytes.** Bytes a decoder produces to get past a member nobody reads SHALL
   count where they are decoded, in every format (a compressed TAR's listing included): a
   compressed TAR's, cpio's or RPM payload's skipped members and headers, a CAB folder's
@@ -2216,6 +2275,8 @@ decodes, summed across its levels and its threads; `None` disables it.
 | `max_nest_decoded_bytes=10**12`, `.tar.gz` of three 100 000-byte members, `stream_members()` reads only the third | At least 300 000 bytes counted; reading all three counts no more than the decoded tar's size |
 | `max_nest_decoded_bytes=2 * 100_000 + 10`, `extract_all` on the ZIP | Raises; two members written whole, no later member opened |
 | One config, two separate `open_archive` calls with no `parent=` | Each counts from zero |
+| `max_nest_decoded_bytes=300_000`, `seekable_members=True`, a ZIP of two 100 000-byte members, stored, deflated or bzip2: the first is sought to 250 000, to 1 000 000 or to 500 000 past its end, then read | The seek succeeds and the read returns `b""`; the second member then reads whole |
 | `max_nest_decoded_bytes=500_000`, a deflated ZIP holding a stored ZIP of one 4 000 000-byte member, the inner member read in 65 536-byte steps with `parent=outer` | Raises `ResourceLimitError` naming `max_nest_decoded_bytes=500000`; more than 500 000 and at most 500 000 + 65 536 + 1 bytes counted |
-| `max_nest_decoded_bytes=500_000`, a deflated ZIP holding a stored ZIP holding a stored ZIP of one 8 000 000-byte member, each opened with `parent=` and `streaming=True`, the innermost member read with one `read()` | Raises `ResourceLimitError`; more than 500 000 and at most 2 × 500 000 + 1 bytes counted |
+| `max_nest_decoded_bytes=500_000`, a deflated ZIP holding a stored ZIP holding a stored ZIP of one 8 000 000-byte member, each opened with `parent=` and `streaming=True`, the innermost member read with one `read()` or one `read(8_000_000)` | Raises `ResourceLimitError`; more than 500 000 and at most 500 000 + 65 536 + 1 bytes counted |
+| `max_nest_decoded_bytes=10**9`, a member whose data is damaged after 100 000 decoded bytes, `read(1_000_000)` | The bytes before the damage, short; the next read raises `CorruptionError`, as with no cap |
 

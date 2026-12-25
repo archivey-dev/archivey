@@ -117,6 +117,40 @@ def main() -> None:
     py, rs = both(lambda c: c.zipcrypto.Decryptor(b"secret").decrypt(data))
     row("ZipCrypto decrypt", len(data), py, rs)
 
+    # PPMd has no Python twin: pyppmd is the other side.
+    import pyppmd
+    from archivey_speedups import ppmd
+
+    ppmd7 = pyppmd.Ppmd7Encoder(6, 16 << 20)
+    stored = ppmd7.encode(data) + ppmd7.flush()
+    c = best(lambda: pyppmd.Ppmd7Decoder(6, 16 << 20).decode(stored, len(data)))
+
+    def rust_ppmd7():
+        decoder = ppmd.Decompressor(7, 6, 16 << 20, size=len(data))
+        out = decoder.decompress(stored)
+        decoder.end_input()
+        assert out + decoder.decompress(b"") == data
+
+    rs = best(rust_ppmd7)
+    mb = len(data) / 1e6
+    print(
+        f"{'PPMd7 (order 6, 16 MiB)':34} {mb:7.1f} MB  pyppmd {mb / c:.1f} MB/s"
+        f"  rust {mb / rs:8.1f} MB/s  x{c / rs:6.1f}"
+    )
+
+    # Brotli has none either: the brotli package is the other side.
+    import brotli as brotli_package
+    from archivey_speedups import brotli
+
+    stored = brotli_package.compress(text, quality=5)
+    c = best(lambda: brotli_package.decompress(stored))
+    rs = best(lambda: brotli.Decompressor().decompress(stored))
+    mb = len(text) / 1e6
+    print(
+        f"{'Brotli (quality 5)':34} {mb:7.1f} MB  brotli {mb / c:.1f} MB/s"
+        f"  rust {mb / rs:8.1f} MB/s  x{c / rs:6.1f}"
+    )
+
     # Branch filters on an executable and on text (few candidates).
     elf = Path(sys.executable).resolve().read_bytes()
     lib = max(

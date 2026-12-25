@@ -91,6 +91,7 @@ from archivey.internal.backends.zip.passwords import (
     _STRONG_ENCRYPTION_MSG,
     _UNCONFIRMED_PASSWORD_FAILURE,
     _ZIP_KEYED_SETTINGS_METHODS,
+    _ZIP_REJECTING_METHODS,
     _CandidateFailures,
     _is_candidate_integrity_failure,
     _is_encrypted_entry,
@@ -129,10 +130,12 @@ from archivey.internal.password_confirm import (
     PasswordConfirmVerdict,
     attempt_with_confirm,
 )
+from archivey.internal.salvage import emit_salvage_unavailable
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     MemberStreamParts,
 )
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import open_codec_stream
 from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
@@ -436,6 +439,12 @@ class _PassData:
     # An overrun a read found: the bytes past the declared size were dropped, so the
     # size and CRC counted on what is left must not pass (``_finish``).
     _overran: CorruptionError | None = None
+    # Decoded bytes a read that raised had taken, counted in ``_size``: the next read
+    # returns them first.
+    _owed = b""
+    # The data was read to its end, and the source failed inside the check there
+    # (``_check_at_end``): the next read runs it again before it returns anything.
+    _check_due = False
     # ``PartialDataRecovery.ALL`` on the caller's handle (``return_failed_chunks``).
     _returns_failed = False
 
@@ -456,9 +465,13 @@ class _PassData:
         self.member = member
         self._data = data
         self._decoded: BinaryIO | None = None
-        #: Decrypted with the one possible password, which only ZipCrypto's one-byte
-        #: check vouched for: a failed integrity check may be a wrong password.
+        #: Decrypted with a password that only ZipCrypto's one-byte check, or a
+        #: confirm that could not reach the CRC, vouched for: a failed integrity check
+        #: may be a wrong password, until ``_confirmed_after`` bytes have decoded.
         self._unconfirmed = False
+        #: How many decoded bytes confirm that password; ``None`` when only the CRC
+        #: can. As the file read's (``_UnconfirmedZipCryptoStream``).
+        self._confirmed_after: int | None = None
         #: The stream ended inside the data (not a wrong key's short output).
         self._cut_short = False
         #: What an encrypted member's read raised, or why the start of data over the
@@ -473,6 +486,8 @@ class _PassData:
         #: What opening the decoded stream raised: it runs once, as the decrypt
         #: stage reads its header from the data (a second try would read past it).
         self._open_error: ArchiveyError | None = None
+        #: The data's bytes the open that is running has read (``_WatchedData``).
+        self._opening: list[bytes] | None = None
         #: An encrypted member's ciphertext, kept by ``drain`` for a link target.
         self._kept: _KeptCiphertext | None = None
         #: ``drain`` read past an encrypted bit-3 member too long to be a link
@@ -659,11 +674,27 @@ class _PassData:
             return self._decoded
         if self._open_error is not None:
             raise self._open_error
+        taken = self._opening = []
         try:
-            self._decoded = self._open_decoded_once()
+            decoded = self._open_decoded_once()
+            if self._method() != 0:
+                # A codec member's decoded bytes are drawn here, not by the caller's
+                # stream (``_open_member``), so a drain past a member nobody read
+                # draws them too.
+                decoded = self._reader._budget_drawn(decoded, stage=True)
+            self._decoded = decoded
         except ArchiveyError as exc:
             self._open_error = exc
             raise
+        except BaseException:
+            # The source failed inside the encryption header, the confirm's bytes or
+            # the codec's: the next read opens again, from the same bytes.
+            self._close_stage()
+            self._aes_pass = self._aes_stage = self._replay = None
+            self._data.give_back(b"".join(taken))
+            raise
+        finally:
+            self._opening = None
         return self._decoded
 
     def _open_decoded_once(self) -> BinaryIO:
@@ -699,7 +730,9 @@ class _PassData:
             return self._decrypted(
                 loc, lambda source: self._decode(loc, source, keyed=keyed)
             )
-        return self._decode(loc, self._data, keyed=False)
+        if method == 0:
+            return self._data
+        return self._decode(loc, _WatchedData(self._data, self), keyed=False)
 
     def _decode(
         self,
@@ -777,13 +810,12 @@ class _PassData:
             noted = _unconfirmed_resource_limit(exc)
             reader._stamp_error_context(noted, member.name)
             raise noted from exc
-        if deferred and method in (1, 98):
-            # PPMd holds a sized member's input until it is all in; a bit-3 member
-            # has no size to wait for, so it is fed in pieces, in a child process.
-            # Shrink, which has no end marker, refuses it (Implode needs the size
-            # anyway).
-            params = replace(params, input_runs_on=True)
         if deferred:
+            # The input goes on past the member. PPMd holds a sized member's input
+            # until it is all in, so without a size it is fed in pieces, in a child
+            # process. Shrink, which has no end marker, refuses such a member. The
+            # other codecs decode as input arrives and do not ask.
+            params = replace(params, input_runs_on=True)
             # The data reads ahead in small steps (``MemberData._read_ahead``),
             # which a ``BufferedReader`` in front of the decoder would fill.
             source = OneReadEachStream(source)
@@ -832,7 +864,7 @@ class _PassData:
                 member_name=member.name,
                 source_format=ArchiveFormat.ZIP,
             )
-        raw = _CutShortWatch(self._data, self)
+        raw = _WatchedData(self._data, self)
         if reader._passwords.is_ambiguous():
             return self._confirm_password(loc, raw, decode)
         decrypted = reader._finish_password_attempt(
@@ -843,6 +875,7 @@ class _PassData:
             ambiguous_holder=None,
         )
         self._unconfirmed = loc.aes is None
+        self._confirmed_after = self._prefix_that_confirms()
         self._check = "weak_open_check"
         return self._decode_stage(decrypted, decode)
 
@@ -999,14 +1032,11 @@ class _PassData:
             limit_holder=failures.limits,
         )
         confirmed = verdict is PasswordConfirmVerdict.CONFIRMED
-        # As the file read: a lone survivor over a codec is the only key the data can
-        # be under, so a failure further in is the codec's or the CRC's to report. A
-        # STORED member's CRC is its only test, so its failure stays ambiguous, as
-        # does the failure of the first of several survivors, which may be the wrong
-        # one.
-        self._unconfirmed = (
-            loc.aes is None and not confirmed and (survivors > 1 or self._method() == 0)
-        )
+        # As with one password: what the confirm could not settle, the caller's reads
+        # do. The first of several survivors may be the wrong one however far it
+        # decodes, so its failure stays ambiguous.
+        self._unconfirmed = loc.aes is None and not confirmed
+        self._confirmed_after = self._prefix_that_confirms() if survivors == 1 else None
         self._check = None if confirmed else "confirm_budget_exhausted"
         self._replay = _Replay(spool, raw)
         stage = self._stage(loc, self._replay, password)
@@ -1017,6 +1047,21 @@ class _PassData:
             assert isinstance(stage, WinZipAesForwardStream)
             stage.carry_proof(proven_len)
         return self._decode_stage(stage, decode)
+
+    def _prefix_that_confirms(self) -> int | None:
+        """The decoded length that confirms a ZipCrypto password only a weak check
+        vouched for, by the file read's rule (davi, 2026-12-03): the confirm's prefix of
+        a longer member whose codec rejects a wrong key. A bit-3 member's length is not
+        known yet: one that turns out to end with the prefix has only its CRC, which
+        ``_as_read_failure`` allows for."""
+        if self._method() not in _ZIP_REJECTING_METHODS:
+            return None
+        if (
+            not self._deferred()
+            and self.entry.header.file_size <= PASSWORD_CONFIRM_PREFIX_BYTES
+        ):
+            return None
+        return PASSWORD_CONFIRM_PREFIX_BYTES
 
     def _ends_in(self, spool: bytes, raw: BinaryIO) -> bool:
         """Whether the member's data ended inside ``spool``, read from ``raw``."""
@@ -1216,22 +1261,21 @@ class _PassData:
         check fails (ADR 0014), or at ``PartialDataRecovery.ALL`` returned, with the
         next read raising, as the file read's verifier does."""
         try:
-            pending = self._pending_failure
-            if pending is not None:
-                self._pending_failure = None
-                raise pending
-            chunk = self._read_chunk(n, trim=self._returns_failed)
-            if not self.done and (not chunk or self._reached_declared_size()):
-                try:
-                    if chunk:
-                        # The byte past the size: the codec's overrun check, and
-                        # where an AES stage checks its code.
-                        self._read_chunk(1)
-                    self._finish(raise_mismatch=True)
-                except ArchiveyError as exc:
-                    if not (chunk and self._returns_failed and deferrable_failure(exc)):
-                        raise
-                    self._pending_failure = exc.with_traceback(None)
+            if self._check_due:
+                self._check_at_end()
+            owed = self._owed
+            if not owed:
+                return self._read_on(n)
+            if n <= len(owed) or self.done:
+                self._owed = owed[n:]
+                return owed[:n]
+            self._owed = b""
+            try:
+                return owed + self._read_on(n - len(owed))
+            except BaseException:
+                if not self.done:  # else a verdict on the data withholds them
+                    self._owed = owed + self._owed
+                raise
         except ArchiveyError as exc:
             failure = self._as_read_failure(exc)
             if self._encrypted():
@@ -1239,7 +1283,72 @@ class _PassData:
             if failure is exc:
                 raise
             raise failure from exc
+
+    def _read_on(self, n: int) -> bytes:
+        """``read(n)`` past the bytes owed."""
+        self._open_unless_done(n)
+        need = self._to_confirm()
+        if not 0 < need < n:
+            return self._read_part(n)
+        # Up to the confirm point on its own, so damage further on, in the same call, is
+        # known to come after it, as the file read splits it.
+        head = self._read_part(need)
+        if len(head) < need:
+            return head
+        try:
+            return head + self._read_part(n - need)
+        except BaseException:
+            if not self.done:  # else a verdict on the data withholds them
+                self._owed = head + self._owed
+            raise
+
+    def _open_unless_done(self, n: int) -> None:
+        if n and not self.done:
+            self._open_decoded()
+
+    def _to_confirm(self) -> int:
+        """How many more bytes decode before the password counts as confirmed; 0 when
+        nothing is left to confirm that way."""
+        if not self._unconfirmed or self._confirmed_after is None:
+            return 0
+        return max(0, self._confirmed_after - self._size)
+
+    def _read_part(self, n: int) -> bytes:
+        """One read of the decoder, and the member's checks when it reaches the end."""
+        pending = self._pending_failure
+        if pending is not None:
+            self._pending_failure = None
+            raise pending
+        chunk = self._read_chunk(n, trim=self._returns_failed)
+        if self.done or (chunk and not self._reached_declared_size()):
+            return chunk
+        self._owed = chunk
+        self._check_due = True
+        self._check_at_end()
+        self._owed = b""
         return chunk
+
+    def _check_at_end(self) -> None:
+        """Run the member's checks once its data was read to the end. ``_owed`` holds
+        the read's bytes: they are withheld for good by a verdict on the data, kept for
+        the next read by any other error, and at ``PartialDataRecovery.ALL`` returned
+        by this read, with the verdict kept for the next one."""
+        try:
+            if self._owed and self._reached_declared_size():
+                # The byte past the size: the codec's overrun check, and where an AES
+                # stage checks its code.
+                self._read_chunk(1)
+            self._finish(raise_mismatch=True)
+        except ArchiveyError as exc:
+            if not deferrable_failure(exc):
+                raise
+            self._check_due = False
+            if self._owed and self._returns_failed:
+                self._pending_failure = exc.with_traceback(None)
+                return
+            self._owed = b""
+            raise
+        self._check_due = False
 
     def _reached_declared_size(self) -> bool:
         """The data's local header states its size, and the reads reached it. A
@@ -1257,7 +1366,16 @@ class _PassData:
 
     def _as_read_failure(self, exc: ArchiveyError) -> ArchiveyError:
         """``exc`` as the caller sees it: under ZipCrypto, a failed integrity check
-        may be a wrong password, and the error says so, as from a file."""
+        may be a wrong password, and the error says so, as from a file, until enough
+        of the data has decoded to confirm the password (``_confirmed_after``)."""
+        confirmed_after = self._confirmed_after
+        if (
+            confirmed_after is not None
+            and self._size >= confirmed_after
+            # Bit-3 data that ended right there fits the prefix: only its CRC can tell.
+            and not (self._size == confirmed_after and self._deferred() and self.done)
+        ):
+            return exc
         if self._unconfirmed and _is_candidate_integrity_failure(
             exc, payload_complete=lambda: not self._cut_short
         ):
@@ -1283,11 +1401,6 @@ class _PassData:
             # the overrun, refused as the file read refuses it. The raise below
             # keeps ``_size`` at or under ``declared``, so this asks for one at least.
             n = min(n, declared + 1 - self._size)
-        # A codec member's decoded bytes are drawn here, not by the caller's stream
-        # (``_open_member``), so a drain past a member nobody read draws them too.
-        budget = self._reader._stage_draws if self._method() != 0 else None
-        if budget is not None:
-            n = budget._read_cap(n)
         try:
             chunk = decoded.read(n)
         except DataAfterEndError:
@@ -1308,8 +1421,6 @@ class _PassData:
             if not (trim and chunk):
                 raise error
             self._pending_failure = error
-        if budget is not None:
-            budget._draw_bytes(len(chunk))
         if chunk:
             self._crc = zlib.crc32(chunk, self._crc)
             self._size += len(chunk)
@@ -1323,21 +1434,31 @@ class _PassData:
         pass read past on its own is not checked for the caller, as a skipped member
         is not in the seekable read, and only loses its kept bytes. Returns the
         mismatch it did not raise.
+
+        An error of the source's own while the data is settled leaves everything as it
+        was, so the check can run again (``_check_at_end``).
         """
+        try:
+            mac_error = self._authenticate_sized_stage()
+            error = self._check_end(raise_mismatch=raise_mismatch, mac_error=mac_error)
+        except ArchiveyError as exc:
+            if not from_source_callback(exc):
+                self._end()
+            raise
+        self._end()
+        return error
+
+    def _end(self) -> None:
+        """The data was read to its end and its check gave an answer."""
         self.done = True
         self._checked = True
-        mac_error = self._authenticate_sized_stage()
-        self._close_decoder()
-        try:
-            return self._check_end(raise_mismatch=raise_mismatch, mac_error=mac_error)
-        finally:
-            # Only after ``_check_end``: a bit-3 WinZip AES member's stage checks
-            # its code there (``authenticate_end``), so it must still be open.
-            self._close_stage()
+        # Only now: a bit-3 WinZip AES member's stage checks its code in ``_check_end``
+        # (``authenticate_end``).
+        self._close_decoded()
 
     def _authenticate_sized_stage(self) -> CorruptionError | None:
         """Check a sized WinZip AES stage's HMAC once its data reached the declared
-        size, before the decoder closes it; returns the mismatch.
+        size, before the stage closes; returns the mismatch.
 
         Under a codec the stage leaves its HMAC to a read that finds the data's end
         (``WinZipAesCodecEnd``), and not every pass makes one: the drain stops once
@@ -1360,8 +1481,8 @@ class _PassData:
     def _check_end(
         self, *, raise_mismatch: bool, mac_error: CorruptionError | None = None
     ) -> CorruptionError | None:
-        """``_finish``'s settling and checks, between closing the decoder and its
-        decrypt stage. ``mac_error``: a sized AES stage's HMAC mismatch
+        """``_finish``'s settling and checks, before the decoder and its decrypt stage
+        close. ``mac_error``: a sized AES stage's HMAC mismatch
         (``_authenticate_sized_stage``)."""
         header = self.entry.header
         data = self._data
@@ -1676,23 +1797,16 @@ class _PassData:
             return
         if not self.done:
             error = self._finish(raise_mismatch=False)
-            if self._unconfirmed and not self.verified:
-                self._failure = unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE)
-            elif encrypted and error is not None:
-                self._failure = error
+            if encrypted and error is not None:
+                self._failure = self._as_read_failure(error)
 
     def _finish_prefix(self, *, encrypted: bool) -> None:
         """Check data whose reparse prefix reached its end; a mismatch loses the
         prefix and is kept for the target's read."""
         error = self._finish(raise_mismatch=False)
-        failure: ArchiveyError | None = None
-        if self._unconfirmed and not self.verified:
-            failure = unverified_data_error(_UNCONFIRMED_PASSWORD_FAILURE)
-        elif error is not None:
-            failure = self._as_read_failure(error) if encrypted else error
-        if failure is not None:
+        if error is not None:
             self._capture = None
-            self._failure = failure
+            self._failure = self._as_read_failure(error) if encrypted else error
 
     def _scan_rest(self) -> bool:
         """Find the end of a bit-3 codec member by the walk's scan on its stored bytes,
@@ -1924,10 +2038,12 @@ class _Replay(ReadOnlyIOStream):
         return self._source.read(n)
 
 
-class _CutShortWatch(ReadOnlyIOStream):
-    """The member's data as a decrypt stage reads it, noting on its ``_PassData``
-    when the stream ends inside it: that ``TruncatedError`` is the archive's, not a
-    wrong key's. Closing it leaves the data open, for the walk to settle."""
+class _WatchedData(ReadOnlyIOStream):
+    """The member's data as a decrypt stage or a codec reads it. It notes on its
+    ``_PassData`` when the stream ends inside the data: that ``TruncatedError`` is the
+    archive's, not a wrong key's. While the stages open it also keeps there what they
+    read, for an open the source failed to start again (``_PassData._open_decoded``).
+    Closing it leaves the data open, for the walk to settle."""
 
     def __init__(self, data: MemberData, owner: _PassData) -> None:
         super().__init__()
@@ -1942,6 +2058,9 @@ class _CutShortWatch(ReadOnlyIOStream):
         except TruncatedError:
             self._owner._cut_short = True
             raise
+        opening = self._owner._opening
+        if opening is not None and chunk:
+            opening.append(chunk)
         if (
             not chunk
             and n != 0
@@ -2028,6 +2147,17 @@ class ZipForwardReader(ZipReader):
     def _open_index(
         self, source: ArchiveSource, start_offset: int, end_offset: int | None
     ) -> None:
+        if self._salvage_mode.enabled:
+            # The search reads back to a found member's data, which a source that
+            # reads forward only cannot give.
+            self._salvage_mode.enabled = False
+            if not self._salvage_mode.repeat:
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    archive_name=self._archive_name,
+                    format_name=ArchiveFormat.ZIP.display_name,
+                    reason="forward_only_reader",
+                )
         self._fp = None
         self._walker = LocalHeaderWalk(source, offset=0, find_start=True)
         # ``end_offset`` is not used: detection reports no payload end for a source
@@ -2373,6 +2503,7 @@ class ZipForwardReader(ZipReader):
         self._account_archive_comment()
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
+        self._report_other_end_record()
         walk, offsets, entries, damage = self._walk_directory(tail, end)
         yield from self._walk_held_members(tail, offsets)
         # A walk that met damage read no count.
@@ -2948,7 +3079,7 @@ class ZipForwardReader(ZipReader):
                 digest="integrity check",
                 why="the password was accepted on a weaker check",
             )
-        # A codec member's bytes are drawn as they decode (``_PassData._read_chunk``),
+        # A codec member's bytes are drawn as they decode (``_PassData._open_decoded``),
         # read or drained; a STORED member's, decoded by nothing, as the caller reads.
         parts = self._member_parts(
             stream,

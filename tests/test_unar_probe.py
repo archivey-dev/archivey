@@ -14,7 +14,9 @@ distribution ``unar`` against what CI says to expect of it.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,7 +24,7 @@ import pytest
 
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import RarDecompressor, RarOptions
-from archivey.exceptions import PackageNotInstalledError
+from archivey.exceptions import PackageNotInstalledError, ResourceUnavailableError
 from archivey.internal.backends.rar import reader as rar_reader
 from archivey.internal.external import cli, unar
 
@@ -266,6 +268,36 @@ def test_explicit_unar_names_the_cause(
         member = next(m for m in archive.members() if m.is_file)
         with pytest.raises(PackageNotInstalledError, match=_DROPS):
             archive.read(member)
+
+
+def test_no_thread_for_the_check_says_so_and_the_next_lookup_checks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the process's thread limit ``Timer.start`` raises ``RuntimeError``: the
+    program already started is ended and reaped, the caller gets an archivey error, and
+    nothing is remembered about the binary."""
+    binary, _ = _stand_in(tmp_path, GOOD_UNAR_EXTRACT)
+    started: list[subprocess.Popen[bytes]] = []
+    real_stop = cli.terminate_process
+
+    def stop(proc: subprocess.Popen[bytes] | None) -> bool:
+        assert proc is not None
+        started.append(proc)
+        return real_stop(proc)
+
+    def no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(cli, "terminate_process", stop)
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", no_thread)
+        with pytest.raises(ResourceUnavailableError, match="thread") as caught:
+            unar.find_unar(purpose="to read this", program=str(binary))
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    (proc,) = started
+    assert proc.returncode is not None
+    assert proc.stdout is not None and proc.stdout.closed
+    assert unar.find_unar(purpose="to read this", program=str(binary)) == str(binary)
 
 
 # --- the distribution unar CI installs -----------------------------------------------

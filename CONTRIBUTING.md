@@ -1,9 +1,9 @@
 # Contributing to Archivey (v2)
 
 Thanks for working on Archivey! This file is the **coding and testing standards**, the
-gates, and the OpenSpec mechanics. The *design* is authoritative elsewhere: the
-capability specs under `openspec/specs/`, the handbook under `dev-docs/`, and
-`VISION.md`. [`dev-docs/index.md`](dev-docs/index.md) maps where everything lives.
+gates, and the OpenSpec mechanics. The *design* is authoritative elsewhere: the handbook
+under `dev-docs/`, the promises in `docs/`, and `VISION.md`.
+[`dev-docs/index.md`](dev-docs/index.md) maps where everything lives.
 
 ## Getting started
 
@@ -139,31 +139,35 @@ macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push
 reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
 the benchmark and plugin jobs); a stacked pull request, whose base is another pull
 request's branch, runs only lint, Linux 3.15, the benchmark job and the format packages,
-and gets no new run when its base becomes `main`. The merge queue adds macOS 3.15, 3.15
-core-only, the 3.16 prerelease, 3.15t, PyPy and the distribution unar packages, plus the
+and gets no new run when its base becomes `main`. The merge queue runs lint, Linux 3.15,
+one core-only leg (3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and
+3.15t (with extras), PyPy, the benchmark job and the format packages, plus the
 minimum-versions leg when the change touches `pyproject.toml`, `uv.lock`,
 `.python-version` or `ci.yml`, and a failure there takes the pull request out of the
-queue. Linux 3.12–3.14 and macOS
-and Windows 3.11 run only on the daily run and a dispatched run, so the release gate's
-dispatch is their last run before a release; Atheris runs nightly and in the release
-gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu 22.04,
-Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the ones uv's
-Pythons bundle. A queued change that touches no path on `FULL` in
-`scripts/ci/ci_scope.py` (the library, the library tests and the files they read, the
-benchmarks, the dependencies, the CI, and every script outside the folders its
-`NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) runs only the pull request
-set plus the free-threaded 3.15t leg there. On a pull request
-push, such a change runs the lint job alone (it runs the script tests); the library
-legs wait for the queue. A change whose paths on `FULL` all belong to a format package
-(`FORMAT_PACKAGES` in the same script) runs the whole pull request set on each push, and
-skips the same extra jobs in the queue. `ci.yml` does not
-run again after the merge; a daily run tests `main` with every job. To run the whole set
-before queueing, dispatch `ci.yml` on your branch. The note at the top of `ci.yml` lists
-which job runs where. Repo `.python-version` pins the default local env to 3.11, so a
-matrix job must pin its Python on every `uv sync` / `uv run`, or newer-version legs
-silently re-test 3.11. Today the `ci.yml` test matrix sets `UV_PYTHON` and passes
-`--python`; the free-threaded job and the stress workflows pin each call with `--python`
-or `UV_PYTHON`. Keep that when you add a step.
+queue. Linux 3.11 with every optional package runs on pull requests to `main` but not in
+the queue, so a stacked pull request first meets it in the daily run. Linux 3.12–3.14,
+macOS and Windows 3.11, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and the
+distribution unar packages run only on the daily run and a dispatched run, so the
+release gate's dispatch is their last run before a release; Atheris runs nightly and in
+the release gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu
+22.04, Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the
+ones uv's Pythons bundle. That workflow and `speedups-publish.yml` leave their macOS
+jobs out of a stacked pull request, and run again with them when its base becomes
+`main`; the PR dashboard queues it only once they pass. A queued change that touches no
+path on `FULL` in `scripts/ci/ci_scope.py` (the library, the library tests and the files
+they read, the benchmarks, the dependencies, the CI, and every script outside the
+folders its `NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) skips macOS and
+PyPy there. On a pull request push, such a change runs the lint job alone (it runs the
+script tests); the library legs wait for the queue. A change whose paths on `FULL` all
+belong to a format package (`FORMAT_PACKAGES` in the same script) runs the whole pull
+request set on each push (a stacked one keeps its shorter set), and skips macOS and PyPy
+in the queue. `ci.yml` does not run again after the merge; a daily run tests `main` with
+every job. To run the whole set before queueing, dispatch `ci.yml` on your branch. The
+note at the top of `ci.yml` lists which job runs where. Repo `.python-version` pins the
+default local env to 3.11, so a matrix job must pin its Python on every `uv sync` /
+`uv run`, or newer-version legs silently re-test 3.11. Today the `ci.yml` test matrix
+sets `UV_PYTHON` and passes `--python`; the free-threaded job and the stress workflows
+pin each call with `--python` or `UV_PYTHON`. Keep that when you add a step.
 
 > **`--resolution lowest-direct` rewrites `uv.lock`**, and every later `uv sync --frozen`
 > / `uv run --no-sync` keeps the downgraded set. `./scripts/test.sh --all-configs`
@@ -183,6 +187,53 @@ status checks today. If one is added, it must come from a workflow that runs on 
 pull request, because a filtered workflow reports no check at all and the PR would wait
 on it forever.
 
+## Pull request titles
+
+A title says what kind of change it is and which part it touches, so that a list of
+pull requests reads at a glance: `[type] Area: what changes`.
+
+```text
+[speed] Extraction: look up each file's folder once
+[feature] ZIP: salvage files past damage, and files the index leaves out
+[fix] CAB, XAR, CPIO: report trailing bytes, repeated names and inode collisions
+```
+
+| Type | The pull request |
+| --- | --- |
+| `fix` | corrects wrong behaviour |
+| `feature` | lets a user do or see something new, a public name included |
+| `speed` | makes something faster or lighter, with the same result |
+| `cleanup` | reworks code with no change a user can notice |
+| `move` | puts code, formats or files somewhere else |
+| `docs` | changes documentation, specs, reviews or design drafts only |
+| `test` | changes tests only |
+| `ci` | changes workflows, the merge queue or the review and repository tooling |
+| `deps` | changes a dependency or its version |
+| `release` | makes a release, or starts the next version; it names the version, no area |
+
+- **More than one type:** the change users notice wins.
+- **Breaking:** `!` after the type (`[fix!]`, `[move!]`) marks a change that can break a
+  caller's code or a plugin, the ones that get a **Breaking:** changelog line.
+- **Area:** the formats, up to three, or `Formats` for more. A change to no single
+  format names the part: Extraction, Streams, Salvage, Detection, Plugins, CLI, Remote,
+  Reviews, Merge queue, or another in one to three words.
+- **Words with a meaning:** a pull request that never merges says "do not merge" or
+  "never merge" in its title, because the dashboard reads that.
+
+**The type says nothing about the version number.** That is why this is not Conventional
+Commits, where `fix` means a patch and `feat` a minor. Here the public API file and the
+`needs-minor` label decide ([Cutting a release](#cutting-a-release)), and some features
+ship in a patch. (Maintainer, 2026-12-24.)
+
+The squash commit on `main` takes the title. A new title does not reach a commit the
+merge queue has already built.
+
+The PR dashboard checks every open pull request (`scripts/review/pr_title.py`, which you
+can run on a title first). A bad title gets a failed `PR title` status and waits at
+`next: fixes`; edit the title to clear it. The check never takes a pull request out of
+the merge queue, and it skips a bot's pull request. Nobody asks an outside contributor
+to fix a title: whoever handles the pull request edits it.
+
 ## Cutting a release
 
 See [`dev-docs/release-checklist.md`](dev-docs/release-checklist.md)
@@ -200,7 +251,7 @@ conflict on it. The release PR does the final
 pass (triage, order, wording), so each entry is an organized list at release time.
 
 Whether a release can be a patch follows
-[`docs/how-it-is-built.md`](docs/how-it-is-built.md) §Versioning and stability, and
+[`docs/versioning.md`](docs/versioning.md), and
 `scripts/release/release.py notes` answers it from two sources:
 
 - **`dev-docs/api-surface.txt`** lists the public API one line per item: the public
@@ -228,7 +279,7 @@ Whether a release can be a patch follows
   below, not a number.
 - **Zero-dependency core.** The core (incl. native 7z read + RAR metadata) imports no
   third-party packages. Everything else is an optional extra (see
-  `openspec/specs/packaging-and-extras/spec.md`). Don't add a runtime dependency to the
+  `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the
   core.
 - **Format packages.** A format under `packages/` (RPM) is a plugin of archivey's own:
   it imports archivey's public names only. `uv sync --extra all` installs it in place,
@@ -255,18 +306,18 @@ maintainer.
 - **Share code that must agree; copy code that agrees by coincidence** (DR-23a). Before
   factoring out duplicated code, ask whether a change to one copy must reach the other.
 - **Don't accumulate debt — clean as you go** (DR-23). When you touch something, leave it
-  in the shape it *should* have: a rename, a moved file, an updated doc or spec, or a small
+  in the shape it *should* have: a rename, a moved file, an updated doc, or a small
   refactor goes in this change. Renaming a type or changing a contract updates the prose
-  docs and the `openspec/specs/` that describe it in the same change. The exception is a
+  docs and the handbook pages that describe it in the same change. The exception is a
   cleanup that would resolve a genuine design discrepancy: surface it (see "Working with
-  the specs") instead of silently picking a direction.
+  the contract") instead of silently picking a direction.
 - **A pre-existing bug in the mechanism this change is already editing is fixed here,
   when the fix is proportionate.** Finding one mid-change is not a reason to open a ticket
   and move on: it lands in this PR, where the reviewer can see it against the code it
   belongs to. Being in a file the change touches is not enough on its own — the test is
   the mechanism under change, not the file. What does *not* land here is a
   **sweep**: the same mistake across files this change does not touch, or a rename that
-  ripples through specs and archived changes. That is its own PR; anything not yet
+  ripples through many pages. That is its own PR; anything not yet
   picked up is tracked internally, not parked in a file in the repo. The line is whether
   you are still in the code under review, not whether the bug is old.
 - **Leave the code self-explanatory.** The *resulting* tree — names, structure, and
@@ -279,9 +330,9 @@ maintainer.
 - **Comments explain *why*, not *what*.** Match the comment density and style of the
   surrounding code. Don't narrate what the code obviously does; do explain non-obvious
   decisions, format quirks, and edge cases (these archives are full of them). For a
-  complex decision, a comment **may point** at a spec, `dev-docs/decisions/`, architecture
-  note, exploration, or OpenSpec change — but **summarize the reason inline whenever
-  possible** so the pointer is optional depth, not the only explanation.
+  complex decision, a comment **may point** at a handbook page, `dev-docs/decisions/`,
+  an architecture note, exploration, or OpenSpec change — but **summarize the reason
+  inline whenever possible** so the pointer is optional depth, not the only explanation.
 - **Write the comment so it has one reading.** Sentence shape for comments, like all
   prose here, follows [`AGENTS.md`](AGENTS.md) §Writing English. It decides how you
   write a comment; the two rules above decide whether to write one and what it says,
@@ -348,8 +399,8 @@ maintainer.
   hostile input belong on the limits objects of `ArchiveyConfig`, where a user who needs a
   bigger archive can raise them, including to `UNLIMITED`. Do **not** add a second ceiling
   as a module constant inside a parser or reader: it cannot be lifted. A bound that is
-  structural rather than policy says why in a comment at the constant and gets a spec
-  row (or a Guarantees row on a format page that has no spec), not a quiet `_MAX_…`.
+  structural rather than policy says why in a comment at the constant and gets a
+  Guarantees row on its handbook page, not a quiet `_MAX_…`.
 - **Never silently drop or clamp data.** Truncating an over-long read, clamping a seek
   past a boundary, or discarding a consumed count desynchronizes the stream for every
   later caller and turns a detectable error into wrong bytes. Raise, with a message that
@@ -382,13 +433,14 @@ maintainer.
   needing something internal means the public API has a gap. That includes a private
   attribute of a library object it would read, or a library exception's message it
   would match (argparse's attributes and messages are not the library's). The same
-  test's second allowlist holds the two `ExtractionReport` dry-run fields, for the
-  reason the `cli` spec records. Close the gap through the ordinary `__all__` decision
-  above, or in a public module that is not re-exported (`archivey.terminal` holds the
-  display helpers any front end needs, and `archivey.paths` the `name (N)` rename
-  spelling), or do without: the library's enum-spelling helpers are internal, so the
-  CLI derives its option choices from the enums and maps a parsed choice back to its
-  member itself (`src/archivey/cli/choices.py`).
+  test's second allowlist holds four `ExtractionReport` fields, for the reasons
+  [`dev-docs/topics/cli.md`](dev-docs/topics/cli.md) gives. Close the gap through the
+  ordinary `__all__` decision above, or in a public module that is not re-exported
+  (`archivey.terminal` holds the display helpers any front end needs, and
+  `archivey.paths` the `name (N)` rename spelling), or do without: the library's
+  enum-spelling helpers are internal, so the CLI derives its option choices from the
+  enums and maps a parsed choice back to its member itself
+  (`src/archivey/cli/choices.py`).
 - **Report from what the run left behind, not a re-derivation of it.** When code has to
   report what an operation did or would do (a dry run, a preview, a summary line), read
   the answer from what the operation left behind, such as the tree it wrote, rather than
@@ -432,7 +484,7 @@ maintainer.
   legs run `tests/` on every platform and Python; `scripts/tests/` runs once, in the
   lint job. A library test that reads a script, such as a fixture generator, stays in
   `tests/`. [`scripts/README.md`](scripts/README.md) says which script folders make the
-  merge queue run every leg. A bare `uv run pytest` runs both test folders.
+  merge queue run macOS and PyPy too. A bare `uv run pytest` runs both test folders.
 - **A test goes in the file of the feature it pins.** Name a file after what it tests,
   never after the sweep, review or bug that found the case: a reader looks for the
   RAR pipe tests in `test_rar_forward.py`, not in a file named after an audit. Add to
@@ -461,8 +513,8 @@ maintainer.
   exception translator is exercised.
 - **Use the declarative corpus.** Tests are driven by API-agnostic archive specs +
   expected data (generated on demand and cached); cross-validate against the `py7zr` /
-  `rarfile` / frozen-DEV oracles where applicable (see
-  `openspec/specs/testing-contract/spec.md`).
+  `rarfile` / standard-library oracles where applicable. What the suite must cover is in
+  [`dev-docs/topics/testing.md`](dev-docs/topics/testing.md).
 - **Fixing a bug? Red–green TDD.** First write a test that **reproduces** the bug and
   **fails**; then make it pass with the fix. The failing test is the proof the bug
   existed and that you fixed *that* bug.
@@ -525,7 +577,9 @@ new tests and new message-formatting code for each of these:
   message, and compare against `as_posix()` rather than `str(path)`.
 - **Filesystem case-insensitivity.** macOS and Windows collapse `A.txt` / `a.txt`, which
   changes name-collision behaviour. If a test depends on two members differing only by
-  case, it is testing something different on each platform.
+  case, it is testing something different on each platform. On a pull request to main,
+  the Linux 3.11 [all] leg runs the extraction, link and CLI tests a second time on a
+  case-ignoring disk.
 - **Path comparison folds case on Windows.** `WindowsPath("FILE") == WindowsPath("file")`
   is `True` whatever the filesystem, and `in` and `sorted()` on paths fold case too. When
   a comparison is about the *spelling*, compare `str(path)` or `path.name`. Only Windows
@@ -547,131 +601,99 @@ ordinary suite.
 
 ## OpenSpec changes
 
-Committed work is an OpenSpec change under `openspec/changes/<change>/` — propose
-changes there, don't edit shipped specs ad hoc. The default schema is `library`
-(proposal → compact specs + design → tasks): specs stay dense (signatures, matrices) and
-`design.md` holds investigations and decisions. Use `--schema minimalist` for tiny
-changes. See `openspec/schemas/library/README.md` and `openspec/config.yaml`.
+Committed work too large for a pull request brief is an OpenSpec change under
+`openspec/changes/<change>/`. The default schema is `plan`: proposal → design → tasks,
+plus a one-minute `brief.md`. It has no delta specs. The proposal names the handbook and
+user-doc rules that change, and the pull request that ships the work edits those pages
+and their tests. See `openspec/schemas/plan/README.md` and `openspec/config.yaml`.
 
 The setup script installs the `openspec` CLI. By hand, install the scoped package into a
 prefix that is writable and already on `PATH` (the bare `openspec` package on npm is an
 unrelated stub; a plain `npm install -g` fails with `EACCES` on the cloud images):
 
 ```bash
-npm install -g --prefix "$HOME/.local" @fission-ai/openspec   # known-good: 1.4.1
+npm install -g --prefix "$HOME/.local" @fission-ai/openspec   # known-good: 2.4.2
 openspec list                     # in-flight changes + task progress
-openspec validate --all           # validate all specs and changes
+openspec validate --all           # validate every open change
 openspec validate --strict <item-name>
-openspec archive <change> --yes   # apply the deltas to openspec/specs/
+openspec archive <change> --yes --skip-specs
 ```
 
 ### Archiving an OpenSpec change
 
-**Merging a change does not apply it.** A proposal's deltas reach the authoritative specs
-only when someone runs `openspec archive <change> --yes` and commits the resulting
-`openspec/specs/` updates.
-
 **Archive in the PR that finishes the change.** Most changes here are proposed,
-implemented, and finished in one PR, and that PR is where the archive belongs — the
-deltas are what make `openspec/specs/` describe what actually ships. Deferring it left
-`main` with the wrong authority three times running. CI enforces this on pull requests
-and on `main` (`scripts/checks/check_openspec_archived.py`).
-
-Practically, make the archive the change's **last task**, so checking the final box and
-applying the deltas are the same act. Most of the archived corpus is already written this
-way.
+implemented, and finished in one PR, and that PR is where the archive belongs, so
+`openspec/changes/` lists only work that is still open. CI enforces this on pull
+requests and on `main` (`scripts/checks/check_openspec_archived.py`). Make the archive
+the change's **last task**, so checking the final box and archiving are the same act.
 
 **When the change genuinely is not finished, leave the trailing task unchecked.** That is
 the escape hatch, and it costs one character. Use it when the design is still moving under
 review (archiving early is what turns a review round into a revert-and-rework), or when an
 archive is deliberately batched with a sibling change. The gate reads finished-ness from
-the checkboxes: an unchecked box is an honest "not done yet", while a checked one is a
-claim that the change has landed in the specs. Do not check the last box to make a
-progress report look tidy.
+the checkboxes: an unchecked box is an honest "not done yet". Do not check the last box
+to make a progress report look tidy.
 
-**`openspec validate --strict` does not check that a `MODIFIED` header names a
-requirement that actually exists** in the parent spec, so a mis-targeted delta can
-validate green and silently do nothing on archive. For a non-trivial delta, verify with
-a dry-run archive (apply on a scratch tree, diff `openspec/specs/`, then reset).
+**The open changes that still have delta specs** name `schema: library` in their
+`.openspec.yaml`. When one finishes, write the rules of its deltas on the handbook
+pages, then archive it with `--skip-specs`, so no rule returns to `openspec/specs/`. If
+a MODIFIED, REMOVED or RENAMED requirement is still in a spec there, delete it from that
+spec in the same PR, because the archive no longer replaces it.
 
-**Retiring a whole capability has no delta form.** Removing every requirement leaves a
-spec with none, which `openspec archive` refuses to write; deleting the directory first
-makes archive read the same delta as a request to *create* the capability. Delete
-`openspec/specs/<capability>/` by hand, keep only the deltas that modify surviving specs,
-and record the retired requirements and their reasons in the change's `README.md` so the
-archived change still explains itself. Worked example:
-`openspec/changes/archive/2026-09-02-retire-archive-writing-specs/`.
+## Working with the contract (please read)
 
-### Writing a delta requirement body
+What archivey promises is written in three places: the **Guarantees** of the handbook
+pages ([`dev-docs/formats/README.md`](dev-docs/formats/README.md) lists the pages and
+their rules), the user docs in `docs/`, and the tests that check both.
 
-**Do not write "this change" in a requirement body or its scenarios.** It is unambiguous
-while you are writing it and meaningless the moment `openspec archive` folds that body
-into `openspec/specs/`: the change has moved to `openspec/changes/archive/` and a reader
-of the authoritative spec cannot tell which one you meant. Ten such phrases had
-accumulated across five capabilities before anyone counted, and most were not worth
-naming even then — they were pre-merge arguments ("this change is a strict increase in
-what is stamped", "it SHALL ship anyway because…") whose other referents, the prior
-behaviour and the pre-change tree, had gone too.
+**The specs are being retired.** `openspec/specs/` holds only the rules that have not
+moved to a page yet, and each folder is deleted when its rules have moved. Until then:
 
-State the contract as it stands. The reasoning behind it goes in the change's
-`design.md`, which `openspec/config.yaml` rules.specs already asks for. Naming the change
-id is the last resort, for a cross-reference a reader of the archived spec would follow.
-`scripts/checks/check_openspec_self_reference.py` enforces this over `openspec/specs/` and over
-in-flight deltas; the two changes that predate it are grandfathered in its `PENDING` set,
-and it fails if an entry there goes stale, so the list can only shrink.
+- a rule in a remaining spec still counts, so a PR that makes one false corrects it in
+  the same PR;
+- a new rule goes to the handbook page, never to a spec;
+- moving a spec follows `dev-docs/formats/README.md` §"Moving spec requirements to a
+  page": the PR body says where every requirement went.
 
-## Working with the specs (please read)
-
-When you hit a **discrepancy** — specs disagreeing with the prose docs, or the specs
-disagreeing with each other — **pause and ask the maintainer** rather than silently
-picking an interpretation. A conflict usually means a decision hasn't been made yet, and
-guessing bakes the wrong one into the code. Surface it (an issue, a PR comment, or an
+When you hit a **discrepancy** (the handbook, the user docs, the tests or a remaining
+spec disagree), **pause and ask the maintainer** rather than silently picking an
+interpretation. A conflict usually means a decision hasn't been made yet, and guessing
+bakes the wrong one into the code. Surface it (an issue, a PR comment, or an
 `openspec/changes/` proposal) and let it be decided explicitly. When the design simply
 does not cover your case, check
 [`dev-docs/design-rules.md`](dev-docs/design-rules.md) first: if a rule settles it, do
 what it says and name the rule in the PR; ask only when no rule does.
 
-**Thin as you go.** Specs stay the authoritative *machine* contract for now (DP1 = C in the
-specs-to-handbook discussion below), but we are migrating executable detail into
-**tests** and human truth into **handbook** pages — see
-[`dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md`](dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md).
-On every PR that touches `openspec/specs/` or a change delta:
+**A new case under an existing rule gets a test, not a new row.** A second fixture that
+triggers the same required error, or another producer that follows the same rule, needs
+a pytest only. If the case shows that a guarantee is missing, settle the decision first
+(see below) before you write it as one.
 
-- Prefer a **pytest** over a new WHEN/THEN scenario.
-- When you touch a requirement that is already covered by tests, **collapse or delete**
-  redundant scenarios rather than adding siblings “for completeness”.
-- Leave that capability **no denser than you found it** (preferably thinner).
-- Keep in the spec only what tests cannot say well (signatures, non-goals, MUST refuse,
-  packaging / threat posture).
+**State the rule as it stands.** Do not write "this change", "now" or "no longer" in a
+guarantee or a page: the reader has the page and not the pull request. The reasoning
+goes in the page's Decisions section.
 
-**A new case under an existing rule gets a test, not a scenario.** A second fixture
-that triggers the same required error, or another producer that follows the same
-requirement, needs a pytest only: no new scenario and no change folder (widening an
-existing scenario's table, under "Where does a new doc go?", is still allowed when the
-maintainer says so). If the case shows that a guarantee is missing, settle the decision
-first (see below) before you write it as a requirement.
-
-**Show the basis for a guarantee.** When a PR or spec states that archivey promises a
+**Show the basis for a guarantee.** When a PR states that archivey promises a
 behaviour, cite where the promise comes from. A handbook Guarantees row carries the
 reason instead, and the PR that adds it carries the citation
 ([`dev-docs/formats/README.md`](dev-docs/formats/README.md)):
 
 - a **decision**: point to the maintainer ruling, design note, or earlier PR that made
   it. An earlier PR counts when its body stated the rule as a decision the maintainer
-  made or accepted; spec text the PR only added does not. Record a ruling as AGENTS.md
+  made or accepted; text of a retired spec does not. Record a ruling as AGENTS.md
   §"Recording a ruling" says: who decided, when, where (a message, a review, or an
   option picked on a decision card) and the decision in your own words. Do not quote the
   maintainer's messages. The PR that states the guarantee, or its own OpenSpec change,
   is not a basis for it until the maintainer accepts it
   ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
-- a **consequence**: name the requirement or design rule (DR-n) that implies it;
+- a **consequence**: name the guarantee or design rule (DR-n) that implies it;
 - a **public commitment**: a promise the user docs (`docs/`) already make, including the
   API reference that `docs/` renders from docstrings. A property of the format alone
   shows what is possible or valid, not what archivey promises;
 - an **observation**: behaviour seen only in code or tests is not yet a decision. Say
-  "observed" and do not turn it into a requirement by repeating it.
+  "observed" and do not turn it into a guarantee by repeating it.
 
-The same behaviour written in code, tests and a spec is one decision, not three. If
+The same behaviour written in code, tests and a page is one decision, not three. If
 you find no basis for a behaviour you are about to keep or change, settle it by
 `AGENTS.md` §Decide or ask and record the call, or ask the maintainer when that section
 keeps it for them, with the smallest example that tells the choices apart.
@@ -704,15 +726,9 @@ Five questions, in order. The first `yes` wins.
    notebook?** → `dev-docs/investigations/`, or `dev-docs/history/` for prose that a
    newer document replaced.
 
-If it is a *review*, it belongs to the `review/` lifecycle. If it is a *proposed
-behaviour / contract change*, it belongs to `openspec/changes/` so the authoritative
-main specs stay in sync (prefer `--schema minimalist` when proposal/design would only
-be agent bus). Scenario-row widenings that do not change a requirement's SHALL
-(extra producer names, the same error type) may edit `openspec/specs/` directly
-when the maintainer says so — do not open a change folder just to add a matrix
-row. Human conclusions still land on handbook pages — specs are the binding
-contract, not the primary reading surface
-([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md)).
+If it is a *review*, it belongs to the `review/` lifecycle. If it is a *plan for a
+change in behaviour* that a pull request brief cannot hold, it belongs to
+`openspec/changes/`. The rules it leaves behind go on the handbook page.
 
 **Same PR as code:** when a change falsifies a handbook or published-doc claim, update
 that page in the same PR.

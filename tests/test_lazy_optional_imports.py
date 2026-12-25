@@ -29,6 +29,8 @@ from tests.conftest import has_package, importorskip
 
 _GIL_REENABLING = ("pyppmd", "inflate64", "brotli", "rapidgzip")
 
+_FIXTURES = Path(__file__).parent / "fixtures"
+
 _PROBE = textwrap.dedent(
     """
     import sys
@@ -235,3 +237,110 @@ def test_bzip2_auto_falls_back_when_the_child_cannot_import_rapidgzip(
         codecs.open_codec_stream(
             codecs.Codec.BZIP2, io.BytesIO(bz2.compress(data)), config=on
         )
+
+
+@pytest.mark.parametrize(
+    ("package", "code", "expected"),
+    [
+        pytest.param(
+            "lz4",
+            """
+            import archivey
+            print(archivey.format_availability("lz4").support.name)
+            """,
+            "NONE",
+            marks=pytest.mark.skipif(
+                sys.implementation.name == "pypy", reason="lz4 is not used there"
+            ),
+            id="lz4",
+        ),
+        pytest.param(
+            "backports/zstd",
+            """
+            import archivey
+            from archivey.internal.streams.codecs import deps
+            print(deps.zstd_library)
+            """,
+            "None",
+            marks=pytest.mark.skipif(
+                sys.version_info >= (3, 14), reason="zstd is in the standard library"
+            ),
+            id="zstd",
+        ),
+        pytest.param(
+            "brokenlib",
+            """
+            import archivey
+            from archivey.core import list_supported_formats
+            from archivey.formats import CodecHandler, register_codec
+            from archivey.types import StreamFormat
+
+            class Handler(CodecHandler):
+                stream_format = StreamFormat("toyb")
+                requires = ("brokenlib",)
+                def decompressor(self, call):
+                    raise NotImplementedError
+
+            register_codec(Handler)
+            formats = list_supported_formats()
+            print(archivey.ArchiveFormat.ZIP in formats, len(formats) > 5)
+            """,
+            "True True",
+            id="plugin-requires",
+        ),
+        *(
+            pytest.param(
+                "cryptography",
+                f"""
+                import archivey
+                archive = {str(_FIXTURES / fixture)!r}
+                passwords = ["password", "header_password"]
+                for attempt in range(2):
+                    try:
+                        with archivey.open_archive(archive, password=passwords) as r:
+                            for member in r.members():
+                                if member.is_file:
+                                    r.read(member)
+                    except archivey.PackageNotInstalledError as exc:
+                        print([str(m.name) for m in exc.missing])
+                """,
+                "['cryptography']",
+                id=f"aes-{fixture.rpartition('.')[2]}",
+            )
+            for fixture in (
+                "rar/encrypted_header__.rar",
+                "sevenzip/encrypted_link.7z",
+                "external/aes_ae1_pyzipper036.zip",
+                "external/dmg_hdiutil/hfs-UDZO-AES-128.dmg",
+            )
+        ),
+    ],
+)
+def test_a_package_whose_import_raises_any_exception_reads_as_absent(
+    package: str, code: str, expected: str, tmp_path: Path
+) -> None:
+    """A build for another ABI, or a half-removed install, need not raise
+    ``ImportError``. The caller gets the answer for a missing package, and one
+    warning."""
+    broken = tmp_path / "broken" / package
+    broken.mkdir(parents=True)
+    if broken.parent != tmp_path / "broken":
+        # An installed `backports` with an `__init__.py` (backports.zstd 1.0.0 has one)
+        # wins over a folder without one, wherever each is on sys.path.
+        (broken.parent / "__init__.py").touch()
+    (broken / "__init__.py").write_text("raise RuntimeError('broken build')")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.path.insert(0, {str(tmp_path / 'broken')!r})\n"
+            + textwrap.dedent(code),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip().splitlines()[-1] == expected
+    assert proc.stderr.count("is installed but failed to import") == 1

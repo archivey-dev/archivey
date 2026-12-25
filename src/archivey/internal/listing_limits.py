@@ -18,6 +18,7 @@ from archivey.config import ListingLimits
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.callback_scope import own_refusal
+from archivey.internal.nesting import UNCAPPED_STEP
 from archivey.types import ArchiveMember
 
 if TYPE_CHECKING:
@@ -710,6 +711,10 @@ class StageDraws:
         if self._budget is not None:
             self._budget._check_bytes_left()
         self._listing.check_left()
+
+    def _step(self) -> int:
+        # The listing cap alone keeps the wide step: one pass's own reads reach it.
+        return UNCAPPED_STEP if self._budget is None else self._budget._step()
 
     def _read_cap(self, want: int) -> int:
         self._check_bytes_left()

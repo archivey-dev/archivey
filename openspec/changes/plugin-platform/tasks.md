@@ -354,10 +354,13 @@
 ## 4. Services, pulled by the reader that needs them
 
 - [ ] 4.1 Codec entries: names, method namespaces with vacant and occupied slots, the
-  stream facet
+  stream facet. *Done:* `[[codec]]` and `[[method]]` in the manifest, and the place core
+  keeps for a codec that leaves it (`CodecEntry.package`). *Later, additive, not needed
+  by a move:* an outside package binding a vacant method number of ZIP or 7z
 - [ ] 4.2 Eligibility before priority: a second implementation runs only when the
   name's owner lists it or the caller selects it; the provider that ran is in
-  `BackendUse`
+  `BackendUse`. *Later, additive:* no move adds a second implementation; a manifest
+  that claims a taken codec is refused
 - [ ] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
@@ -365,7 +368,10 @@
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
   window sizes, Reduce at each factor, and a password list on an encrypted legacy
-  member stay as fast as before
+  member stay as fast as before. *Done so far:* the four methods are
+  `CodecHandler` classes on public names (`zip_legacy_codec.py`), and `CodecCall` has
+  `method_id`, `method_flags` and `input_runs_on`. `[[method]]` binds them from a
+  package (4.1); they move with 5.2
 - [ ] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
 - [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part
@@ -375,7 +381,8 @@
   the default config and raises `ResourceUnavailableError` where none can start);
   `native` naming a worker module of the package; `requires` apart from `speedups`
   (lzop and Snappy stay `FULL` with `faster_with` when `compress-utils` is absent);
-  `docs/security.md` and the threat model state the undeclared case
+  `docs/security.md` and the threat model state the undeclared case. *Done:* the child
+  runs a package's own worker module from the file the parent checked
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core

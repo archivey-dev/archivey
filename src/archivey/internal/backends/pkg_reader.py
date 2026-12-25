@@ -41,6 +41,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
+from archivey.cost import ListingCost
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.formats import (
     IndexedFormatHandler,
@@ -208,8 +209,8 @@ class _Payload(io.RawIOBase):
 class PkgReader(XarReader):
     """One open installer package: a XAR whose payloads are listed as their files."""
 
-    # Listing decodes the payloads.
-    member_list_upfront = False
+    # The most a package can cost: one with uncompressed payloads, or none, costs less.
+    listing_cost = ListingCost.REQUIRES_DECOMPRESSION
 
     @override
     def iter_members(self) -> Iterator[MemberRecord[_Location]]:

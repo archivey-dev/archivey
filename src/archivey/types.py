@@ -484,11 +484,13 @@ class OptionalLibrary(OpenName):
     _listing: ClassVar[str] = "archivey.core.list_known_libraries() lists the packages"
 
     PYPPMD: ClassVar[OptionalLibrary] = core_name("pyppmd")
-    """PPMd members in 7z and ZIP."""
+    """PPMd members in 7z and ZIP. archivey-speedups decodes them too, and is used
+    instead when it is installed and allowed."""
     INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
     BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
-    """Brotli streams and 7z members."""
+    """Brotli streams and 7z members. archivey-speedups decodes them too, and is used
+    first when installed: turn off both to refuse Brotli."""
     LZ4: ClassVar[OptionalLibrary] = core_name("lz4")
     """LZ4 streams and 7z members."""
     BACKPORTS_ZSTD: ClassVar[OptionalLibrary] = core_name("backports.zstd")
@@ -515,12 +517,12 @@ class OptionalLibrary(OpenName):
     """``crc32c``: the CRC-32C of ``.sz`` files, used when ``google-crc32c`` is not
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
-    """``archivey-speedups``: Rust versions of decoders archivey otherwise runs in
-    Python: CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V
-    filters, traditional ZIP encryption, the CRC-16 of LHA archives, and the LZFSE
-    and LZVN of DMG images. They give the same bytes and the same errors, faster.
-    The package is not on PyPI yet; until it is installed, this switch changes
-    nothing."""
+    """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
+    (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
+    CRC-16 of LHA archives, and the LZFSE and LZVN of DMG images. The results are
+    the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]
@@ -623,8 +625,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
@@ -896,8 +898,10 @@ class CreateSystem(Enum):
     The values are ZIP's "version made by" host numbers. Other formats map their own
     host field onto them:
 
-    - ZIP: any of these values, and ``UNKNOWN`` for a number not listed here. A pass
-      over a pipe leaves it ``None`` until it reaches the central directory.
+    - ZIP: any of these values except ``MVS``, and ``UNKNOWN`` for a number not listed
+      here. Info-ZIP on Windows writes MVS's number, 11, for NTFS, so it is reported as
+      ``WINDOWS_NTFS``. A pass over a pipe leaves it ``None`` until it reaches the
+      central directory.
     - RAR 1.5 to 4: ``FAT`` (MS-DOS), ``OS2_HPFS``, ``WINDOWS_NTFS``, ``UNIX``,
       ``MACINTOSH`` or ``BEOS``; ``UNKNOWN`` for any other host byte.
     - RAR5: ``WINDOWS_NTFS`` or ``UNIX``.
@@ -1623,7 +1627,8 @@ class ArchiveMember:
     """Raw Windows file-attribute bitmask, if recorded."""
 
     # compare=False: digests may be filled after first construction; equality is
-    # about the entry identity, not verification state (see archive-data-model).
+    # about the entry identity, not verification state (see
+    # dev-docs/topics/member-model.md).
     hashes: Mapping[HashAlgorithm, bytes] = field(default_factory=dict, compare=False)
     """Stored content digests keyed by :class:`HashAlgorithm` (values always ``bytes``).
 
@@ -1648,8 +1653,9 @@ class ArchiveMember:
     A fallback decodes a name whose stored bytes are not valid UTF-8 and either
     declare no encoding or break the one they declare (a ZIP name with its UTF-8 flag
     set whose bytes are not UTF-8): the codec is the caller's ``fallback_encoding``,
-    the format's own fallback (``cp437`` for a ZIP name), or ``"surrogateescape"``
-    (UTF-8, each byte that is not valid UTF-8 kept as an escape). ``None`` for a name
+    the one guessed under ``fallback_encoding="auto"``, the format's own fallback
+    (``cp437`` for a ZIP name), or ``"surrogateescape"`` (UTF-8, each byte that is
+    not valid UTF-8 kept as an escape). ``None`` for a name
     read as UTF-8 or in an encoding the bytes keep, and for a name no decode of the
     stored bytes produced (an ISO Rock Ridge name taken from the Joliet tree). A
     format that decodes a path one component at a time gives the codec of the
@@ -1777,6 +1783,18 @@ class ArchiveMember:
     (``StreamCodec.checks_content``) or whose frames may each carry a check
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
+
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``
@@ -2129,14 +2147,18 @@ class ArchiveInfo:
     """Archive-level comment, if the format records one."""
 
     is_encrypted: bool
-    """Header-level encryption (7z, RAR5) — not per-member encryption (see
-    ``ArchiveMember.is_encrypted``)."""
+    """Whether the list of members itself is encrypted, so that listing the archive
+    needs the password: a 7z or RAR with encrypted headers, an encrypted disk image, an
+    encrypted makeself archive. ``False`` when only members' data is encrypted, in
+    every format. To know whether any member is, ask the members, which reads the whole
+    list: ``any(member.is_encrypted for member in archive.members())``. A streaming
+    reader has no ``members()``: check each member that ``stream_members()`` yields."""
 
     is_multivolume: bool
     """Whether the archive spans multiple volumes."""
 
     cost: CostReceipt
-    """Listing/access cost receipt for the archive (see the ``access-mode-and-cost`` capability)."""
+    """Listing/access cost receipt for the archive."""
 
     extra: ArchiveInfoExtra = field(default_factory=ArchiveInfoExtra, compare=False)
     """Format-specific archive-level metadata, keyed by namespaced strings (mirrors
@@ -2466,9 +2488,9 @@ class ExtractionStatus(StrEnum):
     """Written, then replaced by a later member under ``OverwritePolicy.REPLACE``. The
     result changes to this when the later member arrives, so two members never both
     report ``EXTRACTED`` at one path, as when two names differ only in case. Under
-    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, two names that the
-    disk holds as one file (``README`` and ``readme`` on a case-insensitive disk) both
-    stay ``EXTRACTED``."""
+    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, that is so only
+    where the disk holds the two names as one file (``README`` and ``readme`` on a
+    case-insensitive disk)."""
     BLOCKED = "blocked"
     """Refused by a safety check or by the policy."""
     FAILED = "failed"
@@ -2621,7 +2643,9 @@ class ExtractionResult:
     path: Path | None
     """Where the member was written, or ``None`` if it was not. On a ``FAILED``
     result it is ``None``, except under ``on_problem="keep_partial"``, where it names
-    the partial file kept for the member."""
+    the partial file kept for the member. Where the disk makes two spellings of a name
+    one entry, it has the spelling this run used first: ``docs/b`` after ``Docs/a`` is
+    at ``Docs/b`` on a case-insensitive disk."""
 
     status: ExtractionStatus
     """What happened to the member."""
@@ -2634,7 +2658,8 @@ class ExtractionResult:
     requested_path: Path | None = None
     """Where the member was to be written before ``overwrite`` settled a collision.
 
-    Usually the same as ``path``. Under ``OverwritePolicy.RENAME`` the two differ when the
+    Usually the same as ``path``, also when the member landed under an earlier spelling
+    of its name. Under ``OverwritePolicy.RENAME`` the two differ when the
     member, or a directory it is in, was renamed (``dd/f`` written at ``dd (1)/f``).
     After a collision settled by ``SKIP`` or ``ERROR``, this is set and ``path`` is
     ``None``. On an ``OVERWRITTEN`` result it keeps the path this member wrote to, which

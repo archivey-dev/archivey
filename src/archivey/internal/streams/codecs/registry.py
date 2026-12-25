@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from archivey.config import ProcessIsolation
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
@@ -58,12 +59,6 @@ from archivey.internal.streams.codecs.lzma_codec import (
 from archivey.internal.streams.codecs.ppmd_codec import PpmdCodec
 from archivey.internal.streams.codecs.stored_codec import StoredCodec
 from archivey.internal.streams.codecs.text_codecs import Base64Codec, UuCodec
-from archivey.internal.streams.codecs.zip_legacy_codec import (
-    DclImplodeCodec,
-    ImplodeCodec,
-    ReduceCodec,
-    ShrinkCodec,
-)
 from archivey.internal.streams.codecs.zlib_codec import (
     DeflateCodec,
     ZlibCodec,
@@ -111,10 +106,7 @@ _STREAM_CODECS: list[StreamCodec] = [
     core_handler.unix_compress(),
     PpmdCodec(),
     Deflate64Codec(),
-    ShrinkCodec(),
-    ImplodeCodec(),
-    ReduceCodec(),
-    DclImplodeCodec(),
+    *core_handler.zip_legacy(),
     core_handler.lzop(),
     core_handler.mozlz4(),
     core_handler.lz4_block(),
@@ -162,8 +154,19 @@ def add_stream_codec(sc: StreamCodec) -> None:
         _BY_STREAM_FORMAT[sc.stream_format] = sc
 
 
+def replace_stream_codec(sc: StreamCodec) -> None:
+    """Put ``sc`` in the place of the codec with its ``codec`` and ``stream_format``."""
+    held = _BY_CODEC[sc.codec]
+    assert sc.stream_format == held.stream_format
+    _STREAM_CODECS[_STREAM_CODECS.index(held)] = sc
+    _BY_CODEC[sc.codec] = sc
+    if sc.stream_format is not None:
+        _BY_STREAM_FORMAT[sc.stream_format] = sc
+
+
 def save_codec_state() -> Callable[[], None]:
-    """Save what :func:`add_stream_codec` writes; the result restores it (tests)."""
+    """Save what :func:`add_stream_codec` and :func:`replace_stream_codec` write; the
+    result restores it (tests)."""
     codecs = list(_STREAM_CODECS)
     by_codec = dict(_BY_CODEC)
     by_format = dict(_BY_STREAM_FORMAT)
@@ -274,7 +277,9 @@ def resolve_codec(
         translate=compose_translators(sc.translator(config), sc.eof_truncation),
         rewind_warning=sc.rewind_warning(config),
         _open=sc.open,
-        checks_content=sc.checks_content,
+        # A missing codec has nothing to check: its open raises. Not asked then, since a
+        # package's codec imports its handler to answer.
+        checks_content=sc.available(config.excluded_libraries) and sc.checks_content,
     )
 
 
@@ -406,7 +411,7 @@ def _open_backend(
     # even when a recorder reaches the probe.
     if usage is not None and config.probe_read_bound is None:
         sc = _BY_CODEC[backend.codec]
-        for kind, name in sc.backend_uses():
+        for kind, name in sc.backend_uses(config):
             usage.note_backend(kind, name, sc.stream_name)
     return stream
 
@@ -450,7 +455,7 @@ def _decoder_config(
     whether the source can seek, fills the known input size, then lets the codec adjust
     it.
     """
-    # One copy for all four adjustments, and none when nothing changes: a ZIP reader
+    # One copy for all these adjustments, and none when nothing changes: a ZIP reader
     # opens a codec per member, and each copy of this dataclass is a few microseconds.
     changes: dict[str, Any] = {}
     if collector is not None and config.collector is not collector:
@@ -476,6 +481,8 @@ def _decoder_config(
         size = source_byte_size(source)
         if size is not None:
             changes["compressed_input_size"] = size
+    if config.process_isolation is ProcessIsolation.NATIVE_DECODERS:
+        changes["child_stream"] = object()
     if changes:
         config = copy_with(config, **changes)
     # Fill before resolve_codec so the translator and rewind_warning agree with open.

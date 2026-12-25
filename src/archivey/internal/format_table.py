@@ -93,9 +93,12 @@ class HandlerEntry:
     an indexed plugin can read the format. ``speedup_codecs`` are the codecs with a
     speed-up package (``StreamCodec.missing_speedups``) that the reader decodes its
     members or payload with, for ``FormatAvailability.faster_with``: list one when the
-    reader can hand data in it to the codec layer. ``also_decodes`` is for a method the
-    reader decodes itself, with no :class:`CodecEntry`: ``(method, methods its data may
-    hold too)`` pairs. ``options`` is as on :class:`ModuleEntry`.
+    reader can hand data in it to the codec layer. ``optional_codecs`` are those that
+    need a package and that the reader decodes its members or payload with, for
+    ``FormatAvailability.support``: ``PARTIAL`` while one is missing. ``also_decodes``
+    is for a method the reader decodes itself, with no :class:`CodecEntry`:
+    ``(method, methods its data may hold too)`` pairs. ``options`` is as on
+    :class:`ModuleEntry`.
     """
 
     handler: str | type[FormatHandler]
@@ -118,6 +121,7 @@ class HandlerEntry:
     salvage: bool = False
     replaceable: bool = False
     speedup_codecs: tuple[Codec, ...] = ()
+    optional_codecs: tuple[Codec, ...] = ()
     also_decodes: tuple[
         tuple[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]], ...
     ] = ()
@@ -128,8 +132,9 @@ class HandlerEntry:
 class ModuleEntry:
     """A reader written against ``BaseArchiveReader``: ``backend`` is the
     ``"module:Class"`` path of its ``ReadBackend``, which the registry registers.
-    ``format`` is the one format it reads, set when ``replaceable`` or
-    ``speedup_codecs`` (as on :class:`HandlerEntry`) says something about it.
+    ``format`` is the one format it reads, set when ``replaceable``,
+    ``speedup_codecs`` or ``optional_codecs`` (as on :class:`HandlerEntry`) says
+    something about it.
 
     ``options`` is ``(short name, "module:Class")`` for a format with settings of its
     own: the class ``ArchiveyConfig(format_options=)`` takes an object of, and the name
@@ -139,6 +144,7 @@ class ModuleEntry:
     format: ArchiveFormat | None = None
     replaceable: bool = False
     speedup_codecs: tuple[Codec, ...] = ()
+    optional_codecs: tuple[Codec, ...] = ()
     options: tuple[str, str] | None = None
 
 
@@ -153,6 +159,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         salvage=True,
         # The compressed data tar.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+        optional_codecs=(Codec.ZSTD,),
     ),
     HandlerEntry(
         f"{_BACKENDS}.ar_reader:ArHandler",
@@ -183,6 +190,9 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         non_seekable_reason="its file table points at folders anywhere in the file",
         extensions=(".cab",),
         magic=((0, b"MSCF\0\0\0\0"),),
+        behind_stub=True,
+        stub_validator=f"{_BACKENDS}.cab_reader:validate_stub_hit",
+        stub_parser_scans=True,
         replaceable=True,
     ),
     HandlerEntry(
@@ -276,6 +286,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         sequential=True,
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2, Codec.LZOP),
+        optional_codecs=(Codec.ZSTD, Codec.LZ4, Codec.BZIP3),
     ),
     # pkg before xar would change nothing: a refinement is looked up by its base.
     HandlerEntry(
@@ -310,6 +321,13 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         ArchiveFormat.SEVEN_Z,
         replaceable=True,
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
+        optional_codecs=(
+            Codec.PPMD,
+            Codec.DEFLATE64,
+            Codec.ZSTD,
+            Codec.BROTLI,
+            Codec.LZ4,
+        ),
     ),
     ModuleEntry(f"{_BACKENDS}.single_file_reader:SingleFileBackend"),
     HandlerEntry(
@@ -323,6 +341,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
         # size, far below rapidgzip's AUTO gate, so zlib is not listed.
         speedup_codecs=(Codec.LZO,),
+        optional_codecs=(Codec.ZSTD, Codec.LZ4_BLOCK),
     ),
     ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
     ModuleEntry(
@@ -330,6 +349,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         ArchiveFormat.ZIP,
         replaceable=True,
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
+        optional_codecs=(Codec.DEFLATE64, Codec.ZSTD, Codec.PPMD),
     ),
 )
 
@@ -344,6 +364,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         sequential=True,
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+        optional_codecs=(Codec.ZSTD,),
     ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
@@ -375,6 +396,13 @@ class CodecEntry:
     ``tests/test_format_table.py`` holds each entry's stream facet to its codec, its
     method to ZIP's and 7z's method tables and the readers' calls by method, and
     pins what the policy reads.
+
+    ``package`` is the distribution that decodes it, for a codec that left archivey for
+    a package of its own. The row is then what archivey keeps of the codec, as
+    :data:`HINTED_FORMATS` is of a format: the package's manifest lists it as a
+    ``[[codec]]`` named ``stream``, or with no ``stream`` as a ``[[method]]`` named
+    ``method``, and until the package registers it a stand-in answers for it
+    (``codec_adapter.register_codec_hint``).
     """
 
     codec: Codec
@@ -383,6 +411,29 @@ class CodecEntry:
     extensions: tuple[str, ...] = ()
     magic: tuple[tuple[int, bytes], ...] = ()
     also_decodes: tuple[CompressionAlgorithm, ...] = ()
+    package: str | None = None
+
+
+@dataclass(frozen=True)
+class HandlerCodecEntry:
+    """A codec that a package of its own decodes, as data: what
+    :class:`HandlerEntry` is for a format, for a ``CodecHandler``.
+
+    ``name`` is a :class:`~archivey.types.StreamFormat` for a compressed file type, and
+    a :class:`~archivey.types.CompressionAlgorithm` for a method that only containers
+    use, which has no ``extensions``, ``magic`` or ``probe``. ``handler`` is the
+    ``"module:Class"`` path, and ``probe`` a path too. ``extensions`` are those besides
+    the name's own. The rest a handler declares is read from its class at the first
+    decode, which runs the package's code anyway."""
+
+    handler: str
+    name: StreamFormat | CompressionAlgorithm
+    extensions: tuple[str, ...] = ()
+    magic: tuple[tuple[int, bytes], ...] = ()
+    probe: str | None = None
+    requires: tuple[str, ...] = ()
+    speedups: tuple[str, ...] = ()
+    install_hint: str | None = None
 
 
 _M = CompressionAlgorithm
@@ -507,6 +558,21 @@ def container_speedup_codecs(container: ContainerFormat) -> tuple[Codec, ...]:
     return _speedup_codecs().get(container, ())
 
 
+@functools.cache
+def _optional_codecs() -> Mapping[ContainerFormat, tuple[Codec, ...]]:
+    return {
+        entry.format.container: entry.optional_codecs
+        for entry in (*CORE_FORMATS, *HINTED_FORMATS)
+        if entry.optional_codecs and entry.format is not None
+    }
+
+
+def container_optional_codecs(container: ContainerFormat) -> tuple[Codec, ...]:
+    """The ``optional_codecs`` of the entry that reads ``container``. The format's own
+    stream codec (``tar.zst``'s zstd) is not among them."""
+    return _optional_codecs().get(container, ())
+
+
 def load(path: str) -> object:
     """The object a ``"module:name"`` path names, importing the module."""
     module, _, name = path.partition(":")
@@ -541,6 +607,7 @@ def register_core_backends(registry: BackendRegistry) -> None:
         "core registers in the shared registry"
     )
     from archivey.internal.base_reader import ReadBackend
+    from archivey.internal.codec_adapter import register_codec_hint
     from archivey.internal.format_adapter import register_entry, register_hint
     from archivey.internal.providers import CORE_PROVIDER
 
@@ -553,3 +620,14 @@ def register_core_backends(registry: BackendRegistry) -> None:
         register_entry(registry, entry, provider=CORE_PROVIDER)
     for entry in HINTED_FORMATS:
         register_hint(registry, entry)
+    for row in CORE_CODECS:
+        if row.package is not None:
+            register_codec_hint(
+                registry,
+                row.codec,
+                row.package,
+                stream=row.stream,
+                method=row.method,
+                extensions=row.extensions,
+                magic=row.magic,
+            )

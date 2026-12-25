@@ -16,7 +16,7 @@ when an argument has neither a row nor a written exemption — which is what mak
 argument added with no check a failure here rather than a silence.
 
 **What the contract permits**, and therefore what this test allows through
-(``error-handling`` and ``archive-reading``):
+(``topics/errors.md`` and ``archive-reading``):
 
 * :class:`~archivey.ArchiveyUsageError` — a detected caller bug (ADR 0012), outside
   ``ArchiveyError`` so ``except ArchiveyError`` cannot swallow it. The only answer, and
@@ -1256,6 +1256,21 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
     (
         "open_archive(encoding='rot13')",
         lambda a, t: open_archive(a, encoding="rot13"),
+        ValueError,
+    ),
+    (
+        "open_archive(encoding='utf-8\\0')",
+        lambda a, t: open_archive(a, encoding="utf-8\0"),
+        ValueError,
+    ),
+    (
+        "open_archive(encoding='\\ud800')",
+        lambda a, t: open_archive(a, encoding="\ud800"),
+        ValueError,
+    ),
+    (
+        "ArchiveyConfig(fallback_encoding='utf-8\\0')",
+        lambda a, t: ArchiveyConfig(fallback_encoding="utf-8\0"),
         ValueError,
     ),
     (
