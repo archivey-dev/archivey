@@ -279,7 +279,7 @@ _SHAPES: dict[str, tuple[Callable[[Path, str], Path], dict[str, _Outcome]]] = {
 # declares its size in the data descriptor after its data, so the pass meets the
 # directory before it can know the directory declares data, and yields no stream.
 # The listing still reports MEMBER_DATA_IGNORED once the central directory
-# arrives (``format-zip``, "Two shapes read differently from a pipe").
+# arrives (``zip.md``, "Pipe rules" 10).
 _PIPE_DIFFERS: dict[str, dict[str, _Outcome]] = {"zip-bit3": {"d/": None}}
 
 

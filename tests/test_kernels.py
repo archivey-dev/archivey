@@ -21,8 +21,9 @@ import types
 import weakref
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import ClassVar, Literal, NoReturn
+from typing import Any, ClassVar, Literal, NoReturn
 
 import pytest
 
@@ -76,6 +77,7 @@ from archivey.internal.streams.codecs.bcj2_filter import (
     Bcj2DecoderStream,
 )
 from archivey.internal.streams.codecs.decoder_child import (
+    DecoderChild,
     DecoderChildStartError,
     rebuild_error,
 )
@@ -2614,7 +2616,8 @@ def child_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The kernel objects built in a decoder child, by their name in the package
     (``"lzo1x"``, ``"adc"``, ``"lzfse"`` or ``"lzvn"`` for each one-shot decode)."""
     built: list[str] = []
-    build, one_shot = kernel_child.ChildCodecs.build, kernel_child.ChildCodecs.one_shot
+    build = kernel_child.ChildCodecs.build
+    one_shot = kernel_child.ChildBlockDecompress.__call__
 
     def spy_build(
         self: kernel_child.ChildCodecs, name: str, *args: object, **kwargs: object
@@ -2623,13 +2626,13 @@ def child_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return build(self, name, *args, **kwargs)
 
     def spy_one_shot(
-        self: kernel_child.ChildCodecs, kernel: str, block: bytes, **sizes: int
+        self: kernel_child.ChildBlockDecompress, block: bytes, **sizes: int
     ) -> bytes:
-        built.append(kernel)
-        return one_shot(self, kernel, block, **sizes)
+        built.append(self._kernel)
+        return one_shot(self, block, **sizes)
 
     monkeypatch.setattr(kernel_child.ChildCodecs, "build", spy_build)
-    monkeypatch.setattr(kernel_child.ChildCodecs, "one_shot", spy_one_shot)
+    monkeypatch.setattr(kernel_child.ChildBlockDecompress, "__call__", spy_one_shot)
     return built
 
 
@@ -3186,6 +3189,149 @@ def test_cab_members_open_at_once_give_their_children_back(
         if gc_was:
             gc.enable()
     assert child_builds.count("lzx.Decompressor") == 2
+
+
+_SMALL_BLOCKS = {
+    "adc": (b"\x80A", b"A"),
+    "lzfse": (b"bvx$", b""),
+    "lzo1x": (b"\x11\x00\x00", b""),
+    "lzvn": (b"\x06" + bytes(7), b""),
+    "snappy": (b"\x01\x00A", b"A"),
+}
+
+
+@pytest.fixture
+def children(monkeypatch: pytest.MonkeyPatch) -> list[DecoderChild]:
+    """The decoder children taken for a kernel."""
+    taken: list[DecoderChild] = []
+    start = kernel_child._start
+
+    def spy(**kwargs: bool) -> DecoderChild:
+        taken.append(start(**kwargs))
+        return taken[-1]
+
+    monkeypatch.setattr(kernel_child, "_start", spy)
+    return taken
+
+
+@needs_speedups
+@pytest.mark.parametrize("name", sorted(_SMALL_BLOCKS))
+def test_a_block_kernel_keeps_one_child_for_its_blocks(
+    name: Any, children: list[DecoderChild]
+) -> None:
+    """The data decides how many blocks there are, so the number of children must not
+    follow it. The lease gives the child back; a call after that keeps none."""
+    block, plain = _SMALL_BLOCKS[name]
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(name, frozenset(), isolated=True, lease=lease)
+    for _ in range(200):
+        assert decompress(block, max_size=64) == plain
+    assert len(children) == 1
+    assert children[0].takes_requests()
+    lease.release()
+    assert not children[0].takes_requests()
+    assert decompress(block, max_size=64) == plain
+    assert len(children) == 2
+    assert not children[1].takes_requests()
+
+
+@needs_speedups
+def test_a_block_kernel_runs_no_earlier_block_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that served an earlier decoder is replaced when a call fails, and a
+    stateful decoder's calls are run again in the new one. No block needs another, so
+    a clean stream costs one request a block, however long, and only a refused block
+    runs twice."""
+    plain = random.Random(3).randbytes(1 << 16)
+    block = b"\x80\x80\x04\xf4\xff\xff" + plain
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    # Leaves a child in the pool that has served.
+    assert decompress(block, max_size=1 << 16) == plain
+    lease.release()
+
+    requests: list[int] = []
+    fresh: list[bool] = []
+    exchange, take = DecoderChild._exchange, decoder_child.POOL.take
+
+    def spy_exchange(self: DecoderChild, tag: int, *args: Any) -> Any:
+        if tag == decoder_child.CALL:
+            requests.append(tag)
+        return exchange(self, tag, *args)
+
+    def spy_take(**kwargs: bool) -> Any:
+        fresh.append(kwargs.get("fresh", False))
+        return take(**kwargs)
+
+    monkeypatch.setattr(DecoderChild, "_exchange", spy_exchange)
+    monkeypatch.setattr(decoder_child.POOL, "take", spy_take)
+    decompress = kernels.for_plugin("snappy", frozenset(), isolated=True, lease=lease)
+    blocks = 2 * decoder_child.REPLAY_LIMIT // len(block)
+    for _ in range(blocks):
+        assert decompress(block, max_size=1 << 16) == plain
+    assert (len(requests), fresh) == (blocks, [False])
+    with pytest.raises(CorruptionError):
+        decompress(block[:-1], max_size=1 << 16)
+    assert (len(requests), fresh) == (blocks + 2, [False, True])
+    lease.release()
+
+
+@needs_speedups
+def test_a_block_kernel_drops_the_child_of_a_failed_block(
+    children: list[DecoderChild],
+) -> None:
+    block, plain = _SMALL_BLOCKS["snappy"]
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    assert decompress(block, max_size=64) == plain
+    with pytest.raises(CorruptionError, match="ends inside a literal"):
+        decompress(b"\x02\x04A", max_size=64)
+    assert not children[0].takes_requests()
+    assert decompress(block, max_size=64) == plain
+    assert len(children) == 2
+    lease.release()
+
+
+@needs_speedups
+def test_blocks_decoded_at_once_have_a_child_each(children: list[DecoderChild]) -> None:
+    """Two threads never share a child, and the lease gives back every one."""
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    blocks = [(bytes([1, 0, i]), bytes([i])) for i in range(200)]
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda b: decompress(b[0], max_size=64), blocks))
+    assert got == [plain for _, plain in blocks]
+    assert 1 <= len(children) <= 4
+    lease.release()
+    assert not any(child.takes_requests() for child in children)
+
+
+@needs_speedups
+def test_a_forked_block_kernel_takes_its_own_child(
+    children: list[DecoderChild], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process made by ``fork`` must not use the child it inherited."""
+    block, plain = _SMALL_BLOCKS["snappy"]
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    assert decompress(block, max_size=64) == plain
+    process = children[0]._lease.process
+    assert process is not None
+    monkeypatch.setattr(process, "pid", -1)
+    assert decompress(block, max_size=64) == plain
+    assert len(children) == 2
+    lease.release()
+    monkeypatch.undo()
+    process.end()
 
 
 def test_an_excluded_package_starts_no_child(monkeypatch: pytest.MonkeyPatch) -> None:

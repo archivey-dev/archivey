@@ -117,6 +117,31 @@ def main() -> None:
     py, rs = both(lambda c: c.zipcrypto.Decryptor(b"secret").decrypt(data))
     row("ZipCrypto decrypt", len(data), py, rs)
 
+    # Snappy's Python side lives with its codec.
+    import compress_utils
+    from archivey_speedups import crc32c, snappy
+
+    from archivey.internal.streams.codecs import snappy_framed
+
+    blocks = [data[i : i + 65536] for i in range(0, len(data), 65536)]
+    stored_blocks = [compress_utils.compress(b, "snappy", 1) for b in blocks]
+    native = compress_utils.Algorithm.snappy
+    py = best(
+        lambda: [snappy_framed.decode_raw_python(b, 65536) for b in stored_blocks]
+    )
+    rs = best(lambda: [snappy.decompress(b, max_size=65536) for b in stored_blocks])
+    c = best(
+        lambda: [
+            compress_utils.decompress(b, native, expected_size=65536)
+            for b in stored_blocks
+        ]
+    )
+    note = f"(compress-utils {len(data) / 1e6 / c:.0f} MB/s)"
+    row("Snappy blocks", len(data), py, rs, note)
+    py = best(lambda: [snappy_framed.crc32c_python(b) for b in blocks])
+    rs = best(lambda: [crc32c(b) for b in blocks])
+    row("CRC-32C", len(data), py, rs)
+
     # PPMd has no Python twin: pyppmd is the other side.
     import pyppmd
     from archivey_speedups import ppmd
