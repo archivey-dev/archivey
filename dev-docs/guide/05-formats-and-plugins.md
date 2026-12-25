@@ -76,7 +76,8 @@ There are two reader shapes, because archive formats come in two shapes:
 The `locator` is anything the reader needs to find a member again (an offset pair, a
 directory record). archivey stores it and hands it back; it never looks inside.
 
-A concrete example is the ar reader, `internal/backends/ar_reader.py`, about 250 lines.
+A concrete example is the ar reader, `ar.py` in
+`packages/archivey-package-formats/src/archivey_package_formats/`, about 250 lines.
 Its `walk()` reads the magic, then loops: read a 60-byte header, work out the name (two
 dialects store long names differently), skip the symbol table, and
 `yield MemberSpan(member, size)`. That is all it does. It never reads a member's data,
@@ -149,7 +150,7 @@ reader module never registers itself. `register_format(Handler)`, the public fun
 makes such an entry from what the handler declares and registers it with the same
 function, which puts any provider but archivey **after** all built-in backends.
 
-### Why some built-in formats use the public interface
+### Why archivey's own formats use the public interface
 
 The interface was designed after the maintainer asked for an architecture that carries
 streaming formats like TAR from the first version, not an indexed-only one (2026-10-25,
@@ -157,9 +158,12 @@ streaming formats like TAR from the first version, not an indexed-only one (2026
 to be checked against real third-party format libraries (ARJ, CAB and others) before it was
 built. ISO moved onto it first, with a benchmark to catch regressions; then CPIO, ar and
 SquashFS; then the new formats (RPM, CAB, XAR, deb) were written on it from the start.
-Writing built-in formats against the public interface keeps the interface honest: if
-something is missing, a built-in format notices first. The ar, CPIO and RPM readers
-import only public names, and `tests/test_plugin_modules_use_public_api.py` checks that.
+Most of them then moved to packages of archivey's own, such as
+`archivey-package-formats`. Writing archivey's own formats against the public interface
+keeps the interface honest: if something is missing, one of them notices first. Their
+readers import only public names, and `tests/test_plugin_modules_use_public_api.py`
+checks that. One exception holds for 0.7: a few internal names, which `OUR_PACKAGES_USE`
+in `tests/public_names.py` lists.
 
 The formats that stay internal are the ones whose features are outside the interface's
 first version: passwords, multi-volume sets, self-extractor stubs, member data decoded by

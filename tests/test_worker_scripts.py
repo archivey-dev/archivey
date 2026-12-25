@@ -10,6 +10,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 from archivey.internal.streams.codecs import decoder_child
 
@@ -97,64 +98,19 @@ def test_turning_off_core_dumps_survives_a_python_without_ctypes() -> None:
     assert _run(probe) == "returned"
 
 
-def test_a_native_worker_class_of_archiveys_own_loads_without_archivey() -> None:
-    """A codec still in core names a worker class in a module under ``archivey``
-    (mozlz4's ``Lz4Block``). The child loads that one file by path: importing it as
-    ``archivey.…`` would import the whole package first, which costs more than
-    decoding a small member."""
-    worker = str(decoder_child.WORKER)
-    target = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
-    new = _modules_added_by(
-        "import importlib.util; "
-        f"d = importlib.util.spec_from_file_location('d', {worker!r}); "
-        "dw = importlib.util.module_from_spec(d); d.loader.exec_module(dw); "
-        f"made = dw._load_native({target!r}); "
-        "assert made.__name__ == 'Lz4Block', made"
-    )
-    assert "archivey" not in new, sorted(new)
-    assert "archivey.internal.streams.codecs.mozlz4_worker" in new
-
-
-def test_the_parent_imports_archiveys_own_worker_module_normally() -> None:
-    """In the parent, where ``archivey`` is imported, the worker module is imported
-    the usual way: one module object, attached to its package."""
-    worker = str(decoder_child.WORKER)
-    target = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
-    probe = textwrap.dedent(
-        f"""
-        import importlib.util
-        import archivey.internal.streams.codecs as codecs
-        d = importlib.util.spec_from_file_location("d", {worker!r})
-        dw = importlib.util.module_from_spec(d)
-        d.loader.exec_module(dw)
-        made = dw._load_native({target!r})
-        print(made.__module__, hasattr(codecs, "mozlz4_worker"))
-        """
-    )
-    assert _run(probe) == "archivey.internal.streams.codecs.mozlz4_worker True"
-
-
-def test_a_failed_worker_module_load_leaves_nothing_behind() -> None:
+def test_a_failed_worker_module_load_leaves_nothing_behind(tmp_path: Path) -> None:
     """A child answers a failed ``OPEN`` and serves on, so a second load must see the
     real import error again, not a half-made module (``AttributeError``)."""
     worker = str(decoder_child.WORKER)
-    target = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    native = tmp_path / "native.py"
+    native.write_text("class Decoder: ...\nraise ImportError('import-time failure')\n")
+    target = f"toy_plugin.native:Decoder|{native}"
     probe = textwrap.dedent(
         f"""
         import importlib.util
         d = importlib.util.spec_from_file_location("d", {worker!r})
         dw = importlib.util.module_from_spec(d)
         d.loader.exec_module(dw)
-        real = importlib.util.spec_from_file_location
-
-        def failing(*args, **kwargs):
-            spec = real(*args, **kwargs)
-            def boom(module):
-                raise ImportError("import-time failure")
-            spec.loader.exec_module = boom
-            return spec
-
-        importlib.util.spec_from_file_location = failing
         seen = []
         for _ in range(2):
             try:

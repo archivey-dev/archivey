@@ -54,7 +54,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Iterable
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, NoReturn, overload
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, overload
 
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -64,8 +64,10 @@ from archivey.exceptions import (
 from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.open_names import (
     OpenName,
+    _MovedConstant,
     _Named,
     core_names,
     core_spellings,
@@ -87,6 +89,15 @@ if TYPE_CHECKING:
 __all__ = ["coerce_archive_format", "coerce_stream_or_archive_format"]
 
 
+# The formats core's table spells, with their names. ``tar.lz4`` stays among them
+# although archivey-compressors decodes it: the constant left, the file extension did
+# not change.
+_SPELLED_FORMATS: dict[ArchiveFormat, str] = {
+    **_FORMAT_NAMES,
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")): "TAR_LZ4",
+}
+
+
 @functools.cache
 def _archive_format_spellings() -> dict[str, ArchiveFormat]:
     """Normalized spelling -> format, for the two spellings named in the module docstring.
@@ -96,11 +107,46 @@ def _archive_format_spellings() -> dict[str, ArchiveFormat]:
     spelling, so it is the one to prefer if one ever appears.
     """
     return spelling_table(
-        fallback=((name, fmt) for fmt, name in _FORMAT_NAMES.items()),
+        fallback=((name, fmt) for fmt, name in _SPELLED_FORMATS.items()),
         preferred=(
-            (fmt.file_extension(), fmt) for fmt in _FORMAT_NAMES if fmt.file_extension()
+            (fmt.file_extension(), fmt)
+            for fmt in _SPELLED_FORMATS
+            if fmt.file_extension()
         ),
     )
+
+
+def _moved_constant(
+    cls: type[ArchiveFormat | StreamFormat], key: str
+) -> _MovedConstant | None:
+    """The deprecated constant of ``cls`` whose name ``key`` spells."""
+    for name, attribute in vars(cls).items():
+        if isinstance(attribute, _MovedConstant) and normalize_spelling(name) == key:
+            return attribute
+    return None
+
+
+def _moved_spelling(cls: type[ArchiveFormat | StreamFormat], key: str) -> Any:
+    """What the name of a deprecated constant of ``cls`` spells (``"BROTLI"``, whose
+    format is now ``"br"``), with the constant's own warning; ``None`` for another
+    ``key``. It goes when the constants do."""
+    constant = _moved_constant(cls, key)
+    if constant is None:
+        return None
+    constant.warn(stacklevel=caller_stacklevel())
+    return constant.value
+
+
+def _moved_owner(key: str) -> ArchiveFormat | None:
+    """The format that ``key`` spells as the name of a deprecated constant, without the
+    warning."""
+    constant = _moved_constant(ArchiveFormat, key)
+    if constant is not None:
+        return constant.value
+    constant = _moved_constant(StreamFormat, key)
+    if constant is not None:
+        return ArchiveFormat(ContainerFormat.RAW_STREAM, constant.value)
+    return None
 
 
 # Spellings of plugin formats (``archivey.formats.register_format``), looked up after
@@ -288,12 +334,17 @@ def plugin_spelling_clash(fmt: ArchiveFormat) -> tuple[str, ArchiveFormat] | Non
     format, if any.
 
     A spelling a built-in format or an earlier plugin holds would resolve to that
-    format, so registration refuses it rather than leave ``fmt`` unspellable.
+    format, so registration refuses it rather than leave ``fmt`` unspellable. The name
+    of a deprecated constant (``"BROTLI"``) stays its format's: only that format takes
+    it.
     """
     for spelling in _plugin_format_spellings(fmt):
         key = normalize_spelling(spelling)
         owner = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if owner is not None:
+            return spelling, owner
+        owner = _moved_owner(key)
+        if owner is not None and owner != fmt:
             return spelling, owner
     return None
 
@@ -316,7 +367,11 @@ def _accepted_archive_formats() -> str:
     of its name is not answered with a list that leaves it out.
     """
     spellings = sorted(
-        {fmt.file_extension().lower() for fmt in _FORMAT_NAMES if fmt.file_extension()}
+        {
+            fmt.file_extension().lower()
+            for fmt in _SPELLED_FORMATS
+            if fmt.file_extension()
+        }
         | {fmt.file_extension().lower() for fmt in _registered_spellings().values()}
     )
     return ", ".join(repr(s) for s in spellings)
@@ -355,7 +410,7 @@ def _accepted_stream_formats() -> str:
     formats ``outer_stream_format`` gives a codec for open here.
     ``uncompressed`` coerces but is refused by ``open_stream``, which needs a
     compressed stream, so it is left out for the same reason ``DIRECTORY`` and
-    ``UNKNOWN`` are left out above. The list is built from ``_FORMAT_NAMES``, so the
+    ``UNKNOWN`` are left out above. The list is built from ``_SPELLED_FORMATS``, so the
     three compressed tars with no named constant — ``(TAR, LZIP)``, ``(TAR, ZLIB)``,
     ``(TAR, BROTLI)`` — are not in it: they have no spelling, and ``open_stream``
     takes them only as the ``ArchiveFormat`` object. A registered codec's spellings
@@ -364,7 +419,7 @@ def _accepted_stream_formats() -> str:
     spellings = sorted(
         {
             fmt.file_extension().lower()
-            for fmt in (*_FORMAT_NAMES, *_registered_spellings().values())
+            for fmt in (*_SPELLED_FORMATS, *_registered_spellings().values())
             if outer_stream_format(fmt) is not None and fmt.file_extension()
         }
     )
@@ -413,7 +468,7 @@ def coerce_archive_format(
         key = normalize_spelling(value)
         fmt = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if fmt is None:
-            fmt = _unusable_format(value)
+            fmt = _moved_spelling(ArchiveFormat, key) or _unusable_format(value)
         if fmt is not None:
             return fmt
     raise _usage_error_for(value)(
@@ -459,6 +514,9 @@ def coerce_stream_or_archive_format(
         # (``ar.gz``): the same rule as the accepted list below.
         plugin = _registered_spellings().get(spelling)
         if plugin is None:
+            moved = _moved_spelling(StreamFormat, spelling)
+            if moved is not None:
+                return moved
             plugin = _unusable_format(value)
         if plugin is not None and outer_stream_format(plugin) is not None:
             return plugin

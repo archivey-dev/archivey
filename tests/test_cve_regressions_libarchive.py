@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveFormat, ExtractionPolicy, ExtractionReport, open_archive
+from archivey import ExtractionPolicy, ExtractionReport, open_archive
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -43,6 +43,7 @@ from archivey.exceptions import (
 from archivey.types import ExtractionStatus
 from tests.conftest import requires
 from tests.extract_util import open_and_extract
+from tests.streams_util import DOT_Z
 
 _POSIX = pytest.mark.skipif(os.name == "nt", reason="needs POSIX links and modes")
 _POLICIES = pytest.mark.parametrize(
@@ -474,6 +475,7 @@ def test_cve_2007_3644_archive_ending_inside_an_extended_header(
     assert time.monotonic() - start < 5
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("flags", [0x80, 0x88, 0x91, 0x9F, 0xFF])
 def test_cve_2015_8932_compress_header_with_bad_code_width(flags: int) -> None:
     """libarchive before 3.2.0 shifted by the .Z header's code width unchecked. A
@@ -481,7 +483,7 @@ def test_cve_2015_8932_compress_header_with_bad_code_width(flags: int) -> None:
     data = b"\x1f\x9d" + bytes([flags]) + b"\x41\x00" * 10
     with (
         pytest.raises((CorruptionError, UnsupportedFeatureError)) as info,
-        open_archive(io.BytesIO(data), format=ArchiveFormat.Z) as reader,
+        open_archive(io.BytesIO(data), format=DOT_Z) as reader,
         reader.open(reader.members()[0]) as stream,
     ):
         stream.read()

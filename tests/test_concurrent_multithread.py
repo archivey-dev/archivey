@@ -29,6 +29,7 @@ from archivey import (
 from archivey.config import AcceleratorMode, ProcessIsolation
 from archivey.exceptions import ArchiveyUsageError
 from archivey.types import MemberStreams
+from tests.conftest import requires
 
 pytestmark = pytest.mark.concurrent_reader
 
@@ -159,6 +160,7 @@ def test_multithread_single_file_gz(tmp_path: Path) -> None:
         assert results == [raw, raw]
 
 
+@requires("archivey_disk_images")
 def test_multithread_iso_open_read(tmp_path: Path) -> None:
     pytest.importorskip("pycdlib")
     # Build a tiny ISO via pycdlib.

@@ -4,26 +4,28 @@ Current maintainer truth for XAR: macOS installer packages (`.pkg`), `.xip` file
 what Apple's `xar` and `bsdtar --format xar` write. A XAR archive keeps an XML index at
 the start and each file's data, compressed on its own, in a heap after it, so archivey
 reads it from a source that can seek. The reader is written against `archivey.formats`
-and registered as a built-in, as ISO, SquashFS and ar are.
+and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/xar_reader.py`, a `XarHandler` (`IndexedFormatHandler`) and a `XarReader` (`IndexedReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/xar.py`, a `XarHandler` (`IndexedFormatHandler`) and a `XarReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file or a stream that can seek. Not a pipe: the index points at data anywhere after it |
 | Listing cost | From the index, read whole at open |
 | Access cost | `DIRECT`: each file's data is its own stream |
-| Core dependencies | None. zlib, bz2 and lzma from the standard library; the XML through `xml.parsers.expat` |
+| Dependencies | archivey. zlib, bz2 and lzma from the standard library; the XML through `xml.parsers.expat` |
 | Encryption | None read. Apple's `xar` can sign the TOC (`<signature>`), which is not checked |
 | Name encoding | UTF-8 text in the XML, or base64 of raw bytes (`enctype="base64"`), then UTF-8 first, `fallback_encoding`, escaped |
 | Checksums | The TOC's (SHA-1 by default, MD5, SHA-256, SHA-512, or a named algorithm), checked at open; each file's `extracted-checksum` as `member.hashes`, checked by the verifying stream. One whose style is not MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512, or that names no style, is not a hash: the file reads unchecked and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`, the style in `algorithm`) |
 | Refuses | Version other than 1; a DOCTYPE in the TOC; a pipe, with `StreamNotSeekableError` |
 | Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
-A macOS installer package or `.xip` is read as `ArchiveFormat.PKG`, with its payloads
-expanded (§4); `format=ArchiveFormat.XAR` keeps the XAR members as they are.
+A macOS installer package or `.xip` is read as the format `"pkg"`, with its payloads
+expanded (§4); `format="xar"` keeps the XAR members as they are.
 
 Not here, though a reader might look for it: the `archived-checksum` over the encoded
 bytes is not checked, since the decoded bytes' checksum and the decoder's own check
@@ -87,10 +89,10 @@ cases.
 
 | Guarantee | Why |
 | --- | --- |
-| A XAR named `.pkg`, `.mpkg` or `.xip` (in any case) opens as `ArchiveFormat.PKG`: each payload is replaced by the files of its CPIO, under a folder of the payload's name (`app.pkg/Payload/...`), and every other XAR member is listed as it is. [Payload rules](#payload-rules) has which members are payloads and when one is listed as a file instead | This is the tree `pkgutil --expand-full` unpacks, so a caller sees what a package installs and its scripts in one listing |
-| `format=ArchiveFormat.XAR` reads the same file as a plain XAR, each payload one file | A caller who wants a payload whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
+| A XAR named `.pkg`, `.mpkg` or `.xip` (in any case) opens as the format `"pkg"`: each payload is replaced by the files of its CPIO, under a folder of the payload's name (`app.pkg/Payload/...`), and every other XAR member is listed as it is. [Payload rules](#payload-rules) has which members are payloads and when one is listed as a file instead | This is the tree `pkgutil --expand-full` unpacks, so a caller sees what a package installs and its scripts in one listing |
+| `format="xar"` reads the same file as a plain XAR, each payload one file | A caller who wants a payload whole, to hand to another tool, can have it. An explicit `format=` is the caller's override of detection |
 | Without a package extension, a XAR is a package when the start of its table of contents names a `Distribution` or `PackageInfo`, or both `Content` and `Metadata`, unless its name ends in `.xar` | A package downloaded into memory has no name, and should open as what it is. A `.xar` name is the caller's statement that it is a plain XAR |
-| A payload compressed with gzip or pbzx, or not compressed, needs no optional dependency | These are the forms `pkgbuild`, `productbuild` and Xcode write |
+| A payload compressed with gzip or pbzx, or not compressed, needs `archivey-package-formats` and no third-party library | These are the forms `pkgbuild`, `productbuild` and Xcode write |
 | Listing reads through every payload and decodes the compressed ones, and the cost receipt says `REQUIRES_DECOMPRESSION` and `SOLID` access for every package. That is the most it can cost: an uncompressed payload needs only a scan, and a package with no payload lists from its table of contents. In one payload, `stream_members()` and `extract_all()` decode it once | A caller can tell before listing that a package is costly, and an in-order pass does not pay once per file (DR-10) |
 | A payload whose XAR checksum is in a style archivey computes (Checksums, above) is checked as the listing reads it; a mismatch raises `CorruptionError`. Files from a payload have nothing in `member.hashes`; the other XAR files keep their XAR checksum there | The CPIO stores no checksum of its own, so the payload's is the only check on those files (DR-1). The archive picks the style, so this holds only for the styles archivey computes, as for any XAR file |
 | A payload's files stay in the payload's folder, through hard links and the payload's symlinks, and no other member lands in that folder. A package that would break this raises `CorruptionError` during the listing. [Payload rules](#payload-rules) has the exact conditions | A caller who extracts a package, or writes files from `stream_members()`, must not have one member overwrite or write through another (DR-18) |
@@ -195,13 +197,14 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
 
 ## 3. Tests
 
-`tests/test_xar.py` reads the five bsdtar archives in `tests/fixtures/external/xar_bsdtar`
+The tests are the package's, in `packages/archivey-package-formats/tests/`.
+`test_xar.py` reads the five bsdtar archives in `tests/fixtures/external/xar_bsdtar`
 (one per compression) and archives `tests/xar_util.py` writes for every encoding, file
 checksum and TOC checksum, hard links in either order, base64 names, and each refusal.
 The fuzz target `xar` (`tests/atheris_fuzz/targets.py`) opens mutated bsdtar archives.
 7-Zip cannot list bsdtar's archives, so the test suite has no second reader to compare
-against. `tests/test_pkg.py` reads packages `tests/xar_util.py` writes around CPIOs and
-pbzx streams from `tests/pbzx_util.py`; `tests/test_pbzx.py` covers the codec. No real
+against. `test_pkg.py` reads packages `tests/xar_util.py` writes around CPIOs and pbzx
+streams from `tests/pbzx_util.py`; `test_pbzx.py` covers the codec. No real
 `pkgbuild` package is committed yet.
 
 Apple's `xar` and bsdtar are compared by hand:
@@ -221,7 +224,7 @@ and extracts them with all three readers. The manual
 
 ## 4. Installer packages (`PKG`)
 
-`internal/backends/pkg_reader.py`: a `PkgHandler` and a `PkgReader` that subclasses
+`archivey_package_formats/pkg.py`: a `PkgHandler` and a `PkgReader` that subclasses
 `XarReader`. Maintainer ruling 2026-11-18: list a package's payloads like a `.deb`'s
 tars, as a new format, with `format=XAR` keeping the raw view (the deb-versus-ar
 choice).
@@ -256,14 +259,15 @@ choice).
   extra read happens on XAR magic only: a signed package or `.xip` puts its certificate
   chain (`<signature>`, `<x-signature>`) before the first `<file>`, and base64
   certificates hardly compress, so the names often lie past the near window.
-- **pbzx** (`StreamFormat.PBZX`, `streams/codecs/pbzx_codec.py`). `pbzx`, a 64-bit chunk
-  size (Apple writes 16 MiB), then per chunk a 64-bit decoded size, a 64-bit stored
-  length and the bytes: stored when the two sizes are equal, else one xz stream. A chunk
-  shorter than the chunk size is the last, as the `pbzx` tools read it; a stream whose
-  size is a multiple of the chunk size ends with the input. Each xz chunk decodes under
-  `max_decoder_memory` (`new_capped_decompressor`) and notes the dictionary its first
-  block declares to the usage record (`declared_memory.noting`), as plain xz does, so
-  an archive read inside pbzx output gets the cap less it. Nothing is held whole.
+- **pbzx** (`archivey_package_formats/pbzx.py`, the stream format `"pbzx"`). `pbzx`, a
+  64-bit chunk size (Apple writes 16 MiB), then per chunk a 64-bit decoded size, a
+  64-bit stored length and the bytes: stored when the two sizes are equal, else one xz
+  stream. A chunk shorter than the chunk size is the last, as the `pbzx` tools read it;
+  a stream whose size is a multiple of the chunk size ends with the input. Each xz chunk
+  decodes under `max_decoder_memory` (`new_capped_decompressor`) and notes the
+  dictionary its first block declares to the usage record (`declared_memory.noting`), as
+  plain xz does, so an archive read inside pbzx output gets the cap less it. Nothing is
+  held whole.
 
 ### Payload rules
 
@@ -310,7 +314,7 @@ here. Each rule is stated once, here.
   then refuse or rewrite.
 - **Listed as a file rather than refused (3).** A payload archivey cannot expand is
   still a file of the package, and listing it keeps the rest of the package readable, as
-  `format=ArchiveFormat.XAR` would. A failure after the first member cannot fall back
+  `format="xar"` would. A failure after the first member cannot fall back
   (4): the files are already delivered.
 - **The checksum (6).** The CPIO stores none, so the payload's XAR checksum is the only
   check on its files; the drain makes the digest cover bytes the CPIO left unread.

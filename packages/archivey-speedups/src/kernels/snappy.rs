@@ -1,5 +1,5 @@
 //! Raw Snappy blocks: a port of archivey's `decode_raw_python` and `raw_length`
-//! (`internal/streams/codecs/snappy_framed.py`), with the same checks in the same
+//! (`archivey_compressors/snappy_framed.py`), with the same checks in the same
 //! order. The framing (`.sz`) stays in Python.
 
 use crate::kernels::error::{corrupt, DecodeError, Result};

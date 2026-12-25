@@ -4,18 +4,22 @@ Current maintainer truth for ARJ: what ARJ for DOS (Robert Jung, 1990 to 2002), 
 ARJ for Unix (open-source ARJ 3.x, the `arj` package in Debian and Ubuntu) write. An ARJ
 archive is a run of headers, each followed by its member's data, ended by an empty
 header. There is no index, and each member is compressed on its own. The reader is
-written against `archivey.formats` and registered as a built-in, as LHA and CAB are.
+written against `archivey.formats` and ships in
+[`archivey-legacy-formats`](../../packages/archivey-legacy-formats/README.md) with
+LHA's, a package of archivey's own that `[recommended]` installs. Without it archivey
+still recognises an ARJ archive, behind a self-extracting stub too, and refuses it with
+`pip install archivey-legacy-formats`.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/arj_reader.py`, an `ArjHandler` (`IndexedFormatHandler`) and an `ArjReader` (`IndexedReader`), registered from core's format table |
+| Read | Yes. `archivey_legacy_formats/arj.py`, an `ArjHandler` (`IndexedFormatHandler`) and an `ArjReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§4). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |
-| Core dependencies | None. Methods 1 to 3 through `lzh_decoder.py` (LHA's decoder), method 4 through `arj_fast_decoder.py`, both archivey's own, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`, `"arj"` and `"arj4"`) decodes the same bytes in Rust |
+| Dependencies | None but archivey. Methods 1 to 3 through `lzh_decoder.py` (LHA's decoder), method 4 through `arj_fast_decoder.py`, both archivey's own, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`, `"arj"` and `"arj4"`) decodes the same bytes in Rust |
 | Encryption | "Garbling" (`-g`): listed with `is_encrypted`, read with `password=` (§5). ARJ's later GOST cipher (encryption version 2 and later) is refused when read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding` (DOS archives are usually cp437 or cp866), then escaped, as in every format |
 | Checksums | A CRC-32 of each basic header and each extended header, checked when it is read; a CRC-32 of each member's data, checked by the read |
@@ -45,9 +49,10 @@ repeated here. The tests in the files §7 names explore each row's cases.
 | Guarantee | Why |
 | --- | --- |
 | The listing has one member per header after the main header, in the order the headers sit in the file, up to the end header or the end of the file. Only a member split across volumes has several headers, one for each part ([Volume rules](#volume-rules)) | The format has no index, so the file's order is the only order a member has |
-| Members stored or compressed with methods 1 to 4 are read, with no optional dependency | These are all the methods ARJ writes. Archivey has its own decoders for them (§2) |
+| Members stored or compressed with methods 1 to 4 are read, with no dependency but `archivey-legacy-formats` | These are all the methods ARJ writes. Archivey has its own decoders for them (§2) |
 | A member of another method, and a garbled one in an archive that names ARJ's GOST cipher (encryption version 2 or later) are listed like any other. Reading one raises `UnsupportedFeatureError` | The caller sees the whole archive and can tell "needs another tool" from damage (DR-4) |
 | An archive is read from a file or a stream that can seek. `pipe=True` raises `StreamNotSeekableError` at the open | Not a limit of the format: each header gives its member's stored size. The reader's listing seeks past each member's data, and the public docs tell callers to copy the source first. Reading from a pipe later would relax this row, not break a caller |
+| Without `archivey-legacy-formats`, an ARJ archive is detected the same, behind a stub too, and opening it raises `PackageNotInstalledError` with `pip install archivey-legacy-formats` | The caller learns what the file is and what to install, not that archivey knows no such format |
 | The reported costs follow the shared cost model. Today: `REQUIRES_SCANNING` listing (one header at a time) and `DIRECT` access | Callers choose between a pass and lookups by these values (DR-10). Each member is compressed on its own, so reaching one never decodes another |
 | An archive behind a self-extracting stub is read from its main header. `60 EA` in the stub's own bytes is not taken for it: the archive starts where a whole main header does, with every CRC-32 right | The public docs list ARJ's own self-extractors. Any program can hold those two bytes, so the header's CRC-32 has to tell the archive from them (§4) |
 
@@ -67,9 +72,9 @@ repeated here. The tests in the files §7 names explore each row's cases.
 | --- | --- |
 | The CRC-32 of each basic header and each extended header is checked when the header is read. A mismatch raises `CorruptionError` for a main header: at the open for the first one, and when the listing reaches it for a later volume's. The next row says what one in a member's header does | Nothing after a main header can be placed without it, so its damage ends the reading there (DR-1) |
 | A member header that fails only a CRC-32 (its own or an extended header's) is read from its fields, and the listing goes on where its stored size points when a header that passes its own checks is there, or the end header. The member is listed, each read of it reports `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError` naming the first such header. When nothing there confirms the size, the listing raises at the damaged header | One damaged byte in a header should not cost the members after it (DR-2; maintainer, 2026-12-23): LHA, TAR and RAR resume the same way (DR-5). The header after it confirms the size, and the member's own CRC-32 still checks its data, but nothing checks its name, type or times, so each read reports it and `STRICT` refuses that member alone |
-| `CorruptionError` is also raised for a header that does not start with `60 EA`, is larger than ARJ's 2600 bytes or smaller than its fixed part, has a name with no end, or has a Unix special header cut short, for an archive whose first header is not a main header, for a main header anywhere but at the start of a volume, and for a forced `format=ArchiveFormat.ARJ` on a file that holds no ARJ header | None of these can be read as what the format describes, and the size check comes before the header is read, so a damaged size does not decide how much is (DR-1, DR-9) |
+| `CorruptionError` is also raised for a header that does not start with `60 EA`, is larger than ARJ's 2600 bytes or smaller than its fixed part, has a name with no end, or has a Unix special header cut short, for an archive whose first header is not a main header, for a main header anywhere but at the start of a volume, and for a forced `format="arj"` on a file that holds no ARJ header | None of these can be read as what the format describes, and the size check comes before the header is read, so a damaged size does not decide how much is (DR-1, DR-9) |
 | A member read to its end has its data checked against the CRC-32 in its header. A match sets `verified` to `Verification.CHECKSUM`. A mismatch raises `CorruptionError`, at the point the shared rules for a failed check give; for a garbled member, [Password rules](#password-rules) say when it is `EncryptionError` instead. A split member has a CRC-32 for each part, and all of them are checked ([Volume rules](#volume-rules)) | Bytes that differ from the archive's record must not pass as the member (DR-1) |
-| A file that ends inside a header or a member's data, garbled or not, raises `TruncatedError`: at the open for the main header, and when the listing reaches it for a member. A cut inside the main header behind a stub leaves nothing for detection to find, so there this holds for a forced `format=ArchiveFormat.ARJ`, when the stub has no earlier `60 EA` of its own | The cut is found where it is, so a caller can fetch the file again (DR-4), and no password is asked for data that is not there |
+| A file that ends inside a header or a member's data, garbled or not, raises `TruncatedError`: at the open for the main header, and when the listing reaches it for a member. A cut inside the main header behind a stub leaves nothing for detection to find, so there this holds for a forced `format="arj"`, when the stub has no earlier `60 EA` of its own | The cut is found where it is, so a caller can fetch the file again (DR-4), and no password is asked for data that is not there |
 
 **The end of the archive**
 
@@ -162,14 +167,17 @@ and file type then confirm it at the open.
 
 **Self-extracting archives.** ARJ's `-je` writes a program with the archive after it:
 ARJSFX, ARJSFXV or ARJSFXJR, DOS `MZ` programs (no PE header) from ARJ for DOS, ELF ones
-from ARJ for Unix. No DOS ARJ module is a `.COM`. The backend declares `60 EA` at offset 0
-as SFX magic (`SFX_PARSER_SCANS`), with `validate_stub_hit`: the header there must
-pass its size bounds, its CRC-32, its layout and its extended headers' CRC-32s, and be
-file type 2. The CRC-32 leaves a stub's stray `60 EA` a chance of 1 in 2^32, so, unlike
-LHA, the validator does not walk on to the members. A main header the source ends inside
-is `DAMAGED`. When byte 0 is not `60 EA`, `_payload` runs the same scan (overlay start
-first), so `format=ARJ` opens what detection finds; a scan that finds only decoys falls
-back to the first, as RAR and 7z do, and the error names what is wrong there.
+from ARJ for Unix. No DOS ARJ module is a `.COM`. The needle is `60 EA` at offset 0, and
+`arj_main_header` (`internal/hint_checks.py`) the check: the header there must pass its
+size bounds and its CRC-32, have a fixed part that fits and a name that ends, and be
+file type 2, and each extended header after it must pass its CRC-32: a header that the
+reader would refuse must not end the scan ahead of a whole archive. The CRC-32 leaves a
+stub's stray `60 EA` a chance of 1 in 2^32, so, unlike LHA's, the check does not walk on
+to the members. A main header the source ends inside is `DAMAGED`. The scan is
+archivey's, not the package's, as for [LHA](lha.md#26-self-extracting-archives): when
+byte 0 is not `60 EA`, archivey runs it (overlay start first) before it opens the
+reader, so `format="arj"` opens what detection finds; a scan that finds only decoys
+falls back to the first, as RAR and 7z do, and the error names what is wrong there.
 
 Measured once (2026-11-11): ARJ 2.41a's own distribution, `arj241a.exe` (a DOS ARJSFX
 stub, the archive at byte 16 959, an ARJ-SECURITY envelope after it, from the IF Archive),
@@ -272,9 +280,11 @@ volumes is read whole.
 
 ## 7. Tests and fixtures
 
-- `tests/test_arj.py`: `tests/fixtures/external/arj_310` (ARJ 3.10 for Linux: each method,
+- `tests/test_arj.py` in `packages/archivey-legacy-formats`:
+  `tests/fixtures/external/arj_310` (ARJ 3.10 for Linux: each method,
   links, a FIFO, a directory, a garbled member, a `-je1` self-extractor) and two of Commons Compress's archives
   (one from ARJ for Windows); a two-volume set, plain and garbled; damaged archives and
   volume sets with a volume missing from a test-only writer of stored members.
 - The Commons Compress corpus test matches CC on its three ARJ archives.
+- `tests/test_hint_checks.py`: what archivey does with an ARJ file without the package.
 - Fuzz target `arj` (`tests/atheris_fuzz`).

@@ -20,7 +20,7 @@ import archivey
 from archivey import ArchiveyUsageError
 from archivey.cost import StreamCapability
 from archivey.exceptions import StreamNotSeekableError
-from tests.conftest import unrar_reads_from_pipes
+from tests.conftest import requires, requires_for, unrar_reads_from_pipes
 from tests.iso_minimal import minimal_iso
 from tests.streams_util import NonSeekableBytesIO
 
@@ -268,6 +268,7 @@ def test_pipe_must_be_a_bool() -> None:
         archivey.open_archive(io.BytesIO(_tar_gz()), pipe=1)  # type: ignore[call-overload]  # wrong type on purpose
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(
     "make",
     [
@@ -480,7 +481,9 @@ def test_pipe_reports_a_remote_object_that_changes_mid_pass() -> None:
         archivey.ArchiveFormat.DIRECTORY,
         archivey.ArchiveFormat.SEVEN_Z,
         archivey.ArchiveFormat.ZIP,
-        archivey.ArchiveFormat.ISO,
+        pytest.param(
+            archivey.ArchiveFormat("iso"), marks=requires("archivey_disk_images")
+        ),
     ],
 )
 def test_pipe_on_a_missing_path_raises_file_not_found(
@@ -599,6 +602,7 @@ def test_pipe_yields_a_zip_directory_s_data_when_bit_3_is_clear() -> None:
         assert streams == [("d/", b"x" * 12)]
 
 
+@requires("archivey_disk_images")
 def test_the_seekable_refusal_retry_works_from_the_archive_start() -> None:
     # The archive starts at byte 33 of the stream: the retry the message names, from
     # where the stream was when the call began, opens it.
@@ -606,8 +610,8 @@ def test_the_seekable_refusal_retry_works_from_the_archive_start() -> None:
     stream = io.BytesIO(data)
     stream.seek(33)
     with pytest.raises(StreamNotSeekableError) as info:
-        archivey.open_archive(stream, format=archivey.ArchiveFormat.ISO, pipe=True)
+        archivey.open_archive(stream, format=archivey.ArchiveFormat("iso"), pipe=True)
     assert "where the stream was when this call began" in str(info.value)
     stream.seek(33)
-    with archivey.open_archive(stream, format=archivey.ArchiveFormat.ISO) as reader:
+    with archivey.open_archive(stream, format=archivey.ArchiveFormat("iso")) as reader:
         assert reader.members()

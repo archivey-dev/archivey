@@ -1,8 +1,9 @@
 """Test-only encoders for ZIP Shrink (method 1) and Implode (method 6), and a ZIP writer.
 
 No current tool writes either method, so the tests build their own. The encoders are
-checked against Info-ZIP ``unzip`` where it is installed (``test_zip_legacy_methods``),
-so they stand for a real writer, not for archivey's reading of APPNOTE.
+checked against Info-ZIP ``unzip`` where it is installed (``test_zip_methods`` in
+``packages/archivey-legacy-formats/tests``), so
+they stand for a real writer, not for archivey's reading of APPNOTE.
 
 ``shrink`` widens its codes only when a code needs it, and clears when the table is
 full. It keeps the table as a decoder does, a parent pointer per slot, so after a clear

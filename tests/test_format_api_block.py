@@ -20,6 +20,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import DecoderLimits
+from archivey.exceptions import PluginError
 from archivey.formats import MemberData, register_format
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import (
@@ -28,6 +29,7 @@ from archivey.types import (
     OptionalLibrary,
     StreamFormat,
 )
+from tests.conftest import requires
 from tests.test_format_api import ToyHandler, ToyReader, _compressed_archive
 from tests.test_format_api_limits import _context
 
@@ -139,10 +141,11 @@ def test_a_size_over_max_decoder_memory_is_refused_before_the_decode(
 def test_raw_lzma_needs_properties_so_the_block_call_refuses_it(
     tmp_path: Path, method: CompressionAlgorithm
 ) -> None:
-    with pytest.raises(ArchiveyUsageError, match="needs properties"):
+    with pytest.raises(PluginError, match="needs properties"):
         _read(tmp_path, method, b"\0" * 16, 100)
 
 
+@requires("archivey_compressors")
 def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
     block = pytest.importorskip("lz4.block")
     stored = block.compress(_PLAIN, store_size=False)
@@ -152,6 +155,7 @@ def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
         _read(tmp_path, CompressionAlgorithm.LZ4, stored, 100)
 
 
+@requires("archivey_compressors")
 def test_a_raw_lz4_block_under_a_cap_past_a_c_int_decodes(tmp_path: Path) -> None:
     """``lz4.block`` takes its buffer size as a C ``int``: a cap of 2 GiB, which the
     default ``max_decoder_memory`` allows, still decodes a small block, and the
@@ -192,7 +196,7 @@ def test_a_method_the_policy_excludes_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize("size", [-1, True, 1.5])
 def test_a_size_must_be_an_int_of_0_or_more(size: object) -> None:
     context = _context()
-    with pytest.raises(ArchiveyUsageError, match="max_size of 0 or more"):
+    with pytest.raises(PluginError, match="max_size of 0 or more"):
         context.decompress_block(b"", CompressionAlgorithm.STORED, max_size=size)  # type: ignore[arg-type]
 
 

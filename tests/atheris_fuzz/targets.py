@@ -33,6 +33,7 @@ from archivey.internal.backends.zip.detect import validate_zip_local_header
 from archivey.internal.config import StreamConfig
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.password import _PasswordCandidates
+from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import (
     Codec,
     is_codec_available,
@@ -256,7 +257,7 @@ def iso_open_one(data: bytes) -> None:
     """List an ISO and read the first files. The directory walk is not the only path."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.ISO, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("iso"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -270,7 +271,7 @@ def squashfs_open_one(data: bytes) -> None:
     the directory walk, then data and fragment blocks."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.SQUASHFS, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("squashfs"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -286,7 +287,7 @@ def dmg_open_one(data: bytes) -> None:
     try:
         with open_archive(
             io.BytesIO(data),
-            format=ArchiveFormat.DMG,
+            format=ArchiveFormat("dmg"),
             config=_FUZZ_CONFIG,
             password=_PASSWORD_CANDIDATES,
         ) as arc:
@@ -309,7 +310,7 @@ def xar_open_one(data: bytes) -> None:
     XML, the TOC checksum, then each file's encoded data and its checksum."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.XAR, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("xar"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -323,7 +324,7 @@ def cab_open_one(data: bytes) -> None:
     table, then stored, MSZIP or LZX data and its checksums."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.CAB, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("cab"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -337,7 +338,7 @@ def lha_open_one(data: bytes) -> None:
     extended headers, then stored or LZH data and its CRC-16."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.LHA, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("lha"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -351,7 +352,7 @@ def arj_open_one(data: bytes) -> None:
     the Unix special headers, then stored, LZH or method-4 data and its CRC-32."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.ARJ, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("arj"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -363,13 +364,13 @@ def arj_open_one(data: bytes) -> None:
 def ar_open_one(data: bytes) -> None:
     """Walk an ar archive, plain or inside a compression stream, and read the first
     members' data."""
-    _sequential_open_one(data, ContainerFormat.AR)
+    _sequential_open_one(data, ContainerFormat("ar"))
 
 
 def cpio_open_one(data: bytes) -> None:
     """Walk a CPIO archive of any variant, plain or inside a compression stream, and
     read the first members' data, held hard links included."""
-    _sequential_open_one(data, ContainerFormat.CPIO)
+    _sequential_open_one(data, ContainerFormat("cpio"))
 
 
 def rpm_open_one(data: bytes) -> None:
@@ -381,13 +382,13 @@ def rpm_open_one(data: bytes) -> None:
 def makeself_open_one(data: bytes) -> None:
     """Parse a makeself header, then walk each payload's TAR through its compressor or
     base64, and the payload digests."""
-    _sequential_open_one(data, ContainerFormat.MAKESELF)
+    _sequential_open_one(data, ContainerFormat("makeself"))
 
 
 def _sequential_open_one(data: bytes, container: ContainerFormat) -> None:
     try:
         with open_archive(io.BytesIO(data), config=_PROBING_FUZZ_CONFIG) as arc:
-            if arc.format.container is not container:
+            if arc.format.container != container:
                 return
             for i, (member, stream) in enumerate(arc.stream_members()):
                 if i >= _MAX_MEMBERS:
@@ -723,6 +724,7 @@ def accel_libfuzzer_args() -> list[str]:
 
 def make_codec_one(codec: Codec) -> Callable[[bytes], None]:
     """Build an ``open_codec_stream`` target for ``codec`` (seekable, accelerators off)."""
+    get_registry()  # Registers the codecs that packages bring.
 
     def codec_one(data: bytes) -> None:
         try:
@@ -737,6 +739,8 @@ def make_codec_one(codec: Codec) -> Callable[[bytes], None]:
                         _ = stream.read(min(4096, _MAX_STREAM_READ_BYTES))
                     except (OSError, io.UnsupportedOperation, ArchiveyError):
                         pass
+        except PackageNotInstalledError:
+            raise  # A target that decodes nothing must not pass.
         except ArchiveyError:
             return
 
@@ -1047,7 +1051,6 @@ def iter_target_specs() -> list[dict]:
 
     # Required standalone stream/codec targets (always registered).
     required_streams: list[tuple[str, Codec, Callable[[], list[bytes]]]] = [
-        ("unix_compress", Codec.UNIX_COMPRESS, unix_compress_seeds),
         ("xz", Codec.XZ, xz_seeds),
         ("lzip", Codec.LZIP, lzip_seeds),
         ("gzip", Codec.GZIP, gzip_seeds),
@@ -1066,8 +1069,9 @@ def iter_target_specs() -> list[dict]:
             }
         )
 
-    # Optional extras — skip-clean when the backend is absent.
+    # Optional extras and packages — skip-clean when the backend is absent.
     optional_streams: list[tuple[str, Codec, Callable[[], list[bytes]]]] = [
+        ("unix_compress", Codec.UNIX_COMPRESS, unix_compress_seeds),
         ("zstd", Codec.ZSTD, zstd_seeds),
         ("brotli", Codec.BROTLI, brotli_seeds),
         ("lz4", Codec.LZ4, lz4_seeds),

@@ -32,10 +32,10 @@
   core puts on the member), for lzop and mozlz4. `.Z` is done: `UnixCompressHandler`,
   with `restart_points` and `end_input()`, its two modules on the list of 0.1, and
   core's codec table naming the handler and loading it on the first decode
-  (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
-  with no restart points (a SquashFS LZO image and a direct block decode that ends at
-  end of input; the size check before any allocation; a short last block). pbzx is done:
-  `PbzxHandler`, its module on the list of 0.1, each xz chunk from
+  (`codecs/core_handler.py`, removed by 5.3b, the codec side of 0.3a's registration);
+  raw LZO1X uses it with no restart points (a SquashFS LZO image and a direct block
+  decode that ends at end of input; the size check before any allocation; a short last
+  block). pbzx is done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
   `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
   translated), and core's codec table naming the handler. mozlz4 is done:
   `MozLz4Handler` with `stored_metadata` for the size, its block decoded by
@@ -171,7 +171,7 @@
   refused at load
 - [x] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
   format, and a binary `initrd.cpio.gz` is `(CPIO, GZIP)`, named and unnamed
-  (`tests/test_cpio.py`, the binary-probe tests)
+  (`test_cpio.py`, the binary-probe tests)
 - [x] 1.8 Spec deltas: `format-manifest` (new), `backend-registry`, `format-detection`
   (`backend-registry`'s "Backends self-register at import time" and its example's
   `register_reader(...)` call: registration now happens on the registry's first use,
@@ -364,15 +364,15 @@
 - [ ] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
-- [ ] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
+- [x] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
   window sizes, Reduce at each factor, and a password list on an encrypted legacy
-  member stay as fast as before. *Done so far:* the four methods are
-  `CodecHandler` classes on public names (`zip_legacy_codec.py`), and `CodecCall` has
+  member stay as fast as before. The four methods are
+  `CodecHandler` classes on public names (`zip_methods.py`), and `CodecCall` has
   `method_id`, `method_flags` and `input_runs_on`. `[[method]]` binds them from a
-  package (4.1); they move with 5.2
-- [ ] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
+  package (4.1), and they are in `archivey-legacy-formats`
+- [x] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
 - [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part
   of an allowed dotted path from the origin the parent checked and sent, the error mapping; a
@@ -386,26 +386,47 @@
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core
-- [ ] 4.8 SFX stub scan declared on the entry (LHA, ARJ): needles, whether the
-  parser scans, and a required validator by dotted path, gated like a probe; a 2 MiB
-  program with chance `60 EA` bytes is not ARJ; on a core-only install an LHA stub
-  and an ARJ stub are both refused with the hint, ARJ by core's size and CRC-32
-  check (R16), which the package's validator reuses
+- [x] 4.8 SFX stub scan (LHA, ARJ, CAB) run by core: needles, whether an open scans too,
+  and the check of a candidate are data in the hint table, and the checks are core's
+  (`internal/hint_checks.py`), so there is one copy and a manifest key is not needed
+  (design.md §5); a 2 MiB program with chance `60 EA` bytes is not ARJ; on a core-only
+  install an LHA stub and an ARJ stub are both refused with the hint
+  (`tests/test_hint_checks.py`)
 - [ ] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
 
 ## 5. The other moves, one pack at a time
 
 - [ ] 5.0 Each move is the files, the manifest entry and the hint line, with no
   change to the code: the port was group 0
-- [ ] 5.1 The rest of `archivey-package-formats`: ar with deb, cpio and xar with pkg and the
-  pbzx codec, makeself, CAB; a base and its refinements in one pull request
-- [ ] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and with the
-  provider barred: detected the same in all three, read with the package and refused
-  with the hint without it; the package's handler reuses core's check
-- [ ] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
-- [ ] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS
-- [ ] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption
-- [ ] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
+- [x] 5.1 The rest of `archivey-package-formats`: ar with deb, cpio and xar with pkg and
+  the pbzx codec, makeself, CAB; a base and its refinements in one pull request
+  - [x] xar with pkg and the pbzx codec, makeself, CAB
+  - [x] ar with deb, cpio. Their readers use core's salvage search, which has no public
+    names: in 0.7 archivey's own packages may import `archivey.internal.salvage`
+    (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
+    oldest 0.7 package against the newest archivey 0.7
+    (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
+- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
+  behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
+  for whether a byte after it is the program's (CAB), for a taken range whose bytes the
+  reader also follows (`internal.watched_take`, makeself's digests), and for a codec to
+  say that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`),
+  then archivey's own packages use public names only, and the list of 5.1 goes
+  (maintainer ruling, 2026-12-23)
+- [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
+  with the provider barred: detected the same in all three, read with the package and
+  refused with the hint without it (`tests/test_hint_checks.py`). The package names no
+  probe: core runs its own check on every install, so there is one copy and no public
+  name for it
+- [x] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
+  - [x] the legacy ZIP methods, `.Z`
+  - [x] LHA, ARJ, with 4.8
+- [x] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS. No
+  `open_check` in the manifest: the package's reader refuses the raw CD images it cannot
+  read, and archivey keeps one check of its own, for a replacement reader
+- [x] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption. archivey keeps
+  the trailers an image is found by, so the manifest has no key for them
+- [x] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
   bzip3, Snappy as codec entries with stream facets; the 7z LZ4 and Brotli bindings;
   their libraries stay in core's extras as today (`brotli` out of `[free-threaded]`,
   `bzip3` in `[bzip3]` only); the wheel resolves on macOS and 3.13t, and LZ4 is read in
@@ -413,7 +434,8 @@
   SquashFS with LZ4 or LZO, and a 7z with those methods, refused with the hint when
   the package is missing; the hint for LZ4, mozlz4 and Brotli names the package and
   the library in one command, and a core-only install that runs it reads the file
-- [ ] 5.3c `VISION.md`: ISO comes with `[recommended]`, not with the bare install
+- [x] 5.3c `VISION.md` never said that ISO comes with the bare install: nothing to
+  change
 - [ ] 5.4 For each pack: the pilot checks, the public-imports test, and a corpus run on
   a core-only install (refused with the hint) and a full install (same results as
   before the move)
