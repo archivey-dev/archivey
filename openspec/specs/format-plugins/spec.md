@@ -902,9 +902,10 @@ that can seek, a new, independent seekable reader of that decompressor's input f
 first byte it is fed (also after a restart) to the end of the data, past the stream's
 end; reading it SHALL NOT move the decode, and it is valid only during the active
 decode. It SHALL return `None` over data that cannot seek (a pipe), and for a call built
-outside a decode. Brotli SHALL use it to tell bytes after its stream (trailing data)
-from damage (`CorruptionError`), and over a pipe SHALL raise the error `brotli` gives
-for any byte after the stream, however the bytes arrive.
+outside a decode. Brotli SHALL use it where the `brotli` package decodes, to tell bytes
+after its stream (trailing data) from damage (`CorruptionError`), and over a pipe SHALL
+then raise the error `brotli` gives for any byte after the stream, however the bytes
+arrive.
 
 #### Scenario: reading the input again
 
@@ -914,7 +915,7 @@ for any byte after the stream, however the bytes arrive.
 | the same from a pipe | `None` |
 | `CodecCall().reopen_input()` | `None` |
 | a `.br` file with bytes appended | the payload, then `ARCHIVE_TRAILING_DATA` |
-| the same from a pipe | `CorruptionError` |
+| the same from a pipe | `CorruptionError` with the `brotli` package; with `archivey-speedups` as from a file |
 
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 

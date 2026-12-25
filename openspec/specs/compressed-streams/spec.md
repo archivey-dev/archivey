@@ -159,7 +159,7 @@ The system SHALL decompress supported codecs through these default backends:
 | Copy/STORED | pass-through | core |
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
 | lz4 | `lz4` | optional `[recommended]` |
-| Brotli | `brotli` | optional `[recommended]` |
+| Brotli | `archivey-speedups` when it can run, else `brotli` | optional (`brotli`: `[recommended]`) |
 | unix-compress `.Z` | native LZW `DecompressorStream` | core |
 | PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |
@@ -840,7 +840,7 @@ The system SHALL NOT bound the time a decoder takes under any value.
 | 7z PPMd member of 1 KB, default config, no `archivey-speedups`, no child process can be started | `ResourceUnavailableError` naming `process_isolation` on the first read |
 | A decoder needs a fresh child part-way through a member, and none can start / the fresh child cannot allocate the PPMd model | `ResourceUnavailableError` naming `process_isolation` / `ResourceUnavailableError` saying the decoder process could not allocate the model |
 | The system refuses the memory of a PPMd member's declared model (within `max_decoder_memory`), any `process_isolation`, `archivey-speedups` or `pyppmd` | `ResourceUnavailableError` naming the `mem_size` |
-| PPMd member, `NATIVE_DECODERS`, `archivey-speedups` installed, `pyppmd` installed or not, no child process can be started | `ResourceUnavailableError` naming `process_isolation` and `KNOWN_CRASHES`, under which `archivey-speedups` decodes in-process |
+| PPMd or Brotli data, `NATIVE_DECODERS`, `archivey-speedups` installed, `pyppmd` / `brotli` installed or not, no child process can be started | `ResourceUnavailableError` naming `process_isolation` and `KNOWN_CRASHES`, under which `archivey-speedups` decodes in-process |
 | 7z PPMd member of 200 KB compressed, `max_ppmd_held_input=1024`, `NONE` | Decoded in-process |
 | gzip stream opened seekable, `use_rapidgzip=AUTO`, `NONE` | Standard library decoder; no warning |
 

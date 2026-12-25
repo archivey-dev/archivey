@@ -123,9 +123,8 @@ that leaves the package out on the Python that has no wheel, for example
 `"pyppmd>=1.3.3,<2; python_version < '3.16'"`, in a patch release. The members it decodes
 then raise `PackageNotInstalledError` on that Python until the package catches up. The
 same PR updates the other places that list `[recommended]`: the table in
-`openspec/specs/packaging-and-extras/spec.md`, and `docs/formats.md` and
-`docs/install.md` where they say what `[recommended]` reads. The CHANGELOG entry gets a
-line for it.
+`docs/install.md`, and `docs/formats.md` where it says what `[recommended]` reads. The
+CHANGELOG entry gets a line for it.
 
 What to do per package if its upstream stops for good:
 
@@ -134,7 +133,7 @@ What to do per package if its upstream stops for good:
 | `pyppmd` | recommended | PPMd in 7z and ZIP, where archivey-speedups does not decode it; runs in a child process (known native crashes) | PPMd members raise `PackageNotInstalledError` without archivey-speedups | Leave it out of `[recommended]` on the Pythons it has no wheel for. PPMd is rare; no replacement needed |
 | `inflate64` | recommended | Deflate64 in ZIP (Windows Explorer writes it for files over 2 GiB) | Deflate64 members raise `PackageNotInstalledError` | Same marker fix. A pure-Python Deflate64 decoder is possible but slow; only if users ask |
 | `backports.zstd` | recommended, Python < 3.14 | Zstandard on 3.11 to 3.13 | zstd members raise on those Pythons | Nothing: 3.14+ has `compression.zstd` in the stdlib, and 3.13 reaches end of life in 2029 |
-| `brotli` | recommended | Brotli single files and 7z Brotli | Brotli members raise | Marker fix; `brotlicffi` has the same API and could replace it |
+| `brotli` | recommended | Brotli single files and 7z Brotli, where archivey-speedups does not decode them | Brotli members raise `PackageNotInstalledError` without archivey-speedups | Marker fix; `brotlicffi` has the same API and could replace it |
 | `lz4` | recommended | LZ4 single files and 7z LZ4 | LZ4 members raise | Marker fix |
 | `cryptography` | recommended | AES for 7z, RAR and WinZip AES | AES-encrypted members raise; a header-encrypted RAR or 7z cannot be opened at all; ZipCrypto still works (pure Python) | Very unlikely to stop. If it did: `pycryptodome` covers AES-CBC and AES-CTR |
 | `google-crc32c` | recommended, CPython | the CRC-32C of Snappy (`.sz`) chunks; under `NATIVE_DECODERS` in the Snappy child process | nothing breaks: `crc32c` if installed, else archivey's Python CRC (about 20 MB/s) | Drop it from `[recommended]`; `crc32c` (LGPL-2.1+) has the same use and wider wheels |

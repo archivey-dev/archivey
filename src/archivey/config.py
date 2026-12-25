@@ -1287,10 +1287,10 @@ class ArchiveyConfig:
     the members the archive's index leaves out, flagged ``MEMBER_HIDDEN``. Every member
     the default lists stays. Content found with no usable header, such as a 7z packed
     stream, is listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is
-    each part of a damaged ``.gz``, ``.lz``, ``.bz2`` or ``.xz`` file that decodes after
-    the damage, as ``data.txt.segment-0002``. The listing still ends in the default's
-    error. Nothing proves a found member belongs to the archive, so never use salvage to
-    decide what an archive holds or whether it is safe.
+    each part of a damaged ``.gz``, ``.lz``, ``.zst``, ``.lz4``, ``.bz2`` or ``.xz``
+    file that decodes after the damage, as ``data.txt.segment-0002``. The listing still
+    ends in the default's error. Nothing proves a found member belongs to the archive,
+    so never use salvage to decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a
@@ -1321,13 +1321,24 @@ class ArchiveyConfig:
     ZIP, as the ZIP specification says, the host's code page for RAR 1.5-4, and
     surrogate escapes for the others, which keep every stored byte as a lone surrogate.
     Set a code page (``"cp1252"``, ``"cp866"``, ``"shift_jis"``) for archives known to
-    come from one. A byte the codec does not define survives as a lone surrogate, and
+    come from one, or ``"auto"`` for archives of unknown origin (below). A byte the
+    codec does not define survives as a lone surrogate, and
     ``member.raw_name`` keeps the stored bytes. Each name decoded by a fallback is
     reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec it used, since a
     different setting could change it. A RAR5 name that is not UTF-8 gets no such
     report: it keeps its bytes as surrogate escapes, and one in a form no RAR writer
     makes is reported as ``MEMBER_NAME_ENCODING_MISMATCH`` instead. 7z, directory and
     single-file sources decode names another way and do not read it.
+
+    ``"auto"`` guesses the code page of each archive from the names in it that are not
+    valid UTF-8. ``member.name_encoding`` says what it guessed. It works best on scripts
+    other than Latin: a few Japanese, Chinese, Korean or Russian names usually settle
+    it, while ``café.txt`` alone reads the same in too many code pages. A name is
+    guessed from the names listed up to it, so a pipe and a file give the same names,
+    unless a ZIP's two headers for a member disagree on its name or UTF-8 flag. Until
+    those names settle the code page, a name keeps the format's own fallback; the first
+    folder's name often does. A guess can be wrong. Comments and user names are never
+    guessed.
     """
 
     decode_threads: int = 1
@@ -1751,7 +1762,6 @@ def _fold_zip_fallback_encoding(config: ArchiveyConfig) -> None:
         check_encoding(
             old,
             call="ArchiveyConfig(zip_unflagged_fallback_encoding=…)",
-            allow_none=False,
         )
         if config.fallback_encoding is not None and config.fallback_encoding != old:
             raise _UsageValueError(

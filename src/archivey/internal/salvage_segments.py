@@ -128,6 +128,7 @@ class SegmentSearch:
         number: int,
         config: StreamConfig,
         failed_decoded: int | None,
+        failed_output: int,
     ) -> StreamSegment | None:
         """Segment ``number``, after the unit that failed at ``after_bit``
         (:func:`~.streams.codecs.segments.find_next_segment`)."""
@@ -143,6 +144,8 @@ class SegmentSearch:
             draw=self._draw_trial,
             config=config,
             failed_decoded=failed_decoded,
+            failed_output=failed_output,
+            draw_again=self._reader._draw_listing_bytes,
         )
         if segment is not None and segment.trial_output:
             # A read of the segment decodes its first unit again: the ratio is about
@@ -216,8 +219,8 @@ class SalvageSegments:
     ) -> SalvageSegments | None:
         """The segments of ``stream``, the decoded bytes of ``reader``'s own codec
         stream, in salvage mode on a seekable source whose codec has a segment search
-        (gzip, lzip, bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as
-        without
+        (gzip, lzip, zstd, LZ4, bzip2, xz). ``None`` otherwise: the walk reads
+        ``stream`` as without
         segments."""
         from archivey.internal.streams.codecs import codec_for_stream_format
 
@@ -298,6 +301,7 @@ class SalvageSegments:
             number=number + 1,
             config=config,
             failed_decoded=segments.failed_decoded(number),
+            failed_output=segments.failed_output(number),
         )
         if segment is None:
             self.codec_limit = state.limit_reached

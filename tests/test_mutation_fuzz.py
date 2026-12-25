@@ -1,4 +1,4 @@
-"""Mutation fuzzing over the declarative corpus (``testing-contract``: mutation robustness).
+"""Mutation fuzzing over the declarative corpus (``topics/testing.md``: Mutation).
 
 Every corpus archive is deterministically mutated — fixed-ratio truncations plus
 header/trailer-biased random cuts, bit flips, zeroed blocks, garbage prefixes/suffixes

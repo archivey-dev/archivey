@@ -257,6 +257,7 @@ from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPas
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.logs import backends as logger, integrity as integrity_logger
+from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
@@ -399,10 +400,15 @@ _DOS_ATTRIBUTE_SYSTEMS: frozenset[CreateSystem] = frozenset(
 _CREATE_SYSTEM_BY_VALUE: dict[int, CreateSystem] = {
     member.value: member for member in CreateSystem
 }
+# APPNOTE 4.4.2.2 gives 10 to Windows NTFS and 11 to MVS, but Info-ZIP's Windows ``zip``
+# stamps 11 on NTFS (``FS_NTFS_``), and ``unzip`` reads 11 so.
+_CREATE_SYSTEM_BY_VALUE[CreateSystem.MVS.value] = CreateSystem.WINDOWS_NTFS
 # _BACKSLASH_SEPARATOR_SYSTEMS by host byte: an enum member hashes in Python, an int
 # in C, and the listing asks once per member.
 _BACKSLASH_SEPARATOR_HOSTS: frozenset[int] = frozenset(
-    system.value for system in _BACKSLASH_SEPARATOR_SYSTEMS
+    host
+    for host, system in _CREATE_SYSTEM_BY_VALUE.items()
+    if system in _BACKSLASH_SEPARATOR_SYSTEMS
 )
 
 
@@ -950,7 +956,8 @@ class ZipReader(BaseArchiveReader):
         self._source = source
         self._passwords = passwords or _PasswordCandidates()
         self._watch_provider_of(passwords)
-        self._encoding = encoding
+        # Decodes unflagged names that are not UTF-8, before cp437.
+        self._names = NameFallback(encoding)
         self._stream_config = stream_config_from_archivey(
             self._config,
             streaming=streaming,
@@ -1295,6 +1302,18 @@ class ZipReader(BaseArchiveReader):
                 except ArchiveyError as exc:
                     walked.add(entry.offset, None)
                     walked.cut = entry.index
+                    if isinstance(
+                        exc, UnsupportedFeatureError
+                    ) and not from_source_callback(exc):
+                        # No descriptor fits the member's data. Only a pipe can do
+                        # without one by reading a file: here no directory the reader
+                        # can use gives the size either, so this is damage, and the
+                        # listing keeps the members before it.
+                        exc = CorruptionError(
+                            f"ZIP member #{entry.index} defers its sizes to a data "
+                            "descriptor, and none matches its data with a ZIP "
+                            "signature after it, so where its data ends is unknown"
+                        )
                     walked.error = exc
                     return walked
                 walked.add(entry.offset, descriptor)
@@ -2027,7 +2046,12 @@ class ZipReader(BaseArchiveReader):
             positions.append(position)
             offsets.append(offset)
             bounds.append(offset)
-        guard = _DataBounds(bounds, cd_start=self._end.cd_start, moved=moved)
+        guard = _DataBounds(
+            bounds,
+            cd_start=self._end.cd_start,
+            moved=moved,
+            walked=(len(listed), walked.members_end),
+        )
         return _PastDamage(walked, offsets, guard, positions, cut)
 
     def _take_stored_offsets(self, offsets: array[int]) -> frozenset[int]:
@@ -2472,7 +2496,7 @@ class ZipReader(BaseArchiveReader):
         self, raw_name: bytes, cp437_decoded: str
     ) -> tuple[str, str | None]:
         """Decode an unflagged ZIP name: prefer valid UTF-8, else the caller's fallback
-        encoding, else cp437, ZIP's own fallback.
+        encoding or the guess it asks for, else cp437, ZIP's own fallback.
 
         Returns ``(name, fallback_encoding)``: the codec the fallback used when the bytes
         are not valid UTF-8 (for the diagnostic), else ``None``. UTF-8 is
@@ -2481,36 +2505,15 @@ class ZipReader(BaseArchiveReader):
         risk, and no fallback setting changes those names.
         """
         try:
-            return raw_name.decode("utf-8"), None
+            text = raw_name.decode("utf-8")
         except UnicodeDecodeError:
-            return self._decode_unflagged_legacy(raw_name, lambda: cp437_decoded)
-
-    def _decode_unflagged_legacy(
-        self, raw: bytes, cp437_decoded: Callable[[], str]
-    ) -> tuple[str, str]:
-        """Decode unflagged bytes that are not valid UTF-8: the caller's fallback
-        encoding, else cp437.
-
-        ``cp437_decoded`` is called only when the cp437 reading is the answer. Returns
-        ``(text, codec)``: ``codec`` is the caller's fallback encoding or ``"cp437"``,
-        whichever decoded ``text``. A byte the chosen codec does not define survives as
-        a lone surrogate.
-        """
-        if self._encoding is not None:
-            try:
-                return (
-                    raw.decode(self._encoding, errors="surrogateescape"),
-                    self._encoding,
-                )
-            except UnicodeError:
-                # A codec that refuses the surrogateescape handler outright
-                # (``idna``): fall through to ZIP's own cp437 fallback.
-                pass
-        return cp437_decoded(), "cp437"
+            return self._names.decode_path(raw_name) or (cp437_decoded, "cp437")
+        self._names.note_utf8(raw_name, text)
+        return text, None
 
     def _decode_unflagged_comment(self, raw: bytes) -> str:
         """Decode a comment with no UTF-8 flag, or one whose name's bytes refute the flag,
-        the way an unflagged name is decoded.
+        the way an unflagged name is decoded, but never guessed.
 
         A comment is not a name, so no ``member_name_fallback_encoding`` is reported.
         As for a name, ASCII skips the sniff (UTF-8 and cp437 agree on it), and the
@@ -2521,7 +2524,8 @@ class ZipReader(BaseArchiveReader):
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
-            return self._decode_unflagged_legacy(raw, lambda: raw.decode("cp437"))[0]
+            known = self._names.decode_text(raw)
+            return raw.decode("cp437") if known is None else known[0]
 
     def _decode_member_name(
         self, entry: CentralEntry, fields: Sequence[ExtraField] | None = None
@@ -2559,8 +2563,9 @@ class ZipReader(BaseArchiveReader):
                 # wrong flag): decoded the way an unflagged name that is not UTF-8 is,
                 # and reported (format-zip spec). The Unicode Path field stays unread,
                 # as for any flagged name.
-                text, codec = self._decode_unflagged_legacy(
-                    raw_name, lambda: raw_name.decode("cp437")
+                text, codec = self._names.decode_path(raw_name) or (
+                    raw_name.decode("cp437"),
+                    "cp437",
                 )
                 return _DecodedName(
                     text=text,
@@ -2595,6 +2600,11 @@ class ZipReader(BaseArchiveReader):
             unicode_name = unicode_path.name
             unicode_extra_fault = unicode_path.fault
             if unicode_name is not None:
+                if self._names.guesses and not raw_name.isascii():
+                    # Evidence for the other names, though the field decides this one.
+                    # The field may be in the central directory alone, where a pipe
+                    # meets it only after it has guessed from the local header's name.
+                    self._sniff_unflagged_name(raw_name, decoded)
                 name_source = unicode_name.decode("utf-8")
                 if unicode_name != raw_name:
                     alternate_raw_name, raw_name = raw_name, unicode_name
@@ -3541,18 +3551,21 @@ class ZipReader(BaseArchiveReader):
         guard (:meth:`_checked_local_header`)."""
         if loc.header_offset < 0:
             raise CorruptionError(self._front_cut_message(loc.header_offset))
-        if loc.header_offset >= self._end.cd_start:
-            # Every local header comes before the directory, as ``_holds_local_header``
-            # says; not sought, since a source on disk cannot seek to every offset a
-            # directory entry can state. For a ZIP with no end record the directory
-            # starts where the walk stopped, at the cut member, whose read
-            # ``_open_member`` has already refused with the walk's error.
+        bounds = self._data_bounds()
+        if loc.header_offset >= bounds.last_end(loc.index):
+            # A directory entry's local header comes before the directory, as
+            # ``_holds_local_header`` says; one the walk added past damage comes before
+            # where the walk saw the members end (``_DataBounds.last_end``). Not sought,
+            # since a source on disk cannot seek to every offset a directory entry can
+            # state. For a ZIP with no end record the directory starts where the walk
+            # stopped, at the cut member, whose read ``_open_member`` has already
+            # refused with the walk's error.
             raise CorruptionError(
                 f"Absurd local-header offset: {self._at(loc.header_offset)}"
             )
         # Header, data and data descriptor, up to the next local header or the
         # directory: one request on a remote source.
-        end = self._data_bounds().end_for(loc)
+        end = bounds.end_for(loc)
         self._hint(loc.header_offset, end)
         try:
             header = read_local_header(self._read_at, loc.header_offset)
