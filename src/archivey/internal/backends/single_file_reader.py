@@ -17,8 +17,8 @@ any other archive.
 
 The backend is codec-agnostic; adding a standalone codec is "add codec + enum +
 detection" — no new backend class (see ``dev-docs/formats/single-file.md``). Basic
-ZST/LZ4 read is already here; remaining seekable-index / accelerator work for those
-codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native frame index").
+ZST/LZ4 read is already here, with the seek points ``dev-docs/formats/zstd-lz4.md``
+lists.
 """
 
 from __future__ import annotations
