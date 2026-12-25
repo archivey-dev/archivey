@@ -121,7 +121,7 @@ class MemberWriter:
     ) -> None:
         self._lock.release()
 
-    def _check_open(self) -> None:
+    def check_open(self) -> None:
         if self._failure is not None:
             raise ArchiveyUsageError(
                 "This ArchiveWriter failed while writing, so its archive cannot be "
@@ -160,7 +160,7 @@ class MemberWriter:
     ) -> None:
         """Write one member. ``size`` is ``None`` when it is not known."""
         with self:
-            self._check_open()
+            self.check_open()
             key = member.name.rstrip("/")
             if not keep_duplicates and key in self._types:
                 raise _UsageValueError(
@@ -242,7 +242,7 @@ class MemberWriter:
         with self:
             if self._state == "closed":
                 return
-            self._check_open()
+            self.check_open()
             try:
                 self.backend.finish()
             except BaseException as exc:

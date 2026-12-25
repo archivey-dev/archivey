@@ -1712,6 +1712,8 @@ init archivey.writing.ArchiveWriter() -> None
 method archivey.writing.ArchiveWriter.abort(self) -> None
 method archivey.writing.ArchiveWriter.add_bytes(self, name: str, data: _Data, *, modified: datetime | None = None, mode: int | None = None, compression: _Compression | None = None, level: _Level | None = None) -> None
 method archivey.writing.ArchiveWriter.add_member(self, member: ArchiveMember, data: _Data | BinaryIO | None = None, *, compression: _Compression | None = None, level: _Level | None = None) -> None
+method archivey.writing.ArchiveWriter.add_members(self, reader: ForwardArchiveReader, members: MemberSelector = None, *, filter: MemberFilter | None = None, limits: ExtractionLimits | None = None, on_problem: Literal['stop', 'continue'] = 'stop') -> None
+method archivey.writing.ArchiveWriter.add_path(self, path: str | PathLike[str], *, name: str | None = None, filter: MemberFilter | None = None, on_problem: Literal['stop', 'continue'] = 'stop') -> None
 method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None, compression: _Compression | None = None, level: _Level | None = None) -> None
 method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary

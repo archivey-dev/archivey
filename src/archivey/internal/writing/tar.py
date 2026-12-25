@@ -128,7 +128,8 @@ class TarWriteBackend(WriteBackend):
 
     @override
     def dropped(self, member: ArchiveMember) -> tuple[str, ...]:
-        return ("windows_attrs",) if member.windows_attrs is not None else ()
+        # Read-only, hidden or system. The other common bits say nothing a TAR lacks.
+        return ("windows_attrs",) if (member.windows_attrs or 0) & 0x7 else ()
 
     @override
     def begin(

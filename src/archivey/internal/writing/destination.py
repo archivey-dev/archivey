@@ -37,8 +37,9 @@ class Destination:
     once, and not both."""
 
     name: str | None = None
-    #: The path whose file this is, for a writer that must not pack its own output.
-    identity: tuple[int, int] | None = None
+    #: ``(st_dev, st_ino)`` of the files the output is in or replaces, which must not be
+    #: packed into themselves.
+    identities: frozenset[tuple[int, int]] = frozenset()
     #: Whether a failed write disappears, so that nothing has to be made unreadable.
     vanishes = False
 
@@ -77,6 +78,10 @@ class StreamDestination(Destination):
         self._owned = owned
         name = getattr(stream, "name", None)
         self.name = name if isinstance(name, str) else None
+        try:
+            self.identities = _identities(stream.fileno())
+        except (AttributeError, OSError, ValueError, TypeError):
+            pass  # Not a file of this machine.
 
     @override
     def write(self, data: bytes, /) -> None:
@@ -120,9 +125,7 @@ class PathDestination(Destination):
             except FileExistsError:
                 continue
         self._file = os.fdopen(fd, "wb")
-        st = os.fstat(fd)
-        if st.st_ino:
-            self.identity = (st.st_dev, st.st_ino)
+        self.identities = _identities(fd, self._path)
 
     @override
     def write(self, data: bytes, /) -> None:
@@ -165,6 +168,16 @@ class PathDestination(Destination):
             self._file.close()
         with contextlib.suppress(OSError):
             os.unlink(self._tmp)
+
+
+def _identities(*files: int | str) -> frozenset[tuple[int, int]]:
+    found = set()
+    for file in files:
+        with contextlib.suppress(FileNotFoundError):
+            st = os.stat(file)
+            if st.st_ino:
+                found.add((st.st_dev, st.st_ino))
+    return frozenset(found)
 
 
 def _exists_error(path: str) -> FileExistsError:

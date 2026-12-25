@@ -1,0 +1,135 @@
+"""Files and folders of this machine as members to write.
+
+The walk and every open are the folder reader's own, so links are not followed, and a
+file swapped for another between the two is refused, as when a folder is read.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import stat
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from archivey.config import ListingLimits
+from archivey.internal.backends.directory_reader import DirectoryReader, _Identity
+from archivey.internal.overrides import override
+from archivey.internal.unix_mode import special_file_type
+from archivey.internal.windows_reparse import FILE_ATTRIBUTE_REPARSE_POINT
+from archivey.internal.writing.writer import CHUNK
+from archivey.types import EXTRA_SPECIAL_FILE_TYPE, MemberType
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from archivey.config import ArchiveyConfig
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.types import ArchiveMember
+
+
+class DiskReader(DirectoryReader):
+    """The folder reader, able to leave a folder out and to go past one it cannot read."""
+
+    def __init__(
+        self, root: str, config: ArchiveyConfig, collector: DiagnosticCollector
+    ) -> None:
+        super().__init__(
+            Path(root),
+            True,
+            root,
+            # These are the caller's own files, not an archive that may lie.
+            dataclasses.replace(config, listing_limits=ListingLimits.UNLIMITED),
+            collector=collector,
+        )
+        #: Folders the walk must not enter, by the name it gave them.
+        self.left_out: set[str] = set()
+        self.on_unreadable: Callable[[str, OSError], None] | None = None
+
+    @override
+    def _scan_level(self, directory, rel_prefix, expected, pending, first_names):
+        if rel_prefix in self.left_out:
+            return
+        try:
+            yield from super()._scan_level(
+                directory, rel_prefix, expected, pending, first_names
+            )
+        except OSError as exc:
+            if not rel_prefix or self.on_unreadable is None:
+                raise
+            self.on_unreadable(rel_prefix, exc)
+
+    def single(self, name: str) -> ArchiveMember | None:
+        """The one entry ``name`` of this folder, or ``None`` for a folder."""
+        path = os.path.join(self._root, name)
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode):
+            attributes = getattr(st, "st_file_attributes", 0)
+            if not attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                return None
+        if stat.S_ISREG(st.st_mode):
+            return self._make_member(
+                name, st, MemberType.FILE, None, identity=_Identity.of(st)
+            )
+        if stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode):
+            target = self._read_link_target(path, name, None)
+            return self._make_member(
+                name,
+                st,
+                MemberType.SYMLINK,
+                target,
+                is_junction=stat.S_ISDIR(st.st_mode),
+            )
+        member = self._make_member(name, st, MemberType.OTHER, None)
+        special = special_file_type(st.st_mode)
+        if special is not None:
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
+        return member
+
+    def root_member(self) -> ArchiveMember:
+        return self._make_member("./", os.stat(self._root), MemberType.DIRECTORY, None)
+
+    def data(self, member: ArchiveMember) -> tuple[int | None, Iterator[bytes]]:
+        """Open a file, or a hard link's own name, and give its size and its pieces.
+
+        A file that grows while it is read, as a log does, is cut at the size it had
+        when it was listed."""
+        identity = member._raw if isinstance(member._raw, _Identity) else None
+        fd = self._open_listed_file(member.name, member.size, identity)
+        size = member.size
+        if member.type is MemberType.HARDLINK:
+            size = os.fstat(fd).st_size
+        return size, _pieces(fd, size)
+
+
+def _pieces(fd: int, size: int | None) -> Iterator[bytes]:
+    with os.fdopen(fd, "rb", buffering=0) as file:
+        left = size
+        while left is None or left:
+            data = file.read(CHUNK if left is None else min(CHUNK, left))
+            if not data:
+                return
+            if left is not None:
+                left -= len(data)
+            yield data
+
+
+def identity_of(member: ArchiveMember) -> tuple[int, int] | None:
+    raw = member._raw
+    return (raw[0], raw[1]) if isinstance(raw, _Identity) else None
+
+
+def split_path(path: str) -> tuple[str, str | None]:
+    """``path`` as the folder it is in and its name there, or as a folder to walk.
+
+    A path that ends in a separator, ``.`` or ``..`` names a folder by going into it."""
+    folder, name = os.path.split(path)
+    if name in ("", ".", ".."):
+        return path, None
+    return folder or ".", name
+
+
+def default_name(path: str) -> str:
+    """The last part of ``path``: what ``add_path()`` calls it without ``name=``."""
+    name = split_path(path)[1]
+    return name if name is not None else os.path.basename(os.path.abspath(path))

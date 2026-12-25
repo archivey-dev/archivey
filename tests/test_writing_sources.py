@@ -1,0 +1,449 @@
+"""``ArchiveWriter.add_path()`` and ``add_members()``: members from disk and from other
+archives."""
+
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+import archivey
+from archivey import (
+    ArchiveMember,
+    ArchiveyUsageError,
+    CorruptionError,
+    MemberType,
+    ResourceLimitError,
+    UnsupportedFeatureError,
+)
+from archivey.config import ExtractionLimits
+from archivey.diagnostics import DiagnosticCode
+from archivey.internal.writing import disk
+from archivey.writing import ArchiveWriter, create_archive
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+posix = pytest.mark.skipif(os.name == "nt", reason="needs POSIX files")
+FORMATS = ["tar", "zip"]
+
+
+def _build(
+    fmt: str, fill: Callable[[ArchiveWriter], object], **kwargs: Any
+) -> tuple[bytes, ArchiveWriter]:
+    out = io.BytesIO()
+    with create_archive(out, fmt, **kwargs) as archive:
+        fill(archive)
+    return out.getvalue(), archive
+
+
+def _read(data: bytes) -> dict[str, tuple[MemberType, object]]:
+    """Each member's type, and its data or its link target."""
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        assert reader.verify_all().ok
+        return {
+            m.name: (m.type, reader.read(m) if m.is_file else m.link_target)
+            for m in reader.members()
+        }
+
+
+def _skipped(archive: ArchiveWriter) -> dict[str, str]:
+    return {
+        d.context.member_name: d.context.reason  # ty: ignore[unresolved-attribute]
+        for d in archive.diagnostics.retained
+        if d.code is DiagnosticCode.MEMBER_NOT_WRITTEN
+    }
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    root = tmp_path / "proj"
+    (root / "sub/deep").mkdir(parents=True)
+    (root / "b.txt").write_bytes(b"bbb")
+    (root / "a.txt").write_bytes(b"a" * 10)
+    (root / "sub/c").write_bytes(b"")
+    (root / "sub/deep/d").write_bytes(b"d" * 2_500_000)
+    return root
+
+
+# -- from disk --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_folder(fmt: str, tree: Path) -> None:
+    data, archive = _build(fmt, lambda a: a.add_path(tree))
+    read = _read(data)
+    assert list(read) == [
+        "proj/",
+        "proj/a.txt",
+        "proj/b.txt",
+        "proj/sub/",
+        "proj/sub/c",
+        "proj/sub/deep/",
+        "proj/sub/deep/d",
+    ]
+    assert read["proj/sub/deep/d"][1] == b"d" * 2_500_000
+    assert not _skipped(archive)
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        member = reader.get("proj/a.txt")
+        assert member is not None
+        assert member.modified is not None
+        assert member.modified_utc().timestamp() == pytest.approx(  # ty: ignore[unresolved-attribute]
+            (tree / "a.txt").stat().st_mtime, abs=1
+        )
+
+
+def test_names(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def names(fill: Callable[[ArchiveWriter], object]) -> list[str]:
+        return list(_read(_build("tar", fill)[0]))
+
+    assert names(lambda a: a.add_path(tree / "a.txt")) == ["a.txt"]
+    assert names(lambda a: a.add_path(tree / "a.txt", name="x/y")) == ["x/y"]
+    assert names(lambda a: a.add_path(tree / "sub", name="z"))[0] == "z/"
+    assert names(lambda a: a.add_path(tree / "sub", name=""))[:2] == ["c", "deep/"]
+    monkeypatch.chdir(tree / "sub")
+    assert names(lambda a: a.add_path("."))[0] == "sub/"
+    assert names(lambda a: a.add_path("c")) == ["c"]
+    with pytest.raises(ArchiveyUsageError, match="'..' part"):
+        names(lambda a: a.add_path("c", name="../c"))
+    with pytest.raises(ArchiveyUsageError, match="names nothing"):
+        names(lambda a: a.add_path("c", name=""))
+    with pytest.raises(FileNotFoundError):
+        names(lambda a: a.add_path("gone"))
+    with pytest.raises(ArchiveyUsageError, match="second time"):
+        names(lambda a: [a.add_path("c"), a.add_path("c")])
+
+
+@posix
+def test_links_and_special_files(tree: Path) -> None:
+    (tree / "link").symlink_to("a.txt")
+    (tree / "to_folder").symlink_to("sub")
+    os.link(tree / "a.txt", tree / "z_hard")
+    os.mkfifo(tree / "pipe")
+
+    data, archive = _build("tar", lambda a: a.add_path(tree, name="p"))
+    read = _read(data)
+    assert read["p/link"] == (MemberType.SYMLINK, "a.txt")
+    assert read["p/to_folder"] == (MemberType.SYMLINK, "sub")
+    assert read["p/z_hard"] == (MemberType.HARDLINK, "p/a.txt")
+    assert read["p/pipe"][0] is MemberType.OTHER
+    assert not _skipped(archive)
+
+    data, archive = _build("zip", lambda a: a.add_path(tree, name="p"))
+    read = _read(data)
+    assert read["p/link"] == (MemberType.SYMLINK, "a.txt")
+    assert read["p/z_hard"] == (MemberType.FILE, b"a" * 10)
+    assert "p/pipe" not in read
+    assert list(_skipped(archive)) == ["p/pipe"]
+
+    # The link itself, or what it leads to when the path goes into it.
+    data, _ = _build("tar", lambda a: a.add_path(tree / "to_folder"))
+    assert _read(data) == {"to_folder": (MemberType.SYMLINK, "sub")}
+    data, _ = _build("tar", lambda a: a.add_path(f"{tree}/to_folder/", name="s"))
+    assert "s/deep/d" in _read(data)
+
+
+@posix
+def test_hard_link_whose_first_name_is_left_out(tree: Path) -> None:
+    os.link(tree / "a.txt", tree / "y_hard")
+    os.link(tree / "a.txt", tree / "z_hard")
+
+    def keep(member: ArchiveMember) -> ArchiveMember | None:
+        return None if member.name.endswith("a.txt") else member
+
+    data, _ = _build("tar", lambda a: a.add_path(tree, name="", filter=keep))
+    read = _read(data)
+    assert read["y_hard"] == (MemberType.FILE, b"a" * 10)
+    assert read["z_hard"] == (MemberType.HARDLINK, "y_hard")
+
+
+def test_filter(tree: Path) -> None:
+    seen = []
+
+    def change(member: ArchiveMember) -> ArchiveMember | None:
+        seen.append(member.name)
+        if member.name == "p/sub/":
+            return None
+        return member.replace(name=member.name.replace("b.txt", "B.TXT"))
+
+    data, _ = _build("zip", lambda a: a.add_path(tree, name="p", filter=change))
+    assert list(_read(data)) == ["p/", "p/a.txt", "p/B.TXT"]
+    assert "p/sub/c" not in seen  # A folder left out is not even entered.
+
+
+@pytest.mark.parametrize("fmt", ["tar", "tar.gz", "zip"])
+@pytest.mark.parametrize("exists", [False, True])
+def test_the_archive_does_not_pack_itself(tree: Path, fmt: str, exists: bool) -> None:
+    path = tree / f"out.{fmt}"
+    if exists:
+        path.write_bytes(b"old")
+    with create_archive(path, overwrite="replace") as archive:
+        archive.add_path(tree, name="")
+    names = set(_read(path.read_bytes()))
+    assert not any("out" in name for name in names)
+    assert set(_skipped(archive).values()) == {"it is the archive being written"}
+    # The same through a stream that is a file, as a shell's redirection is.
+    path.unlink()
+    with path.open("wb") as raw, create_archive(raw, fmt) as archive:
+        archive.add_path(tree, name="")
+    assert "out" not in "".join(_read(path.read_bytes()))
+
+
+@posix
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads every file"
+)
+def test_unreadable_files(tree: Path) -> None:
+    (tree / "a.txt").chmod(0)
+    (tree / "sub/deep").chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            _build("tar", lambda a: a.add_path(tree))
+        data, archive = _build(
+            "tar", lambda a: a.add_path(tree, name="", on_problem="continue")
+        )
+    finally:
+        (tree / "sub/deep").chmod(0o755)
+    assert list(_read(data)) == ["b.txt", "sub/", "sub/c", "sub/deep/"]
+    assert set(_skipped(archive)) == {"a.txt", "sub/deep/"}
+
+
+def test_problems_can_be_passed_over(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What test_unreadable_files does, for a machine where the tests run as root.
+    real = disk.DiskReader.data
+    walk = disk.DirectoryReader._scan_level
+
+    def data(self: Any, member: ArchiveMember) -> Any:
+        if member.name == "a.txt":
+            raise PermissionError("no")
+        return real(self, member)
+
+    def scan(self: Any, directory: Any, prefix: str, *args: Any) -> Any:
+        if prefix == "sub/deep/":
+            raise PermissionError("no")
+        yield from walk(self, directory, prefix, *args)
+
+    monkeypatch.setattr(disk.DiskReader, "data", data)
+    monkeypatch.setattr(disk.DirectoryReader, "_scan_level", scan)
+    with pytest.raises(PermissionError):
+        _build("tar", lambda a: a.add_path(tree))
+    out, archive = _build(
+        "tar", lambda a: a.add_path(tree, name="", on_problem="continue")
+    )
+    assert list(_read(out)) == ["b.txt", "sub/", "sub/c", "sub/deep/"]
+    assert set(_skipped(archive)) == {"a.txt", "sub/deep/"}
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_file_that_changes_while_it_is_read(
+    fmt: str, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = tree / "sub/deep/d"
+    real = disk._pieces
+
+    def change(size: int) -> Callable[..., Any]:
+        def pieces(fd: int, left: int | None) -> Any:
+            os.truncate(big, size)
+            return real(fd, left)
+
+        return pieces
+
+    monkeypatch.setattr(disk, "_pieces", change(5_000_000))
+    data, _ = _build(fmt, lambda a: a.add_path(big))
+    assert len(_read(data)["d"][1]) == 2_500_000  # ty: ignore[invalid-argument-type]
+
+    big.write_bytes(b"d" * 2_500_000)
+    monkeypatch.setattr(disk, "_pieces", change(1_500_000))
+    archive = create_archive(io.BytesIO(), fmt)
+    with pytest.raises(OSError, match="ended after 1500000 of the 2500000"):
+        archive.add_path(big, on_problem="continue")
+    with pytest.raises(ArchiveyUsageError, match="failed while writing"):
+        archive.close()
+
+
+@pytest.mark.parametrize("fmt", ["tar.gz", "zip"])
+def test_reproducible_across_trees(fmt: str, tree: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    shutil.copytree(tree, other, copy_function=shutil.copyfile)
+    for path in other.rglob("*"):
+        os.utime(path, (1, 1))
+    packed = [
+        _build(fmt, lambda a, r=root: a.add_path(r, name="p"), reproducible=True)[0]
+        for root in (tree, other)
+    ]
+    assert packed[0] == packed[1]
+
+
+@posix
+@pytest.mark.skipif(not shutil.which("tar"), reason="needs tar")
+def test_gnu_tar_unpacks_the_same_tree(tree: Path, tmp_path: Path) -> None:
+    (tree / "link").symlink_to("a.txt")
+    (tree / ("n" * 150)).write_bytes(b"long")
+    with create_archive(tmp_path / "x.tar") as archive:
+        archive.add_path(tree)
+    out = tmp_path / "out"
+    out.mkdir()
+    subprocess.run(["tar", "-xf", tmp_path / "x.tar", "-C", out], check=True)
+    subprocess.run(["diff", "-r", "--no-dereference", tree, out / "proj"], check=True)
+
+
+# -- from another archive ---------------------------------------------------------------
+
+
+@pytest.fixture
+def source_tar(tmp_path: Path) -> Path:
+    path = tmp_path / "in.tar.gz"
+    with create_archive(path) as archive:
+        archive.add_member(ArchiveMember(type=MemberType.DIRECTORY, name="d"))
+        archive.add_bytes("d/a", b"one", mode=0o600)
+        archive.add_member(
+            ArchiveMember(type=MemberType.HARDLINK, name="h", link_target="d/a")
+        )
+        archive.add_member(
+            ArchiveMember(type=MemberType.SYMLINK, name="s", link_target="d/a")
+        )
+        archive.add_bytes("big", b"x" * 3_000_000)
+    return path
+
+
+def _convert(source: Path, fmt: str, streaming: bool = False, **kwargs: Any) -> Any:
+    with archivey.open_archive(source, streaming=streaming) as reader:
+        return _build(fmt, lambda a: a.add_members(reader, **kwargs))
+
+
+def test_tar_to_tar_and_zip(source_tar: Path) -> None:
+    original = _read(source_tar.read_bytes())
+    for streaming in (False, True):
+        data, archive = _convert(source_tar, "tar", streaming)
+        assert _read(data) == original
+        assert not archive.diagnostics.counts
+
+    data, archive = _convert(source_tar, "zip")
+    expected = original | {"h": (MemberType.FILE, b"one")}
+    assert _read(data) == expected
+    # In one pass the link's data has gone by.
+    with pytest.raises(UnsupportedFeatureError, match="has gone by"):
+        _convert(source_tar, "zip", streaming=True)
+    data, archive = _convert(source_tar, "zip", True, on_problem="continue")
+    assert set(_read(data)) == set(original) - {"h"}
+    assert set(_skipped(archive)) == {"h"}
+
+
+@pytest.mark.skipif(not shutil.which("7z") and not shutil.which("7zz"), reason="7z")
+@posix
+def test_7z_symlinks_keep_their_targets(tree: Path, tmp_path: Path) -> None:
+    (tree / "link").symlink_to("a.txt")
+    seven = shutil.which("7zz") or shutil.which("7z") or ""
+    subprocess.run(
+        [seven, "a", "-snl", tmp_path / "x.7z", tree], check=True, capture_output=True
+    )
+    for fmt in FORMATS:
+        data, _ = _convert(tmp_path / "x.7z", fmt)
+        assert _read(data)["proj/link"] == (MemberType.SYMLINK, "a.txt")
+        with pytest.raises(UnsupportedFeatureError, match="target of the link"):
+            _convert(tmp_path / "x.7z", fmt, streaming=True)
+
+
+def test_zip_to_tar(tmp_path: Path) -> None:
+    path = tmp_path / "in.zip"
+    with create_archive(path) as archive:
+        archive.add_member(
+            ArchiveMember(type=MemberType.SYMLINK, name="s", link_target="a")
+        )
+        archive.add_bytes("a", b"1")
+    data, _ = _convert(path, "tar")
+    assert _read(data) == {
+        "s": (MemberType.SYMLINK, "a"),
+        "a": (MemberType.FILE, b"1"),
+    }
+    with (
+        path.open("rb") as raw,
+        archivey.open_archive(raw, pipe=True) as reader,
+        pytest.raises(UnsupportedFeatureError, match="from a pipe"),
+    ):
+        _build("tar", lambda a: a.add_members(reader))
+
+
+def test_a_size_that_is_not_known(tmp_path: Path) -> None:
+    import gzip
+
+    path = tmp_path / "log.gz"
+    path.write_bytes(gzip.compress(b"hello"))
+    assert _read(_convert(path, "zip")[0]) == {"log": (MemberType.FILE, b"hello")}
+    with pytest.raises(UnsupportedFeatureError, match="not known before"):
+        _convert(path, "tar", streaming=True)
+
+
+@pytest.mark.parametrize("size", [5000, 3_000_000])
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_damaged_member_never_reads_as_good(
+    fmt: str, size: int, tmp_path: Path
+) -> None:
+    path = tmp_path / "in.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("bad", b"b" * size)
+        z.writestr("good", b"g")
+    raw = bytearray(path.read_bytes())
+    raw[100] ^= 1
+    path.write_bytes(raw)
+    out = tmp_path / f"out.{fmt}"
+    with pytest.raises(CorruptionError):
+        _convert(path, fmt)
+    if size == 5000:
+        # The damage shows before the member is begun, so it can be left out.
+        data, archive = _convert(path, fmt, on_problem="continue")
+        assert _read(data) == {"good": (MemberType.FILE, b"g")}
+        assert set(_skipped(archive)) == {"bad"}
+        return
+    with (
+        archivey.open_archive(path) as reader,
+        pytest.raises(CorruptionError),
+        create_archive(out) as archive,
+    ):
+        archive.add_members(reader, on_problem="continue")
+    assert not out.exists()
+
+
+def test_limits(source_tar: Path) -> None:
+    for limits in (
+        ExtractionLimits(max_extracted_bytes=1_000_000),
+        ExtractionLimits(max_entries=3),
+    ):
+        for fmt in FORMATS:
+            with pytest.raises(ResourceLimitError):
+                _convert(source_tar, fmt, limits=limits, on_problem="continue")
+
+
+def test_hard_link_copies_count_toward_the_limit(tmp_path: Path) -> None:
+    path = tmp_path / "in.tar"
+    with create_archive(path) as archive:
+        archive.add_bytes("a", b"x" * 1_000_000)
+        for i in range(20):
+            archive.add_member(
+                ArchiveMember(type=MemberType.HARDLINK, name=str(i), link_target="a")
+            )
+    limits = ExtractionLimits(max_extracted_bytes=5_000_000)
+    _convert(path, "tar", limits=limits)
+    with pytest.raises(ResourceLimitError):
+        _convert(path, "zip", limits=limits)
+
+
+def test_selection_and_duplicates(tmp_path: Path) -> None:
+    path = tmp_path / "in.tar"
+    with tarfile.open(path, "w") as tar:
+        for name, data in (("a", b"1"), ("../up", b"2"), ("a", b"3"), ("c", b"4")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    data, _ = _convert(path, "tar", members=lambda m: m.name != "c")
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert tar.getnames() == ["a", "../up", "a"]
