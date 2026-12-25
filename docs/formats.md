@@ -139,9 +139,16 @@ Archivey reads the index at the end of the file. Members are solid, so reaching 
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
 `stream_members()` pass always decodes each solid block once. By default, opening its members one
 after another in archive order does too, and opening a member before the last one you read decodes
-the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+the block again from its start. Every open starts over with `seekable_members=True`, in a
 block whose files have only one checksum between them, and in an encrypted block with no checksum
 that confirmed the password.
+
+Starting over is cheaper in a large LZMA2 block that 7-Zip wrote with several threads, which it does
+by default: it has a restart point about every four times the dictionary size (every 64 or 128 MiB
+at the default level, depending on the version), and archivey decodes from the last one before the
+member. Blocks that are encrypted, use an executable or Delta filter, or have one checksum for
+several files always decode from the start, and so does any archive read from a remote file or from
+inside another archive.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -255,9 +262,9 @@ Some formats have more to know:
   (`sessionstore.jsonlz4`, `search.json.mozlz4`). Archivey finds it by its header, whatever the
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
-- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` is
-  installed. A `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for
-  that format.
+- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` or
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups) is installed. A `compress-utils`
+  built from source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, which is in neither `[recommended]` nor `[all]` and doesn't
   install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
