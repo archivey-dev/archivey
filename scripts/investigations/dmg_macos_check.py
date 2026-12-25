@@ -227,7 +227,6 @@ def _xattr(path: Path, name: str) -> bytes | None:
 
 def _writer_cases() -> Iterator[tuple[str, bytes, list, str | None]]:
     from tests import dmg_build as d
-    from tests.test_dmg import _tree
 
     hfs = {"name": "Vol", "attributes_in_fork": ("user.big",)}
     codecs = {
@@ -240,12 +239,14 @@ def _writer_cases() -> Iterator[tuple[str, bytes, list, str | None]]:
     }
     for layout in ("gpt", "apm", "none"):
         for label, codec in codecs.items():
-            image = d.dmg_of(_tree(), layout=layout, codec=codec, hfs_options=hfs)
-            yield f"{layout} {label}", image, _tree(), None
+            image = d.dmg_of(
+                d.sample_tree(), layout=layout, codec=codec, hfs_options=hfs
+            )
+            yield f"{layout} {label}", image, d.sample_tree(), None
     for label, options in (("hfsx", {"hfsx": True}), ("journal", {"journal": "clean"})):
-        image = d.dmg_of(_tree(), hfs_options={**hfs, **options})
-        yield f"gpt zlib {label}", image, _tree(), None
-    plain = d.dmg_of(_tree(), hfs_options=hfs)
+        image = d.dmg_of(d.sample_tree(), hfs_options={**hfs, **options})
+        yield f"gpt zlib {label}", image, d.sample_tree(), None
+    plain = d.dmg_of(d.sample_tree(), hfs_options=hfs)
     for label, wrap, key_bits, block_size in (
         ("aes-128", "aes", 128, 512),
         ("aes-256", "aes", 256, 512),
@@ -256,7 +257,7 @@ def _writer_cases() -> Iterator[tuple[str, bytes, list, str | None]]:
         image = d.encrypt_dmg(
             plain, entries=[entry], key_bits=key_bits, block_size=block_size
         )
-        yield f"gpt zlib {label}", image, _tree(), PASSWORD
+        yield f"gpt zlib {label}", image, d.sample_tree(), PASSWORD
 
 
 def _check_writer_image(

@@ -97,7 +97,8 @@ The full design is in
 ./scripts/test.sh tests/test_salvage_segments.py tests/test_salvage_segments_xz.py \
     tests/test_salvage_segments_gzip.py tests/test_salvage_segments_whole_unit.py \
     tests/test_salvage_segments_hints.py tests/test_tar_salvage_segments.py \
-    tests/test_salvage_cpio_ar_segments.py tests/test_single_file_salvage.py
+    tests/test_single_file_salvage.py \
+    packages/archivey-package-formats/tests/test_salvage_cpio_ar_segments.py
 ```
 
 The `salvage_<codec>` fuzz targets ([`fuzzing.md`](../fuzzing.md)) read a damaged stream

@@ -222,5 +222,5 @@ SALVAGE_TARGETS: tuple[SalvageTarget, ...] = (
     ("salvage_gzip", Codec.GZIP, StreamFormat.GZIP, _gzip_seeds),
     ("salvage_lzip", Codec.LZIP, StreamFormat.LZIP, _lzip_seeds),
     ("salvage_zstd", Codec.ZSTD, StreamFormat.ZSTD, _zstd_seeds),
-    ("salvage_lz4", Codec.LZ4, StreamFormat.LZ4, _lz4_seeds),
+    ("salvage_lz4", Codec.LZ4, StreamFormat("lz4"), _lz4_seeds),
 )

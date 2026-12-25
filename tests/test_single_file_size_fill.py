@@ -24,7 +24,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import TruncatedError
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.streams_util import NonSeekableBytesIO, make_unix_compress
 
 PAYLOAD = b"0123456789abcdef" * 4096 + b"tail"
@@ -50,6 +50,7 @@ def _write(tmp_path: Path, suffix: str, compress: Callable[[bytes], bytes]) -> P
     return path
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize(("suffix", "compress"), _NO_SIZE_CODECS)
 def test_full_read_fills_size(
     tmp_path: Path, suffix: str, compress: Callable[[bytes], bytes]
@@ -99,6 +100,7 @@ def test_partial_read_leaves_size_unknown(tmp_path: Path) -> None:
         assert not member.member_state_final
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize(("suffix", "compress"), _NO_SIZE_CODECS)
 def test_read_after_a_forward_seek_fills(
     tmp_path: Path, suffix: str, compress: Callable[[bytes], bytes]

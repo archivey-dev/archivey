@@ -66,21 +66,21 @@ def test_set_project_version_on_the_real_files() -> None:
         new = release.set_project_version(text, "9.8.7")
         assert release.project_version(new) == "9.8.7"
         # Only the version line and the requirements on the release's packages change:
-        # archivey's two extras, or the other package's one.
+        # five packages in archivey's two extras and [bzip3], or the other package's
+        # one.
         changed = [
             (a, b)
             for a, b in zip(text.splitlines(), new.splitlines(), strict=True)
             if a != b
         ]
-        assert len(changed) == (3 if path == release.ROOT_PYPROJECT else 2)
+        assert len(changed) == (12 if path == release.ROOT_PYPROJECT else 2)
     cli = release.set_project_version(
         release.CLI_PYPROJECT.read_text(encoding="utf-8"), "9.8.7"
     )
     assert '"archivey[recommended]==9.8.7"' in cli
-    formats = release.set_project_version(
-        release.FORMATS_PYPROJECT.read_text(encoding="utf-8"), "9.8.7"
-    )
-    assert '"archivey~=9.8.7"' in formats
+    for path in release.FORMATS_PYPROJECTS:
+        formats = release.set_project_version(path.read_text(encoding="utf-8"), "9.8.7")
+        assert '"archivey~=9.8.7"' in formats
 
 
 def test_set_project_version_leaves_dependency_floors_alone() -> None:
@@ -314,13 +314,14 @@ def fake_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "CHANGELOG.md").write_text(WITH_NUMBERS, encoding="utf-8")
     monkeypatch.setattr(release, "ROOT", tmp_path)
     monkeypatch.setattr(release, "ROOT_PYPROJECT", tmp_path / "pyproject.toml")
-    for constant, name in (
-        ("FORMATS_PYPROJECT", "archivey-package-formats"),
-        ("CLI_PYPROJECT", "archivey-cli"),
-    ):
-        monkeypatch.setattr(
-            release, constant, tmp_path / "packages" / name / "pyproject.toml"
-        )
+    monkeypatch.setattr(
+        release,
+        "FORMATS_PYPROJECTS",
+        tuple(tmp_path / path.relative_to(ROOT) for path in release.FORMATS_PYPROJECTS),
+    )
+    monkeypatch.setattr(
+        release, "CLI_PYPROJECT", tmp_path / "packages/archivey-cli/pyproject.toml"
+    )
     monkeypatch.setattr(release, "CHANGELOG", tmp_path / "CHANGELOG.md")
     return tmp_path
 
@@ -342,6 +343,10 @@ def test_dry_run_start_prints_the_steps_in_order(
     assert steps == [
         ["git", "switch"],
         ["write", "pyproject.toml"],
+        ["write", "packages/archivey-compressors/pyproject.toml"],
+        ["write", "packages/archivey-disk-images/pyproject.toml"],
+        ["write", "packages/archivey-dmg/pyproject.toml"],
+        ["write", "packages/archivey-legacy-formats/pyproject.toml"],
         ["write", "packages/archivey-package-formats/pyproject.toml"],
         ["write", "packages/archivey-cli/pyproject.toml"],
         ["uv", "lock"],

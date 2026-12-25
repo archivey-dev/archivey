@@ -88,9 +88,9 @@ _INEXACT_COUNTS = frozenset(
         StreamFormat.LZIP,
         StreamFormat.LZMA_ALONE,
         StreamFormat.ZSTD,
-        StreamFormat.LZ4,
-        StreamFormat.BROTLI,
-        StreamFormat.UNIX_COMPRESS,
+        StreamFormat("lz4"),
+        StreamFormat("br"),
+        StreamFormat("Z"),
     }
 )
 

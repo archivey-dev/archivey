@@ -46,6 +46,9 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import ContainerFormat, StreamFormat, Verification
+from tests.ar_samples import gnu_ar
+from tests.conftest import requires
+from tests.cpio_samples import cpio
 from tests.salvage_util import SALVAGE
 from tests.streams_util import (
     BGZF_EOF,
@@ -490,19 +493,20 @@ def test_a_tar_member_of_a_later_segment_is_flagged(tmp_path: Path) -> None:
             assert "position" in context.unchecked
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("container", ["cpio", "ar"])
 def test_a_cpio_or_ar_walk_goes_on_past_a_damaged_member(
     container: str, tmp_path: Path
 ) -> None:
-    from tests.test_salvage_cpio_ar_segments import _ar, _cpio, _files
-
-    raw, offsets = (_cpio if container == "cpio" else _ar)(_files())
+    files = [(f"f{i:03d}.txt", _text(3000 + 7 * i, i)) for i in range(150)]
+    if container == "cpio":
+        raw, starts = cpio("newc", files)
+        offsets = {name: at for (name, _), at in zip(files, starts, strict=True)}
+    else:
+        raw, offsets = gnu_ar(files)
     parts = [raw[at : at + 60_000] for at in range(0, len(raw), 60_000)]
     path = _write(tmp_path, _damaged("bgzf", 3, parts=parts), "x.gz")
-    fmt = ArchiveFormat(
-        ContainerFormat.CPIO if container == "cpio" else ContainerFormat.AR,
-        StreamFormat.GZIP,
-    )
+    fmt = ArchiveFormat(ContainerFormat(container), StreamFormat.GZIP)
     with open_archive(path, format=fmt, config=SALVAGE) as reader:
         names = {m.name for m in reader.members_report().members}
     assert {n for n, at in offsets.items() if at >= 4 * 60_000} <= names
@@ -550,13 +554,12 @@ def test_a_shifted_gzip_tar_is_searched_at_every_byte(tmp_path: Path) -> None:
     assert len([name for name, data in files if found.get(name) == data]) >= 58
 
 
+@requires("archivey_package_formats")
 def test_a_shifted_cpio_is_searched_at_every_byte(tmp_path: Path) -> None:
-    from tests.test_salvage_cpio_ar_segments import _cpio
-
     files = _binary_files()
-    raw, _ = _cpio(files)
+    raw, _ = cpio("newc", files)
     path = _write(tmp_path, _shifted(raw), "x.cpio.gz")
-    fmt = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.GZIP)
+    fmt = ArchiveFormat(ContainerFormat("cpio"), StreamFormat.GZIP)
     with open_archive(path, format=fmt, config=SALVAGE) as reader:
         names = {m.name for m in reader.members_report().members}
     assert len(names & {name for name, _ in files}) >= 58

@@ -24,7 +24,9 @@ from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.codecs.segments import SegmentCodec
 from archivey.types import ContainerFormat, StreamFormat
-from tests.conftest import requires, requires_zstd
+from tests.ar_samples import archive_with_offsets as _ar
+from tests.conftest import requires, requires_for, requires_zstd
+from tests.cpio_samples import archive_with_offsets as _cpio
 from tests.salvage_util import SALVAGE, salvage_kwargs
 from tests.streams_util import (
     make_bgzf_block,
@@ -32,7 +34,6 @@ from tests.streams_util import (
     make_mgzip_member,
     seekable_zstd_table,
 )
-from tests.test_salvage_cpio_ar_segments import _ar, _cpio
 from tests.test_salvage_segments_whole_unit import (
     LZ4,
     LZIP,
@@ -47,14 +48,18 @@ from tests.test_tar_salvage_segments import _found
 PART = 60_000
 SKIPPABLE = b"\x50\x2a\x4d\x18\x05\x00\x00\x00hello"
 
+_LZ4_FORMAT = StreamFormat("lz4")
+_CPIO = ContainerFormat("cpio")
+_AR = ContainerFormat("ar")
+
 _BGZF = (StreamFormat.GZIP, make_bgzf_block)
 _MGZIP = (StreamFormat.GZIP, lambda part: make_mgzip_member(part, name=b"x"))
 _LZIP = (StreamFormat.LZIP, make_lzip_member)
 _ZSTD = (StreamFormat.ZSTD, _zstd)
 _ZSTD_SKIP = (StreamFormat.ZSTD, lambda part: _zstd(part) + SKIPPABLE)
-_LZ4 = (StreamFormat.LZ4, lambda part: _lz4(part, store_size=True))
+_LZ4 = (_LZ4_FORMAT, lambda part: _lz4(part, store_size=True))
 _LZ4_BLOCKS = (
-    StreamFormat.LZ4,
+    _LZ4_FORMAT,
     lambda part: (
         _lz4(part, store_size=True, block_checksum=True, content_checksum=False)
         + SKIPPABLE
@@ -182,14 +187,15 @@ def test_a_header_in_the_lost_bytes_confirms_nothing() -> None:
 
 
 @KINDS
-@pytest.mark.parametrize("container", [ContainerFormat.CPIO, ContainerFormat.AR])
+@pytest.mark.parametrize("container", [_CPIO, _AR])
+@requires("archivey_package_formats")
 def test_cpio_and_ar_confirm_a_hint(
     stream: StreamFormat, make: Make, container: ContainerFormat
 ) -> None:
     rng = random.Random(8)
     files = [("head.bin", rng.randbytes(5001)), ("big.bin", rng.randbytes(230_401))]
     files += [(f"tail{i:02d}.bin", rng.randbytes(2001 + i)) for i in range(20)]
-    raw, offsets = (_cpio if container is ContainerFormat.CPIO else _ar)(files)
+    raw, offsets = (_cpio if container is _CPIO else _ar)(files)
     units = _units(raw, make)
     _damage(units[2])
     _, scan = _list(b"".join(units), container, stream)
@@ -232,8 +238,8 @@ def _tar(files: list[tuple[str, bytes]]) -> bytes:
 
 _CONTAINERS: dict[ContainerFormat, Callable[[list[tuple[str, bytes]]], bytes]] = {
     ContainerFormat.TAR: _tar,
-    ContainerFormat.CPIO: lambda files: _cpio(files)[0],
-    ContainerFormat.AR: lambda files: _ar(files)[0],
+    _CPIO: lambda files: _cpio(files)[0],
+    _AR: lambda files: _ar(files)[0],
 }
 
 
@@ -244,9 +250,15 @@ _CONTAINERS: dict[ContainerFormat, Callable[[list[tuple[str, bytes]]], bytes]] =
         # Past the bytes the TAR walk holds while it looks ahead.
         (ContainerFormat.TAR, False, 6_000_000),
         (ContainerFormat.TAR, True, 3_000_000),
-        (ContainerFormat.CPIO, False, 3_000_000),
-        (ContainerFormat.CPIO, True, 3_000_000),
-        (ContainerFormat.AR, False, 3_000_000),
+        pytest.param(
+            *(_CPIO, False, 3_000_000), marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            *(_CPIO, True, 3_000_000), marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            *(_AR, False, 3_000_000), marks=requires("archivey_package_formats")
+        ),
     ],
 )
 def test_a_confirmed_hint_decodes_nothing_twice(
@@ -308,6 +320,7 @@ def test_the_look_at_a_hint_stays_within_the_search_cap(cap: int) -> None:
     assert "max_search_bytes" in str(report.error)
 
 
+@requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("container", list(_CONTAINERS))
 def test_the_look_at_a_hint_counts_toward_the_search_cap(
     container: ContainerFormat,
@@ -333,6 +346,7 @@ def test_the_look_at_a_hint_counts_toward_the_search_cap(
         assert _found(seen)[0].decoded_offset_known is known
 
 
+@requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("container", list(_CONTAINERS))
 @pytest.mark.parametrize("ahead", [1, 3])
 def test_a_wrong_hint_at_a_later_member_skips_none(

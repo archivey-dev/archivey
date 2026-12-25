@@ -7,6 +7,7 @@ and two simultaneous readers.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import importlib.util
 import io
@@ -25,6 +26,7 @@ from archivey import (
     FormatPolicy,
     format_availability,
     open_archive,
+    open_stream,
 )
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.cost import StreamCapability
@@ -33,11 +35,13 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
+from archivey.internal import autoload, registry as registry_module
 from archivey.internal.base_reader import ReadBackend
 from archivey.internal.open_names import core_names
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.codecs import Codec
+from archivey.internal.streams.codecs.registry import stream_codec
 from archivey.types import (
     CompressionAlgorithm,
     ContainerFormat,
@@ -46,6 +50,7 @@ from archivey.types import (
     MissingComponent,
     StreamFormat,
 )
+from tests import moved_formats
 from tests.conftest import has_package, requires
 from tests.sample_archives import (
     CORPUS,
@@ -82,7 +87,7 @@ class _OptionalPresentBackend(ReadBackend):
 
 
 class _OptionalMissingBackend(ReadBackend):
-    FORMATS = (ArchiveFormat.ISO,)
+    FORMATS = (ArchiveFormat("iso"),)
     OPTIONAL_DEPENDENCY = "a_package_that_does_not_exist_xyz"
     INSTALL_HINT = "pip install archivey[recommended]"
 
@@ -120,10 +125,10 @@ def test_optional_missing_backend_is_known_but_unavailable(
     registry: BackendRegistry,
 ) -> None:
     # Registered regardless of its dependency: present in "known", absent from "supported".
-    assert ArchiveFormat.ISO in registry.list_known_formats()
-    assert ArchiveFormat.ISO not in registry.list_supported_formats()
+    assert ArchiveFormat("iso") in registry.list_known_formats()
+    assert ArchiveFormat("iso") not in registry.list_supported_formats()
 
-    avail = registry.format_availability(ArchiveFormat.ISO)
+    avail = registry.format_availability(ArchiveFormat("iso"))
     assert avail.support is FormatSupport.NONE
     assert len(avail.missing) == 1
     assert avail.missing[0].name == "a_package_that_does_not_exist_xyz"
@@ -152,7 +157,7 @@ def test_reader_for_missing_dependency_raises_with_hint(
     registry: BackendRegistry,
 ) -> None:
     with pytest.raises(PackageNotInstalledError) as excinfo:
-        registry.reader_for_format(ArchiveFormat.ISO)
+        registry.reader_for_format(ArchiveFormat("iso"))
     msg = str(excinfo.value)
     assert "a_package_that_does_not_exist_xyz" in msg
     assert "archivey[recommended]" in msg
@@ -214,6 +219,98 @@ def test_zip_partial_when_optional_codecs_missing(
     assert ArchiveFormat.ZIP in list_supported_formats()
 
 
+def test_a_package_that_brings_several_codecs_is_missing_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The four old ZIP methods come from one package, which a user installs once."""
+    legacy = {
+        codec: MissingComponent(
+            "archivey-legacy-formats", "pip install archivey-legacy-formats", (name,)
+        )
+        for codec, name in (
+            (codecs_module.Codec.SHRINK, "shrink"),
+            (codecs_module.Codec.IMPLODE, "implode"),
+            (codecs_module.Codec.REDUCE, "reduce"),
+            (codecs_module.Codec.DCL_IMPLODE, "dcl_implode"),
+        )
+    }
+    available = registry_module.is_codec_available
+    requirement = registry_module.codec_requirement
+    monkeypatch.setattr(
+        registry_module,
+        "is_codec_available",
+        lambda codec, *rest: codec not in legacy and available(codec, *rest),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "codec_requirement",
+        lambda codec, *rest: legacy.get(codec) or requirement(codec, *rest),
+    )
+    avail = format_availability(ArchiveFormat.ZIP)
+    assert avail.support is FormatSupport.PARTIAL
+    assert [part.unlocks for part in avail.missing if "legacy" in part.name] == [
+        ("shrink", "implode", "reduce", "dcl_implode")
+    ]
+
+
+def _lz4_unused_because(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    """As on an interpreter where archivey does not use lz4 for ``reason`` (PyPy), or on
+    one where it does, for ``""``."""
+    lz4 = stream_codec(codecs_module.Codec.LZ4)
+    assert lz4.requirement is not None
+    unused = dataclasses.replace(lz4.requirement, reason=reason)
+    monkeypatch.setattr(lz4, "requirement", unused)
+
+
+@pytest.mark.parametrize("why", ["policy", "interpreter"])
+def test_a_missing_package_is_not_the_advice_when_its_library_is_no_use(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Installing archivey-compressors and lz4 fixes nothing where lz4 is turned off."""
+    monkeypatch.delitem(autoload._state.packages, "archivey-compressors", raising=False)
+    monkeypatch.setattr(autoload, "is_off", lambda: False)
+    monkeypatch.setattr(stream_codec(codecs_module.Codec.LZ4), "entry", None)
+    _lz4_unused_because(monkeypatch, "unused here" if why == "interpreter" else "")
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries={"lz4"} if why == "policy" else ())
+    )
+    reason = "unused here" if why == "interpreter" else "exclude_libraries="
+    for fmt in (ArchiveFormat.SEVEN_Z, ArchiveFormat("raw_stream", "lz4")):
+        missing = format_availability(fmt, config=config).missing
+        (part,) = [part for part in missing if "lz4" in part.unlocks]
+        assert part.name == "lz4"
+        assert reason in part.reason
+    with pytest.raises(PackageNotInstalledError, match=reason) as raised:
+        open_stream(
+            io.BytesIO(b"\x04\x22\x4d\x18" + bytes(20)), format="lz4", config=config
+        )
+    assert "archivey-compressors" not in str(raised.value)
+
+
+def test_codecs_of_one_missing_package_share_one_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """7z's Brotli and LZ4 come from one package, and each needs a library besides."""
+    monkeypatch.delitem(autoload._state.packages, "archivey-compressors", raising=False)
+    monkeypatch.setattr(autoload, "is_off", lambda: False)
+    for codec in (codecs_module.Codec.BROTLI, codecs_module.Codec.LZ4):
+        monkeypatch.setattr(stream_codec(codec), "entry", None)
+    _lz4_unused_because(monkeypatch, "")
+    parts = [
+        part
+        for part in format_availability(ArchiveFormat.SEVEN_Z).missing
+        if part.name == "archivey-compressors"
+    ]
+    assert parts == [
+        MissingComponent(
+            "archivey-compressors",
+            "pip install archivey-compressors brotli lz4",
+            ("brotli", "lz4"),
+        )
+    ]
+
+
+@requires("archivey_legacy_formats")
 def test_zip_full_when_optional_codecs_present(monkeypatch: pytest.MonkeyPatch) -> None:
     # With the codec layer wired into ZIP member reads, ZIP reports FULL when every
     # optional member codec backend is installed (deflate64 / zstd / ppmd).
@@ -307,15 +404,16 @@ def test_partial_container_does_not_lower_for_unrelated_format(
 # ---------------------------------------------------------------------------
 
 
+@requires("archivey_disk_images")
 def test_iso_needs_no_optional_package(monkeypatch: pytest.MonkeyPatch) -> None:
     import archivey.internal.backends  # noqa: F401 - ensures the ISO backend is registered
     from archivey.internal import registry as registry_module
 
     monkeypatch.setattr(registry_module, "_optional", lambda name: None)
-    avail = format_availability(ArchiveFormat.ISO)
+    avail = format_availability(ArchiveFormat("iso"))
     assert avail.support is FormatSupport.FULL
     assert not avail.missing
-    assert ArchiveFormat.ISO in list_supported_formats()
+    assert ArchiveFormat("iso") in list_supported_formats()
 
 
 # ---------------------------------------------------------------------------
@@ -382,11 +480,11 @@ class _NonSeekable(io.RawIOBase):
 # raw codecs read from a pipe.
 _FORWARD_ONLY_CONTAINERS = {
     ContainerFormat.TAR,
-    ContainerFormat.AR,
-    ContainerFormat.DEB,
-    ContainerFormat.CPIO,
+    ContainerFormat("ar"),
+    ContainerFormat("deb"),
+    ContainerFormat("cpio"),
     ContainerFormat("rpm"),
-    ContainerFormat.MAKESELF,
+    ContainerFormat("makeself"),
     ContainerFormat.ZIP,
     ContainerFormat.RAR,
     ContainerFormat.RAW_STREAM,
@@ -439,7 +537,7 @@ def test_required_source_survives_a_missing_dependency(
     monkeypatch.setattr(
         "archivey.internal.registry._optional", lambda name: None, raising=True
     )
-    availability = format_availability(ArchiveFormat.ISO)
+    availability = format_availability(ArchiveFormat("iso"))
     assert availability.required_source is StreamCapability.SEEKABLE
 
 
@@ -466,7 +564,7 @@ def test_a_piped_iso_with_no_optional_package_is_refused_as_a_pipe(
     image = bytes(0x8001) + b"CD001" + bytes(0x1000)
     with pytest.raises(StreamNotSeekableError, match="in any mode") as ei:
         open_archive(_NonSeekable(image), streaming=streaming)
-    assert ei.value.source_format == ArchiveFormat.ISO
+    assert ei.value.source_format == ArchiveFormat("iso")
 
 
 @pytest.mark.parametrize("fmt", _SEEK_ONLY_FORMATS, ids=lambda f: f.display_name)
@@ -485,7 +583,7 @@ def test_the_read_once_refusal_does_not_depend_on_optional_packages(
     ("fmt", "reason"),
     [
         (ArchiveFormat.SEVEN_Z, "its index is at the end of the file"),
-        (ArchiveFormat.ISO, "at absolute offsets in the image"),
+        (ArchiveFormat("iso"), "at absolute offsets in the image"),
     ],
     ids=["7z", "ISO"],
 )
@@ -536,7 +634,7 @@ def test_the_streaming_hint_still_follows_the_install_hint(
     )
     with pytest.raises(PackageNotInstalledError):
         open_archive(
-            _NonSeekable(bytes(64)), format=ArchiveFormat.TAR_LZ4, streaming=False
+            _NonSeekable(bytes(64)), format=moved_formats.TAR_LZ4, streaming=False
         )
 
 
@@ -628,7 +726,7 @@ def test_availability_of_a_missing_extra_does_not_reimport_per_call(
     try:
         for _ in range(5):
             registry.list_supported_formats()
-            registry.format_availability(ArchiveFormat.ISO)
+            registry.format_availability(ArchiveFormat("iso"))
         assert calls.count("a_package_that_does_not_exist_xyz") == 1
     finally:
         registry_module._optional.cache_clear()
@@ -671,17 +769,12 @@ def test_cache_clear_picks_up_a_dependency_installed_later(
 def test_container_optional_codecs_match_method_tables() -> None:
     # A format's entry keeps its own list of the container's optional codecs. It once
     # left LZ4 out of 7z, so 7z reported FULL without ``lz4``. Every codec a reader's
-    # table uses that needs a package must be on the list, and nothing else.
-    from archivey.internal.backends import (
-        deb_reader,
-        makeself_reader,
-        squashfs_reader,
-        xar_reader,
-    )
+    # table uses that needs a package must be on the list, and nothing else. A codec of
+    # one of archivey's own packages declares nothing once that is installed.
     from archivey.internal.backends.sevenzip.methods import _METHODS
     from archivey.internal.backends.zip.methods import _ZIP_METHOD_CODECS
     from archivey.internal.format_adapter import _PLUGIN_CODECS
-    from archivey.internal.format_table import container_optional_codecs
+    from archivey.internal.format_table import CORE_CODECS, container_optional_codecs
     from archivey.internal.streams.codecs.registry import (
         codec_for_stream_format,
         codec_requirement,
@@ -697,23 +790,31 @@ def test_container_optional_codecs_match_method_tables() -> None:
     used = {
         ContainerFormat.SEVEN_Z: {m.codec for m in _METHODS if m.codec is not None},
         ContainerFormat.ZIP: set(_ZIP_METHOD_CODECS.values()),
-        ContainerFormat.DEB: of_streams(deb_reader._DATA_STREAMS.values()),
-        ContainerFormat.MAKESELF: of_streams(makeself_reader._COMPRESSION_NAMES),
-        ContainerFormat.XAR: of_streams(s for s, _ in xar_reader._ENCODINGS.values()),
-        ContainerFormat.SQUASHFS: {
-            # An LZ4 method in a block call is one raw block.
-            Codec.LZ4_BLOCK if d is CompressionAlgorithm.LZ4 else _PLUGIN_CODECS[d]
-            for d in squashfs_reader._DECODED_AS.values()
-            if isinstance(d, CompressionAlgorithm)
-        },
     }
     if has_package("archivey-package-formats"):
-        from archivey_package_formats import rpm
+        from archivey_package_formats import deb, makeself, rpm, xar
 
-        used[ContainerFormat("rpm")] = of_streams(rpm._COMPRESSORS.values())
+        used |= {
+            ContainerFormat("deb"): of_streams(deb._DATA_STREAMS.values()),
+            ContainerFormat("rpm"): of_streams(rpm._COMPRESSORS.values()),
+            ContainerFormat("makeself"): of_streams(makeself._COMPRESSION_NAMES),
+            ContainerFormat("xar"): of_streams(s for s, _ in xar._ENCODINGS.values()),
+        }
+    if has_package("archivey-disk-images"):
+        from archivey_disk_images import squashfs
+
+        used[ContainerFormat("squashfs")] = {
+            # An LZ4 method in a block call is one raw block.
+            Codec.LZ4_BLOCK if d is CompressionAlgorithm.LZ4 else _PLUGIN_CODECS[d]
+            for d in squashfs._DECODED_AS.values()
+            if isinstance(d, CompressionAlgorithm)
+        }
+    packaged = {row.codec for row in CORE_CODECS if row.package}
     for container in {*core_names(ContainerFormat), *used}:
         optional = {
-            c for c in used.get(container, set()) if codec_requirement(c) is not None
+            c
+            for c in used.get(container, set())
+            if c in packaged or codec_requirement(c) is not None
         }
         assert set(container_optional_codecs(container)) == optional, container
 
@@ -724,17 +825,35 @@ _FIXTURES = Path(__file__).parent / "fixtures"
 @pytest.mark.parametrize(
     ("fmt", "fixture"),
     [
-        pytest.param(ArchiveFormat.DEB, "deb/hello-zstd.deb", id="deb-zstd"),
+        pytest.param(
+            ArchiveFormat("deb"),
+            "deb/hello-zstd.deb",
+            marks=requires("archivey-package-formats"),
+            id="deb-zstd",
+        ),
         pytest.param(
             ArchiveFormat("rpm"),
             "rpm/payload-zstd.rpm",
             marks=requires("archivey-package-formats"),
             id="rpm-zstd",
         ),
-        pytest.param(ArchiveFormat.SQUASHFS, "squashfs/zstd.sqfs", id="squashfs-zstd"),
-        pytest.param(ArchiveFormat.SQUASHFS, "squashfs/lz4.sqfs", id="squashfs-lz4"),
         pytest.param(
-            ArchiveFormat.MAKESELF, "makeself/zstd-2.7.1.run", id="makeself-zstd"
+            ArchiveFormat("squashfs"),
+            "squashfs/zstd.sqfs",
+            marks=requires("archivey-disk-images"),
+            id="squashfs-zstd",
+        ),
+        pytest.param(
+            ArchiveFormat("squashfs"),
+            "squashfs/lz4.sqfs",
+            marks=requires("archivey-disk-images"),
+            id="squashfs-lz4",
+        ),
+        pytest.param(
+            ArchiveFormat("makeself"),
+            "makeself/zstd-2.7.1.run",
+            marks=requires("archivey-package-formats"),
+            id="makeself-zstd",
         ),
     ],
 )
@@ -757,6 +876,7 @@ def test_a_container_is_partial_without_a_package_its_payload_needs(
     assert needed <= {str(m.name) for m in answer.missing}
 
 
+@requires("archivey_compressors")
 def test_7z_partial_without_lz4(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
     avail = format_availability(ArchiveFormat.SEVEN_Z)

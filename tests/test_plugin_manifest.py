@@ -82,6 +82,12 @@ def test_only_the_name_and_the_handler_are_required() -> None:
         ('probe = "os:system"', "probe"),
         ('probe = "archivey_zoo2.probe:x"', "probe"),
         ('sequential = true\nnon_seekable_reason = "x"', "non_seekable_reason"),
+        ('refines = "xar"', "refines"),
+        ('refines = [{ format = "zoo" }]', "refines"),
+        ('refines = [{ format = "x", check = "os:system" }]', "refines"),
+        # Another package's format, archivey's own among them, or itself.
+        ('refines = [{ format = "zip", check = "archivey_zoo:x" }]', "refines"),
+        ('refines = [{ format = "zoo", check = "archivey_zoo:x" }]', "refines"),
     ],
 )
 def test_a_wrong_key_names_the_format_and_the_key(line: str, reason: str) -> None:
@@ -89,6 +95,23 @@ def test_a_wrong_key_names_the_format_and_the_key(line: str, reason: str) -> Non
         _zoo(line)
     assert "'zoo'" in str(caught.value)
     assert reason in str(caught.value)
+
+
+def test_a_narrower_format_comes_after_the_one_it_refines() -> None:
+    """Formats are registered in the file's order and a check goes with the wider one's
+    entry, so a manifest in the other order would lose the check without a word."""
+    narrower = ZOO.replace('api = "1.0"', "").replace('"zoo"', '"zoopkg"')
+    narrower = narrower.replace('".zoo"', '".zpkg"').replace("dca7c4fd", "dca7c4fe")
+    narrower += 'refines = [{ format = "zoo", check = "archivey_zoo:x" }]\n'
+    wider = ZOO.replace('api = "1.0"', "")
+    assert [
+        entry.format.container.value for entry in _read(ZOO + narrower).formats
+    ] == [
+        "zoo",
+        "zoopkg",
+    ]
+    with pytest.raises(ManifestError, match="'zoo', which is no earlier format"):
+        _read('api = "1.0"\n' + narrower + wider)
 
 
 @pytest.mark.parametrize(

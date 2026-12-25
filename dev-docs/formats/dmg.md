@@ -2,8 +2,11 @@
 
 Current maintainer truth for Apple's disk images. archivey reads UDIF images that hold
 HFS+, HFSX or APFS volumes, encrypted ones (`hdiutil -encryption`) included with their
-password; the plan is `openspec/changes/archive/2026-11-27-dmg-reader/`. Detection's
-trailer step is on [`topics/detection.md`](../topics/detection.md) §2.4. This page is
+password. The reader ships in [`archivey-dmg`](../../packages/archivey-dmg/README.md), a
+package of archivey's own that `[recommended]` installs. Without it archivey still
+recognises an image and refuses it with `pip install archivey-dmg`. The plan is
+`openspec/changes/archive/2026-11-27-dmg-reader/`. Detection's trailer step is on
+[`topics/detection.md`](../topics/detection.md) §2.4. This page is
 the format.
 
 ## At a glance
@@ -15,7 +18,7 @@ the format.
 | Source | Seekable only (`required_source` is `SEEKABLE`): the run tables are at the end of the image and the filesystem metadata anywhere in the disk. A pipe is refused, or spooled by the caller |
 | Listing cost | The open reads the `koly` block, the property list and its run tables, the partition map, a 4 KiB probe of each partition, each HFS+ volume header (plus two 512-byte journal reads) and each APFS container's block 0; the first listing walks each HFS+ catalog twice and the attributes tree once, and for APFS scans the checkpoint ring, reads the object maps whole and walks each filesystem tree once |
 | Contract | [Guarantees](#guarantees) below. DMG has no OpenSpec spec of its own |
-| Core dependencies | None. ADC, LZFSE and LZVN are decoded in Python, or all three by the `archivey-speedups` kernels when that package is installed (in the decoder child under `NATIVE_DECODERS`; same bytes and errors); zlib, bzip2 and xz through `ReaderContext.decompress`. An encrypted image needs `cryptography` (the `[recommended]` extra) |
+| Dependencies | None beside archivey. ADC, LZFSE and LZVN are decoded in Python, or all three by the `archivey-speedups` kernels when that package is installed (in the decoder child under `NATIVE_DECODERS`; same bytes and errors); zlib, bzip2 and xz through `ReaderContext.decompress`. An encrypted image needs `cryptography` (the `[recommended]` extra) |
 | Refuses | Version 1 encrypted images (`cdsaencr`), encrypted images locked only by a certificate or keychain key, encrypted read-write (raw disk) images, segmented images, images with no property list, HFS wrappers, HFS+ volumes whose journal may hold changes, APFS Fusion and prerelease-layout containers, encrypted and sealed APFS volumes, unknown run types (at read), directory hard links (at read) |
 | `format=` | `format="dmg"` opens a file as UDIF; one with no `koly` block is `CorruptionError` |
 
@@ -80,13 +83,12 @@ hfsplus.py          HFS+ volume: header at 1024, forks of 8 extents plus the ext
 apfs.py             APFS container: block 0, the checkpoint ring, the container object
                     map -> volume superblocks -> each volume's object map -> its
                     filesystem tree (inodes, directory records, xattrs, extents)
-dmg_listing.py      the members of an HFS+ volume's catalog or an APFS volume's tree
+listing.py          the members of an HFS+ volume's catalog or an APFS volume's tree
 ```
 
-`dmg_reader.py` ties them: `DmgReader` opens the image and each volume, and runs the
-`dmg_listing` walks at the first listing. The decmpfs decoding
-(`hfsplus.decmpfs_reader`) is shared: HFS+ hands it a resource fork, APFS its
-`com.apple.ResourceFork` attribute.
+`dmg.py` ties them: `DmgReader` opens the image and each volume, and runs the `listing`
+walks at the first listing. The decmpfs decoding (`hfsplus.decmpfs_reader`) is shared:
+HFS+ hands it a resource fork, APFS its `com.apple.ResourceFork` attribute.
 
 A run's stored bytes start at the data fork offset plus the table's data offset plus
 the run's own offset. A raw run stores exactly its sectors; a compressed run decodes to
@@ -133,7 +135,7 @@ promise.
 
 #### How encrypted images are read
 
-`dmg_encrypted.py`. `hdiutil -encryption` encrypts the whole UDIF image (data fork,
+`encrypted_image.py`. `hdiutil -encryption` encrypts the whole UDIF image (data fork,
 property list, `koly` block) and puts the `encrcdsa` header in front, so the handler's
 `open` returns a `NeedsPassword` for "the disk image" and its `then` opens `DmgReader`
 on `EncryptedDmgSource`, the decrypted image. Everything below then runs unchanged on
@@ -360,7 +362,7 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
    refused, a run that does not decode is damaged) and for an HFS+ volume (one with a
    damaged header is damaged, one with a pending or external journal is refused).
 
-The first listing, per volume (`dmg_listing.HfsWalk`):
+The first listing, per volume (`listing.HfsWalk`):
 
 - pass 1 (`read_catalog`): every folder's parent and name, the hard-link inodes in
   `\0\0\0\0HFS+ Private Data`, and the hidden folders, charged to
@@ -415,7 +417,7 @@ archive inside another, with what the outer levels keep. Unlike `charge_metadata
 charge stays across listings. A listing a source `OSError` stopped starts its step over,
 and the bytes that step had already counted are not counted again (`apfs._ChargeOnce`).
 
-Per APFS volume, at the first listing (`ApfsVolume.walk`, then `dmg_listing.ApfsWalk`):
+Per APFS volume, at the first listing (`ApfsVolume.walk`, then `listing.ApfsWalk`):
 one walk of the filesystem tree in key order keeps the inodes, directory records,
 extended attributes and extents (as packed arrays). The listing starts at the root
 directory (inode 2), a directory at a time, each directory's entries sorted by name; the
@@ -723,8 +725,8 @@ Choices made after the sweep:
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_dmg.py tests/test_dmg_apfs.py tests/test_udif.py \
-    tests/test_dmg_build.py tests/test_detection_workspace.py tests/test_lzfse_decoder.py
+./scripts/test.sh packages/archivey-dmg/tests/test_dmg.py packages/archivey-dmg/tests/test_dmg_apfs.py packages/archivey-dmg/tests/test_udif.py \
+    packages/archivey-dmg/tests/test_dmg_build.py tests/test_detection_workspace.py packages/archivey-dmg/tests/test_lzfse_decoder.py
 ```
 
 On macOS, `scripts/investigations/dmg_macos_check.py` checks the test writer's images
@@ -737,12 +739,12 @@ after a merge that touches the DMG code; the table is its job summary.
 | Every unencrypted HFS+ `hdiutil` fixture lists and reads as macOS mounts it (`test_an_hdiutil_image_lists_and_reads_as_macos_mounts_it`) |
 | Every run codec and partition layout reads (`test_every_codec_and_layout_reads`) |
 | Every APFS `hdiutil` fixture lists and reads as macOS mounts it (`test_an_hdiutil_apfs_image_lists_and_reads_as_macos_mounts_it`) |
-| APFS: plain and hashed keys, every layout and codec, sparse files and clones (`tests/test_dmg_apfs.py`) |
+| APFS: plain and hashed keys, every layout and codec, sparse files and clones (`packages/archivey-dmg/tests/test_dmg_apfs.py`) |
 | APFS damage: a checksum failure in every object kind is `CorruptionError`; a lost leaf fails only what it held, and a hole never reads as zeros when its extent may be lost (`test_a_lost_extent_leaf_*`) |
 | Every encrypted `hdiutil` fixture lists and reads as macOS mounts it with the password `archivey`, and asks for it without (`test_an_encrypted_hdiutil_image_asks_for_its_password`) |
 | Encrypted test-writer images with each key size, key wrap and block size read as the plain image (`test_an_encrypted_builder_image_reads_as_the_plain_one`); a damaged header is refused before any password (`test_a_damaged_encrypted_header_is_refused_before_any_password`) |
 | 7-Zip extracts the same bytes, with the listed differences (`test_7zip_*`) |
-| dpp-py and libyal read the same bytes, with their gaps pinned so a fixed gap fails the test (`tests/test_dmg_oracles.py`) |
+| dpp-py and libyal read the same bytes, with their gaps pinned so a fixed gap fails the test (`packages/archivey-dmg/tests/test_dmg_oracles.py`) |
 | Damage fails the member it touches, and a damaged catalog node delivers the members before it |
 | `verify_all()` raises every file of an `hdiutil` image to `CHECKSUM`, decoding each table once (`test_verify_all_raises_every_file_of_an_hdiutil_image_to_checksum`) |
 | A changed byte no member reads fails the files of its partition, and a table over two partitions fails both (`test_a_change_no_member_reads_is_caught_by_verify_all`, `test_one_table_over_two_partitions_is_checked_whole`) |

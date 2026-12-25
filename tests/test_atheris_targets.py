@@ -62,7 +62,7 @@ from tests.atheris_fuzz.targets import (
     sevenzip_open_one,
     zip_open_one,
 )
-from tests.conftest import has_package
+from tests.conftest import has_package, requires
 
 _PAYLOAD = b"sfx-member\n"
 
@@ -84,6 +84,7 @@ def test_open_detected_reads_a_zip_behind_a_stub() -> None:
             assert stream.read() == _PAYLOAD
 
 
+@requires("archivey_dmg")
 def test_open_detected_refuses_a_udif_image() -> None:
     data = _koly_block()
     open_detected_one(data)

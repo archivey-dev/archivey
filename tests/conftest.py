@@ -76,15 +76,25 @@ def assert_raised_again(again: BaseException, first: BaseException) -> None:
     assert isinstance(again.__cause__, EarlierRaise)
 
 
+# Libraries that only archivey-compressors uses: archivey itself has no use for them.
+COMPRESSORS_LIBRARIES = frozenset({"brotli", "brotlicffi", "bz3", "lz4"})
+
+
 def has_package(name: str) -> bool:
     """Whether optional package ``name`` is installed and archivey uses it here."""
-    return name not in UNUSED_UNDER_PYPY and importlib.util.find_spec(name) is not None
+    if name in UNUSED_UNDER_PYPY or importlib.util.find_spec(name) is None:
+        return False
+    return name not in COMPRESSORS_LIBRARIES or has_package("archivey_compressors")
 
 
 def importorskip(name: str) -> types.ModuleType:
-    """``pytest.importorskip``, also skipping a package archivey does not use here."""
-    if name in UNUSED_UNDER_PYPY:
-        pytest.skip(f"archivey does not use {name} under PyPy")
+    """``pytest.importorskip``, also skipping a package archivey does not use here.
+    ``name`` may be a module of the package."""
+    package = name.partition(".")[0]
+    if package in UNUSED_UNDER_PYPY:
+        pytest.skip(f"archivey does not use {package} under PyPy")
+    if package in COMPRESSORS_LIBRARIES:
+        pytest.importorskip("archivey_compressors")
     return pytest.importorskip(name)
 
 
@@ -167,6 +177,23 @@ def requires(*packages: str) -> pytest.MarkDecorator:
     if unused:
         reasons.append(f"archivey does not use {', '.join(unused)} under PyPy")
     return pytest.mark.skipif(bool(reasons), reason="; ".join(reasons))
+
+
+def requires_for(package: str, *names: str) -> pytest.MarkDecorator:
+    """:func:`requires` for some parameters of a test: skip those with one of ``names``
+    in their id, a whole word between ``-`` and ``/`` (``deb`` is in ``small-deb-xz``
+    and in ``deb/hello-xz.deb``), where ``package`` is not importable."""
+    return pytest.mark.requires_for(package, names)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        for mark in item.iter_markers("requires_for"):
+            package, names = mark.args
+            assert callspec is not None, f"{item.nodeid} has no parameters"
+            if not set(names).isdisjoint(re.split("[-/]", callspec.id)):
+                item.add_marker(requires(package))
 
 
 def unar_refusal() -> str | None:

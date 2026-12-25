@@ -51,6 +51,7 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
 from tests.caller_stop_util import carried, raises_carried
+from tests.conftest import requires
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
 
@@ -2027,6 +2028,7 @@ def test_a_checksum_error_out_of_a_listing_diagnostic_delivery_stops_verify_all(
     assert caught.value is stop
 
 
+@requires("archivey_package_formats")
 def test_an_error_out_of_a_diagnostic_delivery_inside_a_package_payload_stops() -> None:
     """S79-C15 (Antigravity A2): a stop raised by a diagnostic reported while a
     ``.pkg`` payload is listed stops the listing as itself, not taken for a payload

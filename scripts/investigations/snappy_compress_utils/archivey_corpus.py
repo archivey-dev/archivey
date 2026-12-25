@@ -22,8 +22,7 @@ def main():
     resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
     import compress_utils as cu
     import pytest
-
-    from archivey.internal.streams.codecs import lzo_decoder
+    from archivey_compressors import lzo_decoder
 
     original = lzo_decoder.lzo1x_decompress_python
     rows = []
@@ -55,7 +54,7 @@ def main():
         code = pytest.main(
             [
                 "-q",
-                str(ROOT / "tests/test_lzo.py"),
+                str(ROOT / "packages/archivey-compressors/tests/test_lzo.py"),
                 "-k",
                 "not over_long_match",
                 f"--junitxml={args.output / 'tests.xml'}",

@@ -32,12 +32,14 @@ def use_python_twin(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     turned off for every call: in the switch ``kernels.<name>`` that core's call sites
     ask, and in the lookup a plugin's ``speedup(name)`` asks
     (``kernels.decoding_kernels``, through ``kernels.for_plugin``)."""
-    real = getattr(kernels, name)
 
-    def twin(excluded: LibrariesOff, *args: Any, **kwargs: Any) -> Any:
-        return real(_SpeedupsOffToo(excluded), *args, **kwargs)
+    # ``lzx`` has no switch: only the CAB reader, a plugin's, asks for it.
+    if (real := getattr(kernels, name, None)) is not None:
 
-    monkeypatch.setattr(kernels, name, twin)
+        def twin(excluded: LibrariesOff, *args: Any, **kwargs: Any) -> Any:
+            return real(_SpeedupsOffToo(excluded), *args, **kwargs)
+
+        monkeypatch.setattr(kernels, name, twin)
     lookup = kernels.decoding_kernels
 
     def no_package(

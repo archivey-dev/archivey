@@ -429,9 +429,6 @@ class RarMemberInfo:
         """Whether the header says the member is encrypted, readable parameters or not."""
         return self.is_encrypted or self.encryption_damaged
 
-    def needs_password(self) -> bool:
-        return self.is_encrypted
-
     def is_payload_file(self) -> bool:
         """True if ``unrar p`` emits this member's bytes (regular file, not dir/link/redir)."""
         return not (
@@ -1275,7 +1272,7 @@ class _RarHeaderCrcError(CorruptionError):
 
     With plain headers or a proven password, the walks catch it by this type after
     the main header. They follow the damaged header's sizes when the headers after
-    it confirm them (:func:`_follow_damaged_rar5`, :meth:`_Rar3Walk._follow_damage`),
+    it confirm them (``_follow_damage`` of the RAR5 and the RAR 1.5-4 walk),
     and otherwise list the members before the damaged header
     (``RarArchive.damaged``). Any other :class:`CorruptionError` raised in the same
     place, except :class:`_RarHeaderSizeError`, still fails the open, and so does this

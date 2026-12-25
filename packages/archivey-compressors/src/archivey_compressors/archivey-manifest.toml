@@ -1,0 +1,64 @@
+# What archivey reads to find this package's codecs, before it runs any of its code.
+# archivey itself holds the same data for each, to recognise a file or a member where
+# this package is missing; tests/test_format_packages.py keeps the two equal.
+api = "1.0"
+
+# ``requires`` and ``speedups`` name modules, as Python imports them.
+[[codec]]
+name = "lz4"
+signatures = [
+    { offset = 0, hex = "04224d18" },
+    { offset = 0, hex = "02214c18" }, # the legacy format
+]
+handler = "archivey_compressors.lz4_codec:Lz4Handler"
+requires = ["lz4"]
+install_hint = "pip install archivey[recommended]"
+
+# No signature: a probe finds it, for a file whose name claims it.
+[[codec]]
+name = "br"
+extensions = [".brotli"]
+handler = "archivey_compressors.brotli_codec:BrotliHandler"
+probe = "archivey_compressors.brotli_codec:probe_brotli"
+requires = ["brotli"]
+install_hint = "pip install archivey[recommended]"
+
+[[codec]]
+name = "lzo"
+signatures = [{ offset = 0, hex = "894c5a4f000d0a1a0a" }]
+handler = "archivey_compressors.lzop_codec:LzopHandler"
+speedups = ["compress_utils"]
+
+[[codec]]
+name = "mozlz4"
+extensions = [".jsonlz4", ".baklz4"]
+signatures = [{ offset = 0, hex = "6d6f7a4c7a343000" }]
+handler = "archivey_compressors.mozlz4_codec:MozLz4Handler"
+requires = ["lz4"]
+install_hint = "pip install archivey[recommended]"
+
+[[codec]]
+name = "bz3"
+signatures = [{ offset = 0, hex = "425a337631" }]
+handler = "archivey_compressors.bzip3_codec:Bzip3Handler"
+requires = ["bz3"]
+install_hint = "pip install archivey[bzip3]"
+
+[[codec]]
+name = "sz"
+signatures = [{ offset = 0, hex = "ff060000734e61507059" }]
+handler = "archivey_compressors.snappy_codec:SnappyHandler"
+speedups = ["compress_utils", "cramjam", "google_crc32c", "crc32c"]
+
+# One raw LZ4 block, with no frame: a SquashFS block.
+[[method]]
+name = "lz4"
+handler = "archivey_compressors.lz4_block_codec:Lz4BlockHandler"
+requires = ["lz4"]
+install_hint = "pip install archivey[recommended]"
+
+# Raw LZO1X: a SquashFS block.
+[[method]]
+name = "lzo"
+handler = "archivey_compressors.lzo_codec:Lzo1xHandler"
+speedups = ["compress_utils"]

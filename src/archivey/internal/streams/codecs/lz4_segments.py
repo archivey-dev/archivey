@@ -31,7 +31,6 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.base import CodecParams
 from archivey.internal.streams.codecs.frame_segments import FrameSegments
-from archivey.internal.streams.codecs.lz4_codec import LZ4_FRAME_MAGIC
 from archivey.internal.streams.codecs.segments import (
     TRIAL_CHUNK,
     CountedReads,
@@ -58,6 +57,7 @@ if TYPE_CHECKING:
 
 __all__ = ["LZ4_SEGMENTS"]
 
+LZ4_FRAME_MAGIC = b"\x04\x22\x4d\x18"
 # The FLG byte: version 01 in the top two bits.
 _VERSION = 0x40
 _VERSION_MASK = 0xC0

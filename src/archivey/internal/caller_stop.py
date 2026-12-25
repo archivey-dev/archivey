@@ -49,6 +49,7 @@ import os
 import site
 import sys
 import sysconfig
+import threading
 from collections.abc import Callable, Iterator
 from types import FrameType
 from typing import Any, ParamSpec, TypeVar, cast
@@ -195,7 +196,22 @@ def _library_dirs() -> tuple[str, ...]:
 
 
 _LIBRARY_DIRS = _library_dirs()
+# The folders of the plugin packages archivey found installed and loaded, each with a
+# separator at its end: an editable install keeps its files outside the folders above.
+_plugin_dirs: tuple[str, ...] = ()
+_adding_plugin = threading.Lock()
 _caller_files: dict[str, bool] = {}
+
+
+def add_plugin_package(folder: str) -> None:
+    """Count the code in ``folder``, an installed plugin package's own, as a library's:
+    a stop passes its recovery as the carrier wherever the package is installed."""
+    global _plugin_dirs
+    folder = os.path.join(os.path.abspath(folder), "")
+    with _adding_plugin:  # two threads may each load a package
+        if folder not in _plugin_dirs:
+            _plugin_dirs = (*_plugin_dirs, folder)
+            _caller_files.clear()
 
 
 def _is_caller_code(frame: FrameType) -> bool:
@@ -208,7 +224,8 @@ def _is_caller_code(frame: FrameType) -> bool:
         if filename.startswith("<"):
             known = False  # frozen modules, generated code
         else:
-            known = not os.path.abspath(filename).startswith(_LIBRARY_DIRS)
+            path = os.path.abspath(filename)
+            known = not path.startswith(_LIBRARY_DIRS + _plugin_dirs)
         _caller_files[filename] = known
     return known
 
