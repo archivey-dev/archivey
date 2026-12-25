@@ -1072,7 +1072,7 @@ only as nested `.Z` streams, not as ISO.
   anchor, partition maps, the metadata partition, File Entries and File Identifiers
 - [`pycdlib`](https://github.com/clalancette/pycdlib), the reader until 0.6.0 and the
   suite's image writer
-- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md)
+- Specs: [`topics/detection.md`](../topics/detection.md)
 - Code: `archivey_disk_images/iso.py` (reader, raw-sector refusal) ·
   `archivey_disk_images/iso9660.py` (the ISO 9660, Joliet and Rock Ridge parser) ·
   `archivey_disk_images/udf.py` (the UDF parser) · `archivey_disk_images/cd_sectors.py`

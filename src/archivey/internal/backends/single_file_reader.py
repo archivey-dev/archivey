@@ -120,7 +120,7 @@ _TAIL_PEEK = 64 * 1024
 def _compression_exts() -> frozenset[str]:
     """Lowercased standalone-compression extensions, for the "strip vs append
     .uncompressed" rule in member-name inference. Read from the codecs registered now.
-    (The combined ``tar.gz``/``.tgz`` names are a format-detection concern, not
+    (The combined ``tar.gz``/``.tgz`` names are detection's concern, not
     single-file naming.)"""
     return frozenset(ext.lower() for c in single_file_codecs() for ext in c.extensions)
 
@@ -962,7 +962,7 @@ class SingleFileBackend(ReadBackend):
     each single-file codec when asked (``RAW_STREAMS``), and the detector reads the
     magic, extensions and content probes from the codecs too, so adding a standalone
     codec is a single ``StreamCodec`` subclass, or a ``register_codec()`` call (see
-    ``compressed-streams`` / ``format-detection``).
+    ``compressed-streams`` and ``dev-docs/topics/detection.md``).
     """
 
     FORMATS: tuple[ArchiveFormat, ...] = ()

@@ -197,9 +197,8 @@ class ExecutableCue(Enum):
     ``WEAK`` is the two- or four-byte prefix alone (``MZ``, ``\\x7fELF``, or ``#!``).
     It is enough to justify *looking* for an appended archive, but not enough to
     overrule a content probe: ``MZ`` is two bytes, and a genuine Brotli stream that
-    happens to start with them must still be detectable (``format-detection``:
-    "Executable-looking prefixes must not silently become a wrong stream format" is
-    outcome-shaped, not "disable Brotli on ``MZ``").
+    happens to start with them must still be detectable
+    (``dev-docs/topics/detection.md``, Guarantees).
 
     Mach-O is the exception: its magic raises **no** cue until the header parses,
     because ``ca fe ba be`` is also the Java class-file magic and a weak cue would
@@ -624,7 +623,7 @@ def overlay_start_of(source: BinaryIO) -> int | None:
     its current position, or ``None``; the position is restored.
 
     For the RAR, 7z, LHA, ARJ and CAB parsers' scans, which judge the candidate there
-    first, as detection does (``format-detection``, *Overlay start first*). One read of
+    first, as detection does (``dev-docs/topics/prefixed-archives.md`` §2). One read of
     the bytes the scan reads anyway.
     """
     position = source.tell()

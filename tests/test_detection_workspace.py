@@ -247,7 +247,7 @@ def _zip_of(members: dict[str, bytes]) -> io.BytesIO:
 def _assert_detection_seeks_are_cheap(
     seeks: list[MemberSeek], sizes: dict[int, int]
 ) -> None:
-    """Backward seeks: 0, not counting the exit restore (format-detection matrix).
+    """Backward seeks: 0, not counting the exit restore (``dev-docs/topics/detection.md`` §4.2).
 
     Each member here is freshly opened, so its entry position is 0. A stream may be
     seeked backward once, and only onto that entry position: the restore. Any other
