@@ -2755,8 +2755,8 @@ class ZipReader(BaseArchiveReader):
             except UnicodeDecodeError:
                 # The flag says UTF-8 and the bytes are not (a code-page name under a
                 # wrong flag): decoded the way an unflagged name that is not UTF-8 is,
-                # and reported (format-zip spec). The Unicode Path field stays unread,
-                # as for any flagged name.
+                # and reported (zip.md, "Name rules" 4). The Unicode Path field stays
+                # unread, as for any flagged name.
                 text, codec = self._names.decode_path(raw_name) or (
                     raw_name.decode("cp437"),
                     "cp437",
@@ -5216,8 +5216,8 @@ def _crc_is_digest(
     The pipe pass (``zip.forward_reader``) keeps its own rule for a bit-3 member:
     it verifies as it lists, so it lists a descriptor's CRC only once the CRC it
     computed matched, and a directory gets none until the central directory
-    arrives (``format-zip`` spec, "Two shapes read differently from a pipe"). A
-    pass that reads a directory's data checks it by this rule all the same
+    arrives (``zip.md``, "Pipe rules" 10). A pass that reads a
+    directory's data checks it by this rule all the same
     (``_PassData._crc_is_digest``)."""
     if aes is not None and aes.is_ae2:
         return False
