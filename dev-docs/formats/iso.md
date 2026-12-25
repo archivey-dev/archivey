@@ -730,7 +730,7 @@ only: the lock serialises parallel reads of one image.
 
 Nothing here is ISO-specific. Path safety, link handling, collisions and limits are the
 shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). Three ISO facts reach
+([`extraction.md`](../topics/extraction.md)). Three ISO facts reach
 it through member fields rather than code: `OTHER` members (device nodes, FIFOs, sockets)
 are skipped; superseded plain-ISO versions are not current and are not written; and
 records that share an extent are written once each, as separate files.
