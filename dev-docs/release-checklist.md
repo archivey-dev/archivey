@@ -184,7 +184,7 @@ operation slower, and the comparison against the previous tag is how that shows.
 - [x] `SECURITY.md` present with a disclosure path (required before any public
       “safe extraction” marketing).
 - [ ] `pyproject.toml` metadata: name, description, classifiers, URLs, extras ↔
-      capabilities (`packaging-and-extras` spec).
+      capabilities ([`packaging.md`](topics/packaging.md)).
 - [ ] Free-threading / platform support statement matches CI: the `3.13t` job runs
       the full suite on the zero-dep core, then again with the GIL-safe
       `[free-threaded]` extra (`docs/install.md`).

@@ -65,7 +65,7 @@ default listing: salvage mode goes on past damage that ends it.
 | An archive with no trailer, or with part of one, lists and reads, and reports `ARCHIVE_EOF_MARKER_MISSING`; `STRICT` refuses it | A complete tar written without a trailer and a tar cut exactly between two members are the same bytes, so neither "fine" nor "damaged" can be proved |
 | A zero block followed by a block that is not zero, after at least one member, is the same report with `expected_marker="second_zero_block"` | The members ended at the zero block, so the listing is whole. GNU tar and 7-Zip list it with a warning (DR-6; §6) |
 | A tar cut inside a header or inside member data raises `TruncatedError` when the walk or a read reaches the cut, whatever the policy. A read with a size returns the bytes before the cut, and the next read raises; a read with no size raises and returns nothing | The caller can keep what the archive has, and never takes part of a member for the whole |
-| The first non-zero byte after the trailer, up to 1 MiB past it, is reported as `ARCHIVE_TRAILING_DATA`, and nothing after it is listed. Zeros there are silent. `STRICT` refuses the archive | Zeros are the padding every `tar` writes. Other bytes can be a second archive, which the caller should know about (DR-3; §6). The limit keeps the check from decoding a tail of any size (DR-9) |
+| The first non-zero byte after the trailer, up to 1 MiB past it (4 MiB inside a compressor that can carry a checksum), is reported as `ARCHIVE_TRAILING_DATA`, and nothing after it is listed. Zeros there are silent. `STRICT` refuses the archive | Zeros are the padding every `tar` writes. Other bytes can be a second archive, which the caller should know about (DR-3; §6). The limit keeps the check from decoding a tail of any size (DR-9) |
 | When the bytes after the trailer are zeros, or there are none, a failed checksum of the compressed stream is never passed over in silence: the reader raises `CorruptionError`, or reports `DIGEST_UNVERIFIABLE` when it cannot tell whether the check passed ([End rules](#end-rules) 4 to 6) | On a compressed tar it is the only check over the members' data, and it can come after the last member is read |
 | A header that fails only its checksum is followed when the block that its size points at confirms it. The member lists, each read of it reports `MEMBER_HEADER_DAMAGED`, the members after it list, and the pass ends in `CorruptionError` ([Damaged header rules](#damaged-header-rules)) | One changed byte in a name should not cost every later member (DR-2). The report says that the header's other fields can be wrong too |
 
@@ -202,7 +202,8 @@ On a plain tar from a pipe, that buffer fills from what has arrived
 (`ArchiveSource.arrived_view`), while its own reads still gather a whole block. So a
 short tar whose writer keeps the pipe open opens at once, and its members can be read.
 The listing still waits at its end: the trailing-data scan reads up to 1 MiB past the
-trailer, so it waits for more bytes or for the end of the source
+trailer (4 MiB through gzip, bzip2, xz, zstd, LZ4, lzip or zlib), so it waits for more
+bytes or for the end of the source
 ([`docs/formats.md`](../../docs/formats.md#tar-and-compressed-tar)). A compressed tar
 from a pipe fills the same buffer from what the codec has decoded of what has arrived
 (`fill_arrived`, through the codec stream's `read_ahead`), so it opens at once too
@@ -283,12 +284,12 @@ is a promise.
    error: with no record padding, a checksum over the members is reached there.
 5. When the scan has met no byte that is not zero, and on a compressor whose format can
    hold a checksum of the whole stream or of its blocks, `DIGEST_UNVERIFIABLE` says why
-   the check over the members is not known to have passed: `trailing_scan_limit` (the 1
-   MiB ended first), `trailing_stream_truncated` (the stream was cut before its end) or
-   `trailing_decode_failed` (the tail does not decode, and it cannot be told whether the
-   bytes that failed belong to the members' stream). bzip2 and xz give a failed check
-   and junk the same error, so on them a failed check that is met after the trailer is
-   the last of these.
+   the check over the members is not known to have passed: `trailing_scan_limit` (the 4
+   MiB ended first; `tar -b 4096` pads up to 2 MiB), `trailing_stream_truncated` (the
+   stream was cut before its end) or `trailing_decode_failed` (the tail does not decode,
+   and it cannot be told whether the bytes that failed belong to the members' stream).
+   bzip2 and xz give a failed check and junk the same error, so on them a failed check
+   that is met after the trailer is the last of these.
 6. A check that the compressor reaches while the last member is read raises
    `CorruptionError` from that read. When the scan stops at a byte that is not zero,
    nothing is said about the checksum: the bytes can belong to a second compressed file
@@ -424,16 +425,19 @@ otherwise. Without `fallback_encoding` the fallback is UTF-8 with `surrogateesca
 the process locale's codec, so a listing does not depend on the locale. A name that
 went through the fallback emits `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used
 (`"surrogateescape"` when none was given), as every format does: a different
-`fallback_encoding` could change that name and no other. A PAX record is decoded
-strictly as UTF-8 first and falls back to the archive codec (with `surrogateescape`)
-only when that fails, so `fallback_encoding` changes a PAX name only when its bytes are
-not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header or in a global
-header before it that no later global header reset, declares no encoding and is read
-as a ustar field is. UTF-8 is
-tried before the codec for ASCII too, so an ASCII name never reaches it: `cp037` read
-`abc` as `/ÂÄ`, and `utf-16` failed the open. A codec that fails on bytes that are not
-UTF-8 (`utf-16` on an odd byte count, `utf-7` on a bad `+` shift, `idna`) gives way to
-the UTF-8 escape decode, as in ZIP, RAR and ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same rule.
+`fallback_encoding` could change that name and no other. With `fallback_encoding="auto"`
+the codec is guessed from the names and link targets so far
+(`internal/name_encoding.py`); `uname` and `gname` are neither guessed nor evidence. A
+PAX record is decoded strictly as UTF-8 first and falls back to the archive codec (with
+`surrogateescape`) only when that fails, so `fallback_encoding` changes a PAX name only
+when its bytes are not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header
+or in a global header before it that no later global header reset, declares no encoding
+and is read as a ustar field is. UTF-8 is tried before the codec for ASCII too, so an
+ASCII name never reaches it: `cp037` read `abc` as `/ÂÄ`, and `utf-16` failed the open.
+A codec that fails on bytes that are not UTF-8 (`utf-16` on an odd byte count, `utf-7`
+on a bad `+` shift, `idna`) gives way to the UTF-8 escape decode, as in ZIP, RAR and
+ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same
+rule.
 
 PAX records combine as GNU tar 1.35 combines them, which is not quite what POSIX says or
 what `tarfile` does; each difference below would frame or name a member differently from
@@ -774,7 +778,14 @@ opened from a path is checked against the file's size; one read from a stream is
 live against compressed bytes consumed, once `live_ratio_activation_threshold` (256 MiB)
 has been written, which is why a piped `.tar.gz` bomb stops mid-pass. The floor exists
 because a disk image whose data starts with a long blank run reads as a bomb until the
-data after that run arrives; from a path the same file passes on the whole-file ratio. A plain tar has nothing to decompress and is checked against the archive size. A member read through `open()` or `stream_members()` gets a ratio guard of its own only when it is sparse; every other member's data is its own bytes of the stream, and is counted toward the archive-wide total at its size (§6).
+data after that run arrives; from a path the same file passes on the whole-file ratio.
+The padding after the end-of-archive marker is left out of the number, as far as the
+trailing scan reads it, and the walk's buffer does not read into it when that would pass
+the limit, so padding does not change the verdict. A plain tar has nothing to decompress
+and is checked against the archive size. A member read through `open()` or
+`stream_members()` gets a ratio guard of its own only when it is sparse; every other
+member's data is its own bytes of the stream, and is counted toward the archive-wide
+total at its size (§6).
 
 **`extract_all` is one forward pass in both modes.** Random access does not list the
 archive first: `TarReader._list_before_extraction` leaves the listing to the pass,

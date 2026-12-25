@@ -1708,6 +1708,9 @@ decoder error after a read already returned bytes in the same call is held for t
 next read, so the prefix of a cut stream is kept; a seek, even a refused one, drops
 it. `max_ratio=None` turns it off. An `extract_all` call's decodes SHALL be held to the
 same reader limits: `limits=` holds no ratio field, so no call lifts or tightens it.
+The bounded look at what follows a TAR's trailer (at most 4 MiB and one read more) SHALL
+NOT count: a tape's padding is zeros, which compress about 1000:1, so counting it
+refused intact archives (DR-1, DR-4).
 
 #### Scenario: compressed container decode matrix
 

@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
+    from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 CodecSource = str | os.PathLike[str] | BinaryIO
 
@@ -590,8 +591,13 @@ class StreamCodec:
         return self.open_framed(source, params, config)
 
     def open_framed(
-        self, source: CodecSource, params: CodecParams, config: StreamConfig
-    ) -> BinaryIO:
+        self,
+        source: CodecSource,
+        params: CodecParams,
+        config: StreamConfig,
+        *,
+        owns_inner: bool = False,
+    ) -> DecompressorStream:
         """Decode ``source`` through :meth:`decompressor` (:class:`FramedDecoder`),
         after checking that the codec's library is installed and not excluded.
 
@@ -624,6 +630,7 @@ class StreamCodec:
             # declared seek demand; restart points alone keep the points a decode finds.
             file_index=config.seekable,
             source_origin=config.source_origin,
+            owns_inner=owns_inner,
         )
 
     def frame_check(self) -> FrameCheck | None:

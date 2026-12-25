@@ -403,6 +403,8 @@ class FramedDecoder(BaseDecoder):
         # ``_draining`` while its held-back output is still coming (``flush``).
         self._told_end = False
         self._draining = False
+        # A decode raised, or the input ended inside a stream (``damaged_unit_bit``).
+        self._failed = False
         # Past a stream's end: the source offset of the bytes after it, which a
         # damaged further stream's header starts in (``damaged_unit_bit``).
         self._after_stream: int | None = None
@@ -612,6 +614,7 @@ class FramedDecoder(BaseDecoder):
                         assert self.frame_checks is not None
                         self.frame_checks.note(False)
             except Exception as exc:
+                self._failed = True
                 # Bytes decoded before an error are handed back, not lost with it
                 # (``dev-docs/topics/member-streams.md`` §2): the next feed raises. That
                 # covers a damaged next stream's start too, after an earlier stream's
@@ -688,6 +691,7 @@ class FramedDecoder(BaseDecoder):
             self._pending_error = TruncatedError(
                 "File is truncated" if self._fed else "File is empty"
             )
+        self._failed = self._failed or self._pending_error is not None
         self._produced += len(output)
         return DecodeOut(output, points)
 
@@ -854,7 +858,8 @@ class FramedDecoder(BaseDecoder):
         """Once a decode raised, the source bit where the unit that failed starts:
         for a damaged further stream header (any codec this decodes), the bytes after
         the ended stream; within a stream, the failed unit's start where the
-        decompressor knows it (``unit_start``: bzip2 one block at a time). Else
+        decompressor knows it (``unit_start``: bzip2 one block at a time), or the
+        stream's start for a codec whose streams are frames (zstd, LZ4). Else
         ``None``, as once the stream ended cleanly. Salvage starts its search for
         the next segment there (``codecs.segments``)."""
         if self._done:
@@ -865,9 +870,28 @@ class FramedDecoder(BaseDecoder):
             at = self._after_stream
             return None if at is None else 8 * at
         unit = getattr(self._decomp, "unit_start", None)
-        if unit is None:
-            return None
-        return 8 * self._stream_comp + unit
+        if unit is not None:
+            return 8 * self._stream_comp + unit
+        return 8 * self._stream_comp if self._failed_in_frame else None
+
+    @property
+    def damaged_unit_offset(self) -> int | None:
+        """The output offset where the frame :attr:`damaged_unit_bit` names starts;
+        ``None`` for a codec whose units are not frames."""
+        if self._between and not self._done and self._frame_check is not None:
+            return self._produced
+        return self._stream_dec if self._failed_in_frame else None
+
+    @property
+    def _failed_in_frame(self) -> bool:
+        """Whether a decode failed inside a frame, of a codec that has them: one whose
+        streams each say whether they carry a check (``frame_check``)."""
+        return (
+            self._failed
+            and self._frame_check is not None
+            and not self._between
+            and not self._done
+        )
 
     @property
     def checks_every_byte(self) -> bool:
@@ -987,6 +1011,7 @@ def FramedDecompressorStream(
     plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
+    owns_inner: bool = False,
 ) -> DecompressorStream:
     """Decode a one-stream library decompressor's codec.
 
@@ -1014,4 +1039,5 @@ def FramedDecompressorStream(
         refuse_input_after_end=refuse_input_after_end,
         file_index=file_index,
         source_origin=source_origin,
+        owns_inner=owns_inner,
     )
