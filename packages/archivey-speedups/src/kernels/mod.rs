@@ -4,6 +4,7 @@
 
 pub mod adc;
 pub mod bcj2;
+pub mod brotli;
 pub mod crc16;
 pub mod error;
 pub mod filters;

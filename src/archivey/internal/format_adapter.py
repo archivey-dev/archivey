@@ -3816,9 +3816,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         if damage is None:
             # The kernel's CPIO writer counts the target's ending NUL in its size. No
             # target ends in one, so the NULs at the end are the writer's.
-            member.link_target = target.rstrip(b"\0").decode(
-                "utf-8", errors="surrogateescape"
-            )
+            member.link_target = self._reader_context.decode_name(target.rstrip(b"\0"))
         elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
             reason, message = self._locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)

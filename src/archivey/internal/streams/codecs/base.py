@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
     from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
+    from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 CodecSource = str | os.PathLike[str] | BinaryIO
 
@@ -594,8 +595,13 @@ class StreamCodec:
         return self.open_framed(source, params, config)
 
     def open_framed(
-        self, source: CodecSource, params: CodecParams, config: StreamConfig
-    ) -> BinaryIO:
+        self,
+        source: CodecSource,
+        params: CodecParams,
+        config: StreamConfig,
+        *,
+        owns_inner: bool = False,
+    ) -> DecompressorStream:
         """Decode ``source`` through :meth:`decompressor` (:class:`FramedDecoder`),
         after checking that the codec's library is installed and not excluded.
 
@@ -628,6 +634,7 @@ class StreamCodec:
             # declared seek demand; restart points alone keep the points a decode finds.
             file_index=config.seekable,
             source_origin=config.source_origin,
+            owns_inner=owns_inner,
         )
 
     def frame_check(self) -> FrameCheck | None:
@@ -851,10 +858,14 @@ class StreamCodec:
         ``requirement``, which is also what an absent package's error names."""
         return None
 
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
-        """What :attr:`~archivey.ArchiveReader.backends_used` lists for a decode, as
-        ``(kind, name)`` pairs: the optional package in use, or nothing for the
-        standard library (zstd names its module, ``compression.zstd`` on 3.14+)."""
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        """What :attr:`~archivey.ArchiveReader.backends_used` lists for a decode with
+        ``config``, as ``(kind, name)`` pairs: the optional package in use, or nothing
+        for the standard library (zstd names its module, ``compression.zstd`` on
+        3.14+)."""
+        del config
         library = self._excludable()
         return () if library is None else (("library", str(library)),)
 

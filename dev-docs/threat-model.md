@@ -1132,7 +1132,7 @@ writes itself) is exercised against mutated and coverage-guided input.
    libFuzzer's own `-timeout` and `-rss_limit_mb` bound those targets: unlike a Python
    alarm, they fire while the main thread is inside native code. The full partition runs
    on a change-guarded nightly and on `workflow_dispatch`, which the release gates use
-   (`.github/workflows/atheris-fuzz.yml`, `openspec/specs/testing-contract/spec.md`).
+   (`.github/workflows/atheris-fuzz.yml`, `dev-docs/fuzzing.md`).
    `atheris` is in the `fuzz` dependency group only.
 
 `pycdlib` before 1.22 looped forever when corrupt directory records formed a back-edge,
@@ -1450,16 +1450,21 @@ header it checks. A CPIO or ar walk over such a stream searches at every byte to
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
-them once in each header. Extraction resolves each member's parent from the destination
-root before it writes the member, because an earlier member can have changed the tree,
-and a dry run also walks each member's path from the scratch root to copy in what dest
-holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its
-members times its depth, and `PATH_MAX` is the only bound on the depth. A tar listing
-`a`, `a/a`, … 1000 levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and
-dry-runs in about 19 s (CPython 3.11). The directories a run creates under one member
-are resolved from their parent's answer instead, so a single member that deep costs
-about 0.2 s. Callers who need a time bound run archivey in a worker they can kill.
-Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
+them once in each header. The search for a 7z end header in the last 1 MiB (rule R4)
+runs on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
+signature. It parses a header at each `01 04` and `17 06`, about 13 µs each, too short
+to reach the cap on parse work: 1 MiB of nothing but those pairs costs about 7 s an open
+(CPython 3.11), against about 0.1 s for 2 MiB of random bytes. Extraction resolves each
+member's parent from the destination root before it writes the member, because an
+earlier member can have changed the tree, and a dry run also walks each member's path
+from the scratch root to copy in what dest holds there (`DryRun.bring_in`). Each is one
+`lstat` per level, so a tree costs its members times its depth, and `PATH_MAX` is the
+only bound on the depth. A tar listing `a`, `a/a`, … 1000 levels deep (14 KB gzipped at
+800 levels) extracts in about 6 s and dry-runs in about 19 s (CPython 3.11). The
+directories a run creates under one member are resolved from their parent's answer
+instead, so a single member that deep costs about 0.2 s. Callers who need a time bound
+run archivey in a worker they can kill. Public: [where the guarantees
+stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
@@ -1677,7 +1682,8 @@ from a pipe, or the furthest offset a seekable stream of unknown size has reache
 live rule waits for `live_ratio_activation_threshold` (256 MiB), so before that only the
 per-member rule holds reads from such a source. A container inside a compression stream
 (a `.tar.gz`) holds its whole decode, listing included, to the archive-wide ratio
-(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything; the stream
+(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything, all but the
+bounded look at a TAR's padding (`leave_out_padding`, about 4 MiB once); the stream
 `open_stream()` returns gets the same guard against its source's size
 (`core._hold_stream_to_ratio`: the size hint; else, when seeks are cheap, a seek to the
 end; else the bytes the codec has taken, the furthest offset on a source whose seek may
@@ -1779,8 +1785,8 @@ checked when it is read to the end, so a change there most often raises
 may come from the new file with no error. archivey records the advisory
 `SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
 Version pinning would close this for the stores that have versions; it is later work
-(fsspec-integration design §D7, tier 1). Accepted by the maintainer (2026-10-25, design
-§Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
+(the archived `fsspec-integration` design, D7). Accepted by the maintainer (2026-10-25,
+design §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
 changes](../docs/remote.md#if-the-remote-file-changes).
 
 ### A file system's own error can carry a URL's credentials
@@ -1790,9 +1796,8 @@ messages it writes itself (`display_url` in `internal/remote.py`). An I/O error 
 file system raises propagates unchanged
 ([DR-15a](design-rules.md#dr-15a-translate-archive-problems-let-io-problems-through)), so
 a missing object's `FileNotFoundError` can carry the URL as given, secrets included.
-Contract: `openspec/changes/fsspec-integration/specs/archive-reading/spec.md`
-§"OpenFile facts". Accepted by the maintainer (2026-11-11): rewriting another library's
-exceptions loses information. Public:
+Contract: `docs/remote.md` §"Credentials in URLs". Accepted by the maintainer
+(2026-11-11): rewriting another library's exceptions loses information. Public:
 [remote.md §Credentials in URLs](../docs/remote.md#credentials-in-urls).
 
 ## 5. Open design gaps
