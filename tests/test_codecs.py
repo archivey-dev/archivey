@@ -2104,7 +2104,7 @@ def _assert_hint_is_installable(message: str) -> None:
         (Codec.PPMD, "pyppmd"),
         (Codec.DEFLATE64, "inflate64"),
         pytest.param(Codec.BROTLI, "brotli", marks=requires("brotli")),
-        pytest.param(Codec.LZ4, "lz4_frame", marks=requires("lz4")),
+        pytest.param(Codec.LZ4, "lz4", marks=requires("lz4")),
         (Codec.ZSTD, "zstd"),
         pytest.param(Codec.BZIP3, "bzip3", marks=requires("bz3")),
     ],
@@ -2170,7 +2170,7 @@ def _pretend_installed(monkeypatch: pytest.MonkeyPatch, *packages: str) -> None:
 def _hooks_read_as_absent(deps: types.ModuleType, package: str) -> bool:
     """Whether ``deps`` has a hook for ``package`` and every hook reads as absent: a
     ``LazyOptional`` named ``package`` that is not available, or a module global named
-    ``package`` or ``package_*`` (an eager import such as ``lz4_frame``) that is None."""
+    ``package`` or ``package_*`` that is None."""
     hooks = [
         value
         for name, value in vars(deps).items()
@@ -2260,7 +2260,9 @@ def test_an_unused_package_reports_its_reason_on_every_channel(
     codec = stream_codec(Codec.LZ4)
     requirement = dataclasses.replace(codec.requirement, reason=reason)
     monkeypatch.setattr(codec, "requirement", requirement)
-    monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
+    monkeypatch.setattr(
+        codecs_module.deps, "lz4", codecs_module.deps.LazyOptional("lz4", present=False)
+    )
 
     with pytest.raises(PackageNotInstalledError) as ei:
         open_codec_stream(Codec.LZ4, io.BytesIO(b""))
@@ -2447,6 +2449,7 @@ def test_archivey_names_its_own_packages_by_the_member() -> None:
 # of its own, with why.
 _NOT_OPTIONAL_LIBRARIES = {
     "__pypy__": "PyPy's own module, for memory pressure",
+    "_zstd": "the standard library's, looked up only on 3.14+; names no package",
     "_typeshed": "type-checking stubs, imported only under TYPE_CHECKING",
     "typing_extensions": "the type checkers' override, imported only under TYPE_CHECKING",
     "tqdm": "the CLI's progress bar, a dependency of archivey-cli, not a decoder",

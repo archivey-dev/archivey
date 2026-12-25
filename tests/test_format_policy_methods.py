@@ -46,7 +46,7 @@ from tests.zip_legacy_build import (
 A = CompressionAlgorithm
 _FIXTURES = Path(__file__).parent / "fixtures"
 _DATA = b"a legacy member, " * 300
-_NO_LEGACY = ArchiveyConfig(formats=FormatPolicy(exclude={A.SHRINK, A.IMPLODE}))
+_NO_LEGACY = ArchiveyConfig(formats=FormatPolicy(exclude={A("shrink"), A("implode")}))
 
 
 @pytest.fixture
@@ -79,8 +79,8 @@ def _legacy_zip(*, descriptor: bool = False) -> bytes:
 
 
 def test_exclude_takes_compression_methods() -> None:
-    policy = FormatPolicy(exclude={A.IMPLODE, ContainerFormat("iso")})
-    assert policy.exclude == frozenset({A.IMPLODE, ContainerFormat("iso")})
+    policy = FormatPolicy(exclude={A("implode"), ContainerFormat("iso")})
+    assert policy.exclude == frozenset({A("implode"), ContainerFormat("iso")})
     # A method is about members, not the file opened.
     assert policy.allows(ArchiveFormat.ZIP)
     assert not policy.allows(ArchiveFormat("iso"))
@@ -138,14 +138,14 @@ def test_an_excluded_member_lists_but_does_not_open() -> None:
     with open_archive(io.BytesIO(_legacy_zip()), config=_NO_LEGACY) as reader:
         methods = {m.name: m.compression[0].algo for m in reader.members()}
         assert methods == {
-            "shrunk.txt": A.SHRINK,
-            "imploded.txt": A.IMPLODE,
+            "shrunk.txt": A("shrink"),
+            "imploded.txt": A("implode"),
             "stored.txt": A.STORED,
         }
-        for name, method in (("shrunk.txt", "SHRINK"), ("imploded.txt", "IMPLODE")):
+        for name, method in (("shrunk.txt", "shrink"), ("imploded.txt", "implode")):
             with pytest.raises(
                 UnsupportedFeatureError,
-                match=rf"CompressionAlgorithm\.{method}.*exclude= lists it",
+                match=rf"CompressionAlgorithm\('{method}'\).*exclude= lists it",
             ) as info:
                 reader.read(name)
             assert info.value.member_name == name
@@ -263,7 +263,7 @@ def test_the_common_preset_is_pinned() -> None:
         {C.ZIP, C.TAR, C.RAR, C.SEVEN_Z, C.RAW_STREAM} | {S.GZIP, S.BZIP2, S.XZ, S.ZSTD}
     )
     assert FormatPolicy.COMMON.exclude == frozenset(
-        {A.SHRINK, A.IMPLODE, A.REDUCE, A.DCL_IMPLODE}
+        {A("shrink"), A("implode"), A("reduce"), A("dcl_implode")}
     )
     assert FormatPolicy.COMMON.providers == {"archivey"}
     assert not FormatPolicy.COMMON.replace
@@ -295,7 +295,7 @@ def test_what_the_common_preset_opens(fmt: ArchiveFormat, allowed: bool) -> None
 def test_the_common_preset_refuses_legacy_zip_members() -> None:
     config = ArchiveyConfig(formats=FormatPolicy.COMMON)
     with open_archive(io.BytesIO(_legacy_zip()), config=config) as reader:
-        with pytest.raises(UnsupportedFeatureError, match="SHRINK"):
+        with pytest.raises(UnsupportedFeatureError, match="'shrink'"):
             reader.read("shrunk.txt")
         assert reader.read("stored.txt") == _DATA
 
@@ -311,10 +311,10 @@ def test_the_common_preset_refuses_legacy_zip_members() -> None:
         (A.DEFLATE, ArchiveFormat.TAR_GZ),
         (A.DEFLATE, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZLIB)),
         (A.LZMA, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZIP)),
-        (A.LZ4, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("mozlz4"))),
-        (A.LZO, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo"))),
-        (A.LZW, DOT_Z),
-        (A.BZIP3, ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3"))),
+        (A("lz4"), ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("mozlz4"))),
+        (A("lzo"), ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo"))),
+        (A("lzw"), DOT_Z),
+        (A("bzip3"), ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3"))),
     ],
     ids=lambda v: v.display_name if isinstance(v, ArchiveFormat) else v.name,
 )
@@ -325,7 +325,7 @@ def test_a_method_entry_refuses_a_file_compressed_with_it(
     assert not policy.allows(fmt)
     assert policy._refusal(fmt) == (
         f"ArchiveyConfig.formats does not allow {fmt.display_name}: exclude= lists "
-        f"CompressionAlgorithm.{method.name}, which {fmt.stream!r} decodes with."
+        f"{method!r}, which {fmt.stream!r} decodes with."
     )
 
 
@@ -427,7 +427,7 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
             "rpm/payload-xz.rpm", A.LZMA2, marks=requires("archivey_package_formats")
         ),
         ("squashfs/gzip.sqfs", A.DEFLATE),
-        ("squashfs/lz4.sqfs", A.LZ4),
+        ("squashfs/lz4.sqfs", A("lz4")),
         ("squashfs/xz.sqfs", A.XZ),
         ("squashfs/xz.sqfs", A.LZMA2),
         ("deb/hello-gzip.deb", A.DEFLATE),
@@ -450,7 +450,7 @@ def test_a_format_compressing_inside_itself_is_refused_at_open(
     its own block decoder)."""
     config = ArchiveyConfig(formats=FormatPolicy(exclude={method}))
     with (
-        pytest.raises(UnsupportedFeatureError, match=method.name),
+        pytest.raises(UnsupportedFeatureError, match=re.escape(repr(method))),
         open_archive(_FIXTURES / fixture, config=config) as reader,
     ):
         for member in reader.members():

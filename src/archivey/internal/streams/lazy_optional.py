@@ -35,8 +35,9 @@ class LazyOptional:
     program that imports archivey with them installed, even one that never opens a
     stream they decode. So :meth:`available` only looks the package up, and the import
     waits for :meth:`load`, which a codec calls when it opens a stream that needs it.
-    zstd and lz4 keep the GIL disabled and stay eager imports; compress-utils keeps it
-    disabled too, and is lazy only so that a program that never reads LZO skips it.
+    zstd, lz4 and compress-utils keep the GIL disabled. They are lazy so that a program
+    that never needs them skips them, and so that a package a policy turns off is not
+    imported.
 
     There is no lock: two threads in :meth:`load` at once both get the same module
     (the import system serialises the import), and every field write stores the value

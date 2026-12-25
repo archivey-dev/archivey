@@ -80,10 +80,9 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
-    LhaExtra,
     MemberType,
 )
-from archivey_legacy_formats import LHA
+from archivey_legacy_formats import LHA, LhaExtra
 from archivey_legacy_formats.lharc_decoder import DECODERS as _OLD_DECODERS
 from archivey_legacy_formats.lzh_decoder import (
     METHODS as _LZH_METHODS,
@@ -750,7 +749,9 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         comment = header.comment
         if header.level < 2 and b"\0" in raw:
             # Amiga LHA stores a file note after the name.
-            raw, comment = raw.split(b"\0", 1)
+            raw, note = raw.split(b"\0", 1)
+            # A NUL that only ends the name is no note, and hides no comment record.
+            comment = note or comment
         if header.directory:
             directory = header.directory.replace(b"\xff", b"/").rstrip(b"/")
             raw = directory + b"/" + raw if raw else directory
@@ -805,7 +806,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         elif method in _STORED:
             compression = (CompressionMethod(CompressionAlgorithm.STORED),)
         elif method in _LZH_METHODS or method[:3] == "-lh" or method[:3] == "-lz":
-            compression = (CompressionMethod(CompressionAlgorithm.LZH),)
+            compression = (CompressionMethod(CompressionAlgorithm("lzh")),)
         else:
             compression = (CompressionMethod(CompressionAlgorithm.UNKNOWN),)
         member = ArchiveMember(
@@ -859,18 +860,23 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         # A decoded member's probe decodes only the header, not a whole chunk: the
         # listing makes it for every MacLHA member.
         read = stream.read_head if isinstance(stream, _LzhStream) else stream.read
+        head = bytearray()
+
+        def probe(n: int) -> bytes:
+            data = read(n)
+            head.extend(data)
+            return data
+
         with stream:
-            head = b""
             try:
-                while len(head) < _MACBINARY_SIZE:
-                    data = read(_MACBINARY_SIZE - len(head))
-                    if not data:
-                        break
-                    head += data
+                # Counted toward the nested archives' decoded-byte cap.
+                self._context.skip_decoded(probe, _MACBINARY_SIZE)
+            except ResourceLimitError:
+                raise
             except ArchiveyError:
                 # A damaged member is not stripped; its read fails as it would.
                 return locator
-        wrapper = _macbinary_header(head, header)
+        wrapper = _macbinary_header(bytes(head), header)
         if wrapper is None:
             return locator
         fork, mac_type, creator = wrapper
@@ -941,8 +947,11 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         if locator.fork is not None:
             self._check_hidden_ratio(member, locator)
             # The CRC covers the whole wrapper, so the stream checks it itself.
-            unwrapped = _MacBinaryStream(stream, locator, self._crc16)
-            return MemberData(unwrapped, checked=True, bounded=True, ranges=span)
+            unwrapped = _MacBinaryStream(stream, locator, self._context, self._crc16)
+            # With both forks empty, only a read past the end reaches the CRC.
+            return MemberData(
+                unwrapped, checked=True, bounded=locator.fork > 0, ranges=span
+            )
         digests = (
             MemberDigest(
                 "crc16",
@@ -1110,10 +1119,15 @@ class _MacBinaryStream(io.RawIOBase):
     _inner: BinaryIO | _LzhStream | None = None
 
     def __init__(
-        self, inner: BinaryIO | _LzhStream, locator: _Location, crc: Crc16 = crc16
+        self,
+        inner: BinaryIO | _LzhStream,
+        locator: _Location,
+        context: ReaderContext,
+        crc: Crc16 = crc16,
     ) -> None:
         assert locator.fork is not None
         self._inner = inner
+        self._context = context
         self._crc = _Crc16(crc)
         self._expected = locator.crc
         self._skip = _MACBINARY_SIZE
@@ -1127,13 +1141,13 @@ class _MacBinaryStream(io.RawIOBase):
         return data
 
     def _drop(self, n: int) -> bool:
-        """Read and drop ``n`` bytes; ``False`` when the member ends first."""
-        while n:
-            data = self._take(min(n, _DATA_CHUNK))
-            if not data:
-                return False
-            n -= len(data)
-        return True
+        """Read and drop ``n`` bytes, which count toward the nested archives'
+        decoded-byte cap as the member's own do; ``False`` when the member ends
+        first."""
+        dropped = self._context.skip_decoded(
+            lambda k: self._take(min(k, _DATA_CHUNK)), n
+        )
+        return dropped == n
 
     @override
     def readable(self) -> bool:

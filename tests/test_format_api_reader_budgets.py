@@ -174,20 +174,24 @@ def test_a_decoded_count_must_be_an_int_of_0_or_more(n: object) -> None:
 
 
 def test_a_method_the_policy_allows_passes() -> None:
-    _context().check_compression_allowed(CompressionAlgorithm.LZFSE)
+    _context().check_compression_allowed(CompressionAlgorithm("lzfse"))
 
 
 def test_a_method_the_policy_excludes_is_refused() -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZFSE}))
-    with pytest.raises(UnsupportedFeatureError, match=r"LZFSE.*\.$"):
-        _context(config).check_compression_allowed(CompressionAlgorithm.LZFSE)
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude={CompressionAlgorithm("lzfse")})
+    )
+    with pytest.raises(UnsupportedFeatureError, match=r"'lzfse'.*\.$"):
+        _context(config).check_compression_allowed(CompressionAlgorithm("lzfse"))
 
 
 def test_a_method_decoded_by_an_excluded_one_is_refused() -> None:
     # LZFSE data holds LZVN blocks, so excluding LZVN turns LZFSE off too.
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZVN}))
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude={CompressionAlgorithm("lzvn")})
+    )
     with pytest.raises(UnsupportedFeatureError, match="decodes with"):
-        _context(config).check_compression_allowed(CompressionAlgorithm.LZFSE)
+        _context(config).check_compression_allowed(CompressionAlgorithm("lzfse"))
 
 
 # --- check_archive_ratio --------------------------------------------------------------

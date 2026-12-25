@@ -1624,7 +1624,9 @@ class ReaderContext:
         counts toward the same ``max_metadata_bytes``, what it decodes during this
         archive's listing counts toward the same ``max_decoded_bytes``, its decoders
         get the ``max_decoder_memory`` this archive's decoders left, and its
-        ``max_ratio`` is to the compressed size of the archive the caller opened.
+        ``max_ratio`` is to the compressed size of the archive the caller opened. It
+        reads names with the caller's ``encoding=`` when this format's handler sets
+        ``uses_encoding``, and otherwise as if none was given.
 
         Yield every span, in order, from :meth:`SequentialReader.walk` before taking
         the next one: the inner reader numbers its members as the outer listing will,
@@ -1665,8 +1667,9 @@ class ReaderContext:
         is a symlink at the path of a directory or of another symlink: where such a
         member lands depends on the members a caller extracts. Following the inner
         archive's symlinks costs one step per path segment against
-        ``ListingLimits.max_members``. Folders are relative to the listing's root, and
-        a rooted one or one with ``..`` raises ``PluginError``.
+        ``ListingLimits.max_members``. Folders are relative to the listing's root. A
+        rooted one, one with ``..``, an empty one, and a ``keep_out`` that is a single
+        ``str`` raise ``PluginError``.
 
         The caller's ``FormatPolicy`` holds as for :meth:`decompress`: a replaced
         format is read by its replacement, ``exclude_libraries`` and ``only_libraries``
@@ -2604,7 +2607,8 @@ def register_format(
     :attr:`FormatInfo.provider <archivey.detection.FormatInfo.provider>` and
     ``FormatPolicy(providers=)``. Without one, the format runs only in a call whose
     policy does not restrict providers: no value of ``providers=`` allows it.
-    ``"archivey"`` is refused.
+    ``"archivey"``, the name of an installed package that adds formats of its own, and
+    anything that is not a distribution name are refused.
 
     Raises ``ArchiveyUsageError`` when ``handler`` subclasses neither
     :class:`IndexedFormatHandler` nor :class:`SequentialFormatHandler`, when the format
@@ -3302,11 +3306,12 @@ class CodecHandler(ABC):
         it reads its header, then returns the data's decoded size when the headers
         prove it (the last block ends exactly at the end of the data), else ``None``.
 
-        archivey calls it once, when the caller declared seek demand
-        (``seekable=True``), and seeks from those blocks before any decode has
-        reached them. It takes the blocks one at a time and keeps a spaced subset
-        when there are very many, so yield each block rather than build a list: then
-        a file of millions of tiny blocks costs no more memory than one of a few.
+        archivey calls it at most once for a stream, when the caller declared seek
+        demand (``seekable=True``) and a seek needs the blocks, and seeks from them
+        before any decode has reached them. It takes the blocks one at a time and keeps
+        a spaced subset when there are very many, so yield each block rather than build
+        a list: then a file of millions of tiny blocks costs no more memory than one of
+        a few.
 
         Each block holds its offsets in the whole data and the state a decompressor
         built at it needs, as :attr:`CodecCall.restart` will pass it back. Yield
@@ -3317,8 +3322,8 @@ class CodecHandler(ABC):
         a block a decode reported before.
 
         ``source`` is at offset 0 of the compressed data, wherever a decode has
-        reached, and archivey puts it back afterwards. It can seek; read only headers
-        from it, and stop at the first header
+        reached, and archivey puts it back afterwards, also when the walk raises. It can
+        seek; read only headers from it, and stop at the first header
         that looks wrong: the blocks before it stand, and the decode raises when it
         gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
         raised from the walk, drops the whole index and reports
@@ -3362,7 +3367,8 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     :attr:`FormatInfo.provider <archivey.detection.FormatInfo.provider>` and
     ``FormatPolicy(providers=)``. Without one, the codec runs only in a call whose
     policy does not restrict providers: no value of ``providers=`` allows it.
-    ``"archivey"`` is refused.
+    ``"archivey"``, the name of an installed package that adds formats of its own, and
+    anything that is not a distribution name are refused.
 
     Raises ``ArchiveyUsageError`` when the stream format is registered already, when
     its value is a built-in's or another codec's, or when one of its extensions is

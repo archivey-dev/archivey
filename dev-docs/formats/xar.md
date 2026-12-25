@@ -291,11 +291,11 @@ here. Each rule is stated once, here.
   the archive's size, on extraction and on `open()` reads. ZIP and CAB refuse
   overlapping members as damage; XAR cannot, since a writer makes them.
 - **A file of an installer package.** `open_member` opens the payload again and calls
-  `open_nested`, which yields the one span asked for (`format-plugins`, "An indexed
-  reader reads an archive stored inside its archive"). The adapter mutes the inner
-  reader's reports on the way, since the listing delivered them, and parks the inner
-  walk when the member's stream closes, so `extract_all` and `stream_members()` read
-  each payload once more, not once per file.
+  `open_nested`, which yields the one span asked for ([an archive inside the
+  archive](../topics/plugin-interface.md#2-an-archive-inside-the-archive)). The adapter
+  mutes the inner reader's reports on the way, since the listing delivered them, and
+  parks the inner walk when the member's stream closes, so `extract_all` and
+  `stream_members()` read each payload once more, not once per file.
 - **pbzx** (`archivey_package_formats/pbzx.py`, the stream format `"pbzx"`). `pbzx`, a
   64-bit chunk size (Apple writes 16 MiB), then per chunk a 64-bit decoded size, a
   64-bit stored length and the bytes: stored when the two sizes are equal, else one xz
@@ -374,8 +374,8 @@ XAR's own is that its index is compressed XML:
 
 ## 6. Decisions
 
-- **A format of its own for packages:** the payloads are listed as a `.deb`'s tars are, and
-  `format="xar"` keeps the view of the plain XAR.
+- **A format of its own for packages:** the payloads are listed as a `.deb`'s tars are,
+  and `format="xar"` keeps the view of the plain XAR.
 - **Refuse an index with a tag of more than 65 536 pieces.** The limit on the index's
   size does not hold expat's memory.
 - **One stream for each member**, xz apart, whose format allows several (§2.3).

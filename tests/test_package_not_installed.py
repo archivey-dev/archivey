@@ -77,7 +77,11 @@ def test_a_format_refused_for_a_missing_package_names_it(
     """A ``.zst`` file with no zstd module: the open names the package, as data."""
     from archivey.internal.streams import codecs as codecs_module
 
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     # A zstd frame's magic, enough for detection; nothing past it is read.
     data = b"\x28\xb5\x2f\xfd" + bytes(16)
     with pytest.raises(PackageNotInstalledError) as exc_info:

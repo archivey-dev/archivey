@@ -648,7 +648,7 @@ def test_reader_context_decompress_reads_raw_lzo1x(
 ) -> None:
     plain = _PLAIN
     with registration_scope():
-        register_format(_compressed_plugin(CompressionAlgorithm.LZO))
+        register_format(_compressed_plugin(CompressionAlgorithm("lzo")))
         path = _compressed_archive(tmp_path, _literal_lzo1x(plain), plain)
         with open_archive(path) as reader:
             assert reader.read(reader.members()[0]) == plain
@@ -657,7 +657,7 @@ def test_reader_context_decompress_reads_raw_lzo1x(
 def test_raw_lzo1x_past_its_size_is_refused(decoder: str, tmp_path: Path) -> None:
     plain = _PLAIN
     with registration_scope():
-        register_format(_compressed_plugin(CompressionAlgorithm.LZO))
+        register_format(_compressed_plugin(CompressionAlgorithm("lzo")))
         # The archive says the member is shorter than what the data decodes to.
         path = _compressed_archive(tmp_path, _literal_lzo1x(plain), plain[:-10])
         with open_archive(path) as reader, pytest.raises(CorruptionError):
@@ -670,7 +670,7 @@ def test_raw_lzo1x_input_is_bounded_by_its_size(decoder: str, tmp_path: Path) ->
     plain = _PLAIN
     data = _literal_lzo1x(plain) + bytes(8 << 20)
     with registration_scope():
-        register_format(_compressed_plugin(CompressionAlgorithm.LZO))
+        register_format(_compressed_plugin(CompressionAlgorithm("lzo")))
         path = _compressed_archive(tmp_path, data, plain)
 
         def read() -> None:
@@ -725,7 +725,7 @@ def test_raw_lzo1x_needs_a_size(tmp_path: Path) -> None:
             offset, _ = locator
             return MemberData(
                 self._context.decompress(
-                    self._source.view(offset), CompressionAlgorithm.LZO
+                    self._source.view(offset), CompressionAlgorithm("lzo")
                 )
             )
 

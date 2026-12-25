@@ -319,10 +319,11 @@ both members before counting them as the same file.
 
 `ArchiveMember.extra` and `ArchiveInfo.extra` hold what only some formats store, such as
 `extra["gzip.original_filename"]` or `extra["deb.package"]`. Both are dicts. The same keys are also
-constants, such as `GzipExtra.ORIGINAL_FILENAME` and `DebExtra.PACKAGE` in `archivey.types`, and a
-type checker knows the type of a value you read with one. The format sections mention a key only
-when it matters for that format. The full list is on [`MemberExtra` and
-`ArchiveInfoExtra`](api.md#members-and-archive-details).
+constants, and a type checker knows the type of a value you read with one. A key is where its format
+is: `GzipExtra.ORIGINAL_FILENAME` in `archivey.types`, and `DebExtra.PACKAGE` in
+`archivey_package_formats`. The format sections mention a key only when it matters for that format.
+The full lists are on [`MemberExtra` and `ArchiveInfoExtra`](api.md#members-and-archive-details),
+and under [Format packages](api.md#format-packages).
 
 Some `ArchiveInfo.extra` keys come from data further into the archive, which archivey doesn't
 read when it opens the file. `extra["deb.package"]` is one: it is in a compressed tar inside the
@@ -431,13 +432,13 @@ from archivey.types import OptionalLibrary as L
 NO_DEFLATE64 = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.INFLATE64, "lz4"}))
 ```
 
-archivey then reads as if those packages weren't there. A Deflate64 member raises
-`PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
-file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
-to the standard library. The error's `missing` names the package, and its `reason` says the policy
-turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary] constant or a
-package's import name, which can be one only a plugin uses. The call refuses a name that neither
-archivey nor a registered plugin declares, so a typo can't leave a package on.
+archivey then reads as if those packages weren't there, and doesn't import them. A Deflate64 member
+raises `PackageNotInstalledError` when you open it, while the other members can still be read; a
+`.lz4` file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO`
+falls back to the standard library. The error's `missing` names the package, and its `reason` says
+the policy turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary]
+constant or a package's import name, which can be one only a plugin uses. The call refuses a name
+that neither archivey nor a registered plugin declares, so a typo can't leave a package on.
 `archivey.core.list_known_libraries()` lists the names archivey and the registered plugins declare.
 The setting only affects calls made with that config: other calls in the same program, on any
 thread, still use the package. `format_availability(fmt, config=...)` and
