@@ -325,6 +325,7 @@ def test_bzip2_auto_falls_back_when_the_child_cannot_import_rapidgzip(
 
 
 @requires_for("archivey_dmg", "dmg")
+@requires_for("archivey_compressors", "lz4", "brotli")
 @pytest.mark.parametrize(
     ("package", "code", "expected"),
     [
