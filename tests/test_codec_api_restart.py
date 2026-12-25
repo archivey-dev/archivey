@@ -16,6 +16,7 @@ from typing import ClassVar
 import pytest
 
 from archivey import ArchiveyUsageError, open_stream
+from archivey.exceptions import PluginError
 from archivey.formats import (
     BlockStart,
     CodecCall,
@@ -164,7 +165,7 @@ def test_a_decompressor_that_does_not_match_restart_points_is_refused(
     with registration_scope():
         register_codec(handler)
         with (
-            pytest.raises(ArchiveyUsageError, match="restart_points"),
+            pytest.raises(PluginError, match="restart_points"),
             open_stream(
                 io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=True
             ) as stream,
@@ -338,7 +339,7 @@ def test_a_block_start_that_is_not_in_the_data_is_refused(
     with registration_scope():
         register_codec(_BadReportHandler)
         with (
-            pytest.raises(ArchiveyUsageError, match=r"blk: block_starts\(\) reported"),
+            pytest.raises(PluginError, match=r"blk: block_starts\(\) reported"),
             open_stream(
                 io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=seekable
             ) as stream,
@@ -436,7 +437,7 @@ def test_a_report_that_is_not_a_block_start_is_refused() -> None:
     with registration_scope():
         register_codec(_NotBlockStartHandler)
         with (
-            pytest.raises(ArchiveyUsageError, match="tuple, not a BlockStart"),
+            pytest.raises(PluginError, match="tuple, not a BlockStart"),
             open_stream(io.BytesIO(blk_compress(*_BLOCKS)), format="blk") as stream,
         ):
             stream.read()
@@ -466,7 +467,7 @@ def test_a_block_reported_before_the_last_in_the_output_is_refused(
     with registration_scope():
         register_codec(_BackwardHandler)
         with (
-            pytest.raises(ArchiveyUsageError, match="blocks must come in order"),
+            pytest.raises(PluginError, match="blocks must come in order"),
             open_stream(
                 io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=seekable
             ) as stream,
@@ -504,7 +505,7 @@ def test_a_report_that_is_not_a_list_is_refused(
         register_codec(_NotListReportHandler)
         with (
             pytest.raises(
-                ArchiveyUsageError,
+                PluginError,
                 match=r"blk: block_starts\(\) must return a list of BlockStart, "
                 f"not {kind}",
             ),
@@ -537,7 +538,7 @@ def test_a_block_past_the_streams_output_is_refused_at_its_end(seekable: bool) -
     with registration_scope():
         register_codec(_FarAheadHandler)
         with (
-            pytest.raises(ArchiveyUsageError, match="past the stream's output"),
+            pytest.raises(PluginError, match="past the stream's output"),
             open_stream(
                 io.BytesIO(blk_compress(*_BLOCKS)), format="blk", seekable=seekable
             ) as stream,

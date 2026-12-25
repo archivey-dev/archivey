@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from archivey import open_archive
+from archivey.exceptions import PluginError
 from archivey.formats import ForwardStream, MemberSpan
 from archivey.internal.watched_take import take_watched
 from tests.nested_samples import FILES, jump_reads, shuffled
@@ -128,7 +129,7 @@ def test_a_walk_that_lists_other_members_is_refused(
         members = reader.members()
         assert reader.read(members[2]) == b"c"
         assert reader.read(members[1]) == b"b"
-        with pytest.raises(ValueError, match="when walked again"):
+        with pytest.raises(PluginError, match="when walked again"):
             reader.read(members[0])
 
 

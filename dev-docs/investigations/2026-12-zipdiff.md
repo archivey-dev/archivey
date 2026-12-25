@@ -78,22 +78,26 @@ that archivey warned about.
 
 ## Read without a report
 
-The shapes that Safest reads silently, and what each one needs.
+The shapes that Safest read silently in that first run, and what became of each.
 
 | Shape | ZIPs | What archivey reads | What others read | Status |
 | --- | --- | --- | --- | --- |
-| The local header gives other sizes than the directory, or zeros, with no data descriptor (A2) | 88 from a file | The directory's sizes. Where the directory says 0 bytes and the local header 8, that is an empty file | `unzip` or Java's stream reader goes by the local header | A gap: archivey already reports a local header with another name or method. A pipe refuses these |
-| The data descriptor and the directory both say 0 bytes stored, and the member holds data (A2) | 256 from a pipe | The data | `zipfile` and libzip: an empty file | A gap: a file read refuses these |
-| A Unicode Path extra field that a reader may skip or take: another version, a second one, a different one in the local header, or one beside a UTF-8 flag (A3-2, 3, 5, 6, 7) | 5 | The first field of the directory, if it is version 1 and matches the name, and no UTF-8 flag is set. 7-Zip agrees, except that it takes version 0 | Each tool has its own rule. Python, Java and Go read no such field | A gap: real writers store the field for a name that is not ASCII, and here it replaces one ASCII name with another |
+| The local header gives other sizes than the directory, or zeros, with no data descriptor (A2) | 88 from a file | The directory's sizes. Where the directory says 0 bytes and the local header 8, that is an empty file | `unzip` or Java's stream reader goes by the local header | Fixed by #2364: reported, as another name or method already was. A pipe refuses these |
+| The data descriptor and the directory both say 0 bytes stored, and the member holds data (A2) | 256 from a pipe | The data | `zipfile` and libzip: an empty file | Fixed by #2364: a pipe refuses these, as a file read does |
+| A Unicode Path extra field that a reader may skip or take: another version, a second one, a different one in the local header, or one beside a UTF-8 flag (A3-2, 3, 5, 6, 7) | 5 | The first field of the directory, if it is version 1 and matches the name, and no UTF-8 flag is set. 7-Zip agrees, except that it takes version 0 | Each tool has its own rule. Python, Java and Go read no such field | Fixed by #2364: reported. Real writers store the field for a name that is not ASCII, and here it replaces one ASCII name with another |
 | A directory attribute from a macOS creator (A4-9) | 1 | A file | Only Go: a directory | Agrees with the seven others |
 | Control characters (B2) | 46 | The name as stored | `unzip` drops the character | Names only |
 | A local member the directory leaves out, or one inside another's data (C1-1, C1-4, C5-15, 16, 47, 48, 65) | 7 from a file | The directory's members | Java's stream reader: the local members. For C1-4, 7-Zip and libzip too | By design: a file read does not search for unlisted members. A pipe reports them, and so does salvage mode (#2208) |
 | Data that looks like the end of the archive, inside a member (C1-2) | 1 | All three members, as every other tool | Java's stream reader stops early | Archivey is right |
-| Several end records, each in the comment of another (C2-2, C2-3) | 2 from a file | The last | 7-Zip: the first. libzip: the most consistent one | Fixed by #2278, open at the time |
-| Bytes in front of the directory, so that its stored offset and its position point at two directories (C4, C5-74) | 2 from a file | The one next to the end record, as `unzip` and Python do | Go and libzip: the one at the offset (C4). libarchive: a third content (C5-74) | A gap: both places can be checked with one small read |
-| ZIP64 records that contradict an end record that does not defer to them (C5-1 to 14, 33 to 46) | 28 from a file | The ZIP64 records, as Python, libzip and libarchive do | `unzip`, 7-Zip and Go: the end record, for some of them. Java's stream reader: the local members | A gap: a real writer stores the same values, or marks the field as deferred |
+| Several end records, each in the comment of another (C2-2, C2-3) | 2 from a file | The last | 7-Zip: the first. libzip: the most consistent one | Fixed by #2278 |
+| Bytes in front of the directory, so that its stored offset and its position point at two directories (C4, C5-74) | 2 from a file | The one next to the end record, as `unzip` and Python do | Go and libzip: the one at the offset (C4). libarchive: a third content (C5-74) | Fixed by #2364: reported, with one small read at the stored offset |
+| ZIP64 records that contradict an end record that does not defer to them (C5-1 to 14, 33 to 46) | 28 from a file | The ZIP64 records, as Python, libzip and libarchive do | `unzip`, 7-Zip and Go: the end record, for some of them. Java's stream reader: the local members | Fixed by #2364: reported. A real writer stores the same values, or marks the field as deferred |
 
-None of the gaps lets a file out of the destination or past a limit. They matter to a
+With #2278 and #2364, Safest reads 55 ZIPs silently from a file (B2, C1, C5 and A4-9) and
+48 from a pipe (B2, C1-2 and A4-9). A default read reports the fixed shapes and still
+writes the files, except that a pipe now refuses the 256 with a wrong stored size.
+
+None of the gaps let a file out of the destination or past a limit. They mattered to a
 caller who checks a ZIP with archivey and then hands it to another tool.
 
 A scan of 442 ZIP, JAR and wheel files on the build machine (145,100 members) found no

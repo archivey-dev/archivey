@@ -48,6 +48,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    PluginError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -143,7 +144,7 @@ def detail_of(exc: BaseException) -> str:
     """The text of a caught exception inside a new message: an archivey error's own
     message (unescaped, as written), a one-key ``KeyError``'s key, else ``str()``, or
     the type's name when that is empty, so that a message never ends at a colon."""
-    if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
+    if isinstance(exc, (ArchiveyError, ArchiveyUsageError, PluginError)):
         text = exc.raw_message
     elif isinstance(exc, KeyError) and len(exc.args) == 1:
         text = str(exc.args[0])

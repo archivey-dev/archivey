@@ -9,6 +9,7 @@ listing, member by member, and the default's diagnostics come first, unchanged.
 
 from __future__ import annotations
 
+import gzip
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -242,8 +243,70 @@ def test_cpio_after_a_clean_trailer_nothing_is_searched(tmp_path: Path) -> None:
     path = _write(tmp_path, raw + b"\0" * 12 + _cpio("newc")[0], "a.cpio")
     members, diagnostics, error = _read(path, salvage=True)
     assert error is None
-    assert len(members) == len(FILES)
+    assert members == _read(path)[0]
+    assert len(members) == 2 * len(FILES)
     assert not _found(diagnostics) and not _regions(diagnostics)
+
+
+@pytest.mark.parametrize("second", ["newc", "crc", "odc", "gzip"])
+def test_cpio_damage_in_the_first_of_several_archives(
+    tmp_path: Path, second: str
+) -> None:
+    """Salvage goes on past the damage and the trailer into the next archive."""
+    raw, offsets = _cpio("newc")
+    damaged = bytearray(raw)
+    damaged[offsets[2] + 10] = ord("z")
+    later = [("later/a", b"a" * 90), ("later/b", b"b" * 91)]
+    after = (
+        gzip.compress(_cpio("newc", later)[0])
+        if second == "gzip"
+        else _cpio(second, later)[0]
+    )
+    path = _write(tmp_path, bytes(damaged) + bytes(100) + after, "a.cpio")
+    members, _diagnostics, _error = _assert_add_only(path)
+    names = [n for i, (n, _d) in enumerate(FILES) if i != 2]
+    assert [m[0] for m in members] == [*names, "later/a", "later/b"]
+    assert members[-1][2] == later[1][1]
+
+
+@pytest.mark.parametrize("header", [0, 1])
+def test_cpio_damage_in_a_later_archive(tmp_path: Path, header: int) -> None:
+    """Its headers are searched for at its own alignment and in its own variant."""
+    raw, _offsets = _cpio("odc", [("one", b"1")])
+    later, offsets = _cpio("newc")
+    damaged = bytearray(later)
+    damaged[offsets[header] + 10] = ord("z")
+    path = _write(tmp_path, raw + bytes(-len(raw) % 4 + 1) + damaged, "a.cpio")
+    members, _diagnostics, _error = _assert_add_only(path)
+    names = [n for i, (n, _d) in enumerate(FILES) if i != header]
+    assert [m[0] for m in members] == ["one", *names]
+
+
+@pytest.mark.parametrize("second", ["cut", "corrupt", "no-archive"])
+def test_cpio_damage_on_both_sides_of_a_compressed_archive(
+    tmp_path: Path, second: str
+) -> None:
+    """The pass ends in the first damage, whatever the later archive ends in."""
+    raw, offsets = _cpio("newc")
+    damaged = bytearray(raw)
+    damaged[offsets[2] + 10] = ord("z")
+    first = bytes(damaged) + bytes(100)
+    _, _, alone = _read(_write(tmp_path, first, "first.cpio"), salvage=True)
+    whole = gzip.compress(_cpio("newc", [("later/a", b"a" * 90)])[0], mtime=0)
+    after, count = {
+        "cut": (gzip.compress(raw[:50], mtime=0), 0),
+        "corrupt": (whole[:-8] + bytes(8), 1),
+        "no-archive": (gzip.compress(b"z" * 500, mtime=0), 0),
+    }[second]
+    path = _write(tmp_path, first + after, "both.cpio")
+    members, _diagnostics, error = _read(path, salvage=True)
+    names = [n for i, (n, _d) in enumerate(FILES) if i != 2]
+    assert [m[0] for m in members] == [*names, "later/a"][: len(names) + count]
+    assert alone is not None and error is not None
+    assert type(error) is type(alone) and str(error) == str(alone).replace(
+        "first.cpio", "both.cpio"
+    )
+    assert isinstance(error.__cause__, CorruptionError)
 
 
 def test_cpio_damaged_first_header(tmp_path: Path) -> None:
@@ -1123,7 +1186,9 @@ def test_cpio_gz_probe_into_a_damaged_codec_tail_reads_as_the_end(
     raw = _newc("before.txt", b"b" * 8, 1) + b"\0" * 120 + bogus
     raw += _newc("good_after.txt", b"g" * 8, 2) + _newc("TRAILER!!!", b"", 0)
     raw += bytes(4096)
-    packed = bytearray(gzip.compress(raw))
+    # Stored, not deflated: what a damaged deflate tail decodes to depends on the zlib
+    # that wrote it, and zlib-ng's repeats the member before it.
+    packed = bytearray(gzip.compress(raw, compresslevel=0))
     packed[-20:] = b"\xff" * 20
     path = _write(tmp_path, bytes(packed), "a.cpio.gz")
     default = _read(path)[2]

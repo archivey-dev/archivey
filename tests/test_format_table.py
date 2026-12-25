@@ -37,7 +37,9 @@ from archivey.types import (
 _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
 
 
-@pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: e.handler.rpartition(":")[2])
+@pytest.mark.parametrize(
+    "entry", _ENTRIES, ids=[e.handler.rpartition(":")[2] for e in _ENTRIES]
+)
 def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
     # Core's table names code by path, so that registering imports no reader.
     assert isinstance(entry.handler, str)

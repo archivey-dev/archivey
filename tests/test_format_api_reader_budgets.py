@@ -16,13 +16,13 @@ import pytest
 
 from archivey import (
     ArchiveyConfig,
-    ArchiveyUsageError,
     FormatPolicy,
     ResourceLimitError,
     UnsupportedFeatureError,
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.exceptions import PluginError
 from archivey.formats import (
     MemberData,
     MemberRecord,
@@ -91,9 +91,7 @@ def test_no_metadata_limit_keeps_any_amount() -> None:
 
 @pytest.mark.parametrize("n", [-1, 1.5, True, "3"])
 def test_a_kept_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(
-        ArchiveyUsageError, match=r"charge_retained_metadata\(\) takes an int"
-    ):
+    with pytest.raises(PluginError, match=r"charge_retained_metadata\(\) takes an int"):
         _context().charge_retained_metadata(n, what="x")  # type: ignore[arg-type]
 
 
@@ -168,9 +166,7 @@ def test_what_a_one_pass_open_decodes_counts_too() -> None:
 
 @pytest.mark.parametrize("n", [-1, 1.5, False])
 def test_a_decoded_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(
-        ArchiveyUsageError, match=r"charge_listing_decoded\(\) takes an int"
-    ):
+    with pytest.raises(PluginError, match=r"charge_listing_decoded\(\) takes an int"):
         _context().charge_listing_decoded(n)  # type: ignore[arg-type]
 
 
@@ -239,7 +235,7 @@ def test_the_ratio_refusal_carries_the_readers_refusal_stamp() -> None:
 
 @pytest.mark.parametrize("n", [-1, 2.0, True])
 def test_a_ratio_total_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(ArchiveyUsageError, match=r"check_archive_ratio\(\) takes"):
+    with pytest.raises(PluginError, match=r"check_archive_ratio\(\) takes"):
         _context().check_archive_ratio(n, archive_size=1, what="x")  # type: ignore[arg-type]
 
 

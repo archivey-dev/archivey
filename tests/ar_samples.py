@@ -53,3 +53,16 @@ def gnu_ar(files: list[tuple[str, bytes]] = AR_FILES) -> tuple[bytes, dict[str, 
         offsets[key] = len(out)
         out += header(field, len(data)) + data + b"\n" * (len(data) & 1)
     return bytes(out), offsets
+
+
+def archive_with_offsets(
+    files: list[tuple[str, bytes]],
+) -> tuple[bytes, dict[str, int]]:
+    """An archive of ``files``, and the offset of each one's header by its name."""
+    out = bytearray(b"!<arch>\n")
+    offsets = {}
+    for name, data in files:
+        short = name.rsplit("/", 1)[-1].encode() + b"/"
+        offsets[short.decode()[:-1]] = len(out)
+        out += header(short, len(data)) + data + b"\n" * (len(data) % 2)
+    return bytes(out), offsets

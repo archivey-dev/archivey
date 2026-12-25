@@ -1128,7 +1128,8 @@ def test_rar5_solid_pass_without_a_password_check_still_checks_digests(
     password: PasswordInput,
 ) -> None:
     """The first member settles the password; a later member whose stored CRC32 does
-    not match its data fails."""
+    not match its data fails. Only the first member's own CRC judged the password (a
+    RAR archive can hold members under different ones), so the error names both causes."""
     data = bytearray(
         replace_password_checks(
             _fixture("encryption_solid__.rar").read_bytes(), "password"
@@ -1146,8 +1147,9 @@ def test_rar5_solid_pass_without_a_password_check_still_checks_digests(
         assert stream.read() == b"This is also secret"
         _, stream = next(pass_)
         assert stream is not None
-        with raises_corruption_not_truncation(match="crc32"):
+        with pytest.raises(EncryptionError, match="or the data damaged") as caught:
             stream.read()
+        assert "crc32" in str(caught.value.__cause__)
 
 
 @requires_binary("unrar")
@@ -5255,7 +5257,7 @@ def _close_unrar_owned(
         _FakeUnrarProc(rc),  # type: ignore[arg-type]
         named_member=named_member,
         has_verifiable_hash=has_verifiable_hash,
-        encrypted=encrypted,
+        password_in_doubt=lambda: encrypted,
     )
     stream.close()
 
@@ -5288,7 +5290,7 @@ def test_unrar_owned_stream_zero_length_read_is_not_end_of_file() -> None:
         io.BytesIO(b""),
         _FakeUnrarProc(11),  # type: ignore[arg-type]
         named_member=True,
-        encrypted=True,
+        password_in_doubt=lambda: True,
     )
     assert stream.read(0) == b""
     assert stream.readinto(bytearray()) == 0
@@ -5310,7 +5312,7 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_read(
         _FakeUnrarProc(rc),  # type: ignore[arg-type]
         named_member=True,
         has_verifiable_hash=True,
-        encrypted=True,
+        password_in_doubt=lambda: True,
     )
     with pytest.raises(EncryptionError):
         stream.read()
@@ -5329,6 +5331,31 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_close(
             has_verifiable_hash=True,
             encrypted=True,
         )
+
+
+@pytest.mark.parametrize("rc", [2, 3])
+def test_unrar_owned_stream_does_not_blame_a_confirmed_password(rc: int) -> None:
+    """With the password confirmed, no output is damage: the digest check says so, or,
+    without one, the exit code."""
+    _close_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
+    with raises_corruption_not_truncation(match="fatal or CRC"):
+        _close_unrar_owned(rc=rc, named_member=True)
+
+
+@pytest.mark.parametrize("rc", [2, 3])
+def test_unrar_owned_stream_names_both_causes_after_some_output(rc: int) -> None:
+    from archivey.internal.backends.rar.reader import _UnrarOwnedStream
+
+    stream = _UnrarOwnedStream(
+        io.BytesIO(b"some"),
+        _FakeUnrarProc(rc),  # type: ignore[arg-type]
+        named_member=True,
+        password_in_doubt=lambda: True,
+    )
+    with pytest.raises(EncryptionError, match="may be wrong, or the data damaged"):
+        stream.read()
+        stream.read()
+    stream.close()
 
 
 def test_unrar_owned_stream_maps_exit_10_for_named_open() -> None:
@@ -6324,12 +6351,12 @@ def test_rar4_lone_wrong_survivor_fails_on_its_crc(name: str) -> None:
     """A lone survivor of the probe is accepted, as one password is; the CRC catches it.
 
     No full check runs for a single survivor, so the read is what a single wrong
-    password gives: the member's CRC mismatches at its end.
+    password gives: the member's CRC mismatches at its end, which names both causes.
     """
     path = _fixture(name)
     with (
         open_archive(path, password=[_RAR4_PREFIX_SURVIVOR, "wrong"]) as archive,
-        pytest.raises(CorruptionError, match="Digest mismatch"),
+        pytest.raises(EncryptionError, match="may be wrong, or the data damaged"),
     ):
         archive.read("large1.txt")
 

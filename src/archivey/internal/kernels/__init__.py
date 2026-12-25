@@ -37,10 +37,12 @@ from archivey.internal.kernels._select import (
     kernels,
     panic_of,
 )
+from archivey.internal.kernels.child import ChildBlockDecompress
 from archivey.internal.overrides import override
 from archivey.speedups import (
     BlockDecompress,
     Crc16,
+    Crc32c,
     LzhDecompressor,
     LzhFactory,
     LzwDecompressor,
@@ -63,6 +65,7 @@ __all__ = [
     "BranchDecoder",
     "BranchFactory",
     "Crc16",
+    "Crc32c",
     "Filters",
     "KernelLease",
     "LzhDecompressor",
@@ -78,6 +81,7 @@ __all__ = [
     "brotli",
     "caused_by_panic",
     "crc16_arc",
+    "crc32c",
     "filters",
     "for_plugin",
     "is_panic",
@@ -235,6 +239,17 @@ def crc16_arc(excluded: LibrariesOff) -> Crc16 | None:
     from archivey.internal.kernels import rust
 
     return rust.crc16_arc(module)
+
+
+def crc32c(excluded: LibrariesOff) -> Crc32c | None:
+    """``crc32c``: the package's when it is installed and ``excluded`` leaves it on,
+    else ``None``. Snappy's reader has the Python one, and leaves core with it."""
+    module = kernels("crc32c", excluded)
+    if module is None:
+        return None
+    from archivey.internal.kernels import rust
+
+    return rust.crc32c(module)
 
 
 def zipcrypto(excluded: LibrariesOff) -> ZipCrypto:
@@ -495,23 +510,27 @@ def for_plugin(
     *,
     isolated: bool,
     lease: KernelLease,
+    codec: bool = False,
 ) -> object | None:
     """The kernel ``name`` for a plugin, or ``None`` when its Python decoder must run:
     archivey-speedups is missing, too old for it, or excluded, or no decoder child can
-    run it under ``isolated``. A usage error for a name that is not a
-    :data:`~archivey.speedups.SpeedupName`."""
+    run it under ``isolated``. A :class:`~archivey.exceptions.PluginError` for a name
+    that is not a :data:`~archivey.speedups.SpeedupName`, marked as the codec's own when
+    ``codec`` is true."""
     if name not in get_args(SpeedupName):
-        from archivey.exceptions import ArchiveyUsageError
+        from archivey.exceptions import PluginError
+        from archivey.internal.plugin_errors import codec_plugin_error
         from archivey.terminal import quoted
 
         names = ", ".join(quoted(n) for n in get_args(SpeedupName))
-        raise ArchiveyUsageError(
-            f"no speedup is named {quoted(str(name))}; the speedups are {names}"
-        )
+        message = f"no speedup is named {quoted(str(name))}; the speedups are {names}"
+        raise codec_plugin_error(message) if codec else PluginError(message)
     # Every branch asks for the package alone and never loads a Python twin: the
     # twin of a plugin's kernel leaves core with the plugin, so core may not have it.
     if name == "crc16_arc":
         return crc16_arc(excluded)
+    if name == "crc32c":
+        return crc32c(excluded)
     if name == "lzw":
         make = lzw(excluded, isolated=isolated)
         return None if make is None else lease.track(make)
@@ -520,10 +539,14 @@ def for_plugin(
         return None
     from archivey.internal.kernels import rust
 
-    if name == "lzo1x":
-        return rust.lzo1x_decompress(module)
-    if name in ("adc", "lzfse", "lzvn"):
-        return rust.apple_lz_decompress(module, name)
+    if name in ("lzo1x", "adc", "lzfse", "lzvn", "snappy"):
+        decompress = getattr(module, name).decompress
+        if isinstance(decompress, ChildBlockDecompress):
+            # One child for all the blocks of the call site, not one for each.
+            lease.add(decompress.hold())
+        if name == "lzo1x":
+            return rust.lzo1x_decompress(module)
+        return rust.block_decompress(module, name)
     stream = {
         "brotli": rust.BrotliDecompressor,
         "lzh": rust.LzhDecompressor,

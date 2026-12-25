@@ -354,7 +354,8 @@ def _zip_lzma_body(props: bytes) -> bytes:
 
 
 def test_zip_lzma_lc_lp_over_four_is_unsupported() -> None:
-    """format-zip: an LZMA member liblzma cannot decode is unsupported, not corrupt,
+    """An LZMA member liblzma cannot decode is unsupported, not corrupt
+    (``dev-docs/formats/zip.md``, Compressed data),
     as for a 7z LZMA coder; the same shared check decides both."""
     data = _build_minimal_zip(
         b"lc8.txt", _zip_lzma_body(_LZMA_LC8_PROPS), _PAYLOAD, method=14

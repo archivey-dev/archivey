@@ -53,6 +53,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    PluginError,
     ReadError,
     ResourceLimitError,
     TruncatedError,
@@ -1095,7 +1096,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         try:
             offsets = self.block_offsets()
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - None decodes from the start, the full check
             return None
@@ -1118,7 +1119,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 if not data:
                     break
                 window += data
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - as above
             window = bytearray()
@@ -1332,7 +1333,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         try:
             value, _ = self._call(RESUME, target, keep_parked=True)
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - a diagnostic probe never breaks a read
             return None
@@ -1352,7 +1353,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         try:
             value, _ = self._call(TELL_COMPRESSED, keep_parked=True)
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - a probe; None leaves the caller's check as it was
             return None
@@ -1377,7 +1378,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         if self._death is None and self._proc is not None:
             try:
                 self._known_offsets = self._offsets(OFFSETS_AVAILABLE)
-            except ArchiveyUsageError:
+            except (ArchiveyUsageError, PluginError):
                 raise
             except Exception:  # noqa: BLE001, S110 - the last index sent is still true
                 pass
