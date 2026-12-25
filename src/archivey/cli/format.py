@@ -422,7 +422,7 @@ def format_member_details(
 
 
 def format_access_summary(cost: CostReceipt) -> str:
-    """One-line human summary of ``CostReceipt`` for ``archivey info`` (Q5 / P14).
+    """One-line human summary of ``CostReceipt`` for ``archivey info``.
 
     Derived from the public open-time axes only — not accelerator install state
     (that lives in config / diagnostics, not the frozen receipt).
