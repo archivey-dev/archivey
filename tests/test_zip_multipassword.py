@@ -23,7 +23,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import PasswordRequest
-from archivey.diagnostics import EncryptedVerificationContext, SymlinkTargetContext
+from archivey.diagnostics import SymlinkTargetContext
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -180,29 +180,25 @@ def test_single_colliding_password_fails_a_forward_seek(compression: int) -> Non
         stream.read(1)
 
 
-def test_single_colliding_password_stored_seek_reports_unverified() -> None:
-    """A STORED member has no decoder to object, and a seek forfeits the CRC.
-
-    So the seek succeeds, and closing the stream reports that the bytes were never
-    checked (ADR 0014: a seek off the read frontier gives up the checksum).
-    """
+@pytest.mark.parametrize("target", [len(DATA) - 4, len(DATA)])
+def test_single_colliding_password_fails_a_stored_read_after_a_seek(
+    target: int,
+) -> None:
+    """A STORED member has no decoder to object, so the CRC alone tells. A seek forward
+    has to decrypt what it skips, and those bytes go into the CRC."""
     blob = build_zipcrypto_zip(
         RIGHT, NAME.encode(), DATA, compression=zipfile.ZIP_STORED
     )
     collider = find_check_byte_collision(blob, NAME, RIGHT)
 
-    with open_archive(io.BytesIO(blob), password=collider, seekable_members=True) as ar:
-        with ar.open(NAME) as stream:
-            stream.seek(len(DATA) - 4)
-            assert len(stream.read()) == 4
-        contexts = [
-            d.context
-            for d in ar.diagnostics.retained
-            if d.code is DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED
-        ]
-    (context,) = contexts
-    assert isinstance(context, EncryptedVerificationContext)
-    assert context.reason == "seek"
+    with (
+        open_archive(io.BytesIO(blob), password=collider, seekable_members=True) as ar,
+        ar.open(NAME) as stream,
+        pytest.raises(EncryptionError, match=UNCONFIRMED),
+    ):
+        stream.seek(target)
+        stream.seek(len(DATA) - 4)
+        stream.read()
 
 
 @pytest.mark.parametrize("compression", COMPRESSION_METHODS)
