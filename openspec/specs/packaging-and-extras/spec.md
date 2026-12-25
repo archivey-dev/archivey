@@ -384,6 +384,9 @@ Brotli, lzop, LZO, bzip3 and Snappy. Such a package:
   turns an offset behind a self-extracting stub into a file offset
   (`archivey.internal.sfx`), only the names that `tests/public_names.py` lists, and
   archivey SHALL keep those working for the oldest 0.7 release of the package;
+- SHALL define what only its formats have, as a third party's package does: a constant
+  for each format, and a class with each format's keys of `extra`
+  (`archivey_dmg.DmgExtra`);
 - SHALL have archivey's version, be published from the same tag, and depend on archivey
   with `~=` on that version, so that it installs beside its own minor of archivey only;
 - SHALL be in `[recommended]` and `[free-threaded]`, and so in `[all]` and
@@ -393,8 +396,13 @@ Brotli, lzop, LZO, bzip3 and Snappy. Such a package:
 archivey SHALL keep the format's name, extensions and signatures
 (`dev-docs/topics/plugin-packages.md`, the hint table), equal to what the package's
 manifest says, and SHALL name the format nowhere else in its source, except in the
-constants the format had. Those SHALL work for one minor release after the move, with a
-`DeprecationWarning` that names the package (DR-12a).
+constants the format had, on `ArchiveFormat`, `ContainerFormat`, `StreamFormat` and, for
+a compression method only the package decodes, `CompressionAlgorithm`. Those SHALL work
+for one minor release after the move, with a `DeprecationWarning` that names the package
+(DR-12a). `FormatPolicy(exclude=)` SHALL take such a method by its name
+(`CompressionAlgorithm("lzfse")`) whether the package is installed or not.
+`OptionalLibrary` keeps its constants: archivey's own extras install every library it
+names.
 
 Reason: core stays small, and archivey's own packages use what any plugin has, so the
 plugin interface is tried by real formats.
@@ -412,6 +420,8 @@ plugin interface is tried by real formats.
 | `pip install "archivey[bzip3]"`, then a `.bz3` or `.tar.bz3` is opened | It opens |
 | `pip install archivey-package-formats`, or `archivey[recommended]` | Each of them opens, with nothing imported or registered by the caller |
 | `ArchiveFormat.RPM`, `ContainerFormat.RPM`, and the constants of the others | The format's value, with a `DeprecationWarning` at the caller's line |
+| `CompressionAlgorithm.LZFSE`, and the other methods only a package decodes | `CompressionAlgorithm("lzfse")`, with the same warning |
+| `FormatPolicy(exclude={CompressionAlgorithm("shrink")})` with no package installed | Accepted, as with it |
 | `archivey[free-threaded]` with the package, an RPM read | GIL still disabled |
 | archivey and the package installed as wheels, with `-e`, or as zip files on the path | The package is found and reads (CI's `format-packages` job) |
 | Its manifest and the hint table differ, or its version and archivey's | `tests/test_format_packages.py` fails |

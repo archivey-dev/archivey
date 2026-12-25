@@ -63,10 +63,9 @@ from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
-    DmgExtra,
     MemberType,
 )
-from archivey_dmg import DMG, apfs, encrypted_image, hfsplus
+from archivey_dmg import DMG, DmgExtra, apfs, encrypted_image, hfsplus
 from archivey_dmg.listing import (
     ApfsData,
     ApfsWalk,

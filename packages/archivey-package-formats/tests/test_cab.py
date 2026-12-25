@@ -169,7 +169,7 @@ def test_every_method_lists_and_reads(case: str) -> None:
         expected = {
             "stored": CompressionAlgorithm.STORED,
             "mszip": CompressionAlgorithm.DEFLATE,
-        }.get(case, CompressionAlgorithm.LZX)
+        }.get(case, CompressionAlgorithm("lzx"))
         assert algo is expected
         assert not reader.diagnostics.retained
 
@@ -193,7 +193,7 @@ def test_cabextract_reads_what_the_test_writer_writes(
     [
         ("test_read_format_cab_1.cab", CompressionAlgorithm.STORED),
         ("test_read_format_cab_2.cab", CompressionAlgorithm.DEFLATE),
-        ("test_read_format_cab_3.cab", CompressionAlgorithm.LZX),
+        ("test_read_format_cab_3.cab", CompressionAlgorithm("lzx")),
     ],
 )
 def test_makecab_cabinets(fixture: str, method: CompressionAlgorithm) -> None:
@@ -507,7 +507,7 @@ def test_quantum_lists_but_does_not_read() -> None:
     raw = _cab(CabFolder("quantum", 10), [CabFile("q", b"data")])
     with open_archive(io.BytesIO(raw)) as reader:
         (member,) = reader.members()
-        assert member.compression[0].algo is CompressionAlgorithm.QUANTUM
+        assert member.compression[0].algo == CompressionAlgorithm("quantum")
         with pytest.raises(UnsupportedFeatureError, match="Quantum"):
             reader.read("q")
 

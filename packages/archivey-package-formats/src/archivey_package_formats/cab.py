@@ -135,8 +135,8 @@ _LZX = 3
 _METHODS = {
     _STORED: CompressionAlgorithm.STORED,
     _MSZIP: CompressionAlgorithm.DEFLATE,
-    _QUANTUM: CompressionAlgorithm.QUANTUM,
-    _LZX: CompressionAlgorithm.LZX,
+    _QUANTUM: CompressionAlgorithm("quantum"),
+    _LZX: CompressionAlgorithm("lzx"),
 }
 _READABLE = frozenset({_STORED, _MSZIP, _LZX})
 

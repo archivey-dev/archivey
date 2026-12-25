@@ -199,7 +199,7 @@ level or variant the same decoder reads.
 Every compressed block goes through `ReaderContext.decompress_block`, so archivey's
 decoder limits, library policy and process isolation apply; an LZ4 block is one raw
 `lz4.block` block, capped at the block's size. LZO blocks
-are raw LZO1X (`CompressionAlgorithm.LZO`), decoded by the codec a `.lzo` file uses:
+are raw LZO1X (`CompressionAlgorithm("lzo")`), decoded by the codec a `.lzo` file uses:
 `archivey-speedups` when it is installed (in the decoder child under `NATIVE_DECODERS`),
 then `compress-utils` when it is installed, in a child process under `NATIVE_DECODERS`,
 and otherwise archivey's port of the kernel's `lzo1x_decompress_safe`.

@@ -254,6 +254,9 @@ def _reads_full(stream: object) -> bool:
 
 
 # The walk steps ``ReaderContext.hold()`` tells apart (``_PluginAdapter._walk_step``).
+_LZ4 = CompressionAlgorithm("lz4")
+_LZO = CompressionAlgorithm("lzo")
+
 _LISTING = "listing"
 _REWALK = "rewalk"
 
@@ -686,7 +689,7 @@ class _PluginAdapter(BaseArchiveReader):
                 codec = codec_for_stream_format(method)
             except KeyError:
                 codec = None
-        elif block and method is CompressionAlgorithm.LZ4:
+        elif block and method == _LZ4:
             codec = Codec.LZ4_BLOCK
         else:
             codec = _PLUGIN_CODECS.get(method)
@@ -735,7 +738,7 @@ class _PluginAdapter(BaseArchiveReader):
         asks at open, then decodes blocks); a frame decode also needs ``lz4.frame``,
         which ``decompress()`` itself asks for."""
         codec: CodecId | None
-        if method is CompressionAlgorithm.LZ4:
+        if method == _LZ4:
             codec = Codec.LZ4_BLOCK
         else:
             codec = _PLUGIN_CODECS.get(method)
@@ -778,7 +781,7 @@ class _PluginAdapter(BaseArchiveReader):
         )
         # Only raw LZO1X and a raw LZ4 block take the size, as the most they decode
         # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
-        sized = method in (CompressionAlgorithm.LZO, CompressionAlgorithm.LZ4)
+        sized = method in (_LZO, _LZ4)
         with self._decompress(
             io.BytesIO(data),
             method,
@@ -825,7 +828,7 @@ class _PluginAdapter(BaseArchiveReader):
         params = CodecParams(
             single_stream=not is_stream and codec in (Codec.BZIP2, Codec.LZMA_ALONE)
         )
-        if is_plugin_name(method):
+        if isinstance(method, StreamFormat) and is_plugin_name(method):
             # A registered codec parses its own properties (``CodecCall``).
             params = CodecParams(unpack_size=size, properties=properties)
         if codec is Codec.LZMA or codec is Codec.LZMA2:
@@ -4680,14 +4683,14 @@ _PLUGIN_CODECS: dict[CompressionAlgorithm, Codec] = {
     CompressionAlgorithm.DEFLATE64: Codec.DEFLATE64,
     CompressionAlgorithm.BZIP2: Codec.BZIP2,
     CompressionAlgorithm.ZSTD: Codec.ZSTD,
-    CompressionAlgorithm.LZ4: Codec.LZ4,
-    CompressionAlgorithm.BROTLI: Codec.BROTLI,
+    CompressionAlgorithm("lz4"): Codec.LZ4,
+    CompressionAlgorithm("brotli"): Codec.BROTLI,
     CompressionAlgorithm.LZMA: Codec.LZMA,
     CompressionAlgorithm.LZMA2: Codec.LZMA2,
     CompressionAlgorithm.XZ: Codec.XZ,
-    CompressionAlgorithm.LZO: Codec.LZO,
-    CompressionAlgorithm.LZW: Codec.UNIX_COMPRESS,
-    CompressionAlgorithm.BZIP3: Codec.BZIP3,
+    CompressionAlgorithm("lzo"): Codec.LZO,
+    CompressionAlgorithm("lzw"): Codec.UNIX_COMPRESS,
+    CompressionAlgorithm("bzip3"): Codec.BZIP3,
 }
 
 

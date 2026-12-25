@@ -577,7 +577,11 @@ def test_adc_output_past_max_length() -> None:
 
 @pytest.mark.parametrize(
     "algo",
-    [CompressionAlgorithm.LZFSE, CompressionAlgorithm.LZVN, CompressionAlgorithm.ADC],
+    [
+        CompressionAlgorithm("lzfse"),
+        CompressionAlgorithm("lzvn"),
+        CompressionAlgorithm("adc"),
+    ],
 )
 def test_new_methods_can_be_excluded(algo: CompressionAlgorithm) -> None:
     policy = FormatPolicy(exclude=[algo])
@@ -586,7 +590,7 @@ def test_new_methods_can_be_excluded(algo: CompressionAlgorithm) -> None:
 
 
 def test_excluding_lzvn_excludes_lzfse_but_not_the_reverse() -> None:
-    lzfse, lzvn = CompressionAlgorithm.LZFSE, CompressionAlgorithm.LZVN
+    lzfse, lzvn = CompressionAlgorithm("lzfse"), CompressionAlgorithm("lzvn")
     no_lzvn = FormatPolicy(exclude=[lzvn])
     assert no_lzvn._excluded_methods((CompressionMethod(lzfse),)) == ((lzfse, lzvn),)
     no_lzfse = FormatPolicy(exclude=[lzfse])

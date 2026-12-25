@@ -214,7 +214,7 @@ def method_hint(site: Path) -> None:
         Codec.SHRINK,
         OWNER,
         stream=None,
-        method=CompressionAlgorithm.SHRINK,
+        method=CompressionAlgorithm("shrink"),
     )
 
 
@@ -649,7 +649,7 @@ def test_a_method_without_its_package_lists_and_is_refused(site: Path) -> None:
     with open_archive(_zip()) as archive:
         (member,) = archive
         assert member.name == "a.txt"
-        assert member.compression[0].algo is CompressionAlgorithm.SHRINK
+        assert member.compression[0].algo == CompressionAlgorithm("shrink")
         with pytest.raises(PackageNotInstalledError, match="pip install archivey-toz"):
             archive.read(member)
 
@@ -659,7 +659,7 @@ def test_a_method_without_its_package_lists_and_is_refused(site: Path) -> None:
 def test_the_package_s_method_decodes_the_members(site: Path) -> None:
     info = _install(site, _package(METHOD_MANIFEST))
     assert (info.status, info.formats) == (ProviderStatus.LOADED, ())
-    assert info.methods == (CompressionAlgorithm.SHRINK,)
+    assert info.methods == (CompressionAlgorithm("shrink"),)
     assert any("shrink (method)" in line for line in _provider_lines([info]))
     with open_archive(_zip()) as archive:
         assert "toz_plugin" not in sys.modules

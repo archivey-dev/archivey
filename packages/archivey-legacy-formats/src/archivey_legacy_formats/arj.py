@@ -81,14 +81,13 @@ from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
     ArchiveMember,
-    ArjExtra,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
     HashAlgorithm,
     MemberType,
 )
-from archivey_legacy_formats import ARJ
+from archivey_legacy_formats import ARJ, ArjExtra
 from archivey_legacy_formats.lzh_decoder import LzhReads, decompressor
 
 if TYPE_CHECKING:
@@ -690,9 +689,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         elif method == _METHOD_STORED:
             compression = (CompressionMethod(CompressionAlgorithm.STORED),)
         elif method in _METHODS_LZH:
-            compression = (CompressionMethod(CompressionAlgorithm.LZH),)
+            compression = (CompressionMethod(CompressionAlgorithm("lzh")),)
         elif method == _METHOD_FAST:
-            compression = (CompressionMethod(CompressionAlgorithm.ARJ_FAST),)
+            compression = (CompressionMethod(CompressionAlgorithm("arj_fast")),)
         else:
             compression = (CompressionMethod(CompressionAlgorithm.UNKNOWN),)
         unix = header.host_os in _UNIX_TIME_HOSTS

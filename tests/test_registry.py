@@ -805,7 +805,7 @@ def test_container_optional_codecs_match_method_tables() -> None:
 
         used[ContainerFormat("squashfs")] = {
             # An LZ4 method in a block call is one raw block.
-            Codec.LZ4_BLOCK if d is CompressionAlgorithm.LZ4 else _PLUGIN_CODECS[d]
+            Codec.LZ4_BLOCK if d == CompressionAlgorithm("lz4") else _PLUGIN_CODECS[d]
             for d in squashfs._DECODED_AS.values()
             if isinstance(d, CompressionAlgorithm)
         }

@@ -197,8 +197,8 @@ _THROUGH_ARCHIVEY: dict[int, CompressionAlgorithm | StreamFormat] = {
 # The in-house decoders: the ``FormatPolicy`` method each one serves, and its kernel
 # (archivey-speedups' when the call allows it, else archivey's Python decoder).
 _IN_HOUSE: dict[int, tuple[CompressionAlgorithm, Literal["adc", "lzfse"]]] = {
-    ADC: (CompressionAlgorithm.ADC, "adc"),
-    LZFSE: (CompressionAlgorithm.LZFSE, "lzfse"),
+    ADC: (CompressionAlgorithm("adc"), "adc"),
+    LZFSE: (CompressionAlgorithm("lzfse"), "lzfse"),
 }
 
 # The property list is read whole at open: nothing about the image is known without

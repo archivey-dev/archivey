@@ -63,10 +63,9 @@ from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
-    ArExtra,
     MemberType,
 )
-from archivey_package_formats import AR
+from archivey_package_formats import AR, ArExtra
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.

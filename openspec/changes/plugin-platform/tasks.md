@@ -444,9 +444,11 @@
   install of that extra alone opens `.bz3` and `.tar.bz3` on a supported platform;
   no extra named after a package; publish matrix rows; type checkers, fuzz
   targets and `--all-configs` cover each moved package
-- [ ] 5.6 The moved constants as deprecated aliases (13 containers, eight
+- [x] 5.6 The moved constants as deprecated aliases (13 containers, eight
   streams, their `ArchiveFormat` constants, the moved methods), clean under both type
-  checkers; importing archivey warns nothing
+  checkers; importing archivey warns nothing. *The 17 methods went last, together with
+  the classes of `extra` keys (`DmgExtra` and ten more), which no release had, so those
+  moved with no alias.*
 - [ ] 5.7 Spec deltas: `packaging-and-extras`, the moved format specs
 - [x] 5.8 Remove `openspec/changes/plugin-api`, which this change replaces, only
   after its requirements that survive are in `openspec/specs/` (review AG10): the
