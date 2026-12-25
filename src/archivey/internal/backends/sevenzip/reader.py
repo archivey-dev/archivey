@@ -1347,8 +1347,7 @@ class SevenZipReader(BaseArchiveReader):
             return outcome.archive
         if self._signature_error is not None:
             # No signature, and nothing else that says this is a 7z: only the name or
-            # ``format=`` did (``archive-reading``, "Salvage opens a format whose
-            # start is lost").
+            # ``format=`` did (``dev-docs/topics/salvage.md``).
             raise self._salvage_error() from error
         return empty_archive(SignatureInfo(0, 4, b"", SIGNATURE_HEADER_SIZE))
 

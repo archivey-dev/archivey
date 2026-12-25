@@ -1812,8 +1812,7 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 
 These rules are part of the guarantee about salvage mode: each numbered rule is a
 promise. What salvage mode does in every format (the limits, when it applies, how the
-error is raised) is in
-[`archive-reading`](../../openspec/specs/archive-reading/spec.md).
+error is raised) is in [`salvage.md`](../topics/salvage.md).
 
 1. Where the default's listing stops on damage, the volume is searched for the next
    header that passes its own checksum. The members found list after those of the
