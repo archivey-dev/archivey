@@ -85,6 +85,7 @@ this page describes how it works today and may change.
 | `bytes_read` never goes down, and can pass the size of the file, since some parts are read twice. `position` is where the read ended in the file | Which of the two to show is the caller's choice |
 | What `unrar` reads itself is not reported | archivey does not see it |
 | An exception that it raises stops the call and reaches the caller, and every later read of the file raises it again, also when an extraction goes on past failed members | It is a way to cancel |
+| A `StopIteration` that it raises, or that `on_diagnostic` or a password provider raises, arrives as a `RuntimeError` with the original as its cause | Out of a member iterator it would end the caller's loop as if there were no more members (DR-1, as in PEP 479) |
 
 ## 1. Link targets stored as data
 

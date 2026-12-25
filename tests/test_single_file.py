@@ -1496,7 +1496,7 @@ def test_open_with_accelerator_on_reports_a_zlib_header_rapidgzip_refuses(
     compressor = zlib.compressobj(zdict=b"dictionary bytes here")
     path = tmp_path / "data.zz"
     path.write_bytes(compressor.compress(b"payload") + compressor.flush())
-    with pytest.raises(CorruptionError):
+    with pytest.raises(UnsupportedFeatureError, match="preset dictionary"):
         open_archive(path, config=ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON))
 
 
