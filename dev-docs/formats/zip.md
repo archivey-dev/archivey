@@ -89,7 +89,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 
 | Guarantee | Why |
 | --- | --- |
-| A set that 7-Zip cuts (`name.zip.001` …, or `name.exe.001` … for a self-extractor) and one that Info-ZIP or WinZip writes in parts (`name.z01` …, `name.zip`) read as one archive, from any part. `ArchiveInfo.is_multivolume` is true, and `extra["zip.volume_count"]` of the archive has the number of parts | How a set is found is the same for every format (`archive-reading`) |
+| A set that 7-Zip cuts (`name.zip.001` …, or `name.exe.001` … for a self-extractor) and one that Info-ZIP or WinZip writes in parts (`name.z01` …, `name.zip`) read as one archive, from any part. `ArchiveInfo.is_multivolume` is true, and `extra["zip.volume_count"]` of the archive has the number of parts | How a set is found is the same for every format ([`volumes.md`](../topics/volumes.md)) |
 | With a part missing, the open raises `TruncatedError`. It names the parts that the names or the end record show to be missing, or says how many there should be. So does a part that is opened alone, and a list with another number of parts than the end record says | The data is cut, not damaged. Any other error would send the caller to look for the wrong thing |
 | A `name.zip` whose end record names one disk is read alone, whatever `.z01` lies beside it | The archive says what it is made of. The file beside it can be from another one |
 | An entry on a disk that the set does not have, or a directory on a disk after the end record's, raises `CorruptionError` | No part can be missing that would explain it |
@@ -592,7 +592,8 @@ not its ZIP structure, which is single-disk.
 #### Name rules
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
-`fallback_encoding="auto"` guesses is in `archive-reading`.
+`fallback_encoding="auto"` guesses is in
+[`topics/member-model.md`](../topics/member-model.md#2-guessed-names).
 
 1. A name with the UTF-8 flag (bit 11) reads as UTF-8 when its bytes are valid UTF-8.
 2. An unflagged name is the text of the central directory's Unicode Path field
@@ -904,7 +905,7 @@ where the directory would start. The signature is not checked.
 
 These rules are part of the guarantees about reading from a pipe: each numbered rule is
 a promise. They hold for `pipe=True` with any source. What holds for every format read
-so is in `archive-reading` and
+so is in [`topics/reading-members.md`](../topics/reading-members.md) and
 [`topics/access-modes.md`](../topics/access-modes.md#guarantees).
 
 1. `stream_members()` gives each member with what its local header has: no `mode`, host,
@@ -1511,7 +1512,7 @@ writing phase rather than edited around. The format-level fact it rested on surv
 
 These rules are part of the guarantee about salvage mode: each numbered rule is a
 promise. What salvage mode does in every format, and that it needs a seekable source, is
-in `archive-reading`.
+in [`topics/salvage.md`](../topics/salvage.md).
 
 1. The search looks for local headers in the bytes that nothing accounts for: neither a
    listed member, nor the directory, nor the end records. A header counts when it passes
