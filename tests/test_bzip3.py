@@ -281,7 +281,7 @@ def test_a_bad_block_header_comes_after_the_good_blocks_output(
     isolation: ProcessIsolation, chunk: int, tail: bytes | str
 ) -> None:
     """A block header that fails its checks raises only once every byte of the good
-    blocks before it is read (spec ``compressed-streams``)."""
+    blocks before it is read (member-streams.md §2)."""
     raw = (FIXTURES / "lines.txt.bz3").read_bytes()
     raw += raw if tail == "copy" else tail
     got = bytearray()

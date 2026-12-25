@@ -568,9 +568,9 @@ def test_sparse_1_0_map_is_weighed_against_max_metadata_bytes() -> None:
     ids=["bad-blocksize-byte", "junk-before-magic"],
 )
 def test_bzip2_accelerator_header_errors_are_typed(prefix: bytes) -> None:
-    """compressed-streams: 'Returned streams translate decompression errors' and
-    'An accelerator preserves the error contract of the path it replaces' (the
-    stdlib path raises CorruptionError/TruncatedError on the same bytes)."""
+    """member-streams.md: a decoder's failures are archivey's errors, and the same
+    ones with an accelerator (the stdlib path raises CorruptionError/TruncatedError on
+    the same bytes)."""
     import bz2
 
     good = bz2.compress(bytes(range(256)) * 64)
@@ -748,7 +748,7 @@ _CODEC_FORMATS = {
 def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
     codec: str, padding: int, streaming: bool
 ) -> None:
-    """compressed-streams: 'Decompressed output digests are verified at clean EOF'.
+    """member-streams.md: the read that reaches the end runs the checks.
     One flipped byte in a stored member body decodes cleanly, so only the stream
     checksum can see it. With a ``tar -b128`` record (64 KiB of zero padding after
     the trailer) the checksum is reached inside the trailing scan, which must raise
@@ -885,7 +885,7 @@ def test_damaged_further_gzip_member_is_not_called_unreached(
     reached. The scan cannot tell this failure from one in the members' own stream,
     so it would report ``DIGEST_UNVERIFIABLE`` (``trailing_decode_failed``) worded as
     "cannot be told". But ``b.gz``'s bytes before its failure come back whatever its
-    size (the stream decodes again to the failing byte; spec ``compressed-streams``),
+    size (the stream decodes again to the failing byte; member-streams.md §2),
     so the scan finds them past the end-of-archive marker first and reports
     ``ARCHIVE_TRAILING_DATA`` (``dev-docs/formats/tar.md`` §6). Not silent, and the
     listing stands. Random access checks the listing only.
@@ -919,7 +919,7 @@ def test_gzip_decode_failure_after_trailer_is_not_silent() -> None:
 
     The member is delivered before the failure in a stream pass and in random access
     alike: the bytes before a decode error do not depend on how the stream is read
-    (spec ``compressed-streams``), so only the scan reports it.
+    (member-streams.md §2), so only the scan reports it.
     """
     import gzip
 
@@ -1038,7 +1038,7 @@ def test_untyped_block_check_is_never_silent(codec: str, streaming: bool) -> Non
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_failed_bzip2_block_check_gives_none_of_its_bytes(streaming: bool) -> None:
-    """compressed-streams: a ``.tar.bz2`` whose one block fails its CRC, with every
+    """member-streams.md §2: a ``.tar.bz2`` whose one block fails its CRC, with every
     byte of its data intact, gives none of the block's bytes: the bytes a check
     refuses never reach the TAR walk."""
     payload = random.Random(1).randbytes(200_000)

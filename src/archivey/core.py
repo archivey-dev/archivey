@@ -1657,7 +1657,7 @@ def open_stream(
 ) -> ArchiveStream:
     """Open a single-file compressed stream and return a decompressing stream.
 
-    This is the compressed-streams entry point for a bare ``.gz`` / ``.bz2`` / ``.xz`` /
+    This is the entry point for a bare ``.gz`` / ``.bz2`` / ``.xz`` /
     … payload (no archive container). ``seekable`` is the same capability
     :func:`open_archive` spells ``seekable_members``; concurrency is not a concept here
     — the call returns exactly one stream — so there is no counterpart to

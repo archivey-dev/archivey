@@ -963,7 +963,7 @@ class SingleFileBackend(ReadBackend):
     each single-file codec when asked (``RAW_STREAMS``), and the detector reads the
     magic, extensions and content probes from the codecs too, so adding a standalone
     codec is a single ``StreamCodec`` subclass, or a ``register_codec()`` call (see
-    ``compressed-streams`` and ``dev-docs/topics/detection.md``).
+    ``dev-docs/formats/single-file.md`` and ``dev-docs/topics/detection.md``).
     """
 
     FORMATS: tuple[ArchiveFormat, ...] = ()

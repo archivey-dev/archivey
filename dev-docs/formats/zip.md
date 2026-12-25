@@ -1668,8 +1668,8 @@ fixture would skip on every machine that matters and prove nothing about the ref
   (`0x0017`) · §4.3.11 archive extra data record · §6 traditional encryption · §7 strong
   encryption · §8 splitting and spanning · Appendix D CP437
 - Specs: [`format-zip`](../../openspec/specs/format-zip/spec.md) ·
-  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
-  [`topics/detection.md`](../topics/detection.md)
+  [`member-streams.md`](../topics/member-streams.md) ·
+  [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/zip/reader.py` · `internal/backends/zip/forward_reader.py`
   and `internal/backends/zip/local_walk.py` (the forward pass) ·
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·

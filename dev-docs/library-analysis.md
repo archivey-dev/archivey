@@ -12,11 +12,11 @@ external origin — notably the native XZ parser, first implemented in
 only as provenance, not as a stand-in for the rationale.
 
 Archivey reads codecs through one uniform, pull-based stream layer
-(`compressed-streams`); format parsers compose those streams instead of calling codec
-libraries directly. Random access *inside* a compressed stream is a separate concern owned by
-[`topics/seeking.md`](topics/seeking.md). The packaging contract (which extra pulls
-which library) lives in `packaging-and-extras`; this doc explains the *reasoning* the
-extras encode.
+([`topics/member-streams.md`](topics/member-streams.md)); format parsers compose those
+streams instead of calling codec libraries directly. Random access *inside* a compressed
+stream is a separate concern owned by [`topics/seeking.md`](topics/seeking.md). The
+packaging contract (which extra pulls which library) lives in `packaging-and-extras`;
+this doc explains the *reasoning* the extras encode.
 
 ## How each candidate is scored
 
@@ -38,7 +38,7 @@ Two recurring notes:
   that decodes about 1 MiB or more again is reported. So "no efficient seeking" is a
   quality-of-implementation note, not a disqualifier.
 - **Container CRCs are a second integrity net.** Even when a codec does not detect corruption
-  itself, the `compressed-streams` verification stage checks the container-supplied digest
+  itself, the member verifier checks the container-supplied digest
   (e.g. a ZIP/7z member CRC32) over the decompressed bytes at clean EOF. Standalone single-file
   streams (`.gz`, `.zst`, …) without a member digest rely on the codec's own check.
 

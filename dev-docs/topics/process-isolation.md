@@ -28,15 +28,32 @@ Other pages own parts of this, and this page links them rather than repeating th
   [`investigations/process-isolation-overhead.md`](../investigations/process-isolation-overhead.md).
   This page gives no performance numbers ([`formats/README.md`](../formats/README.md)).
 
+## Guarantees
+
+What callers may rely on, with why each rule is worth keeping. The rest of this page
+describes how isolation works today and may change.
+
+| Guarantee | Why |
+| --- | --- |
+| **The setting changes where a decoder runs, never what it returns.** Every value gives the same bytes and the same errors for the same data. Under `NONE`, `AUTO` decodes with the standard library, and that differs from rapidgzip only for the shapes in [`docs/security.md`](../../docs/security.md) | A caller picks a value for safety or speed, and must not get another file with it |
+| **`NATIVE_DECODERS` covers every decode of archive data archivey runs**: member reads, the trial decodes of detection, password checks, seek indexes and end checks. Five decodes break this rule today and run in the caller's process ([known issue](../known-issues.md#native_decoders-five-decodes-run-in-the-callers-process-open)). Checksums and AES are not decoders, and may stay in the caller's process | One decode left outside would be the one a crafted file uses |
+| **A decoder that has to be isolated never runs in the caller's process instead.** When no child can start, the read raises `ResourceUnavailableError` naming `process_isolation`. The one fallback is rapidgzip chosen by `AUTO` under the default setting: the standard library decodes instead, with one warning | A caller who asked for isolation must hear that it is not there |
+| **`NONE` starts no child process to decode**. It never uses rapidgzip, so `use_rapidgzip=ON` with it is refused, and it accepts that damaged PPMd data, where pyppmd decodes it, can crash the caller's process | Some programs may not start processes. They have to know the price |
+| **How a child ended decides the error.** A crash is `CorruptionError`. Killed, as by the out-of-memory killer, is `ResourceUnavailableError`. Any other end is `ReadError`. The last two say nothing about the data. Every later read of that stream raises the same error | A caller may discard a damaged file. It must not discard a good one because the machine ran out of memory |
+| **One member's crash is not blamed on another.** A failure in a child that served earlier decoders is tried again in a fresh one, and only that result counts. If the fresh one disagrees about bytes already returned, the read raises `ReadError`, which says nothing about the data | Children are reused, and a decoder can damage its memory without crashing at once |
+| **Children do not outlive the interpreter.** After `fork`, using a stream whose decoder is in a child raises `ArchiveyUsageError`, and closing it leaves the parent's child alone | Two processes talking to one child would mix up their data |
+| **No setting limits how long a decoder runs, and a child is not a sandbox** | Said here so that nobody relies on it. A caller who needs a time limit runs archivey in a process of its own |
+
 ## At a glance
 
 - **Three settings.** `KNOWN_CRASHES` (the default) isolates the decoders that have been
   seen to crash, rapidgzip's DEFLATE family (`use_rapidgzip`) and pyppmd (every PPMd
-  member), and rapidgzip's bzip2 decoder (also `use_rapidgzip`) as a precaution, because
-  it comes from the same library. libbzip3 (every `.bz3` file) is isolated as a precaution
-  too: it is a young library with memory-safety fixes in its 2023 releases, and it decodes
-  in a child under every setting but `NONE`. `NATIVE_DECODERS` also isolates zlib, bz2,
-  lzma, zstd, lz4, brotli, inflate64 and compress-utils, and the trial decodes that
+  member, unless archivey-speedups decodes it), and rapidgzip's bzip2 decoder (also
+  `use_rapidgzip`) as a precaution, because it comes from the same library. libbzip3
+  (every `.bz3` file) is isolated as a precaution too: it is a young library with
+  memory-safety fixes in its 2023 releases, and it decodes in a child under every
+  setting but `NONE`. `NATIVE_DECODERS` also isolates zlib, bz2, lzma, zstd, lz4,
+  brotli, inflate64 and compress-utils, and the trial decodes that
   detection runs. `NONE` starts no child: pyppmd decodes in this process, and rapidgzip
   is not used at all (`AUTO` falls back to the standard library, and `ON` is refused
   when the config is built).

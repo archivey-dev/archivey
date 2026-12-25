@@ -1,14 +1,14 @@
 # Finding the failing byte when a file is decoded again (2026-11-11)
 
 On a source that can seek, a bounded read that meets a decoder error first hands back
-every byte the decoder gives before it (`compressed-streams` §"A file gets every byte
-before a decode error"). CPython's decoders drop the output of a call that raises, so
-`DecompressorStream._redecode_to_error` restarts a decoder at the last seek point and
-searches for the failing byte. Until this change the search asked for one output byte
-per call over a window of up to 1 MiB. That costs about 1 µs per byte in process, and a
-round trip per byte to a decoder child (PPMd, bzip3): about 0.1 ms here, and about 2 ms
-under the fuzzing harness, where a damaged 7z took 2.3 s per read and a 1 MiB window
-would take about 35 minutes.
+every byte the decoder gives before it
+([`member-streams.md`](../topics/member-streams.md) §2). CPython's decoders drop the
+output of a call that raises, so `DecompressorStream._redecode_to_error` restarts a
+decoder at the last seek point and searches for the failing byte. Until this change the
+search asked for one output byte per call over a window of up to 1 MiB. That costs about
+1 µs per byte in process, and a round trip per byte to a decoder child (PPMd, bzip3):
+about 0.1 ms here, and about 2 ms under the fuzzing harness, where a damaged 7z took 2.3
+s per read and a 1 MiB window would take about 35 minutes.
 
 Any search gives the same bytes: a probe of `k` bytes that gives all `k` moves the search
 past them on the same decoder; one that raises says the error is in those `k` bytes, and

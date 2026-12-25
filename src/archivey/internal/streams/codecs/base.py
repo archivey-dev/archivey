@@ -86,7 +86,7 @@ CodecSource = str | os.PathLike[str] | BinaryIO
 
 
 class Codec(Enum):
-    """The codecs the stream layer can decompress (the ``compressed-streams`` table).
+    """The codecs the stream layer can decompress.
 
     Single-file/TAR stream formats and 7z/ZIP folder coders both resolve to these.
     Filter-only entries (Delta, the BCJ family) are not opened standalone — they compose
@@ -321,7 +321,8 @@ _PROBE_PREFIX = DETECTION_LIMIT
 _PROBE_COMPLETENESS_OUTPUT = 64 * 1024
 
 # Optional bounded read-at callback for probes that follow a self-describing block chain
-# past the peeked prefix (``compressed-streams``). ``None`` means the caller declined.
+# past the peeked prefix (``dev-docs/formats/brotli.md`` §2.1). ``None`` means the
+# caller declined.
 ProbeReadAt = Callable[[int, int], bytes | None]
 ProbeReadAvailable = Callable[[int, int], tuple[bytes, bool] | None]
 
@@ -479,7 +480,7 @@ class StreamCodec:
     file extension are *derived* from ``stream_format`` (see the properties below). Instances
     are collected in the codec registry (``registry.stream_codecs()``), which the detector
     and the single-file reader read — so a new standalone codec is a single subclass, with
-    no edits to those consumers (see ``compressed-streams``). Container-only / filter-only codecs
+    no edits to those consumers. Container-only / filter-only codecs
     override just :meth:`decompressor`, or ``open`` + ``translate``.
 
     A codec whose library decodes one stream at a time, with the interface of

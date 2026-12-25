@@ -641,7 +641,8 @@ class BaseDecoder:
 # size gets every byte before the error, and a call there can be as large as 1 MiB:
 # fewer calls keep a clean ``read(1 MiB)`` within a few percent of one call per read,
 # where 64 KiB calls cost about 10% more (gzip, measured). On a pipe a read can get up
-# to ``_FEED_OUTPUT`` fewer bytes before an error (spec ``compressed-streams``).
+# to ``_FEED_OUTPUT`` fewer bytes before an error (``dev-docs/topics/member-streams.md``
+# §2).
 #
 # 64 KiB of input is also the measured plateau for per-call overhead on ZIP members
 # (``review/archive/2026-07-28-performance/residual-gap.md``).

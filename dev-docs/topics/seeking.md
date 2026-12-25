@@ -43,7 +43,8 @@ An index can be consistent with itself and still be wrong. A forward read catche
 *cold* seek, one that jumps over data nothing has decoded yet, goes where the index
 says, and can return bytes from the wrong place with no error, as the reference tools
 do. Checking it would mean decoding from the start, which is what the index is there to
-avoid. Accepted: [`threat-model.md`](../threat-model.md) O17.
+avoid. Accepted: [`threat-model.md`](../threat-model.md) O17. One lie is not believed: an
+index whose sizes add up to 0 does not make offset 0 the end, so a read there decodes.
 
 `docs/errors-and-diagnostics.md` says which checksums still run after a seek, and
 `ArchiveStream.verified` tells a program.
