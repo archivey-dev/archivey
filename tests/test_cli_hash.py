@@ -123,12 +123,19 @@ def test_sha256sum_checks_the_extracted_files(
     options: list[str], tmp_path: Path
 ) -> None:
     """The use the format is for, with the names that need an escape or exact bytes."""
+    version = subprocess.run(
+        ["sha256sum", "--version"], capture_output=True, check=True
+    ).stdout
+    # Ubuntu 26.04 has the uutils sha256sum, in a version that refuses an escaped name
+    # in a plain line, its own output included. Later uutils versions read it.
+    escaped: list[tuple[str, bytes | str | None]] = (
+        [("back\\slash", b"1"), ("new\nline", b"2")] if b"GNU" in version else []
+    )
     path = _tar(
         tmp_path / "t.tar",
         [
             ("a.txt", b"old"),
-            ("back\\slash", b"1"),
-            ("new\nline", b"2"),
+            *escaped,
             ("esc\x1b[31m", b"3"),
             ("bad\udcff", b"4"),
             ("dir/é (x) = y", b"5"),
@@ -147,7 +154,7 @@ def test_sha256sum_checks_the_extracted_files(
             target.write_bytes(data.read())
     run = _Run(path, *options)
     assert run.code == EXIT_OK, run.err
-    assert run.out.count(b"\n") == 7
+    assert run.out.count(b"\n") == 5 + len(escaped)
     check = subprocess.run(
         ["sha256sum", "--strict", "-c"],
         cwd=dest,
