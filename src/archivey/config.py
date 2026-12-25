@@ -235,7 +235,7 @@ class RarDecompressor(Enum):
     ``check_programs=False`` to avoid that."""
 
 
-# The string spellings of ``RarDecompressor``, for ``rar_decompressor``.
+# The string spellings of ``RarDecompressor``, for ``RarOptions(decompressor=)``.
 RarDecompressorStr = Literal["unrar", "unar", "auto", "none"]
 
 
@@ -856,10 +856,10 @@ class SpoolLimits:
 
     A source opened from a path is read in place and not copied, with two exceptions
     that are bounded here too. A RAR with a prefix before it (an SFX stub, say) read
-    with ``rar_decompressor='unar'`` is copied from where the RAR starts. And files
-    that must be linked into a temporary directory, which ``unar`` always reads from
-    and ``unrar`` needs for an explicit list of volumes it would not find by name, are
-    copied there when the system can make neither a symlink nor a hard link.
+    with ``RarOptions(decompressor="unar")`` is copied from where the RAR starts. And
+    files that must be linked into a temporary directory, which ``unar`` always reads
+    from and ``unrar`` needs for an explicit list of volumes it would not find by name,
+    are copied there when the system can make neither a symlink nor a hard link.
 
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.

@@ -69,7 +69,8 @@ A new code has to pass both questions:
   must not repeat `reader.cost`.
 - **Is there no result that could hold it?** Where a call returns a report with a row
   for each member, the row is the only place. If a caller then loses the way to stop on
-  it, the operation gets an option for that, as `AbortOn` is for extraction.
+  it, the operation gets an option for that, as `on_problem="stop"` is for
+  extraction.
 
 A code goes in a group in the release that adds it, and moves to another one only in a
 minor release. It goes into `STRICT` when it says that the archive's bytes contradict

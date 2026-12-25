@@ -42,8 +42,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, cast, overload
 
 # ``ArchiveyConfig`` and ``FormatInfo`` are imported ``X as X``: this module's signatures
-# name them, so they stay bound here , and the alias tells a type
-# checker that ``from archivey.core import ArchiveyConfig`` still works.
+# name them, so they stay bound here, and the alias tells a type checker
+# that ``from archivey.core import ArchiveyConfig`` still works.
 from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG as _DEFAULT_CONFIG,
     ArchiveyConfig as ArchiveyConfig,  # noqa: PLC0414

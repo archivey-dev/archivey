@@ -6,8 +6,9 @@ links to the page that explains it, where there is one.
 
 The most used names come straight from `archivey`: `open_archive`, the reader, member, format
 and policy types, and the errors you are most likely to catch. Every other name comes from its
-submodule, such as `from archivey.config import DecoderLimits`. Code written for 0.5
-or earlier that imports such a name from `archivey` itself needs the submodule's name instead.
+submodule, such as `from archivey.config import DecoderLimits`. Code that
+imports such a name from `archivey` itself, which 0.6 still allowed with a warning, needs the
+submodule's name instead.
 
 ## Opening
 

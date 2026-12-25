@@ -377,7 +377,8 @@ line. How to write the entry: see
   `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)` (use
   `format_options=[RarOptions(...)]`); `ArchiveyConfig(use_indexed_bzip2=)` (use
   `use_rapidgzip`); `ArchiveyConfig(on_diagnostic=)` (pass `on_diagnostic=` to the
-  call); and the old names of the merged diagnostic codes.
+  call); and the old names of the merged diagnostic codes. With those fields gone, the
+  later arguments of `ArchiveyConfig` move up, so pass them by keyword.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.

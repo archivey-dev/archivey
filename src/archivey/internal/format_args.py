@@ -64,7 +64,6 @@ from archivey.exceptions import (
 from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.open_names import (
     OpenName,
     _MovedConstant,
@@ -74,6 +73,7 @@ from archivey.internal.open_names import (
     is_core_name,
     is_plugin_name,
 )
+from archivey.internal.warning_site import caller_stacklevel
 from archivey.types import (
     _FORMAT_NAMES,
     ArchiveFormat,
