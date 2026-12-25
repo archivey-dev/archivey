@@ -359,23 +359,29 @@ def test_skipped_ranges_match_a_byte_map(seed: int) -> None:
 
     record = _SolidDecoded()
     skipped = bytearray(length)
-    end = 0
+    decoded = bytearray(length)
     for _ in range(12):
         others = [run() for _ in range(rng.randrange(3))]
-        claims = [rng.randrange(length) for _ in range(rng.randrange(2))]
+        claims = [
+            (claim.offset, claim.offset + claim.size)
+            for claim in (run() for _ in range(rng.randrange(2)))
+        ]
         asked = run()
         seen = bytearray(skipped)
+        reached = bytearray(decoded)
         for other in others:
             seen[other.start : other.offset] = b"\1" * (other.offset - other.start)
-        reach = max(end, *claims, *(o.offset + o.size for o in others), 0)
+            claims.append((other.start, other.offset + other.size))
+        for low, high in claims:
+            reached[low:high] = b"\1" * (high - low)
         own = seen.count(1, asked.offset, asked.offset + asked.size)
-        assert record.bytes_again(asked, others, claims) == own + max(
-            0, min(asked.offset, reach) - asked.start
-        )
+        prefix = reached.count(1, asked.start, asked.offset)
+        assert record.bytes_again(asked, others, claims) == own + prefix
         done = run()
         record.add(done)
         skipped[done.start : done.offset] = b"\1" * (done.offset - done.start)
-        end = max(end, done.offset + done.size)
+        stop = done.offset + done.size
+        decoded[done.start : stop] = b"\1" * (stop - done.start)
 
 
 def test_a_folder_of_one_member_keeps_no_decoder() -> None:
@@ -417,7 +423,7 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             kept = offset + wanted
             end = max(end, kept)
             record = real._solid_decoded[run.key]
-            assert record.end == end
+            assert record.decoded.count(0, size * _COUNT) == end
             assert real._solid_claims == {}
             if kept > (_COUNT - 1) * size:
                 kept = 0  # nothing further on: the decoder is closed

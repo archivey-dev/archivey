@@ -59,7 +59,7 @@ import io
 import zlib
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
@@ -349,9 +349,10 @@ class MemberVerifier:
         digest_error: Callable[[CorruptionError], ArchiveyError] | None = None,
     ) -> None:
         self._expected_size = expected_size
-        # Builds the error a digest mismatch raises in place of the plain
+        # Builds the error a length or digest verdict raises in place of the plain
         # ``CorruptionError``: under a password nothing confirmed, the
-        # wrong-password-or-damage ``EncryptionError`` (a plugin's ``INCONCLUSIVE``).
+        # wrong-password-or-damage ``EncryptionError`` (a plugin's ``INCONCLUSIVE``, a
+        # RAR 1.5-4 member).
         self._digest_error = digest_error
         # The inner stream never returns a byte past ``expected_size`` (a plugin's
         # ``MemberData.bounded``), so the over-run probe is skipped. A short stream
@@ -618,16 +619,26 @@ class MemberVerifier:
                     f"Digest mismatch for {algorithm!r}: stored value does not match the "
                     f"decompressed content."
                 )
-                if self._digest_error is None:
-                    raise CorruptionError(message)
-                # No local keeps the mismatch: the raised error's traceback holds this
-                # frame, and a kept error must not hold itself through it.
-                mismatch = CorruptionError(message)
-                error = self._digest_error(mismatch)
-                try:
-                    raise error from mismatch
-                finally:
-                    del mismatch, error
+                self._raise_mismatch(CorruptionError(message))
+
+    def _raise_mismatch(self, mismatch: CorruptionError) -> NoReturn:
+        """Raise ``mismatch``, a length or digest verdict, as ``digest_error`` maps it.
+
+        The names are dropped after the raise: the raised error's traceback holds this
+        frame, and a kept error must not hold itself through it.
+        """
+        try:
+            if self._digest_error is None:
+                raise mismatch
+            error = self._digest_error(mismatch)
+            try:
+                if error is mismatch:
+                    raise error
+                raise error from mismatch
+            finally:
+                del error
+        finally:
+            del mismatch
 
     def _record_read(self, data: bytes) -> None:
         """Advance logical position and furthest-read position after a returning read.
@@ -716,7 +727,8 @@ class MemberVerifier:
         """Run end-of-stream checks once (read path only — never called from close).
 
         Short bodies raise :class:`~archivey.exceptions.TruncatedError` and digest
-        mismatches raise :class:`~archivey.exceptions.CorruptionError`. A short body
+        mismatches raise :class:`~archivey.exceptions.CorruptionError`, unless
+        ``digest_error`` maps them (:meth:`_raise_mismatch`). A short body
         that also carries a hash raises ``TruncatedError`` (best-effort: shortfall vs
         digest mismatch are not always separable). Length / over-run use
         :attr:`_furthest_read_pos` (bytes actually read), not seek-updated ``_pos``.
@@ -783,21 +795,27 @@ class MemberVerifier:
                 if delivered < self._pos and resume is None:
                     # A seek jumped past the bytes read, and the data ended before its
                     # target: how many bytes there are is not known here.
-                    raise TruncatedError(
-                        "Decompressed content ended before its declared size of "
-                        f"{expected_size} bytes."
+                    self._raise_mismatch(
+                        TruncatedError(
+                            "Decompressed content ended before its declared size of "
+                            f"{expected_size} bytes."
+                        )
                     )
-                raise TruncatedError(
-                    f"Decompressed content ended after {delivered} of "
-                    f"{expected_size} expected bytes."
+                self._raise_mismatch(
+                    TruncatedError(
+                        f"Decompressed content ended after {delivered} of "
+                        f"{expected_size} expected bytes."
+                    )
                 )
             if past:
                 # The verdict on the bytes: a digest verdict left owed would raise it
                 # again from the first read after a seek back, wherever that read ends.
                 self._digest_checked = True
-                raise CorruptionError(
-                    "Decompressed content exceeds its declared size of "
-                    f"{expected_size} bytes."
+                self._raise_mismatch(
+                    CorruptionError(
+                        "Decompressed content exceeds its declared size of "
+                        f"{expected_size} bytes."
+                    )
                 )
             self._check_digests_if_complete()
             # Committed with the clean end: a digest that fails leaves the flag unset.

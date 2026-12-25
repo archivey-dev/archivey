@@ -39,6 +39,8 @@ from archivey.internal.open_names import (
     coerce_name,
     core_name,
     is_core_name,
+    moved_constant,
+    moved_name,
 )
 from archivey.internal.overrides import override
 
@@ -122,10 +124,12 @@ class ContainerFormat(OpenName):
     """A CPIO archive in any of its variants (binary, odc, newc, crc): an initramfs or
     an RPM payload, for example. Read in one forward pass, so from a pipe and inside a
     compression stream too."""
-    RPM: ClassVar[ContainerFormat] = core_name("rpm")
-    """An RPM package, binary or source: its files, listed from its header, with their
-    data from the CPIO payload that follows. Read in one forward pass, so from a pipe
-    too."""
+    RPM: ClassVar[ContainerFormat] = moved_name(
+        "rpm", package="archivey-package-formats", instead='ContainerFormat("rpm")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads RPM packages and has
+    their constant, ``archivey_package_formats.RPM``. Write ``ContainerFormat("rpm")``
+    here."""
     MAKESELF: ClassVar[ContainerFormat] = core_name("makeself")
     """A makeself self-extracting archive (a ``.run`` installer): a shell script that
     states where its payloads start, followed by one or more compressed TARs. Its
@@ -430,7 +434,12 @@ ArchiveFormat.ISO = ArchiveFormat(ContainerFormat.ISO, StreamFormat.UNCOMPRESSED
 ArchiveFormat.AR = ArchiveFormat(ContainerFormat.AR, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.DEB = ArchiveFormat(ContainerFormat.DEB, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.CPIO = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.RPM = ArchiveFormat(ContainerFormat.RPM, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.RPM = moved_constant(
+    "ArchiveFormat.RPM",
+    ArchiveFormat("rpm"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.RPM",
+)
 ArchiveFormat.MAKESELF = ArchiveFormat(
     ContainerFormat.MAKESELF, StreamFormat.UNCOMPRESSED
 )

@@ -125,6 +125,7 @@ from archivey.speedups import (
     BlockDecompress,
     BrotliFactory,
     Crc16,
+    Crc32c,
     LzhFactory,
     LzwFactory,
     LzxFactory,
@@ -1661,8 +1662,10 @@ class ReaderContext:
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
+    def speedup(self, name: Literal["crc32c"]) -> Crc32c | None: ...
+    @overload
     def speedup(
-        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn", "snappy"]
     ) -> BlockDecompress | None: ...
     @overload
     def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
@@ -1684,11 +1687,11 @@ class ReaderContext:
 
         ``None`` when archivey-speedups is not installed, too old for this speedup, or
         excluded by the caller's library policy, and, for a decoder (every name but the
-        ``"crc16_arc"`` checksum, which runs in this process under every setting),
-        under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child can run it. The
-        names and their interfaces are in :mod:`archivey.speedups`. archivey gives
-        back the decoder child of every object made from the result when the
-        reader closes. Another name raises ``ArchiveyUsageError``."""
+        ``"crc16_arc"`` and ``"crc32c"`` checksums, which run in this process under
+        every setting), under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child
+        can run it. The names and their interfaces are in :mod:`archivey.speedups`.
+        archivey gives back the decoder child of every object made from the result when
+        the reader closes. Another name raises ``ArchiveyUsageError``."""
         # Checked here, not by ``_while_open``: the decorator would hide the
         # overloads' signatures.
         closed = self._closed
@@ -1832,7 +1835,8 @@ class ReaderContext:
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
         which draws this budget itself. A member stream's bytes are not charged here.
 
-        Only bytes decoded while archivey lists the archive count: during a member
+        Only bytes decoded while archivey opens or lists the archive count, those of
+        the open with the first listing: during a member
         read the call does nothing, since the member's own limits hold there, and so
         it does in a context archivey did not build. ``nbytes`` is an ``int`` of 0 or
         more.
@@ -2542,7 +2546,7 @@ class ProviderStatus(Enum):
     point."""
 
     LOADED = "loaded"
-    """At least one of its formats is registered. None of its code need have run."""
+    """At least one of its formats or methods is registered. None of its code need have run."""
     NOT_LOADED = "not loaded"
     """This process does not load installed packages by itself, and has not named this
     one (:func:`load_provider`)."""
@@ -2568,11 +2572,16 @@ class ProviderInfo:
     status: ProviderStatus
 
     formats: tuple[ArchiveFormat, ...] = ()
-    """The formats registered from it."""
+    """The formats registered from it. A compressed file type is listed as the file of
+    its own, ``ArchiveFormat(ContainerFormat.RAW_STREAM, <stream>)``."""
 
     problems: tuple[str, ...] = ()
     """Why it is not loaded, or for a loaded one what was left out: a format whose name
     is taken, an extension another format has."""
+
+    methods: tuple[CompressionAlgorithm, ...] = ()
+    """The compression methods it decodes that only containers use, such as ZIP's
+    Shrink."""
 
 
 def list_providers() -> list[ProviderInfo]:
@@ -2752,10 +2761,28 @@ class CodecCall:
     state it was reported with. The input then starts at the block's first byte.
     ``None`` at the start of a stream."""
 
+    method_id: int | None = None
+    """For a ZIP member: its compression method's number. One codec may serve several:
+    Reduce is methods 2 to 5, and the number says which compression factor. ``None``
+    everywhere else: a file of the format, a member of another container, and data a
+    format reader passed to :meth:`ReaderContext.decompress`."""
+
+    method_flags: int = 0
+    """For a ZIP member: its general-purpose flags, whose bits 1 and 2 hold settings of
+    some methods (Implode's window and trees). ``0`` where :attr:`method_id` is
+    ``None``."""
+
+    input_runs_on: bool = False
+    """Whether the input goes on after the codec's data: a ZIP member read from a pipe,
+    with its sizes stored after it, is followed by the rest of the archive. A codec
+    whose data has no end marker cannot find its end there without :attr:`size`, and
+    refuses
+    it with ``UnsupportedFeatureError``."""
+
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,
-    # so ``fields()`` and ``asdict()`` show the documented five, while
+    # so ``fields()`` and ``asdict()`` show the documented ones, while
     # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
     # a default from the instance). A copied call asks with the caller's policy, and
     # what it hands out is given back with the stream.
@@ -2786,8 +2813,10 @@ class CodecCall:
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
+    def speedup(self, name: Literal["crc32c"]) -> Crc32c | None: ...
+    @overload
     def speedup(
-        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn", "snappy"]
     ) -> BlockDecompress | None: ...
     @overload
     def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...

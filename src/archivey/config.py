@@ -505,7 +505,8 @@ class ListingLimits:
     keeps its listing, so listing again decodes nothing. The bytes a caller reads from
     a member do not count, only those the reader decodes on its own: the header read
     at open, the data a walk passes over to reach the next header, the link targets it
-    reads. A 7z header stored compressed counts too, at open.
+    reads. A 7z header stored compressed counts too, at open, and so does what a format
+    plugin's reader says it decoded there.
 
     :attr:`DecoderLimits.max_ratio` already holds a listing's decode to a multiple of
     the archive's size; this is the absolute cap, for a large archive that compresses

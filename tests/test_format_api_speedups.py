@@ -370,18 +370,19 @@ def test_a_reader_whose_open_fails_gives_back_its_children(
         assert [c.closed for c in _FakeChild.made] == [1]
 
 
-def test_crc16_runs_in_process_when_no_decoder_child_can_run(
+def test_a_crc_runs_in_process_when_no_decoder_child_can_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A checksum runs in this process under every isolation setting, so
-    ``"crc16_arc"`` is handed out under ``NATIVE_DECODERS`` while the decoders,
-    with no decoder child to run them, are not."""
+    ``"crc16_arc"`` and ``"crc32c"`` are handed out under ``NATIVE_DECODERS`` while the
+    decoders, with no decoder child to run them, are not."""
 
     def crc(data: bytes, value: int = 0, /) -> int:
         return value
 
     monkeypatch.setattr(kernels, "kernels", lambda name, excluded: True)
     monkeypatch.setattr(kernels, "crc16_arc", lambda excluded: crc)
+    monkeypatch.setattr(kernels, "crc32c", lambda excluded: crc)
     monkeypatch.setattr(kernels, "decoding_kernels", lambda *a, **k: None)
     with registration_scope():
         register_codec(_AskingToyHandler)
@@ -394,7 +395,21 @@ def test_crc16_runs_in_process_when_no_decoder_child_can_run(
             assert stream.read() == b"hello"
     for asked in (_AskingReader.asked, _AskingToyHandler.asked):
         assert asked.pop("crc16_arc") is crc
+        assert asked.pop("crc32c") is crc
         assert set(asked.values()) == {None}
+
+
+# ``CodecCall``'s documented fields.
+_CALL_FIELDS = {
+    "size",
+    "properties",
+    "limits",
+    "probe_bound",
+    "restart",
+    "method_id",
+    "method_flags",
+    "input_runs_on",
+}
 
 
 def test_codec_call_stays_a_plain_record() -> None:
@@ -402,7 +417,7 @@ def test_codec_call_stays_a_plain_record() -> None:
     assert pickle.loads(pickle.dumps(call)) == call
     # The documented fields only. archivey's state for ``speedup()`` is an init-only
     # argument, which ``dataclasses.replace`` still carries over.
-    names = {"size", "properties", "limits", "probe_bound", "restart"}
+    names = _CALL_FIELDS
     assert {f.name for f in dataclasses.fields(CodecCall)} == names
     assert set(dataclasses.asdict(call)) == names
     get_type_hints(CodecCall)
@@ -629,7 +644,7 @@ def test_a_real_call_converts_to_json() -> None:
             assert stream.read() == b"hello"
     (call,) = _CapturingToyHandler.calls[-1:]
     as_dict = dataclasses.asdict(call)
-    assert set(as_dict) == {"size", "properties", "limits", "probe_bound", "restart"}
+    assert set(as_dict) == _CALL_FIELDS
     json.dumps(as_dict)
 
 

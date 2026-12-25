@@ -28,7 +28,7 @@ attribute archivey.ArchiveFormat.MOZLZ4 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.PBZX = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.PKG = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.RAR = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.RPM = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.RPM = <_MovedConstant>
 attribute archivey.ArchiveFormat.SEVEN_Z = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.SNAPPY = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.SQUASHFS = ArchiveFormat(...)
@@ -186,7 +186,6 @@ value archivey.ContainerFormat.ISO = 'iso'
 value archivey.ContainerFormat.AR = 'ar'
 value archivey.ContainerFormat.DEB = 'deb'
 value archivey.ContainerFormat.CPIO = 'cpio'
-value archivey.ContainerFormat.RPM = 'rpm'
 value archivey.ContainerFormat.MAKESELF = 'makeself'
 value archivey.ContainerFormat.SQUASHFS = 'squashfs'
 value archivey.ContainerFormat.XAR = 'xar'
@@ -198,6 +197,7 @@ value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+attribute archivey.ContainerFormat.RPM = <_MovedConstant>
 property archivey.ContainerFormat.name: str
 property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
@@ -1244,7 +1244,7 @@ field archivey.diagnostics.RegionSkippedContext.segment: int | None = None
 field archivey.diagnostics.RegionSkippedContext.volume_index: int | None = None
 method archivey.diagnostics.RegionSkippedContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.SalvageScanContext(_JsonSafeContext)
-init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
+init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header', 'second_copy'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
 field archivey.diagnostics.SalvageScanContext.archive_name: str | None = None
 field archivey.diagnostics.SalvageScanContext.confirmed: bool = False
 field archivey.diagnostics.SalvageScanContext.decoded_offset_known: bool = True
@@ -1252,7 +1252,7 @@ field archivey.diagnostics.SalvageScanContext.format: str = ''
 field archivey.diagnostics.SalvageScanContext.kind: Literal['salvage_scan'] = 'salvage_scan'
 field archivey.diagnostics.SalvageScanContext.member_id: int | None = None
 field archivey.diagnostics.SalvageScanContext.member_name: str = ''
-field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header'] = 'header_search'
+field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header', 'second_copy'] = 'header_search'
 field archivey.diagnostics.SalvageScanContext.offset: int = 0
 field archivey.diagnostics.SalvageScanContext.segment: int | None = None
 field archivey.diagnostics.SalvageScanContext.unchecked: tuple[str, ...] = ('position',)
@@ -1428,8 +1428,11 @@ field archivey.formats.BlockStart.input_offset: int
 field archivey.formats.BlockStart.output_offset: int
 field archivey.formats.BlockStart.state: Hashable = None
 class archivey.formats.CodecCall()
-init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None) -> None
+init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None, method_id: int | None = None, method_flags: int = 0, input_runs_on: bool = False) -> None
+field archivey.formats.CodecCall.input_runs_on: bool = False
 field archivey.formats.CodecCall.limits: DecoderLimits = <factory>
+field archivey.formats.CodecCall.method_flags: int = 0
+field archivey.formats.CodecCall.method_id: int | None = None
 field archivey.formats.CodecCall.probe_bound: int | None = None
 field archivey.formats.CodecCall.properties: bytes | None = None
 field archivey.formats.CodecCall.restart: BlockStart | None = None
@@ -1565,8 +1568,9 @@ method archivey.formats.ProbeContext.read_at(self, offset: int, length: int) -> 
 method archivey.formats.ProbeContext.read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None
 property archivey.formats.ProbeContext.source_length: int | None
 class archivey.formats.ProviderInfo()
-init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = ()) -> None
+init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = (), methods: tuple[CompressionAlgorithm, ...] = ()) -> None
 field archivey.formats.ProviderInfo.formats: tuple[ArchiveFormat, ...] = ()
+field archivey.formats.ProviderInfo.methods: tuple[CompressionAlgorithm, ...] = ()
 field archivey.formats.ProviderInfo.name: str
 field archivey.formats.ProviderInfo.problems: tuple[str, ...] = ()
 field archivey.formats.ProviderInfo.status: ProviderStatus
@@ -1700,6 +1704,8 @@ class archivey.speedups.BrotliFactory(Protocol)
 init archivey.speedups.BrotliFactory(*args, **kwargs)
 class archivey.speedups.Crc16(Protocol)
 init archivey.speedups.Crc16(*args, **kwargs)
+class archivey.speedups.Crc32c(Protocol)
+init archivey.speedups.Crc32c(*args, **kwargs)
 class archivey.speedups.LzhDecompressor(Protocol)
 init archivey.speedups.LzhDecompressor(*args, **kwargs)
 method archivey.speedups.LzhDecompressor.close(self) -> None
@@ -1737,7 +1743,7 @@ method archivey.speedups.LzxDecompressor.set_output_size(self, output_size: int,
 property archivey.speedups.LzxDecompressor.total_out: int
 class archivey.speedups.LzxFactory(Protocol)
 init archivey.speedups.LzxFactory(*args, **kwargs)
-alias archivey.speedups.SpeedupName = Literal['adc', 'brotli', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
+alias archivey.speedups.SpeedupName = Literal['adc', 'brotli', 'crc16_arc', 'crc32c', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'snappy', 'zip_legacy']
 class archivey.speedups.ZipLegacyDecompressor(Protocol)
 init archivey.speedups.ZipLegacyDecompressor(*args, **kwargs)
 method archivey.speedups.ZipLegacyDecompressor.close(self) -> None
@@ -1748,6 +1754,18 @@ property archivey.speedups.ZipLegacyDecompressor.needs_input: bool
 property archivey.speedups.ZipLegacyDecompressor.unused_data: bytes
 class archivey.speedups.ZipLegacyFactory(Protocol)
 init archivey.speedups.ZipLegacyFactory(*args, **kwargs)
+module archivey.testing
+class archivey.testing.FormatSample()
+init archivey.testing.FormatSample(data: bytes, format: ArchiveFormat | str, files: Mapping[str, bytes], password: str | bytes | None = None, detected: bool = True) -> None
+field archivey.testing.FormatSample.data: bytes
+field archivey.testing.FormatSample.detected: bool = True
+field archivey.testing.FormatSample.files: Mapping[str, bytes]
+field archivey.testing.FormatSample.format: ArchiveFormat | str
+field archivey.testing.FormatSample.password: str | bytes | None = None
+constant archivey.testing.SAMPLE_CHECKS = <mappingproxy>
+function archivey.testing.check_extraction_stays_inside(build: Callable[[str], bytes | None], format: ArchiveFormat | str) -> None
+function archivey.testing.check_not_detected(format: ArchiveFormat | str) -> None
+function archivey.testing.check_sample(sample: FormatSample) -> None
 module archivey.terminal
 function archivey.terminal.display_path(path: str | os.PathLike[str]) -> str
 function archivey.terminal.escape_control_chars(text: str) -> str

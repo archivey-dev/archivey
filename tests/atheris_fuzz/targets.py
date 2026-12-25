@@ -375,7 +375,7 @@ def cpio_open_one(data: bytes) -> None:
 def rpm_open_one(data: bytes) -> None:
     """Walk an RPM package: its headers, then its payload in whichever compressor the
     header names, and read the first members' data, held hard links included."""
-    _sequential_open_one(data, ContainerFormat.RPM)
+    _sequential_open_one(data, ContainerFormat("rpm"))
 
 
 def makeself_open_one(data: bytes) -> None:

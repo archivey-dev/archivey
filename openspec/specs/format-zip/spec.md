@@ -10,8 +10,9 @@ source is read through its central directory. A non-seekable source is read unde
 `streaming=True` in one forward pass over the local headers. Read-only: writing is
 not shipped for any format.
 
-Two topics are not in this spec: the order members are listed in, and a member
-whose local header disagrees with its central directory entry. Their contract is the
+Four topics are not in this spec: the order members are listed in, a member whose local
+header disagrees with its central directory entry, encrypted members, and damaged
+directories and end records (a missing end record stays here). Their contract is the
 Guarantees section of `dev-docs/formats/zip.md`.
 
 ## Related specs
@@ -86,17 +87,7 @@ method id to the codec's default backend.
 Member reads SHALL verify `member.hashes["crc32"]` through the shared
 `VerifyingStream` when a CRC is surfaced. A corrupt member body SHALL raise
 `CorruptionError` (or `TruncatedError` when the payload is cut short) via the
-shared translation. Traditional ZipCrypto and WinZip AES (method 99) members
-SHALL decrypt natively (see below) and then feed the codec layer. A ZipCrypto
-member SHALL seek under `seekable_members=True`: a backward seek restarts
-decryption from the member's start, a forward seek decrypts what it skips, and
-`AUTO` accelerators stay off over the decrypt stage. A WinZip AES member SHALL
-seek too: CTR restarts at the target's block (counter `1 + offset // 16`). A
-seek SHALL NOT give up the HMAC, whether the caller or an accelerator made it:
-the HMAC covers the ciphertext, so the read that returns the member's last byte
-SHALL complete it by reading, without decrypting, the ciphertext the seeks
-skipped, and raise `CorruptionError` on a mismatch. A read that stops short of
-the end gives no verdict.
+shared translation.
 
 Codec settings 7-Zip writes or names but this reader cannot decode SHALL raise
 `UnsupportedFeatureError`, not `CorruptionError`. An LZMA (method 14) member whose
@@ -105,8 +96,8 @@ properties byte is a valid `lc`/`lp`/`pb` triple with `lc + lp` over 4 (`7z a -t
 coder; a properties byte of 225 or more stays `CorruptionError`. A PPMd (method 98)
 member with restore method 2 is another (7-Zip: "Unsupported Method"); a restore method
 above 2 SHALL raise `CorruptionError` (7-Zip: "Data Error"). Under ZipCrypto these
-settings are decrypted data, so both SHALL raise `CorruptionError` there, which the
-password confirmation counts as the candidate failing (see below).
+settings are decrypted data, so the Password rules of `dev-docs/formats/zip.md` say what
+they raise.
 
 A member's compressed data SHALL be one stream of its codec and nothing else, as 7-Zip
 23.01 reads it (DR-3). A byte of it the codec leaves after the stream's end, a zero byte
@@ -115,8 +106,7 @@ once the output before it is read, whatever the declared size and CRC cover, for
 method and for encrypted members too, with an accelerator on or off, except as
 `compressed-streams` allows for rapidgzip on a DEFLATE member (a second stream that
 holds the last point of rapidgzip's index, with a size and CRC that cover both, reads as
-both); under ZipCrypto the password confirmation counts it as the candidate failing, as
-above. The exception is a Zstd member: RFC 8878 defines Zstd data as one or more frames,
+both). The exception is a Zstd member: RFC 8878 defines Zstd data as one or more frames,
 so every frame, skippable ones too, SHALL be read as a `.zst` file's are
 (`compressed-streams`), and only bytes after the last frame that start no frame SHALL
 raise. An LZMA member without the end-marker flag (general-purpose bit 1) and a PPMd
@@ -146,76 +136,6 @@ encoder sometimes flushes it past the decoder's last read.
 | Corrupt member body | `CorruptionError` / `TruncatedError` |
 | LZMA member, `lc + lp` over 4 (`-mm=LZMA:lc=8`) | `UnsupportedFeatureError` naming `lc` and `lp` |
 | PPMd member, restore method 2 / 3–15 | `UnsupportedFeatureError` / `CorruptionError` |
-| Encrypted ZipCrypto member, any of the methods above | Decrypts natively, decodes via the codec layer; CRC verified through the fused verifier |
-| ZipCrypto or WinZip AES member, `seekable_members=True` | Seeks backward and forward; content matches a sequential read |
-
-### Requirement: Read WinZip AES-encrypted members
-
-The ZIP backend SHALL read WinZip AES (AE-x) encrypted members: compression
-method 99 with the AES extra field `0x9901` giving vendor version (AE-1/AE-2),
-key strength (128/192/256), and the actual underlying compression method.
-Decryption SHALL derive keys via PBKDF2-HMAC-SHA1 (1000 iterations) over the
-password and per-member salt (strength/16 bytes) into encryption key ‖
-authentication key ‖ 2-byte verification value, decrypt with AES-CTR
-(little-endian counter), and authenticate the ciphertext with HMAC-SHA1
-truncated to 10 bytes. Decrypted bytes SHALL be decompressed through the shared
-codec layer for the actual method.
-
-A wrong password SHALL fail fast on the 2-byte verification value with
-`EncryptionError` (no bytes returned). A ciphertext HMAC mismatch SHALL raise
-at the terminal read of the member (`CorruptionError`), even when a codec read the
-whole ciphertext to answer an earlier read, whether one password or several were
-tried: a wrong password passes the verification value once in 65 536, so a member
-that every candidate passing it fails is reported as damaged, with the type the
-damage has on the one-password path (`TruncatedError` for data that ends before its
-declared size, `CorruptionError` otherwise). AE-2 members SHALL surface no
-`crc32` (the ZIP CRC is 0; integrity is the HMAC) and run no CRC check; AE-1
-members SHALL surface and verify `crc32` in addition to the HMAC. AES
-decryption requires `cryptography` (`[recommended]`); when it is absent an AE member SHALL raise
-`PackageNotInstalledError` (detection still identifies the member as
-AES-encrypted), except that a member no library can read, one whose declared size cannot
-hold salt, verification value and HMAC, SHALL raise `CorruptionError` with or without
-`cryptography`. With several possible passwords, WinZip AES candidates SHALL be
-confirmed as "Confirm multi-candidate ZipCrypto passwords" describes, not accepted on
-the verification value alone.
-
-#### Scenario: WinZip AES matrix
-
-| Case | Expected |
-| --- | --- |
-| AE-1 or AE-2 member, 128/192/256, correct password, `cryptography` present | Decrypts, decompresses via codec layer, HMAC verified at EOF |
-| Wrong password | `EncryptionError` on the 2-byte verification value; no bytes |
-| Tampered ciphertext, correct password | HMAC mismatch → `CorruptionError` at terminal read |
-| Tampered ciphertext, several candidates including the correct one | `CorruptionError` naming the member as most likely damaged |
-| Declared size past the stored data, one password or several | `TruncatedError` |
-| Declared size too small for the encryption header | `CorruptionError` naming the member |
-| Tampered ciphertext, partial read then `close()` | Quiet; `close()` is teardown, not a verdict (ADR 0014) |
-| AE-2 member | `crc32` absent; no CRC check; HMAC is the integrity signal |
-| AE-1 member | `crc32` present and verified alongside the HMAC |
-| AES member without `cryptography` installed | `PackageNotInstalledError`; still reported as encrypted |
-| Same, declared size too small for the encryption header | `CorruptionError` |
-| Several candidates, a wrong one passing the verification value first | Wrong candidate rejected by the confirm; the right one reads |
-
-### Requirement: Refuse PKWARE Strong Encryption
-
-The ZIP backend SHALL NOT decrypt PKWARE Strong Encryption (APPNOTE §7). An
-encrypted member (general-purpose bit 0) that also sets bit 6 or carries an extra
-field `0x0017` SHALL list with `is_encrypted=True`, and opening it SHALL raise
-`UnsupportedFeatureError` naming Strong Encryption, whatever passwords were given.
-Listing a symlink of this kind SHALL leave `link_target` unset and emit
-`SYMLINK_TARGET_UNAVAILABLE` with reason `"target_data_encrypted"`. When an archive
-extra data record (`PK\x06\x08`) sits where the central directory starts (the position
-of the end record that follows the directory, minus the directory size that record
-gives; for a ZIP64 archive both come from the ZIP64 end record), opening the archive
-SHALL raise `UnsupportedFeatureError` naming Strong Encryption rather than
-`CorruptionError`.
-
-#### Scenario: Damaged central directory without the record
-
-- **WHEN** the central directory cannot be read and no archive extra data record sits
-  where it starts
-- **THEN** listing raises `CorruptionError`, not `UnsupportedFeatureError`, after the
-  entries before the damage and the members the local headers hold past it
 
 ### Requirement: Read a non-seekable ZIP source in one forward pass
 
@@ -399,14 +319,13 @@ for the NTFS creation time, by the same host rule that fills those fields. With
 symlink target because no correct password is available, `link_target` SHALL
 remain unset and `SYMLINK_TARGET_UNAVAILABLE` SHALL be emitted with reason
 `"password_required"`. When a ZipCrypto target's data fails its integrity check
-under a password only the verification byte vouched for (the ambiguous
-`EncryptionError` of "Confirm multi-candidate ZipCrypto passwords"), the reason
-SHALL be `"password_or_damage"` and the message SHALL name both causes. With
-`read_link_targets=False`, listing reads no symlink target and emits nothing for it
-(`archive-reading`, "Link targets stored as member data are read only when
-configured"). Diagnostic payloads SHALL not include passwords, candidates,
-provider returns, key material, or decrypted target bytes. Under `RAISE`, listing
-halts with `DiagnosticRaisedError`.
+under a password only the verification byte vouched for (rule 1 of the Password rules in
+`dev-docs/formats/zip.md`), the reason SHALL be `"password_or_damage"` and the message
+SHALL name both causes. With `read_link_targets=False`, listing reads no symlink target
+and emits nothing for it (`archive-reading`, "Link targets stored as member data are
+read only when configured"). Diagnostic payloads SHALL not include passwords,
+candidates, provider returns, key material, or decrypted target bytes. Under `RAISE`,
+listing halts with `DiagnosticRaisedError`.
 
 #### Scenario: ZIP metadata matrix
 
@@ -486,217 +405,6 @@ after its own, or an entry on a disk the set does not have, SHALL raise
 | A `.zip` naming one disk beside a stray `.z01` | Read alone |
 | An incomplete `.zip.NNN` set | `TruncatedError` |
 
-### Requirement: Check the ZIP end record against the central directory
-
-The central directory is walked entry by entry until the walk has consumed the
-directory size the end record gives. The ZIP reader SHALL report, as
-`ARCHIVE_EOF_MARKER_MISSING` with `format="zip"`, emitted after the listing's
-last member so the listing completes, each of:
-
-- the entry count the end record declares (the ZIP64 record's when there is one)
-  differs from the number of entries the central directory holds
-  (`expected_marker="end_of_central_directory"`, `observed_kind="nonzero"`). A classic
-  record counts in 16 bits and old 7-Zip versions stored a larger count's low 16 bits
-  there without ZIP64, which current 7-Zip accepts, so its count is compared modulo
-  65536;
-- the archive comment length runs past the end of the file
-  (`expected_marker="end_of_central_directory"`, `observed_kind="short"`).
-
-Neither SHALL raise under the default policy; `STRICT` refuses the archive.
-Info-ZIP unzip warns or errors on each and 7-Zip reports "Headers Error", after testing
-every member.
-
-The checks compare the end record the reader selected, the last end-record signature
-in the file's tail. An end-record signature inside the archive comment is therefore
-compared with the empty directory it describes and agrees with it: the archive lists as
-empty (`EMPTY_ARCHIVE`) with no end-record diagnostic, as Info-ZIP unzip also lists it,
-while 7-Zip searches further back and lists the real members.
-
-#### Scenario: end record mismatches
-
-| Archive | Expected |
-| --- | --- |
-| Classic end record declares 2 or 4 entries, directory holds 3 | All 3 members listed and readable; one `ARCHIVE_EOF_MARKER_MISSING`, `expected_marker="end_of_central_directory"`, `observed_kind="nonzero"`, `observed_bytes` the record's offset |
-| ZIP64 end record declares 5 entries, directory holds 3 | Same, the message naming the ZIP64 record |
-| Comment length 5000, 8 comment bytes in the file | `observed_kind="short"`, `expected_bytes` 5022, `observed_bytes` 30 |
-| Consistent classic or ZIP64 end record | No diagnostic |
-| 65537 entries, classic record only, count 1 (65537 modulo 65536) | All 65537 members listed; no diagnostic |
-| Archive comment holding an end-record signature followed by 30 zero bytes | No members listed; one `EMPTY_ARCHIVE` and no `ARCHIVE_EOF_MARKER_MISSING` |
-| Any of the above under `STRICT` | `DiagnosticRaisedError` from the listing |
-
-### Requirement: List a damaged ZIP central directory up to the damage
-
-The central directory SHALL be walked as members are listed, so a damaged entry costs
-the directory's fields from it on, not the archive (DR-2). An entry whose signature is
-wrong, whose 46-byte fixed header the directory cuts short, or whose lengths are damaged
-SHALL make the listing raise `CorruptionError` after the members before it and the
-members the local headers hold past it, which a read from a pipe lists the same way:
-those keep only what their local header holds (no mode, host or comment), and a member
-the directory already listed, by offset, is not listed again. `members()` raises,
-`members_report()` returns those members with the error, iteration yields them and then
-raises, and `extract_all()` writes them and then raises. Every listed member SHALL read,
-except one whose data the walk over the local headers could not get past: its read SHALL
-raise that walk's error, a cut as `CorruptionError` and never `TruncatedError` (the end
-record follows it). A listing limit that walk meets SHALL be raised instead of the
-damage. A read from a pipe raises whatever stops it, as it meets that before the
-directory, and raises the damage ahead of a check a member before it fails.
-`ArchiveInfo.member_count` SHALL be `None` when the walk did not complete. A
-local-header offset past the file's end SHALL raise `CorruptionError` when that member
-opens, never `TruncatedError` (the directory follows every local header, so the offset
-is wrong, not the file cut) and never an untyped error for an offset too large to seek
-to. A local-header offset that falls before the file's start, as when the archive lost
-its first bytes, SHALL raise `CorruptionError` when that member opens, unless its stored
-offset holds its local header (below), and the message SHALL say how many bytes the
-archive seems to be missing, not give the negative offset.
-
-When the directory does not sit at the offset the end record stores (`EndRecord.base`
-is not 0) and the local header where the directory puts a member is refused or names
-another member, the reader SHALL look for it once more at the member's stored offset,
-counted from the file's start. Bytes lost from the middle of an archive, or added to
-it, move the directory and the members after them, but not the members before them. It
-SHALL use the header found there only when it holds the member's name and method, and
-its CRC-32 and sizes (zeros allowed under bit 3, `0xFFFFFFFF` for a ZIP64 size), and
-when the member's data ends before the next stored offset above it or the directory;
-otherwise the member SHALL be read, or refused, as the directory's own offset gives. A
-member read from its stored offset SHALL report `MEMBER_LOCAL_HEADER_DIFFERS` with
-`LocalHeaderContext(field="offset")` on its first open, a file or link only, and
-`STRICT` SHALL refuse it (DR-3: the archive lost or gained bytes). The CRC-32 still
-checks the data. A read from a pipe SHALL place the local header it walked at the
-stored offset under the same conditions, overlap bound included, so that both reads
-write the same members. An entry whose header, where the directory puts it, is one a
-member placed at its stored offset took SHALL fail alone from a pipe, as its read from
-a file fails its CRC-32. This is no search: the stored offset is the one other place the
-format names, and Info-ZIP's `unzip` makes the same second try.
-
-An entry's lengths are damaged when:
-
-- its name, extra field or comment runs past the directory's end;
-- its name, extra field or comment holds a central header signature from which the
-  headers chain exactly to the directory's end, and either the end record's count fits
-  that reading or the first of those headers points at a local header with its name:
-  the lengths swallowed those entries. A member comment holding a whole well-formed
-  entry chains too, but points at another member's local header and lists as it is;
-- its name, extra field or comment holds a central header signature, and following
-  such signatures has already stepped over as many headers as the directory could
-  hold or read twice the directory past the walk's own reads, so the walk cannot rule
-  out a swallow. The walk remembers the headers a chain steps onto past its first, up
-  to a fixed number ahead of it, so following costs about one more pass over the
-  directory however many signatures it holds, in bounded memory, and a signature that
-  is part of a name fails at its first header and spends nothing;
-- no central header follows it and the local header at its offset holds another name:
-  its name length was made shorter.
-
-Cutting the field, as `zipfile` does, would list a member under a cut name or one made
-of other entries' bytes and drop the entries it swallowed (DR-1). A signature from which
-the headers do not chain so is part of the name, and a wrong count alone stays the
-end-record finding above. An entry no header follows whose local header holds the same
-name, or none, is listed without its comment, which a wrong length may have cut, and the
-next entry raises. This supersedes the earlier cut-and-warn rule, by davi's 2026-10-17
-ruling (PR 860).
-
-#### Scenario: damaged directory
-
-| Archive | Expected |
-| --- | --- |
-| Third central header's signature overwritten | `a.txt`, `b.txt` listed from the directory, `c.txt` from its local header (no mode), then `CorruptionError` naming a bad magic number; all three read |
-| A 10-byte header fragment after the second entry, inside the declared directory size | `a.txt`, `b.txt` listed (no third local header), then `CorruptionError` naming a truncated central directory |
-| The first, through `for member in reader` or `extract_all()` | Three members yielded or written, then `CorruptionError` |
-| Second central header's signature overwritten, from a file and from a pipe | The same listing, mode from the directory for the first member only, the same files written |
-| First entry's name, extra or comment length grown by exactly the second entry's size, or by 0x8000, from a file and from a pipe | `m0.txt`, `m1.txt`, `m2.txt` listed from their local headers, the same files written, then `CorruptionError`; never a member named `m0.txtPK\x01\x02…` |
-| Last entry's name, extra or comment length runs past the directory | The members before it from the directory, the last from its local header, then `CorruptionError` naming the field |
-| A member named `a\x01PK\x01\x02.txt`, count agreeing | Listed as it is; no diagnostic |
-| A member named `a\x01PK\x01\x02.txt`, end record declaring one entry too many, from a file and from a pipe | Both members listed with their mode; one `ARCHIVE_EOF_MARKER_MISSING` for the count |
-| First entry's name length cut from 6 to 4 (`m0.t`), from a file and from a pipe | `m0.txt`, `m1.txt`, `m2.txt` from their local headers, then `CorruptionError`; never `m0.t` |
-| First entry's name length grown by exactly the second entry, end record declaring the 2 entries that remain, from a file and from a pipe | `m0.txt`, `m1.txt`, `m2.txt` from their local headers, then `CorruptionError` |
-| First entry's comment length cut from 13 to 8, from a file and from a pipe | Both members listed with comment `None`, never `hello-co`, then `CorruptionError` |
-| 40 members, each with two signatures in its comment and one in its name, from a file and from a pipe | Every member listed with its mode and comment; no error and no diagnostic |
-| Second entry's ZIP64 local-header offset 2^41, 2^63 − 1 or 2^64 − 1 | Both members listed; `a.txt` reads, `b.txt` raises `CorruptionError` when it opens |
-| First 60 bytes of a three-member stored ZIP cut off | All three members listed; `a.txt` and `b.txt` raise `CorruptionError` saying the archive seems to be missing at least its first 60 bytes; `c.txt` reads |
-| Seven bytes cut from inside `b.txt`'s data | All three members listed; `a.txt` reads from its stored offset, `c.txt` where the directory puts it; `b.txt` is read from its stored offset and fails its CRC-32; `MEMBER_LOCAL_HEADER_DIFFERS` for `a.txt` and `b.txt`, with `local_offset` the stored offset and `central_offset` 7 bytes less |
-| The same under `DiagnosticPolicy.STRICT` | `a.txt` raises `DiagnosticRaisedError`; `c.txt` reads |
-| `b.txt`'s local header and data cut out | `a.txt` reads from its stored offset and `c.txt` where the directory puts it; `b.txt` raises `CorruptionError` (its stored offset holds `c.txt`'s header) |
-| The end record's directory offset 7 or about 2³² too large, from a file and from a pipe | Every member written, the same bytes from both, each with `MEMBER_LOCAL_HEADER_DIFFERS` |
-| Seven members, the sixth cut out whole and three members long, from a file and from a pipe | The first five read from their stored offsets, the seventh where the directory puts it; the same files written |
-| Four members, the third cut out whole and its entry's stored offset inside the second member's data, from a file and from a pipe | The first and the last written; the second refused, since its data runs past that stored offset |
-| Seven bytes cut from inside `b.txt`'s data, and `a.txt`'s local CRC-32 changed | `a.txt` raises `CorruptionError` saying the archive seems to be missing at least its first 7 bytes; `c.txt` reads |
-
-### Requirement: Read ZIP members whatever version they say they need
-
-"Version needed to extract" SHALL NOT refuse a member or the archive: what a member
-needs is named by its method and flags, which are checked when it opens (DR-4). 7-Zip
-23.01 reads a stored member marked 8.4.
-
-#### Scenario: version needed above 6.3
-
-| Archive | Expected |
-| --- | --- |
-| Stored member, both headers marking version 8.4 | Listed and read |
-| The same with method 77 | Listed; reading it raises `UnsupportedFeatureError` naming method 77 |
-
-### Requirement: Report bytes after the end of a ZIP archive
-
-A ZIP archive SHALL be taken to end at the end of its end-of-central-directory record
-plus the comment length that record declares. At open, a non-zero byte after that end
-SHALL emit one `ARCHIVE_TRAILING_DATA` with `format="zip"`,
-`expected_marker="zeros_to_eof"`, `observed_kind="nonzero"` and `observed_bytes` the
-offset of that byte past the end. It is a warning by default and raises under
-`DiagnosticPolicy.STRICT` (DR-3). Zero bytes after the end SHALL be silent. Bytes inside
-the declared comment are the comment, whatever they hold, also when the comment runs
-past the end of the file: an end record inside the comment of an earlier end record that
-names a directory SHALL NOT be taken as the archive's, unless the archive the later
-record claims would hold the earlier one. When both could be read, the reader SHALL
-report `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"`
-and as `offset` the one not used, also when the later record names no directory but its
-own comment ends where the file does. Where the bytes do not show whether a covered
-record is in a comment or is the archive's own, damaged, the end record SHALL be found
-from the members. An end record inside a member's data SHALL NOT decide which one is
-taken, except one that claims an archive from the start of the file while the archive's
-own record names no directory and declares a comment that does not end where the file
-does; a read from a file SHALL report it too when it names a directory and its declared
-comment would hold the record taken. A comment-less end record at the end of the file
-whose archive fills the file is taken without that check. The search SHALL spend at most
-32 reads on checking earlier records against the directories they name (a structural
-bound, not policy: the archive is still read past it), and then find the end record from
-the members, as when a longer tail hides it, checking at most 32 records of its comment
-and reporting a comment that holds more. The end record is searched for in the last 65
-558 bytes before the payload end (`archive-reading`, *Honour detection payload_offset at
-open*), which is the end of the file when there is none. A forced `format=ZIP` is passed
-the same end (`archive-reading`), so it searches the same span and reports the same
-bytes as auto-detect. Bytes at or past the payload end are the executable's certificate,
-not data after the archive, and SHALL raise no diagnostic; a non-zero byte between the
-archive's end and the payload end is reported as above. When a longer tail hides the end
-record, the reader SHALL walk the local headers from the start, without decoding any
-member, to where the members end, and step over the directory and the ZIP64 end records
-there to the end record, which is then read as one the search found. Each local header
-the walk meets SHALL count toward `max_members` before its data is passed. A read from a
-pipe steps over the same records after its pass. A stub before the archive moves
-nothing. 7-Zip 23.01 warns on any tail; Info-ZIP `unzip` says nothing.
-
-A digital signature record (`PK\x05\x05`) between the directory and the end record SHALL
-be passed over, whether or not the end record's directory size counts it. With ZIP64 end
-records it is passed over only when that size counts it.
-
-#### Scenario: ZIP trailing bytes
-
-| Archive | Expected |
-| --- | --- |
-| Ends at its end record, with or without a comment | No diagnostic |
-| A comment that holds an end record, or a whole ZIP | The outer archive's members; one `ARCHIVE_STRUCTURE_INCONSISTENT`; `STRICT` refuses |
-| The same, with a stored member that holds end records declaring the rest of the file as their comment, or with 500 records in the comment | Same |
-| Those records in the member, and a comment that holds none | The archive's members; no diagnostic |
-| A comment that holds `PK\x05\x06` in a text | The members; no diagnostic |
-| A digital signature record before the end record | The members; no diagnostic |
-| The same in an archive with no members | An empty archive |
-| 4096 zero bytes after the end record | No diagnostic; `STRICT` opens it |
-| 0, 100 or 60 000 zero bytes then `JUNK` after the end record or its comment | One `ARCHIVE_TRAILING_DATA`, `observed_bytes` 0, 100 or 60 000; members list and read |
-| A 1000-byte stub before the archive, 7 zero bytes and `JUNK` after it | `observed_bytes` 7 |
-| `JUNK` after the end record under `STRICT` | `DiagnosticRaisedError` |
-| 1 MiB of non-zero bytes after the end record, from a file or a pipe | One `ARCHIVE_TRAILING_DATA`, `observed_bytes` 0; members list and read |
-| The same with the directory gone | Members listed from their local headers, then `CorruptionError` (see the next requirement) |
-| Signed PE SFX: ZIP, zero padding, certificate (`payload_end` known) | No diagnostic; `STRICT` opens it |
-| Signed PE SFX: ZIP, `JUNK`, certificate | One `ARCHIVE_TRAILING_DATA` for `JUNK`; nothing for the certificate |
-| ZIP whose offsets count from byte 0, followed by a certificate over 64 KiB | The search before the payload end finds the end record; members list and read |
-
 ### Requirement: List a ZIP whose end record is missing
 
 When neither the search nor the step over the directory finds an end record, the
@@ -757,99 +465,10 @@ Both write the same files.
 | Any of these with bit-3 members | The same members, each with its descriptor's CRC and sizes; a pipe read lists and extracts the same, and for a cut raises in the same words (junk after a member raises in different words, as above) |
 | A deflated bit-3 member whose descriptor states an uncompressed size of 2^62 or 2^64 − 1, or a wrong CRC, cut inside the directory | Listed with that size and CRC32; its read and its extraction fail; from a pipe it is listed with the 11 bytes it holds, without the wrong CRC32, and its read fails; both listings raise the same `TruncatedError`; nothing is written |
 
-### Requirement: Read past damaged ZIP64 end records
-
-When the ZIP64 end record a locator announces cannot be used (no record where the
-locator points or right before it, a record that does not match the locator, or a
-locator naming an offset past itself), and no field of the classic end record holds the
-ZIP64 sentinel, both reads SHALL use the classic record's values and report
-`ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="zip64_end_of_central_directory"` and
-`observed_kind="absent"`. The directory SHALL end at the first of these that follows a
-central header: where the locator names the record, right before the locator, at the
-locator. When a classic field holds the sentinel, or no such place exists, a file read
-SHALL list the members the local headers hold and then raise the end records' error,
-as a read from a pipe does (Requirement: List a ZIP whose end record is missing). A
-read from a pipe whose listing limits dropped the bytes the locator names SHALL raise
-`ResourceLimitError` instead of using the classic record: higher limits keep those
-bytes, and the pass then reads what a file read reads. A locator naming another disk
-SHALL stay refused as a split set.
-
-#### Scenario: damaged ZIP64 end records
-
-| Archive, three members, ZIP64 records before the classic one | Expected, from a file and from a pipe |
-| --- | --- |
-| The ZIP64 record's signature damaged, classic fields unsaturated | Three members listed and read; `ARCHIVE_EOF_MARKER_MISSING` |
-| The locator names an offset past itself, classic fields unsaturated | The same |
-| The locator names an offset among the members' data, classic fields unsaturated | The same; the pass's message says it passed those bytes |
-| A locator with no ZIP64 record, naming an offset among the members' data; the directory ends at the locator; classic fields unsaturated | The same |
-| The ZIP64 record's signature damaged and the classic directory size one byte longer than the directory, so no place fits a directory; classic fields unsaturated | Three members as their local headers say, then `CorruptionError`, from a file and a pipe alike |
-| A locator naming an offset in bytes a pipe's listing limits dropped, classic fields unsaturated | Members listed from a file with `ARCHIVE_EOF_MARKER_MISSING`; `ResourceLimitError` from a pipe |
-| Any of the first three with the count, size and offset fields saturated | Three members as their local headers say, then `CorruptionError`; a pipe read gives the same error, except for the offset among the members' data, said in its own words |
-| A bad directory offset (`cd_size` past the classic record) | Three members as their local headers say, then `CorruptionError: Bad offset for central directory` |
-
-### Requirement: Report ZIP64 extra fields that no header field uses
-
-APPNOTE 4.5.3 has a ZIP64 extra field (`0x0001`) hold only the values whose header
-field is all ones. When a central directory entry has such a field and none of its
-uncompressed size, compressed size, local header offset and disk number fields is all
-ones, the entry's own values SHALL be used, as unzip and `zipfile` read them. When the
-first ZIP64 field's values, read in APPNOTE's order as far as the field's length holds
-whole values, differ from the entry's, the listing SHALL report
-`MEMBER_HEADER_AMBIGUOUS` with `ambiguity="zip64_unused"`, `field` the first value that
-differs and `more_fields` the count of the others: a reader that takes the field
-whatever the entry holds lists another size or reads other bytes. A field whose values
-agree with the entry SHALL report nothing. The report SHALL come from a file read and a
-pipe read alike, and `STRICT` SHALL refuse the member, as for every
-`MEMBER_HEADER_AMBIGUOUS`.
-
-#### Scenario: unused ZIP64 values
-
-| Archive, one stored member of 5 bytes | Expected, from a file and from a pipe |
-| --- | --- |
-| A ZIP64 field of 16 bytes giving 10¹² for both sizes, entry fields 5 and 5 | Lists size 5 and reads the 5 bytes; `MEMBER_HEADER_AMBIGUOUS` with `field="uncompressed size"`, `more_fields=1` |
-| A ZIP64 field giving 5 and 5 | Lists and reads; no diagnostic |
-| The first case under `DiagnosticPolicy.STRICT` | `DiagnosticRaisedError` |
-
-### Requirement: Read ZIPs written past 4 GiB without ZIP64
-
-macOS Archive Utility (Finder's Compress, `ditto -c -k`) writes a classic ZIP past
-4 GiB and stores every offset modulo 2³², the end record's offset of the central
-directory too. When the end record is classic, a read from a file and a read from a
-pipe SHALL correct such offsets as they walk the directory. The members lie in
-directory order, so an entry whose stored local header offset falls below the end of
-an entry before it (its corrected offset, the 30-byte fixed local header and its
-compressed size; the furthest such end) SHALL get 2³² added until it no longer does.
-The directory's own offset wraps the same way, which makes the stub length the end
-record implies (`base`) a multiple of 2³² larger than the real one: the walk SHALL
-take that length modulo 2³². A correction SHALL be kept only when a local header
-whose name equals the entry's starts at the corrected offset before the directory (for
-the directory's offset, the first entry's header at its offset with the smaller
-length); otherwise the stored offset stays and the member fails as it would without
-the correction. A read from a pipe checks the name against the local headers its pass
-met. An offset from a ZIP64 extra field, and any offset under a ZIP64 end record,
-SHALL NOT be corrected. Each kept correction SHALL emit `ARCHIVE_OFFSET_WRAPPED` with
-`OffsetWrapContext`: one per member (`record="local_header"`), and one for the
-directory (`record="central_directory"`, no member). The member's CRC-32 SHALL be
-checked as for any member. A member whose own sizes pass 4 GiB wraps its sizes too;
-the next requirement corrects them for the entries that writer marks. Without those
-marks its read raises at the declared size, and when its compressed size wraps, its end
-falls a multiple of 2³² short, so the members after it keep their stored offsets and
-their reads fail too.
-
-#### Scenario: offsets wrapped past 4 GiB
-
-| Archive (a sparse layout, nothing stored past the headers and short members) | Expected, from a file and from a pipe |
-| --- | --- |
-| A member of 2³² − 16 bytes, then two short members and the directory past 4 GiB, every offset stored modulo 2³² | Three members listed; the two short ones read with matching CRCs; `ARCHIVE_OFFSET_WRAPPED` twice with `record="local_header"`, then once with `record="central_directory"` |
-| Every member below 4 GiB, the last one ending past it, so only the directory's offset wraps | Members listed and read; one `ARCHIVE_OFFSET_WRAPPED` with `record="central_directory"` |
-| The first case with the directory naming one short member differently from its local header | From a file: that member keeps its stored offset and its read raises `CorruptionError`; the other is corrected. From a pipe: the directory entry points at no local header the pass met, so the pass raises `CorruptionError` at the directory, as for any such entry, and reports the unmatched local header as `ARCHIVE_UNLISTED_DATA` |
-| A member of 2³² + 2²⁹ bytes, sizes and offsets stored modulo 2³², then a short member, without Archive Utility's marks | Both listed and the directory's offset corrected; the short member after the large one keeps its stored offset and its read raises `CorruptionError` |
-| A ZIP under 4 GiB whose directory lists members out of file order | No correction and no extra read: every corrected offset would be past the directory |
-| The first case under `DiagnosticPolicy.STRICT` | Reads as above; the `ARCHIVE_OFFSET_WRAPPED` diagnostics are recorded, not raised |
-
 ### Requirement: Read members past 4 GiB of a macOS Archive Utility ZIP
 
-The same writer stores a member's sizes modulo 2³² as well. An entry carries its marks
+macOS Archive Utility stores a member's sizes modulo 2³², as it does the offsets
+(`dev-docs/formats/zip.md`, Directory rules). An entry carries its marks
 when its version made by is `0x0315` (Unix, 2.1), general-purpose bit 3 is set and
 bit 0 (encryption) clear, and its central extra field is one old Info-ZIP Unix (`UX`,
 `0x5855`) field and nothing else. Anyone can copy the marks, so they SHALL only gate
@@ -916,12 +535,12 @@ runs when it comes first), so `stream_members()` and iteration are not
 an escape hatch. An end record that declares more entries than `max_members`, in a
 directory at least 46 bytes per declared entry long, SHALL be refused at
 `open_archive` with `ResourceLimitError`. A declared count the directory cannot hold is
-a wrong field (reported as a count mismatch, see above), and the walk charges the
-entries really there: past `max_members` it SHALL raise `ResourceLimitError`. The
-members listed before the limit SHALL read, also when they are opened before the
-listing reaches it. The listing holds the directory's entries until the walk ends, to
-list in data order; how their text is weighed is in the Guarantees section of
-`dev-docs/formats/zip.md`.
+a wrong field (reported as a count mismatch: `dev-docs/formats/zip.md`, Guarantees), and
+the walk charges the entries really there: past `max_members` it SHALL raise
+`ResourceLimitError`. The members listed before the limit SHALL read, also when they are
+opened before the listing reaches it. The listing holds the directory's entries until
+the walk ends, to list in data order; how their text is weighed is in the Guarantees
+section of `dev-docs/formats/zip.md`.
 
 A forward pass over a non-seekable source has no directory to read first: it SHALL
 charge `max_members` on the local headers as it yields members, and again on the
@@ -938,134 +557,6 @@ fields and comments against `max_metadata_bytes` as they arrive, raising
 | The same, `streaming=True`, each stream read as `stream_members()` yields it | The first two members read in full, then `ResourceLimitError` |
 | Three entries from a non-seekable source, `pipe=True` | The first two members yielded, then `ResourceLimitError` at the third local header |
 | Three entries from a file, then 1 MiB of other bytes (the end record past the search window) | Opens without reading the third member's data or the tail; the listing raises `ResourceLimitError`, as at the third directory entry |
-
-### Requirement: Confirm multi-candidate ZipCrypto passwords
-
-For traditional ZipCrypto, the per-open verification byte is weak and the
-authoritative check is CRC-32 plus decompressor completion. When another
-distinct candidate may be tried, the ZIP reader SHALL confirm a candidate that
-passes the byte check before accepting it, following `archive-reading` weak-check
-confirmation and bounded-storage rules. With one distinct static candidate
-(duplicates included), the reader SHALL keep the normal lazy stream path, with no
-confirmation read. Because only the verification byte vouched for that password, a
-candidate failure (defined below) on the caller's `read`, `readinto` or forward `seek`
-SHALL raise `EncryptionError` explaining that the password may be wrong or the member
-may be corrupt, not `CorruptionError`; for an `LZMA` or `PPMd` member, whose codec
-header is read when the member opens, the open raises it. It SHALL NOT be marked as a
-wrong-password verdict: nothing in the archive tells a colliding wrong password from a
-damaged member. A STORED member's forward seek jumps, so a read after it pauses the CRC
-until a seek back to the frontier (`compressed-streams`, ADR 0014) and that seek does
-not raise; closing that stream emits `ENCRYPTED_MEMBER_UNVERIFIED`. A compressed
-member's forward seek keeps the CRC, as `compressed-streams` describes.
-
-ZIP's two per-open checks are the `archive-reading` ladder's **cheap key check** rung:
-ZipCrypto's one header verification byte (2⁻⁸) and WinZip AES's two-byte `pw_verify`
-(2⁻¹⁶). Neither reaches 2⁻³², so neither SHALL confirm on its own; both eliminate. Neither
-cipher pads — ZipCrypto is a byte-wise stream cipher and WinZip AES is CTR, so ciphertext
-length equals plaintext length in both — so ZIP has no tail-padding check to add.
-
-A member stream whose password only one of those checks accepted, closed before EOF,
-SHALL emit `ENCRYPTED_MEMBER_UNVERIFIED` (`check="weak_open_check"`): a wrong ZipCrypto
-password that passes the byte check returns readable garbage from a partial read and
-fails only at the CRC, and a WinZip AES member's HMAC runs only at EOF.
-
-Compressed members SHALL confirm by decompressing a bounded plaintext prefix and
-discarding it. If EOF is reached within the bound, the CRC check makes confirmation
-exact. Confirmation SHALL run through `plan_password_confirm` /
-`run_password_confirm_plan` as the probe under `_PasswordCandidates.attempt`, with the
-member as the one substream. Only `DEFLATE`, `BZIP2` and `LZMA` count as rejecting
-codecs; they are stream codecs, or bzip2, which produces output after one block, so the
-compressed input a bounded prefix consumes is bounded by the format and needs no
-separate cap. Any other method walks to the CRC. A compressed member larger than the
-prefix yields an `INCONCLUSIVE` survivor: its stream, closed before EOF, SHALL emit
-`ENCRYPTED_MEMBER_UNVERIFIED` (`check="confirm_budget_exhausted"`). The same probe
-confirms WinZip AES candidates. Where an AES member's CRC is out of reach (AE-2 stores
-none) and the member fits the prefix or its codec does not reject, the probe SHALL read
-the member to its end, where the HMAC, which covers the whole ciphertext, confirms or
-rejects the candidate. STORED members
-SHALL disambiguate all surviving candidates in one shared ciphertext pass, computing each
-candidate's plaintext CRC-32 in constant memory; if multiple candidates match, candidate
-order wins. No candidate plaintext may be buffered. The STORED shared pass stays
-ZIP-local, since running every candidate over one pass is a shape the per-candidate probe
-does not model.
-
-The CRC a candidate is confirmed against SHALL be the member's CRC-32 digest
-(`hashes[CRC32]`, the one its read is verified against), not the header's CRC field. A
-member with no CRC-32 digest (AE-2, which stores 0; a directory whose CRC field is 0 over
-declared data) has no CRC anchor: a ZipCrypto one, STORED included, takes the bounded
-confirm, and a WinZip AES one is confirmed by its HMAC. The member then reads with
-several candidates as it does with the one right password.
-
-After confirmation, the reader SHALL open a fresh caller stream with the accepted
-password, promote it to known-good when confirmation reached the member's CRC, and retain
-ordinary read-time integrity checking. An `INCONCLUSIVE` survivor is not promoted: this
-path runs only for an ambiguous candidate set. Confirmation failure for all candidates
-SHALL raise `EncryptionError` explaining that passwords may be wrong or the member may be
-corrupt. For WinZip AES, where each failing candidate had passed the 16-bit `pw_verify`,
-it SHALL raise the damage instead (`CorruptionError`, or `TruncatedError` for data that
-ends before its declared size), as "Read WinZip AES-encrypted members" says.
-
-Candidate failures SHALL be the `CorruptionError` a wrong key's garbage produces (a
-codec rejection, a CRC or HMAC mismatch), and a codec's `TruncatedError` while the
-member's whole payload is in the file. Local-header mismatch, bad local-header magic,
-overlap and other structural failures raise before decryption starts and SHALL become
-`CorruptionError` immediately, with no further password iteration; a payload the file
-cuts short stays `TruncatedError`. `UnsupportedFeatureError`,
-`PackageNotInstalledError`, `ResourceLimitError` and `OSError` values SHALL propagate
-unchanged, with two exceptions. The LZMA `lc + lp` and PPMd restore-method settings a
-ZipCrypto key decrypted raise `CorruptionError`, not `UnsupportedFeatureError` (see the
-codec-layer requirement), so a wrong key's garbage there is a candidate failure. On a
-ZipCrypto `LZMA` or `PPMd` member the codec settings (the LZMA properties, the PPMd
-order and memory size) are part of the encrypted data, so a wrong password that passes
-the one-byte check decrypts them to an arbitrary size. A `ResourceLimitError` those
-settings raise SHALL count as that candidate's failure, and the next candidate SHALL be
-tried. When no candidate succeeds and at least
-one failed that way, the reader SHALL raise the first such `ResourceLimitError`, its
-message noting that under ZipCrypto the password may be wrong. It stays a
-`ResourceLimitError` so that a caller who raises `DecoderLimits.max_decoder_memory`
-gets a working read when the size is real. A lone password raises the same noted
-`ResourceLimitError`. WinZip AES members keep propagating `ResourceLimitError`
-unchanged: a garbage size needs a wrong password that passes the 16-bit `pw_verify`.
-Rejected-candidate streams SHALL be closed before trying the next candidate.
-
-A lone ZipCrypto password SHALL follow the same rule for damage: once the caller's reads
-from the start of a compressed member whose codec rejects a wrong key have decoded the
-bounded prefix without an error, a later integrity failure SHALL raise as for the same
-damage unencrypted. An integrity failure before that point, or in a member the prefix
-cannot confirm (one that fits the prefix, a STORED member, a codec that does not
-reject), SHALL raise the `EncryptionError` that names both a wrong password and damage.
-When the caller reads from the start, the same damaged member SHALL raise the same type
-with one password or a list. A forward seek decodes nothing a read returned, so it
-confirms nothing for a lone password.
-
-#### Scenario: ZipCrypto confirmation matrix
-
-| Case | Expected |
-| --- | --- |
-| Wrong candidate passes verification byte before correct one (STORED / DEFLATE / BZIP2 / LZMA) | Wrong candidate rejected; fresh stream opened with correct candidate |
-| One distinct static candidate | No confirmation read; member streams lazily |
-| One distinct static candidate that passes the verification byte but is wrong, or right on a corrupt member | Caller `read`/`readinto`/forward `seek` of a compressed member raises `EncryptionError` saying the password may be wrong or the member corrupt (at open for `LZMA`/`PPMd`); no wrong-password mark |
-| Same, `LZMA`/`PPMd` member whose decrypted codec settings exceed `max_decoder_memory` | Open raises `ResourceLimitError` whose message notes the ZipCrypto password may be wrong |
-| Wrong candidate whose decrypted `LZMA`/`PPMd` settings exceed `max_decoder_memory`, before the correct one | Wrong candidate rejected; correct candidate reads |
-| No candidate succeeds, and one failed on a decoder limit from its decrypted settings | The first such `ResourceLimitError`, message noting the ZipCrypto password may be wrong |
-| Same, STORED member, caller seeks and closes | Seek does not raise; `ENCRYPTED_MEMBER_UNVERIFIED` on close |
-| Large compressed member | At most bounded prefix decompressed per candidate; no proportional plaintext storage; caller stream still checks CRC at EOF |
-| STORED member with several surviving candidates | One shared ciphertext pass computes every candidate CRC; matching candidate accepted and reopened |
-| Multiple STORED CRC matches | Earliest matching candidate in order wins |
-| Corruption beyond confirmed prefix | Caller read raises what the codec layer raises for the same damage unencrypted (`CorruptionError` or `TruncatedError`) |
-| Lone password, corruption after reads decoded the prefix | The same as with a list: what the codec layer raises for the damage unencrypted |
-| Lone password, corruption inside the prefix or in a STORED member | `EncryptionError` naming a wrong password and damage, as with a list |
-| Lone password, a seek past the prefix before reads decoded it, then corruption | `EncryptionError`, while a list, confirmed at open, raises what the codec layer raises |
-| ZipCrypto candidates fail confirmation | `EncryptionError` says password may be wrong or member corrupt; no bytes returned |
-| WinZip AES candidates all fail after passing `pw_verify` | `CorruptionError` (`TruncatedError` for a short member); no bytes returned |
-| `OSError` from the source | Propagates unchanged; failed stream is closed |
-| Structural local-header damage | `CorruptionError`; no further password iteration |
-| Declared size too small for the encryption header | `CorruptionError` naming the member |
-| One distinct static candidate, stream closed before EOF | Data returned; `ENCRYPTED_MEMBER_UNVERIFIED` (`check="weak_open_check"`) |
-| Several candidates, STORED or compressed member within the prefix, stream closed before EOF | No diagnostic (the CRC confirmed the winner) |
-| Several candidates, compressed member past the prefix, stream closed before EOF | `ENCRYPTED_MEMBER_UNVERIFIED` (`check="confirm_budget_exhausted"`); winner not added to known-good |
-| WinZip AES member, wrong password | Rejected by `pw_verify`; HMAC remains the authoritative check |
-| WinZip AES member, stream closed before EOF | `ENCRYPTED_MEMBER_UNVERIFIED` (`check="weak_open_check"`) |
 
 ### Requirement: Decode unflagged ZIP member names by UTF-8-validity sniff
 
@@ -1248,10 +739,15 @@ next header found or the bytes a listed member accounts for.
 
 When the default's listing raises, or a directory entry's local header cannot be read,
 found members SHALL carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`; else
-`MEMBER_HIDDEN` with `method="unlisted_header"`. A found copy of a listed member's name
-SHALL be current only when the listed copy that would be current cannot be read. Found
-members SHALL count against `max_members`, and their names and extra fields against
-`max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be `None`.
+`MEMBER_HIDDEN` with `method="unlisted_header"`. A local header that disagrees with its
+directory entry on the name, CRC-32, a size or the encryption SHALL be listed too, as
+what it says, next to the listed member and with the same codes, `method="second_copy"`;
+one that another entry over it agrees with SHALL NOT, nor SHALL one whose member both
+headers mark with strong encryption, since that can mask the local fields. A found copy
+of a listed member's name SHALL be current only when the listed copy that would be
+current cannot be read. Found members SHALL count against `max_members`, and their names
+and extra fields against `max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be
+`None`.
 
 An archive the default refuses at open for damage SHALL open when it holds a local
 header anywhere; its listing SHALL end in that error.
@@ -1269,4 +765,8 @@ header anywhere; its listing SHALL end in that error.
 | An entry whose offset points at no header, or whose data overlaps the next member | Its read fails; a header found under its name is the current copy |
 | Two listed copies of a name, the last unreadable, no copy found | The last stays current, as without salvage |
 | Bit-3 member found, its descriptor destroyed | Listed with `size=None`, `confirmed=False`; its read raises; the members after it read |
+| A local header that names its member otherwise than the directory | Both names, the same data; the local one `MEMBER_HIDDEN`, `method="second_copy"` |
+| A directory entry with a damaged CRC-32, the local header holding its own | The listed member's read fails; its second copy reads, and is not current |
+| A directory entry whose damaged size overlaps the next member, the local header holding its own | The listed member's read fails; its second copy reads, and is current |
+| A bit-3 member's directory entry with a damaged CRC-32 | The listed member's read fails; no second copy, since its local header holds no CRC-32 |
 | Local headers overlapping under long names, `max_metadata_bytes` crossed | `ResourceLimitError` |
