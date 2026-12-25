@@ -441,6 +441,15 @@ def test_archive_info_extra_keys_match_src_writers() -> None:
     _assert_keys_match_writes(ArchiveInfoExtra, written, either)
 
 
+def test_a_package_writes_each_key_it_declares_and_none_is_cores() -> None:
+    written = set().union(*_written_keys(*PACKAGES_SRC))
+    unused = _PACKAGE_KEYS - written
+    assert not unused, f"declared by a package, never written: {sorted(unused)}"
+    core = {str(key) for key in _class_keys(archivey_types).values()}
+    core |= _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    assert not _PACKAGE_KEYS & core
+
+
 def test_unannotated_extra_keys_are_in_some_register() -> None:
     declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
     _, _, either = _written_keys(REPO_SRC, *PACKAGES_SRC)

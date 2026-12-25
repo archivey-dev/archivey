@@ -7,6 +7,8 @@ member is compressed on its own. The reader is written against `archivey.formats
 ships in [`archivey-legacy-formats`](../../packages/archivey-legacy-formats/README.md).
 Without the package archivey still recognises a Zoo archive, and refuses it with
 `pip install archivey-legacy-formats`.
+`ZOO`, `ZooExtra` and `ZooOptions` are names of that package, not of `archivey.types`
+([DR-13](../design-rules.md#dr-13-a-public-name-earns-its-place)).
 
 It was first written as a plugin outside this repository, from the
 [plugin guide](../../docs/adding-a-format.md) alone, as a test of the guide.

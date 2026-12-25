@@ -981,6 +981,9 @@ ships and the rule becomes semver's major-version rule.
   parent (ADR 0012).
 - Niche names live in a public submodule, not at the package root (`archivey.terminal`,
   `archivey.detection_cost`).
+- The names of a format that a separate package reads (its format constant, `*Extra`
+  keys and options) live in that package, as an outside plugin's do, and not in
+  `archivey.types`.
 - `__all__` grows one export at a time, with the reason in the PR.
 - The CLI uses only public API, apart from what `tests/test_cli_uses_public_api.py`
   allowlists with a stated reason. What the CLI needs becomes public, which is how `dry_run=`
@@ -998,7 +1001,12 @@ the docs catch most (`ArchiveyError`, `ArchiveyUsageError`, `FormatDetectionErro
 `CorruptionError`, `TruncatedError`, `EncryptionError`, `ResourceLimitError`,
 `UnsupportedFeatureError`, `PackageNotInstalledError`). Chosen
 over keeping only the two base errors at the root (23 names) and over keeping all 21
-(43 names). `tests/test_root_tiers.py` pins the list.
+(43 names). `tests/test_root_tiers.py` pins the list. A packaged format's names live in its
+package (maintainer, 2026-12-25: "shouldn't all the objects and keys for the package
+formats be defined in the packages themselves? we should make them work like third
+party packages will"). Zoo is the first to follow it; the key classes of the formats
+packaged earlier (`LhaExtra`, `ArjExtra`, `RpmExtra` and others) are still in
+`archivey.types` as a leftover to move, not as an exception.
 
 ### DR-14. One obvious way, and one mechanism per job
 
