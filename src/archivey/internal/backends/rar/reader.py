@@ -1353,7 +1353,8 @@ class _UnrarOwnedStream(ProcessOutputStream):
     def _raise_for_returncode(self, rc: int) -> None:
         """Map an unrar exit code to an archivey error, or return quietly."""
         # RARLAB unrar exit codes: 11 bad password, 3 CRC/corrupt data, 2 fatal
-        # error, 10 no files matched. Codes 0 (success) and 1 (warning) pass.
+        # error, 8 out of memory, 10 no files matched, 255 user break. Codes 0 (success)
+        # and 1 (warning) pass.
         if rc < 0:
             # A signal. Before end of file it is archivey's doing: close stopped a
             # program that was still writing, or the pipe it closed ended it. After
@@ -1369,6 +1370,13 @@ class _UnrarOwnedStream(ProcessOutputStream):
             raise ReadError(
                 "unrar was stopped from outside (exit 255, user break) while reading "
                 "data; the archive may be valid, so try reading it again."
+            )
+        if rc == 8:
+            # ``RARX_MEMORY``: it could not allocate, most often the dictionary. Never
+            # archivey's doing, so it counts before end of file too.
+            raise ResourceUnavailableError(
+                "unrar ran out of memory (exit 8) while reading data; the archive may be "
+                "valid, so read it again with more memory available."
             )
         if rc == 11:
             raise EncryptionError("Incorrect RAR password or encrypted member")

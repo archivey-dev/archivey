@@ -2083,7 +2083,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.SALVAGE_UNAVAILABLE,
     }
 )
-"""Codes whose log record is INFO rather than WARNING (``logging`` spec).
+"""Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of

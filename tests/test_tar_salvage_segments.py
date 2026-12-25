@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import bz2
 import functools
+import gzip
 import io
 import lzma
 import random
@@ -1286,6 +1287,24 @@ def test_the_look_over_a_claim_checks_every_byte_offset(
         "liar",
         "vbig",
     ]
+
+
+@pytest.mark.parametrize("shift", [0, 1, 7, 511])
+def test_the_look_over_a_claim_in_a_gzip_tar_checks_every_byte_offset(
+    shift: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above in a gzip stream's first segment: DEFLATE damage may shift the bytes
+    after it, so the searches there run at every byte offset too."""
+    _small_window(monkeypatch)
+    noise = random.Random(1)
+    body = bytearray(noise.randbytes(200_192))
+    body[3072 + shift : 4096 + shift] = _block(b"inner") + _block(b"inner2")
+    raw = _block(b"a") + noise.randbytes(BLOCKSIZE) + _block(b"liar", size=2_000_000)
+    raw += _block(b"vbig", size=200_000) + bytes(body) + noise.randbytes(400_000)
+    names, _error = _listing(
+        gzip.compress(raw, 1), salvage=True, format=ArchiveFormat.TAR_GZ
+    )
+    assert sorted(names) == ["a", "inner", "inner2", "liar", "vbig"]
 
 
 def test_a_header_across_the_edge_of_a_gap_is_found_at_every_byte_offset(
