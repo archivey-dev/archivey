@@ -296,14 +296,16 @@ class SourceChangedError(ReadError):
     """The remote object an ``fsspec.core.OpenFile`` source names changed while
     archivey was reading it.
 
-    A fetch inside the size read at open came back short: the object is now shorter,
-    so the bytes after that point belong to another object, or to none. Over HTTP an
-    answer that names another size (a ``206`` or ``416`` ``Content-Range``, a whole
-    answer's ``Content-Length``) raises it too, for a longer object as well, and so
-    does one that names another version (``ETag``, ``Last-Modified``). It is not
-    damage, so it is not a :class:`CorruptionError`: reopen the archive and retry. A
-    replacement of the same length is not detected where answers name no version, nor
-    a longer one where they name no size (``SOURCE_CHANGE_UNDETECTABLE``).
+    A fetch inside the size read at open came back short: the object is now shorter, so
+    the bytes after that point belong to another object, or to none. Over HTTP an answer
+    that names another size (a ``206`` or ``416`` ``Content-Range``, a whole answer's
+    ``Content-Length``) raises it too, for a longer object as well, and so does one that
+    names another version (``ETag``, ``Last-Modified``). So does any replacement on S3
+    or Google Cloud Storage, where archivey holds each request to the version seen at
+    open, unless the store still has that version. It is not damage, so it is not a
+    :class:`CorruptionError`: reopen the archive and retry. A replacement of the same
+    length is not detected where answers name no version, nor a longer one where they
+    name no size (``SOURCE_CHANGE_UNDETECTABLE``).
     """
 
 

@@ -32,7 +32,7 @@ this page describes how it works today and may change.
 | **`max_members`, `max_metadata_bytes` and `max_decoded_bytes` hold for every call that lists**, in both access modes, and a listing over one is never published as a list | Or `for member in reader` would be the way around `members()` |
 | A pass that lists as it goes gives the members within the limits, and raises before the one that crosses it. Other readers raise before the first member, some already in `open_archive()` | Work that was already given out stays valid. An extraction stops before it writes the member |
 | `max_metadata_bytes` covers the text and the records that the archive controls: names, comments, link targets, owner names, `extra`, and what the format keeps to read its members. It is a weight. The memory used can be higher or lower | It stops an archive from filling memory with its listing. An exact number would cost more than the listing |
-| `max_decoded_bytes` counts what archivey decodes by itself in order to list, and not what the caller reads | Listing a `.tar.gz` decodes all of it before the caller has asked for anything |
+| `max_decoded_bytes` counts what archivey, or a plugin that says so, decodes by itself in order to list, at open too, and not what the caller reads | Listing a `.tar.gz` decodes all of it before the caller has asked for anything |
 
 **Decoding, temporary files, extraction**
 

@@ -3506,8 +3506,8 @@ class ExtractionCoordinator:
             if error is exc:
                 raise error
             raise error from exc
-        # No diagnostic: the recorded result is the whole record of this outcome (the
-        # placement clause in ``diagnostics``).
+        # No diagnostic: the recorded result is the whole record of this outcome ("When
+        # to add a code" in dev-docs/topics/diagnostics.md).
         # archivey/cli/logging_config.py matches this format string literally.
         logger.warning("Skipping %s %r: %s", kind, name, error)
 

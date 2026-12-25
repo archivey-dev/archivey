@@ -8,6 +8,10 @@ its own code (DMG's runs, APFS's trees, the partition checksums):
 
 from __future__ import annotations
 
+import io
+from collections.abc import Iterator
+from contextlib import nullcontext
+
 import pytest
 
 from archivey import (
@@ -16,13 +20,25 @@ from archivey import (
     FormatPolicy,
     ResourceLimitError,
     UnsupportedFeatureError,
+    open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.formats import ReaderContext, is_callback_error
+from archivey.formats import (
+    MemberData,
+    MemberRecord,
+    ReaderContext,
+    ReaderSource,
+    SequentialReader,
+    is_callback_error,
+    register_format,
+)
 from archivey.internal.callback_scope import is_own_refusal
+from archivey.internal.format_adapter import registration_scope
 from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.internal.streams.callers_source import mark_source_callback
-from archivey.types import CompressionAlgorithm
+from archivey.types import ArchiveMember, CompressionAlgorithm, MemberType
+from tests.test_format_api import ToyHandler, ToyReader, build_toya
+from tests.test_format_api_sequential import ToysHandler, build_toys
 
 
 def _unused(*args: object) -> object:
@@ -94,6 +110,59 @@ def test_decoded_bytes_go_to_the_listing_draw() -> None:
 
 def test_decoded_bytes_are_not_counted_on_a_hand_built_context() -> None:
     _context().charge_listing_decoded(1 << 40)
+
+
+@pytest.mark.parametrize(
+    ("at_open", "in_listing", "fails"),
+    [(1001, 0, "open"), (600, 600, "list"), (500, 500, None)],
+)
+def test_what_the_open_decodes_counts_with_the_first_listing(
+    at_open: int, in_listing: int, fails: str | None
+) -> None:
+    class Reader(ToyReader):
+        def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
+            super().__init__(source, context)
+            context.charge_listing_decoded(at_open)
+
+        def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
+            self._context.charge_listing_decoded(in_listing)
+            return super().iter_members()
+
+        def open_member(
+            self, member: ArchiveMember, locator: tuple[int, int]
+        ) -> MemberData:
+            self._context.charge_listing_decoded(1 << 40)  # not listing work
+            return super().open_member(member, locator)
+
+    class Handler(ToyHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
+            return Reader(source, context)
+
+    data = io.BytesIO(build_toya([("a", MemberType.FILE, b"hello")]))
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    refused = pytest.raises(ResourceLimitError, match="max_decoded_bytes=1000")
+    with registration_scope():
+        register_format(Handler)
+        with (
+            refused if fails == "open" else nullcontext(),
+            open_archive(data, format="toya", config=config) as archive,
+            refused if fails == "list" else nullcontext(),
+        ):
+            assert archive.read("a") == b"hello"
+
+
+def test_what_a_one_pass_open_decodes_counts_too() -> None:
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            context.charge_listing_decoded(1001)
+            return super().open_sequential(context)
+
+    data = io.BytesIO(build_toys([("a", MemberType.FILE, b"hello")]))
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    with registration_scope():
+        register_format(Handler)
+        with pytest.raises(ResourceLimitError, match="max_decoded_bytes=1000"):
+            open_archive(data, format="toys", config=config)
 
 
 @pytest.mark.parametrize("n", [-1, 1.5, False])

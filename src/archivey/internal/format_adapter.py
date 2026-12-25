@@ -1708,7 +1708,9 @@ class IndexedReaderAdapter(_PluginAdapter):
         assert isinstance(plugin, IndexedFormatHandler)
         opened: IndexedReader[Any] | None = None
         try:
-            with self._translated_errors(), self._handle_guard():
+            # What the open decodes (an index) is part of the first listing, as the
+            # first step of a sequential walk is.
+            with self._translated_errors(), self._handle_guard(), self._listing_work():
                 reader = plugin.open(plugin_source, context)
                 reader = self._resolve_returned(
                     reader,
@@ -2940,7 +2942,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._release_streams()
             raise
         try:
-            with self._translated_errors(), self._handle_guard():
+            with (
+                self._translated_errors(),
+                self._handle_guard(),
+                self._listing_work(),
+            ):
                 reader = plugin.open_sequential(context)
             if not isinstance(reader, SequentialReader):
                 self._wrong_reader(reader, "open_sequential", "a SequentialReader")

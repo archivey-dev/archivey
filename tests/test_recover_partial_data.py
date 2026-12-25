@@ -30,6 +30,7 @@ from archivey.exceptions import (
     EncryptionError,
 )
 from archivey.types import Verification
+from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.zipcrypto import build_zipcrypto_zip
 
@@ -145,6 +146,7 @@ def test_a_compressed_tar_stream_recovers_whatever_the_setting(
     assert all(stream._recover for stream in built)
 
 
+@requires("archivey_package_formats")
 def test_a_plugin_container_stream_recovers_whatever_the_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

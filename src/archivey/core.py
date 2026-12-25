@@ -1858,6 +1858,11 @@ def _open_stream_from_source(
         effective_config, opened_format, source_name(codec_input)
     )
 
+    if get_registry().knows_unusable_name(stream_format):
+        # The name of an installed package that cannot be used: this raises with why.
+        get_registry().reader_for_format(
+            ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
+        )
     codec = codec_for_stream_format(stream_format)
     # The codec stream is the whole source, so bytes after its end are reported.
     stream_config = replace(
