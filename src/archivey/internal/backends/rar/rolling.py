@@ -54,23 +54,39 @@ from archivey.exceptions import (
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.backends.rar.rar5 import RAR5_VINT_MAX_BYTES, load_vint
-from archivey.internal.backends.rar.synthetic import (
+from archivey.internal.backends.rar.rar3 import (
     _RAR3_ENDARC,
-    _RAR3_ENDARC_FLAGS,
+    _RAR3_ENDARC_NEXT_VOLUME,
     _RAR3_FILE_LARGE,
-    _RAR3_FIXED,
-    _RAR3_HIGH,
+    _RAR3_FILE_SPLIT_AFTER,
+    _RAR3_FILE_SPLIT_BEFORE,
     _RAR3_MAIN,
+    _RAR3_MAIN_NEW_NUMBERING,
     _RAR3_MAIN_SOLID,
+    _RAR3_MAIN_VOLUME,
+)
+from archivey.internal.backends.rar.rar5 import (
     _RAR5_ENDARC,
+    _RAR5_ENDARC_NEXT_VOLUME,
     _RAR5_FILE_HAS_CRC32,
     _RAR5_FILE_HAS_MTIME,
     _RAR5_FLAG_DATA,
     _RAR5_FLAG_EXTRA,
-    _RAR5_FLAG_SPLIT,
+    _RAR5_FLAG_SPLIT_AFTER,
+    _RAR5_FLAG_SPLIT_BEFORE,
     _RAR5_MAIN,
+    _RAR5_MAIN_HAS_VOLNR,
+    _RAR5_MAIN_ISVOL,
     _RAR5_MAIN_SOLID,
+    _RAR5_XFILE_HASH,
+    RAR5_VINT_MAX_BYTES,
+    load_vint,
+)
+from archivey.internal.backends.rar.synthetic import (
+    _RAR3_ENDARC_FLAGS,
+    _RAR3_FIXED,
+    _RAR3_HIGH,
+    _RAR5_FLAG_SPLIT,
     SyntheticMember,
     _rar3_block,
     _rar5_block,
@@ -86,21 +102,8 @@ from archivey.internal.logs import backends as logger
 from archivey.internal.read_progress import mark_archivey_thread
 from archivey.internal.resource_usage import ResourceUsageRecorder
 
-# RAR5 MAIN archive flags and ENDARC flag (``headers5.hpp``).
-_RAR5_MAIN_VOLUME = 0x0001
-_RAR5_MAIN_VOLNUMBER = 0x0002
-_RAR5_ENDARC_NEXT_VOLUME = 0x0001
-_RAR5_SPLIT_BEFORE = 0x0008
-_RAR5_SPLIT_AFTER = 0x0010
-_RAR5_EXTRA_HASH = 2
-# RAR 1.5-4 MAIN flags (MHD_VOLUME, MHD_NEWNUMBERING, MHD_FIRSTVOLUME), FILE split
-# flags and ENDARC next-volume flag (``headers.hpp``).
-_RAR3_MAIN_VOLUME = 0x0001
-_RAR3_MAIN_NEWNUMBERING = 0x0010
+# RAR 1.5-4 MAIN flag MHD_FIRSTVOLUME (``headers.hpp``).
 _RAR3_MAIN_FIRSTVOLUME = 0x0100
-_RAR3_SPLIT_BEFORE = 0x0001
-_RAR3_SPLIT_AFTER = 0x0002
-_RAR3_ENDARC_NEXT_VOLUME = 0x0001
 # A RAR 1.5-4 FILE_CRC that ``unrar`` does not check a split part against.
 _RAR3_NO_PART_CRC = 0xFFFFFFFF
 # HEAD_CRC, HEAD_TYPE, HEAD_FLAGS, HEAD_SIZE, PACK_SIZE, UNP_SIZE, HOST_OS: FILE_CRC
@@ -128,14 +131,14 @@ def volume_name(number: int) -> str:
 def main_volume_header(version: int, *, solid: bool, index: int) -> bytes:
     """The MAIN header of volume ``index`` (0 for the first) of a set."""
     if version == 5:
-        flags = _RAR5_MAIN_VOLUME | (_RAR5_MAIN_SOLID if solid else 0)
+        flags = _RAR5_MAIN_ISVOL | (_RAR5_MAIN_SOLID if solid else 0)
         if index:
-            flags |= _RAR5_MAIN_VOLNUMBER
+            flags |= _RAR5_MAIN_HAS_VOLNR
         body = _vint(_RAR5_MAIN) + _vint(0) + _vint(flags)
         if index:
             body += _vint(index)
         return _rar5_block(body)
-    flags = _RAR3_MAIN_VOLUME | _RAR3_MAIN_NEWNUMBERING
+    flags = _RAR3_MAIN_VOLUME | _RAR3_MAIN_NEW_NUMBERING
     if solid:
         flags |= _RAR3_MAIN_SOLID
     if not index:
@@ -184,9 +187,9 @@ def _part_rar5(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
         extra = _rar5_extra_without_hash(extra)
     flags = hflags & ~(_RAR5_FLAG_SPLIT | _RAR5_FLAG_EXTRA | _RAR5_FLAG_DATA)
     if before:
-        flags |= _RAR5_SPLIT_BEFORE
+        flags |= _RAR5_FLAG_SPLIT_BEFORE
     if after:
-        flags |= _RAR5_SPLIT_AFTER
+        flags |= _RAR5_FLAG_SPLIT_AFTER
     if extra:
         flags |= _RAR5_FLAG_EXTRA
     if data_size:
@@ -230,7 +233,7 @@ def _rar5_extra_without_hash(extra: bytes) -> bytes:
         # A vint ends at its first byte under 0x80. Looked for rather than caught: a
         # crafted area can hold an unreadable record per byte.
         kind = load_vint(head, 0)[0] if any(byte < 0x80 for byte in head) else None
-        if kind != _RAR5_EXTRA_HASH:
+        if kind != _RAR5_XFILE_HASH:
             out += extra[q:end]
         q = end
     return bytes(out + extra[q:])
@@ -239,11 +242,11 @@ def _rar5_extra_without_hash(extra: bytes) -> bytes:
 def _part_rar3(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
     header = bytearray(raw)
     fixed = _RAR3_FIXED.unpack_from(header)
-    flags = fixed[2] & ~(_RAR3_SPLIT_BEFORE | _RAR3_SPLIT_AFTER)
+    flags = fixed[2] & ~(_RAR3_FILE_SPLIT_BEFORE | _RAR3_FILE_SPLIT_AFTER)
     if before:
-        flags |= _RAR3_SPLIT_BEFORE
+        flags |= _RAR3_FILE_SPLIT_BEFORE
     if after:
-        flags |= _RAR3_SPLIT_AFTER
+        flags |= _RAR3_FILE_SPLIT_AFTER
         struct.pack_into("<L", header, _RAR3_FILE_CRC_AT, _RAR3_NO_PART_CRC)
     struct.pack_into("<H", header, 3, flags)
     struct.pack_into("<L", header, 7, data_size & 0xFFFFFFFF)

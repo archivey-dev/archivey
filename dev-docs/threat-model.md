@@ -1391,7 +1391,12 @@ cabinet made of nothing but block headers decodes at about 2 µs an input byte (
 producing nothing, since each header builds its trees
 ([CAB §2.4](formats/cab.md#24-the-lzx-decoder)); an LHA member made of blocks with no
 commands and full tables does the same, at about 2 µs an input byte
-([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). An xz stream made of one-byte LZMA2
+([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). A CPIO file made of nothing but
+trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
+CPython 3.13), because the padding is read in steps of one header; where a compressed
+archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before
+`max_ratio` stops it ([CPIO §4](formats/cpio.md#4-threat-surface)).
+An xz stream made of one-byte LZMA2
 chunks costs about 360 ns an input byte where a forward read walks its blocks for block
 points (restart points, random access), one Python step per chunk header, against
 liblzma's near-instant decode; a walk kept only to raise members from block checks gives
@@ -1466,6 +1471,11 @@ directories a run creates under one member are resolved from their parent's answ
 instead, so a single member that deep costs about 0.2 s. Callers who need a time bound
 run archivey in a worker they can kill. Public: [where the guarantees
 stop](../docs/security.md#where-the-guarantees-stop).
+
+Under `NATIVE_DECODERS` the block decoders of archivey-speedups (Snappy, LZO, Apple's
+codecs) keep one child for a whole stream and make one round trip a block: 20,000 empty
+Snappy chunks (180 KB) decode isolated in 1.4 s, about 8 s a MB, against 0.06 s in the
+parent in Python.
 
 ### A native decoder crash or MemoryError
 

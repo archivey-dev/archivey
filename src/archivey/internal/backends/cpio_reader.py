@@ -33,6 +33,12 @@ members to it. The member order is then not quite the archive's. A group whose d
 never arrives (all its links empty, as for an empty file) is yielded at the trailer:
 the first as an empty ``FILE``, the rest as links to it.
 
+Archives written one after another read as one, as the Linux kernel reads an initramfs:
+after a trailer and any zero padding, another ASCII header starts the next archive,
+whose inode numbers are its own, and the magic of a compressor the kernel knows starts a
+compressed one, read to the end of the file through :meth:`ReaderContext.open_nested`
+(``_next_archive``). Anything else is reported as trailing data.
+
 The reader is written against ``archivey.formats`` and archivey's public names, as a
 format added from outside would be (``tests/test_plugin_modules_use_public_api.py``
 checks), apart from the salvage search's names (``internal.salvage``, which has no
@@ -44,13 +50,14 @@ plugin hook yet); core's format table registers its handler. With
 
 from __future__ import annotations
 
+import io
 import re
 import struct
 import typing
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
@@ -60,6 +67,7 @@ from archivey.diagnostics import (
     UnknownMemberTypeContext,
 )
 from archivey.exceptions import (
+    ArchiveyError,
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -83,8 +91,10 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
+    ContainerFormat,
     CpioExtra,
     MemberType,
+    StreamFormat,
 )
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -109,6 +119,7 @@ _AFIO_LARGE = b"070727"
 
 # The ASCII magics, afio's large header among them: it is an odc member's header.
 _ASCII_MAGICS = frozenset({_ODC, _AFIO_LARGE, _NEWC, _CRC})
+# The smallest ASCII header: what one read may take of a later archive.
 _ODC_SIZE = 76
 _NEWC_SIZE = 110
 _AFIO_HEADER_SIZE = 116
@@ -239,6 +250,35 @@ _VARIANT_MAGICS = {
     Variant.CRC: frozenset({_CRC}),
 }
 
+# The variant each ASCII magic starts.
+_VARIANT_OF_MAGIC = {
+    magic: variant for variant, magics in _VARIANT_MAGICS.items() for magic in magics
+}
+
+# The compressors the Linux kernel reads an initramfs with, by the bytes it knows them
+# by (``lib/decompress.c``; LZ4 is its legacy format).
+_COMPRESSORS = (
+    (b"\x1f\x8b", StreamFormat.GZIP),
+    (b"BZh", StreamFormat.BZIP2),
+    (b"\x5d\x00", StreamFormat.LZMA_ALONE),
+    (b"\xfd7zXZ\x00", StreamFormat.XZ),
+    (b"\x89LZO", StreamFormat.LZOP),
+    (b"\x02\x21\x4c\x18", StreamFormat.LZ4),
+    (b"\x28\xb5\x2f\xfd", StreamFormat.ZSTD),
+)
+_READ_SIZE = 64 * 1024
+
+# How much of the file's end is read at the open to find the last trailer: room for the
+# zero padding of any usual block size (GNU cpio's is 512 bytes, and 5120 with ``-B``).
+_TAIL = 64 * 1024
+# What stands before the trailer's name: each header's size and magics.
+_TRAILER_HEADERS = (
+    (_NEWC_SIZE, (_NEWC, _CRC)),
+    (_ODC_SIZE, (_ODC,)),
+    (_AFIO_HEADER_SIZE, (_AFIO_LARGE,)),
+    (26, (_BINARY_LE, _BINARY_BE)),
+)
+
 
 @dataclass
 class Header:
@@ -350,6 +390,10 @@ class CpioReader(SequentialReader):
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
         self._variant: Variant | None = None
+        # Whether a compressed archive follows the first: known at the open from the end
+        # of the file, or, where the end cannot be read cheaply (a pipe), once the walk
+        # is there.
+        self._is_solid = self._may_end_compressed()
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
@@ -358,7 +402,16 @@ class CpioReader(SequentialReader):
         if variant is not None:
             extra[CpioExtra.VARIANT] = variant.value
         # A header variant is not a version: like TAR's, it is not in format_version.
-        return ReaderArchiveInfo(extra=extra)
+        return ReaderArchiveInfo(is_solid=self._is_solid, extra=extra)
+
+    def _may_end_compressed(self) -> bool:
+        """Whether the file does not end as a plain archive does, in a trailer and zero
+        padding: a compressed archive may then follow the first one. It is said at the
+        open, since a caller may list a file only when that is cheap. A plain file that
+        is cut, or has other data after it, is taken for one too, which errs on the
+        costly side."""
+        tail = self._context.read_tail(_TAIL)
+        return tail is not None and not _ends_in_trailer(tail)
 
     # The walk ---------------------------------------------------------------------
 
@@ -378,6 +431,8 @@ class CpioReader(SequentialReader):
         # set in one place below, from a header the walk counts.
         variant: Variant | None = None
         base = 0
+        # The first bytes of the next header, read to find a later archive's start.
+        head = b""
         # The link held last before any damage, while the header after it is unread.
         last_held: tuple[_LinkGroup, int] | None = None
         while True:
@@ -394,9 +449,10 @@ class CpioReader(SequentialReader):
                     raise salvage.ending(damage)
                 header, raw = hit
             else:
-                offset = stream.offset
+                offset = stream.offset - len(head)
+                start, head = head, b""
                 try:
-                    header, raw = self._read_entry(stream, variant)
+                    header, raw = self._read_entry(stream, variant, start)
                     last_held = None
                 except CorruptionError as err:
                     if (
@@ -421,7 +477,29 @@ class CpioReader(SequentialReader):
                 if variant is None:
                     self._variant = header.variant
                 yield from self._flush(groups, salvage, past_damage=damage is not None)
-                self._check_end(stream)
+                head = self._next_archive(stream)
+                at = stream.offset - len(head)
+                if head[:6] in _VARIANT_OF_MAGIC:
+                    # The inode numbers of the archive before mean nothing in it.
+                    groups.clear()
+                    last_held = None
+                    variant = _VARIANT_OF_MAGIC[head[:6]]
+                    aligned = at if salvage is None else salvage.alignment_of(at)
+                    base = base if aligned is None else aligned
+                    continue
+                if head:
+                    try:
+                        for span in self._compressed_archive(stream, head, at):
+                            if damage is not None:
+                                _Scan(at, True, False).report(salvage, span.member)
+                            yield span
+                    except CorruptionError as err:
+                        # The pass ends in the first damage, here too.
+                        if damage is None or salvage is None:
+                            raise
+                        if not salvage.is_damage(err):
+                            raise
+                        raise salvage.ending(damage) from err
                 if salvage is not None:
                     if damage is not None:
                         raise salvage.ending(damage)
@@ -531,13 +609,14 @@ class CpioReader(SequentialReader):
                 group.held.clear()
 
     def _read_entry(
-        self, stream: ForwardStream, variant: Variant | None
+        self, stream: ForwardStream, variant: Variant | None, head: bytes = b""
     ) -> tuple[Header, bytes]:
         """The next header and its name, and the name's padding. The NULs that end the
         name are taken off: a writer may count several to align the data
         (``dracut-cpio``, ``gen_init_cpio -a``).
-        A header of another variant than ``variant``, the walk's, is damage."""
-        header = self._read_header(stream, variant)
+        A header of another variant than ``variant``, the walk's, is damage. ``head``
+        is what the walk has read of the header already: its magic at least, or nothing."""
+        header = self._read_header(stream, variant, head)
         raw = stream.read_exact(header.name_size)
         if raw[-1:] != b"\0":
             raise CorruptionError(
@@ -643,11 +722,14 @@ class CpioReader(SequentialReader):
         while an unconfirmed header is handled."""
         return header.variant in (Variant.NEWC, Variant.CRC)
 
-    def _read_header(self, stream: ForwardStream, walks: Variant | None) -> Header:
-        """The next header; one of another variant than ``walks``, the walk's
-        variant once a header settled it, is damage."""
-        offset = stream.offset
-        magic = stream.read(2)
+    def _read_header(
+        self, stream: ForwardStream, walks: Variant | None, head: bytes
+    ) -> Header:
+        """The next header, whose first bytes are ``head``; one of another variant
+        than ``walks``, the walk's variant once a header settled it, is damage."""
+        offset = stream.offset - len(head)
+        # What is read already of the fields after an ASCII magic.
+        magic, fields = head[:6] or stream.read(2), head[6:]
         if len(magic) < 2:
             if offset == 0 and not magic:
                 raise TruncatedError("CPIO archive is empty")
@@ -658,14 +740,14 @@ class CpioReader(SequentialReader):
             variant = Variant.BINARY_LE if magic == _BINARY_LE else Variant.BINARY_BE
             header = self._binary_header(stream, variant, offset)
         else:
-            magic += stream.read_exact(4)
+            magic += stream.read_exact(6 - len(magic))
             if magic == _ODC:
-                header = self._odc_header(stream, offset)
+                header = self._odc_header(stream, offset, fields)
             elif magic == _AFIO_LARGE:
-                header = self._afio_large_header(stream, offset)
+                header = self._afio_large_header(stream, offset, fields)
             elif magic in (_NEWC, _CRC):
                 variant = Variant.NEWC if magic == _NEWC else Variant.CRC
-                header = self._newc_header(stream, variant, offset)
+                header = self._newc_header(stream, variant, offset, fields)
             else:
                 raise CorruptionError(f"No CPIO header at offset {offset}")
         if walks is not None and header.variant is not walks:
@@ -699,8 +781,8 @@ class CpioReader(SequentialReader):
             size_hi << 16 | size_lo,
         )
 
-    def _odc_header(self, stream: ForwardStream, offset: int) -> Header:
-        raw = stream.read_exact(sum(_ODC_WIDTHS))
+    def _odc_header(self, stream: ForwardStream, offset: int, raw: bytes) -> Header:
+        raw += stream.read_exact(sum(_ODC_WIDTHS) - len(raw))
         names = ("dev", "ino", "mode", "uid", "gid", "nlink", "rdev", "mtime")
         names += ("namesize", "filesize")
         values = []
@@ -723,9 +805,11 @@ class CpioReader(SequentialReader):
             size,
         )
 
-    def _afio_large_header(self, stream: ForwardStream, offset: int) -> Header:
+    def _afio_large_header(
+        self, stream: ForwardStream, offset: int, raw: bytes
+    ) -> Header:
         """afio's large header: an odc member whose fields need more digits."""
-        raw = stream.read_exact(_AFIO_LARGE_SIZE)
+        raw += stream.read_exact(_AFIO_LARGE_SIZE - len(raw))
         for at, separator in _AFIO_LARGE_SEPARATORS:
             if raw[at : at + 1] != separator:
                 raise CorruptionError(
@@ -758,9 +842,9 @@ class CpioReader(SequentialReader):
         )
 
     def _newc_header(
-        self, stream: ForwardStream, variant: Variant, offset: int
+        self, stream: ForwardStream, variant: Variant, offset: int, raw: bytes
     ) -> Header:
-        raw = stream.read_exact(8 * _NEWC_FIELDS)
+        raw += stream.read_exact(8 * _NEWC_FIELDS - len(raw))
         names = ("ino", "mode", "uid", "gid", "nlink", "mtime", "filesize")
         names += ("devmajor", "devminor", "rdevmajor", "rdevminor", "namesize", "check")
         values = [
@@ -854,31 +938,112 @@ class CpioReader(SequentialReader):
             return ()
         return (MemberDigest("cpio-crc", header.check.to_bytes(4, "big"), Sum32),)
 
-    def _check_end(self, stream: ForwardStream) -> None:
-        """After the trailer: zero padding only, within the first MiB. A second archive
-        concatenated after the first (an initramfs often is one) is reported here, not
-        listed, as archivey's TAR does (``dev-docs/formats/tar.md`` §6): its members
-        belong to an archive the caller did not name."""
-        scanned = 0
-        while scanned < DEFAULT_TRAILING_SCAN:
-            chunk = stream.read(min(64 * 1024, DEFAULT_TRAILING_SCAN - scanned))
-            if not chunk:
-                return
-            stripped = chunk.lstrip(b"\0")
-            if stripped:
-                at = scanned + len(chunk) - len(stripped)
-                self._context.report(
-                    DiagnosticCode.ARCHIVE_TRAILING_DATA,
-                    f"CPIO archive has data {at} bytes after its trailer",
-                    ArchiveEofContext(
-                        format="cpio",
-                        expected_marker="zeros_to_eof",
-                        observed_bytes=at,
-                        observed_kind="nonzero",
-                    ),
-                )
-                return
-            scanned += len(chunk)
+    def _next_archive(self, stream: ForwardStream) -> bytes:
+        """After a trailer: the first bytes of the archive that follows its zero
+        padding, from an ASCII CPIO magic or a compressor's (``_COMPRESSORS``) on.
+        Empty when there is none; other bytes within the first MiB are reported.
+
+        A binary header is not looked for: two bytes are too weak a magic to tell it
+        from other data, and no kernel reads one."""
+        end = stream.offset
+        head = b""
+        limit = end + DEFAULT_TRAILING_SCAN
+        while not head:
+            # Nothing read can be given back, so a read takes no more than the smallest
+            # header there may be: what it took goes on to the header's parse. It takes
+            # what has arrived: a compressed archive's first bytes may be fewer.
+            group = stream.read1(min(_ODC_SIZE, limit - stream.offset))
+            if not group:
+                return b""
+            head = group.lstrip(b"\0")
+        while len(head) < 6 and _compressor(head) is None:
+            more = stream.read1(6 - len(head))
+            if not more:
+                break
+            head += more
+        if head[:6] in _VARIANT_OF_MAGIC or _compressor(head) is not None:
+            return head
+        at = stream.offset - len(head) - end
+        self._context.report(
+            DiagnosticCode.ARCHIVE_TRAILING_DATA,
+            f"CPIO archive has data {at} bytes after its trailer",
+            ArchiveEofContext(
+                format="cpio",
+                expected_marker="zeros_to_eof",
+                observed_bytes=at,
+                observed_kind="nonzero",
+            ),
+        )
+        return b""
+
+    def _compressed_archive(
+        self, stream: ForwardStream, head: bytes, at: int
+    ) -> Iterator[MemberSpan]:
+        """The members of the compressed archive that starts with ``head``, ``at`` bytes
+        into this CPIO data, and runs to the end of ``stream``."""
+        compressor = _compressor(head)
+        assert compressor is not None
+        # Known only now where the end was not read, or when a plain archive ends the
+        # file after this one.
+        self._is_solid = True
+        rest = cast(BinaryIO, io.BufferedReader(_Rest(head, stream), _READ_SIZE))
+        try:
+            yield from self._context.open_nested(
+                rest, ArchiveFormat(ContainerFormat.CPIO, compressor)
+            )
+        except ArchiveyError as exc:
+            # Its offsets count in the decoded archive, not in the file. This archive
+            # can itself be the decoded data of another, which adds a note of its own.
+            exc.add_note(
+                f"in a compressed archive that starts at offset {at} of the CPIO data "
+                f"around it; an offset in an earlier line counts from the start of its "
+                f"decoded data"
+            )
+            raise
+
+
+class _Rest(io.RawIOBase):
+    """``head``, then what is left of ``stream``."""
+
+    def __init__(self, head: bytes, stream: ForwardStream) -> None:
+        self._head = head
+        self._stream = stream
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, buffer: Any) -> int:
+        data = self._head[: len(buffer)]
+        self._head = self._head[len(data) :]
+        data = data or self._stream.read1(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def _ends_in_trailer(tail: bytes) -> bool:
+    """Whether ``tail``, the end of a file, is a plain archive's trailer and padding.
+
+    The trailer's header must be there whole: a compressor may leave the name as it is
+    (LZ4 does at the end of its data), but not the runs of zeros in the header.
+    """
+    tail = tail.rstrip(b"\0")
+    if not tail.endswith(TRAILER):
+        return False
+    name = len(tail) - len(TRAILER)
+    return any(
+        name >= size and tail.startswith(magics, name - size)
+        for size, magics in _TRAILER_HEADERS
+    )
+
+
+def _compressor(head: bytes) -> StreamFormat | None:
+    """The compressor whose stream starts with ``head``."""
+    for magic, compressor in _COMPRESSORS:
+        if head.startswith(magic):
+            return compressor
+    return None
 
 
 def _binary_probe(prefix: bytes) -> DetectionConfidence:
