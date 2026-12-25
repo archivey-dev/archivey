@@ -521,7 +521,9 @@ the failed member's header is followed first, with no search. A file of one memb
 - The search starts at the member that failed. After a resume from a DEFLATE block or a
   `rapidgzip` handover it starts at the resume point, which lies in that member.
 - A later member's place in the decoded stream is not known: the damaged member's ISIZE
-  is a field nothing checks.
+  is a field nothing checks. For BGZF and mgzip, whose sizes say where the damaged
+  member ends, it is a hint: a TAR, CPIO or ar walk takes it when the header it expected
+  next stands where the hint puts it and another follows it.
 - An empty member, such as BGZF's end marker, starts no segment.
 - DEFLATE hands bytes out before the CRC-32 check, and damage can change how many. A
   TAR, CPIO or ar walk over a damaged gzip stream therefore searches for its next header

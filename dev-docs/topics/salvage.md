@@ -13,7 +13,8 @@ to it. Users read [`docs/security.md`](../../docs/security.md), and the command 
 What callers may rely on, with why each rule is worth keeping. The rows are the
 contract. Rows also stated in `docs/` change only together with it. Everything else on
 this page describes how it works today and may change. How each format searches is on
-its page in [`formats/`](../formats/README.md).
+its page in [`formats/`](../formats/README.md), and how the search goes on past damage
+inside a compressed stream is on [`salvage-segments.md`](salvage-segments.md).
 
 | Guarantee | Why |
 | --- | --- |
