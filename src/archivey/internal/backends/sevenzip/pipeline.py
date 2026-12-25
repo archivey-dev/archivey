@@ -35,6 +35,7 @@ The encoded header stays linear-only: no writer puts BCJ2 there.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import lzma
 import zlib
@@ -965,11 +966,25 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._checkClosed()
         if whence == io.SEEK_CUR and self._held:
             offset, whence = self.tell() + offset, io.SEEK_SET
-        self._position = self._inner.seek(offset, whence)
+        try:
+            position = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved the decoder part of the way, which only the decoder
+            # knows. The count goes on from there; the held bytes and the verdict
+            # belong to the place it left.
+            with contextlib.suppress(Exception):
+                position = self._inner.tell()
+                if position != self._position:
+                    self._moved_to(position)
+            raise
+        self._moved_to(position)
+        return position
+
+    def _moved_to(self, position: int) -> None:
+        self._position = position
         self._checked = False
         self._held = b""
         self._verdict = None
-        return self._position
 
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
@@ -1025,7 +1040,7 @@ def _execute_stage(
                 # A bzip2 coder's data is one stream, as 7-Zip reads it: it ends at
                 # its first end-of-stream marker. No other codec stage reads the
                 # flag, and Zstd and LZ4 keep counting concatenated frames together
-                # (format-7z), so it is set for BZip2 only.
+                # (7z.md, Data end rules), so it is set for BZip2 only.
                 single_stream=stage.codec is Codec.BZIP2,
             ),
             collector=collector,
@@ -1295,11 +1310,17 @@ def decode_encoded_header(
     key_cache: SevenZipKeyCache,
     stream_config: StreamConfig | None = None,
     collector: DiagnosticCollector | None = None,
+    origin: int = 0,
 ) -> bytes:
-    """Materialize an ENCODED_HEADER's one packed folder to plaintext header bytes."""
+    """Materialize an ENCODED_HEADER's one packed folder to plaintext header bytes.
+
+    ``origin`` is where the signature header is in ``archive_fp``: negative for an
+    archive whose start is lost (salvage mode only)."""
     folder, absolute_offset, compressed_size, uncompressed_size = encoded_header_slice(
         encoded
     )
+    if origin + absolute_offset < 0:
+        raise TruncatedError("The encoded 7z header starts in the bytes lost")
     # Hostile archives can claim a multi-EiB folder unpack size. Cap it before
     # ``read_exact`` / codec buffers allocate (Atheris: raw MemoryError).
     if uncompressed_size > MAX_NEXT_HEADER_SIZE:
@@ -1308,7 +1329,7 @@ def decode_encoded_header(
             f"{MAX_NEXT_HEADER_SIZE}-byte parser limit"
         )
     return decode_folder_to_bytes(
-        SlicingStream(archive_fp, absolute_offset, compressed_size),
+        SlicingStream(archive_fp, origin + absolute_offset, compressed_size),
         folder,
         compressed_size=compressed_size,
         uncompressed_size=uncompressed_size,

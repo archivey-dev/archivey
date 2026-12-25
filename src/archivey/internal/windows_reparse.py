@@ -17,10 +17,15 @@ target — the parser below is correct and simply never sees one from that write
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 import struct
+import sys
 from dataclasses import dataclass
+
+from archivey.internal.long_paths import long_path
 
 __all__ = [
     "FILE_ATTRIBUTE_REPARSE_POINT",
@@ -28,8 +33,11 @@ __all__ = [
     "IO_REPARSE_TAG_SYMLINK",
     "REPARSE_HEADER_BYTES",
     "ReparsePoint",
+    "create_junction",
     "entry_is_junction",
     "is_junction",
+    "is_link",
+    "junction_reparse_data",
     "normalize_windows_link_target",
     "parse_reparse_data",
     "reparse_payload_length",
@@ -67,6 +75,29 @@ def entry_is_junction(entry: os.DirEntry[str], st: os.stat_result) -> bool:
     return is_junction(st)
 
 
+# How ``os.readlink`` spells the target of a mounted volume: the volume's root. A path
+# below the root is the target of a junction.
+_VOLUME_ROOT = re.compile(r"\\\\\?\\Volume\{[^}]*\}\\?")
+
+
+def is_link(path: str | os.PathLike[str], st: os.stat_result) -> bool:
+    """Whether the entry at ``path`` (``st`` its ``lstat``) is a symlink, or a Windows
+    junction, which extraction treats as a symlink to a directory.
+
+    A volume mounted in a folder has a junction's tag too. It is a directory here, as
+    a mount point is on POSIX: removing that entry would unmount the volume. So is an
+    entry whose target cannot be read, as it may be a mounted volume."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if not is_junction(st):
+        return False
+    try:
+        target = os.readlink(long_path(path))
+    except OSError:
+        return False
+    return _VOLUME_ROOT.fullmatch(target) is None
+
+
 # REPARSE_DATA_BUFFER: ULONG ReparseTag, USHORT ReparseDataLength, USHORT Reserved.
 _HEADER = struct.Struct("<IHH")
 # A caller reads this much first, then the payload length it declares
@@ -74,6 +105,8 @@ _HEADER = struct.Struct("<IHH")
 REPARSE_HEADER_BYTES = _HEADER.size
 # Both tags' payloads open with the same four offsets, in bytes, into PathBuffer.
 _NAMES = struct.Struct("<HHHH")
+# winnt.h MAXIMUM_REPARSE_DATA_BUFFER_SIZE: the largest buffer Windows stores.
+_MAX_REPARSE_BYTES = 16 * 1024
 # A SYMLINK payload has an extra ULONG Flags before PathBuffer; MOUNT_POINT has none.
 _SYMLINK_FLAGS_SIZE = 4
 
@@ -139,6 +172,109 @@ def normalize_windows_link_target(target: str) -> str:
                 return rest
             return _WIN32_DEVICE_PREFIX + rest
     return target
+
+
+def junction_reparse_data(target: str) -> bytes:
+    """The ``REPARSE_DATA_BUFFER`` of a junction to ``target``, an absolute path on a
+    drive (``C:\\dir``). Raises ``OSError`` for any other target, which a junction
+    cannot have or which this does not spell: a network path, a volume by its GUID, a
+    path with a ``.`` or ``..`` component, which the substitute name does not resolve."""
+    if re.fullmatch(r"[A-Za-z]:\\[^/]*", target) is None or not {".", ".."}.isdisjoint(
+        target.split("\\")
+    ):
+        raise OSError(errno.EINVAL, "Not a target a junction can have", target)
+    substitute = f"\\??\\{target}".encode("utf-16-le", errors="surrogatepass")
+    printed = target.encode("utf-16-le", errors="surrogatepass")
+    paths = substitute + b"\0\0" + printed + b"\0\0"
+    # Before the names' lengths are packed, which must fit in 16 bits.
+    if _HEADER.size + _NAMES.size + len(paths) > _MAX_REPARSE_BYTES:
+        raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), target)
+    # The lengths leave out the NUL that ends each name; Windows requires both NULs.
+    names = _NAMES.pack(0, len(substitute), len(substitute) + 2, len(printed))
+    payload = names + paths
+    return _HEADER.pack(IO_REPARSE_TAG_MOUNT_POINT, len(payload), 0) + payload
+
+
+def create_junction(path: str | os.PathLike[str], target: str) -> None:
+    """Create at ``path`` a Windows junction to ``target``, which need not exist. Needs
+    no privilege, unlike a symlink. Raises ``OSError``, with nothing left at ``path``,
+    when ``target`` is not one ``junction_reparse_data`` takes or the filesystem holds
+    no junctions, and on every other platform.
+
+    Python has no public call for this (``_winapi.CreateJunction`` is private, and
+    refuses a target that does not exist), so it goes through :mod:`ctypes`."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), os.fspath(path))
+    import ctypes
+    from ctypes import wintypes
+
+    data = junction_reparse_data(target)
+    # pyrefly: ignore[missing-attribute]  # Windows-only; pyrefly ignores the guard
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    create_file.restype = wintypes.HANDLE
+    device_io_control = kernel32.DeviceIoControl
+    device_io_control.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPVOID,
+    )
+    device_io_control.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+    generic_write = 0x40000000
+    open_existing = 3
+    # A directory opens only with backup semantics; the reparse point is opened itself.
+    flags = 0x02000000 | 0x00200000
+    fsctl_set_reparse_point = 0x000900A4
+
+    def failed() -> OSError:
+        # pyrefly: ignore[missing-attribute]  # Windows-only, as above
+        code = ctypes.get_last_error()
+        # pyrefly: ignore[missing-attribute]  # Windows-only, as above
+        return OSError(None, ctypes.FormatError(code), os.fspath(path), code)
+
+    on_disk = os.fspath(long_path(path))
+    # A junction is an empty directory given a reparse point.
+    os.mkdir(on_disk)
+    try:
+        handle = create_file(
+            on_disk, generic_write, 0, None, open_existing, flags, None
+        )
+        if handle in (None, wintypes.HANDLE(-1).value):
+            raise failed()
+        try:
+            if not device_io_control(
+                handle,
+                fsctl_set_reparse_point,
+                data,
+                len(data),
+                None,
+                0,
+                ctypes.byref(wintypes.DWORD()),
+                None,
+            ):
+                raise failed()
+        finally:
+            close_handle(handle)
+    except BaseException:
+        os.rmdir(on_disk)
+        raise
 
 
 def _decode_path(buffer: bytes, offset: int, length: int) -> str:

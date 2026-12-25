@@ -629,6 +629,7 @@ def test_gzip_isize_peek_through_a_deflated_member_needs_declared_seeking(
     assert config.gzip_isize == (len(payload) if seekable else None)
 
 
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_child_decodes_a_7z_nested_in_a_ppmd_7z(tmp_path: Path) -> None:
     """Both 7z levels decode PPMd in a child process: the inner child's input comes
     from the outer child's output, through this process."""

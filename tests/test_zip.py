@@ -1,5 +1,5 @@
 """ZIP backend tests — Stage 1 (member mapping, cost, O(1) lookup, non-seekable
-fail-fast, multi-volume rejection) and the ZIP slice of access-mode-and-cost."""
+fail-fast, multi-volume rejection) and the ZIP slice of topics/access-modes.md."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def _zip_with_unix_mode(path: Path, name: str, data: bytes, mode: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Cost / format properties (also covers access-mode-and-cost for ZIP)
+# Cost / format properties (also covers topics/access-modes.md for ZIP)
 # ---------------------------------------------------------------------------
 
 
@@ -109,7 +109,7 @@ def test_format_detected_as_zip(simple_zip: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Indexed listing + random access (access-mode-and-cost, default streaming=False)
+# Indexed listing + random access (topics/access-modes.md, default streaming=False)
 # ---------------------------------------------------------------------------
 
 
@@ -216,7 +216,7 @@ def test_directory_member_type(simple_zip: Path) -> None:
 
 
 def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
-    # archive-data-model: ZIP CRC32 under HashAlgorithm.CRC32 as 4 big-endian bytes.
+    # ZIP CRC32 under HashAlgorithm.CRC32 as 4 big-endian bytes.
     with open_archive(simple_zip) as ar:
         member = ar.get("hello.txt")
         assert member is not None
@@ -1596,7 +1596,7 @@ def test_read_after_source_close_raises_typed_error() -> None:
 
 # ---------------------------------------------------------------------------
 # Corrupt / truncated input -> CorruptionError (with the original cause attached).
-# (Per-format slice of testing-contract's adversarial-corpus requirement, pulled
+# (Per-format slice of the "Mutation" layer in topics/testing.md, pulled
 # forward to lock down the backend's exception translation as it lands.)
 # ---------------------------------------------------------------------------
 

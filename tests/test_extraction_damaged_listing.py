@@ -258,7 +258,7 @@ def test_an_entry_unmatched_in_the_prefix_is_not_reported(
 def test_a_fresh_corruption_error_from_the_pass_propagates_at_once(
     tmp_path: Path,
 ) -> None:
-    # Only the reader's own walk-error object marks listing damage. A pass that wraps
+    # Only the reader's own listing error marks listing damage. A pass that wraps
     # it in a new CorruptionError is a member fault: it propagates as it is. The
     # selected hard link `b.txt` was placed before the damage, as the made link was,
     # so it is filled before the error is raised.
@@ -276,7 +276,7 @@ def test_a_fresh_corruption_error_from_the_pass_propagates_at_once(
         reader._stream_members = wrapping_pass  # type: ignore[method-assign]
         with pytest.raises(CorruptionError) as excinfo:
             reader.extract_all(dest, members=["b.txt"])
-        assert excinfo.value is not reader._walk_error
+        assert not reader._is_listing_error(excinfo.value)
     assert str(excinfo.value).startswith("wrapped: ")
     assert _files_on_disk(dest) == {"b.txt": b"aaa"}
 

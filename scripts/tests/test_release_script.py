@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -59,22 +60,27 @@ def test_next_dev_version_refuses_a_dev_version() -> None:
         release.next_dev_version("0.2.1.dev0")
 
 
-def test_set_project_version_on_both_real_files() -> None:
-    for path in (release.ROOT_PYPROJECT, release.CLI_PYPROJECT):
+def test_set_project_version_on_the_real_files() -> None:
+    for path in release._pyprojects():
         text = path.read_text(encoding="utf-8")
         new = release.set_project_version(text, "9.8.7")
         assert release.project_version(new) == "9.8.7"
-        # Only the version line and the pin change.
+        # Only the version line and the requirements on the release's packages change:
+        # archivey's two extras, or the other package's one.
         changed = [
             (a, b)
             for a, b in zip(text.splitlines(), new.splitlines(), strict=True)
             if a != b
         ]
-        assert 1 <= len(changed) <= 2
+        assert len(changed) == (3 if path == release.ROOT_PYPROJECT else 2)
     cli = release.set_project_version(
         release.CLI_PYPROJECT.read_text(encoding="utf-8"), "9.8.7"
     )
     assert '"archivey[recommended]==9.8.7"' in cli
+    formats = release.set_project_version(
+        release.FORMATS_PYPROJECT.read_text(encoding="utf-8"), "9.8.7"
+    )
+    assert '"archivey~=9.8.7"' in formats
 
 
 def test_set_project_version_leaves_dependency_floors_alone() -> None:
@@ -193,14 +199,27 @@ def test_real_changelog_can_release_0_2_0() -> None:
 
 
 def test_dry_run_changes_nothing(capsys: pytest.CaptureFixture[str]) -> None:
-    before = {
-        p: p.read_bytes() for p in (release.ROOT_PYPROJECT, release.CLI_PYPROJECT)
-    }
+    before = {p: p.read_bytes() for p in release._pyprojects()}
     assert release.main(["--dry-run", "finish", "0.9.9.dev0"]) == 0
     assert {p: p.read_bytes() for p in before} == before
     out = capsys.readouterr().out
     assert "+ git switch -c release/v0.9.9.dev0" in out
     assert "+ gh pr create" in out
+
+
+def test_the_pull_requests_have_titles_the_title_check_accepts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commit subject too, so that it reads like its pull request."""
+    title_check = ROOT / "scripts" / "review" / "pr_title.py"
+    for args in (["start", "0.9.9"], ["finish", "0.9.9.dev0"]):
+        capsys.readouterr()
+        assert release.main(["--dry-run", *args]) == 0
+        out = capsys.readouterr().out
+        titles = re.findall(r"(?:--title|commit -m) '([^']+)'", out)
+        assert len(titles) == 2, out
+        for title in titles:
+            subprocess.run([sys.executable, str(title_check), title], check=True)
 
 
 def test_start_refuses_before_changing_anything(
@@ -286,8 +305,8 @@ def test_finish_refuses_a_release_version(capsys: pytest.CaptureFixture[str]) ->
 
 @pytest.fixture
 def fake_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A copy of the three files the script edits, outside git, so dry runs can succeed."""
-    for name in ("pyproject.toml", "packages/archivey-cli/pyproject.toml"):
+    """A copy of the files the script edits, outside git, so dry runs can succeed."""
+    for name in release._names(release._pyprojects()):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(
             (ROOT / name).read_text(encoding="utf-8"), encoding="utf-8"
@@ -295,9 +314,13 @@ def fake_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "CHANGELOG.md").write_text(WITH_NUMBERS, encoding="utf-8")
     monkeypatch.setattr(release, "ROOT", tmp_path)
     monkeypatch.setattr(release, "ROOT_PYPROJECT", tmp_path / "pyproject.toml")
-    monkeypatch.setattr(
-        release, "CLI_PYPROJECT", tmp_path / "packages/archivey-cli/pyproject.toml"
-    )
+    for constant, name in (
+        ("FORMATS_PYPROJECT", "archivey-package-formats"),
+        ("CLI_PYPROJECT", "archivey-cli"),
+    ):
+        monkeypatch.setattr(
+            release, constant, tmp_path / "packages" / name / "pyproject.toml"
+        )
     monkeypatch.setattr(release, "CHANGELOG", tmp_path / "CHANGELOG.md")
     return tmp_path
 
@@ -319,6 +342,7 @@ def test_dry_run_start_prints_the_steps_in_order(
     assert steps == [
         ["git", "switch"],
         ["write", "pyproject.toml"],
+        ["write", "packages/archivey-package-formats/pyproject.toml"],
         ["write", "packages/archivey-cli/pyproject.toml"],
         ["uv", "lock"],
         ["write", "CHANGELOG.md"],
@@ -332,10 +356,10 @@ def test_dry_run_start_prints_the_steps_in_order(
     ]
 
 
-def test_dry_run_tag_checks_both_packages(
+def test_dry_run_tag_checks_every_package(
     fake_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for path in (release.ROOT_PYPROJECT, release.CLI_PYPROJECT):
+    for path in release._pyprojects():
         path.write_text(
             release.set_project_version(path.read_text(encoding="utf-8"), "0.2.1"),
             encoding="utf-8",
@@ -388,7 +412,7 @@ def _run(sha: str, status: str = "completed", conclusion: str = "success") -> di
 @pytest.fixture
 def released_root(fake_root: Path) -> Path:
     """``fake_root`` after the release PR for 0.2.1 merged."""
-    for path in (release.ROOT_PYPROJECT, release.CLI_PYPROJECT):
+    for path in release._pyprojects():
         path.write_text(
             release.set_project_version(path.read_text(encoding="utf-8"), "0.2.1"),
             encoding="utf-8",

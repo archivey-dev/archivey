@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "archivey-speedups"
 dynamic = ["version"]
-description = "Native (Rust) speedups for archivey: faster versions of its pure-Python decoders"
+description = "Native (Rust) speedups for archivey: faster and safer decoders, with the same results"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

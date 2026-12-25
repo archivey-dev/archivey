@@ -14,12 +14,16 @@ import logging
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, BinaryIO, overload
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, cast, overload
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    PackageNotInstalledError,
+)
 from archivey.formats import CodecCall, ProbeContext
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
@@ -28,10 +32,12 @@ from archivey.internal.detection_workspace import (
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
 )
 from archivey.internal.diagnostics_collector import resolve_collector
+from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     LibrariesOff,
     as_excluded,
+    bars_provider,
     is_excluded_module,
 )
 from archivey.internal.format_adapter import check_requires, prefix_probe
@@ -41,7 +47,7 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
-from archivey.internal.native_codec import NativeTarget
+from archivey.internal.native_codec import NativeTarget, module_installed
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.providers import check_new_provider
@@ -49,6 +55,8 @@ from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.base import (
+    Codec,
+    CodecId,
     CodecParams,
     ForwardProbeSample,
     MetadataContext,
@@ -68,7 +76,11 @@ from archivey.internal.streams.codecs.framed_decoder import (
     weigh_plugin_block_state,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
-from archivey.internal.streams.codecs.registry import add_stream_codec
+from archivey.internal.streams.codecs.registry import (
+    add_stream_codec,
+    replace_stream_codec,
+    stream_codecs,
+)
 from archivey.internal.streams.codecs.xz_decoder import (
     XzStreamDecompressor,
     report_unverifiable_check,
@@ -86,6 +98,7 @@ from archivey.types import (
     ArchiveMember,
     BackendKindStr,
     BlockStart,
+    CompressionAlgorithm,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
@@ -95,6 +108,9 @@ from archivey.types import (
 if TYPE_CHECKING:
     from archivey.formats import CodecHandler, Decompressor
     from archivey.internal.diagnostics_collector import DiagnosticCollector
+    from archivey.internal.discovery import PluginPackage
+    from archivey.internal.format_table import HandlerCodecEntry
+    from archivey.internal.registry import BackendRegistry
 
 
 class PluginCodec(StreamCodec):
@@ -106,14 +122,36 @@ class PluginCodec(StreamCodec):
     as ``format_adapter``'s readers are for a :class:`~archivey.formats.FormatHandler`.
     """
 
-    handler: CodecHandler
+    _handler: CodecHandler
     plugin_block_states = True
 
     # Per registration, as ``format_adapter.prefix_probe``'s flag: nothing outlives it.
     _detection_error_logged = False
 
+    @property
+    def handler(self) -> CodecHandler:
+        return self._handler
+
+    # What a listing asks, with no decode: from the class here, and from the manifest
+    # for an installed package's codec, whose code a listing does not run.
+
+    @property
+    def requires(self) -> tuple[str, ...]:
+        return tuple(self.handler.requires)
+
+    @property
+    def speedups(self) -> tuple[str, ...]:
+        return tuple(self.handler.speedups)
+
+    @property
+    def install_hint(self) -> str | None:
+        return self.handler.install_hint
+
     @override
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        del config
         # The plugin, then the packages its ``requires`` names, as a format plugin's
         # are listed. A codec archivey ships through the plugin interface is
         # archivey's own code, so only its packages are listed. The speed-ups a
@@ -122,7 +160,7 @@ class PluginCodec(StreamCodec):
         uses: list[tuple[BackendKindStr, str]] = []
         if name != "archivey":
             uses.append(("codec", name))
-        uses.extend(("library", module) for module in self.handler.requires)
+        uses.extend(("library", module) for module in self.requires)
         return tuple(uses)
 
     @override
@@ -130,7 +168,9 @@ class PluginCodec(StreamCodec):
         self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         del config
-        return handler_missing_speedups(self.handler, excluded)
+        return _missing_speedups(
+            self.speedups, self.install_hint, self.stream_name, excluded
+        )
 
     def detection_error_level(self) -> int:
         """The level to log the decoder's exception at when detection takes it as no
@@ -145,30 +185,34 @@ class PluginCodec(StreamCodec):
     def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
         """The first module in ``requires`` that ``excluded`` turns off or that does
         not import, else the first one, so a codec that needs any reports one."""
-        requires = self.handler.requires
+        requires = self.requires
         if not requires:
             return None
         name = next(
             (
                 n
                 for n in requires
-                if is_excluded_module(n, excluded) or _optional(n) is None
+                if is_excluded_module(n, excluded) or not self._has_module(n)
             ),
             requires[0],
         )
-        hint = self.handler.install_hint or f"install {name}"
-        component = MissingComponent(name, hint, (str(self.handler.stream_format),))
+        hint = self.install_hint or f"install {name}"
+        component = MissingComponent(name, hint, (self.stream_name,))
         return (
             as_excluded(component) if is_excluded_module(name, excluded) else component
         )
 
     @override
     def _backend_present(self) -> bool:
-        return all(_optional(name) is not None for name in self.handler.requires)
+        return all(self._has_module(name) for name in self.requires)
+
+    def _has_module(self, name: str) -> bool:
+        """Whether a module of ``requires`` is there: here, whether it imports."""
+        return _optional(name) is not None
 
     @override
     def excluded_by(self, excluded: LibrariesOff) -> bool:
-        return any(is_excluded_module(n, excluded) for n in self.handler.requires)
+        return any(is_excluded_module(n, excluded) for n in self.requires)
 
     @override
     def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
@@ -208,19 +252,17 @@ class PluginCodec(StreamCodec):
         return handler_stream_start(self, self.handler, params)
 
 
-def handler_missing_speedups(
-    handler: CodecHandler, excluded: LibrariesOff
+def _missing_speedups(
+    speedups: tuple[str, ...],
+    hint: str | None,
+    stream_name: str,
+    excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
-    """Each module of the handler's ``speedups`` that is not installed, or that
+    """Each module of ``speedups`` that is not installed, or that
     ``excluded`` turns off (reported with the policy as its reason)."""
-    from archivey.internal.native_codec import module_installed
-
-    hint = handler.install_hint
     missing: list[MissingComponent] = []
-    for name in handler.speedups:
-        component = MissingComponent(
-            name, hint or f"install {name}", (str(handler.stream_format),)
-        )
+    for name in speedups:
+        component = MissingComponent(name, hint or f"install {name}", (stream_name,))
         if is_excluded_module(name, excluded):
             missing.append(as_excluded(component))
         elif not module_installed(name):
@@ -708,6 +750,9 @@ def codec_call(
         limits=config.decoder_limits,
         probe_bound=config.probe_read_bound,
         restart=params.restart,
+        method_id=params.method_id,
+        method_flags=params.method_flags,
+        input_runs_on=params.input_runs_on,
         _speedups=speedups,
         _reopen_input=reopen_input,
     )
@@ -992,7 +1037,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
     stream_format = handler.stream_format
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
     attrs: dict[str, Any] = {
-        "handler": handler(),
+        "_handler": handler(),
         "codec": stream_format,
         "stream_format": stream_format,
         "magic": tuple(MagicSignature(m.offset, m.data, fmt) for m in handler.magic),
@@ -1010,14 +1055,9 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
 
 def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
     """Refuse a handler ``register_codec`` cannot take, before anything is registered;
-    return its stream format.
-
-    Its stream value, ``format=`` spellings and extensions (alone and after each
-    sequential format's, as in ``.cpio.toy``) must be new, so a registration never
-    changes what an existing spelling or extension means.
-    """
+    return its stream format."""
     # Imported here: archivey.formats imports this module's neighbours.
-    from archivey.formats import CodecHandler, FrameCheck as PublicFrameCheck
+    from archivey.formats import CodecHandler
 
     if not (isinstance(handler, type) and issubclass(handler, CodecHandler)):
         raise ArchiveyUsageError(
@@ -1029,8 +1069,23 @@ def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
         raise ArchiveyUsageError(
             f"{name}.stream_format must be a StreamFormat, got {stream!r}"
         )
+    _check_new_stream(name, stream)
+    extensions = (f".{stream.value}", *handler.extension_aliases)
+    _check_extensions(name, extensions)
+    for taken, owner in _taken_extensions(extensions).items():
+        raise ArchiveyUsageError(
+            f"{name}: extension {taken!r} is already claimed by {owner.display_name}"
+        )
+    _check_declaration(handler)
+    return stream
+
+
+def _check_new_stream(who: str, stream: StreamFormat) -> None:
+    """Refuse a stream name of ``who`` (a handler, or an installed package) that another
+    format goes by, or whose ``format=`` spellings (the file's, and each pair's, as in
+    ``cpio.toy``) already mean something."""
     registry = get_registry()
-    registry.check_new_name(name, stream)
+    registry.check_new_name(who, stream)
     raw = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
     pairs = [
         ArchiveFormat(base.container, stream) for base in registry.stream_pair_bases()
@@ -1040,26 +1095,40 @@ def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
         if clash is not None:
             spelling, owner = clash
             raise ArchiveyUsageError(
-                f"{name}: format= spelling {spelling!r} already names "
+                f"{who}: format= spelling {spelling!r} already names "
                 f"{owner.display_name}; choose a stream name no "
                 "format uses"
             )
-    extensions = [f".{stream.value}", *handler.extension_aliases]
+
+
+def _check_extensions(who: str, extensions: tuple[str, ...]) -> None:
     for ext in extensions:
         if not ext.startswith(".") or len(ext) < 2 or any(c in ext[1:] for c in "./\\"):
             raise ArchiveyUsageError(
-                f"{name}: extension {ext!r} must be a dot followed by at least one "
+                f"{who}: extension {ext!r} must be a dot followed by at least one "
                 "character, with no further dot or path separator"
             )
+
+
+def _taken_extensions(extensions: tuple[str, ...]) -> dict[str, ArchiveFormat]:
+    """Those of a stream's ``extensions`` that another format has, alone or after a
+    sequential format's (``.cpio.toy``), with that format."""
+    registry = get_registry()
     claimed = {ext.lower(): owner for ext, owner in registry.extension_map().items()}
-    for base_ext in ("", *registry.stream_pair_extensions()):
-        for ext in extensions:
-            owner = claimed.get(f"{base_ext}{ext}".lower())
-            if owner is not None:
-                raise ArchiveyUsageError(
-                    f"{name}: extension {base_ext + ext!r} is already claimed by "
-                    f"{owner.display_name}"
-                )
+    return {
+        base + ext: owner
+        for base in ("", *registry.stream_pair_extensions())
+        for ext in extensions
+        if (owner := claimed.get(f"{base}{ext}".lower())) is not None
+    }
+
+
+def _check_declaration(handler: type[CodecHandler]) -> None:
+    """Refuse a handler whose class attributes are not what :class:`CodecHandler` says
+    of them."""
+    from archivey.formats import FrameCheck as PublicFrameCheck
+
+    name = handler.__name__
     for magic in handler.magic:
         if magic.offset < 0 or not magic.data:
             raise ArchiveyUsageError(
@@ -1144,7 +1213,387 @@ def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
     if type(head) is not int or head < 0:
         raise ArchiveyUsageError(f"{name}.metadata_head must be a non-negative int")
     check_requires(name, handler.requires)
-    return stream
+
+
+class PackagedCodec(PluginCodec):
+    """The codec of an installed package, known by its manifest's entry
+    (:attr:`entry`), or without one the place archivey keeps for :attr:`package`
+    (``CodecEntry.package``): then it reads as not installed. The package's code runs at
+    the first decode or probe, which the call's policy has allowed by then.
+    :func:`packaged_codec` makes one subclass per entry."""
+
+    name: ClassVar[StreamFormat | CompressionAlgorithm]
+    package: ClassVar[str]
+    entry: ClassVar[HandlerCodecEntry | None] = None
+    files: ClassVar[PluginPackage | None] = None
+    _loaded: CodecHandler | None = None
+
+    @property
+    @override
+    def handler(self) -> CodecHandler:
+        loaded = self._loaded
+        if loaded is None:
+            loaded = self._loaded = self._load()
+        return loaded
+
+    def _load(self) -> CodecHandler:
+        entry, files = self.entry, self.files
+        assert entry is not None and files is not None, "asked for a missing package"
+        try:
+            handler = cast("type[CodecHandler]", files.load(entry.handler))
+            _check_loaded_codec(entry, self.package, handler)
+            if handler.native is not None:
+                own = files.origin(handler.native)
+                _NATIVE_TARGETS[handler] = NativeTarget(
+                    handler.native,
+                    handler.native_isolation,
+                    frozenset(handler.native_errors),
+                    tuple(handler.speedups),
+                    own,
+                    None if own is None else files.load,
+                )
+        except (PluginRefusedError, ImportError) as exc:
+            reason = (
+                str(exc)
+                if isinstance(exc, PluginRefusedError)
+                else f"importing {entry.handler} failed: {exc}"
+            )
+            raise PackageNotInstalledError(
+                f"{self.stream_name} is not available: the package {self.package} "
+                f"cannot be used: {reason}",
+                missing=(
+                    MissingComponent(
+                        self.package, f"pip install {self.package}", reason=reason
+                    ),
+                ),
+            ) from exc
+        return handler()
+
+    @property
+    @override
+    def requires(self) -> tuple[str, ...]:
+        return () if self.entry is None else self.entry.requires
+
+    @property
+    @override
+    def speedups(self) -> tuple[str, ...]:
+        return () if self.entry is None else self.entry.speedups
+
+    @property
+    @override
+    def install_hint(self) -> str | None:
+        return None if self.entry is None else self.entry.install_hint
+
+    @override
+    def excluded_by(self, excluded: LibrariesOff) -> bool:
+        return bars_provider(self.package, excluded) or super().excluded_by(excluded)
+
+    @override
+    def _backend_present(self) -> bool:
+        return self.entry is not None and super()._backend_present()
+
+    @override
+    def _has_module(self, name: str) -> bool:
+        # Not imported, as for a format (``registry._missing_dependency``): it may be
+        # the package's own. A module that is there and fails to import is reported when
+        # the handler loads.
+        return module_installed(name)
+
+    @override
+    def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
+        if bars_provider(self.package, excluded):
+            return MissingComponent(
+                self.package,
+                "",
+                (self.stream_name,),
+                reason="ArchiveyConfig.formats turns it off (providers= does not list "
+                "it)",
+            )
+        if self.entry is None:
+            from archivey.internal.autoload import missing_package
+
+            missing = missing_package(self.package, self.name)
+            return replace(missing, unlocks=(self.stream_name,))
+        return super().requirement_under(excluded)
+
+
+def _of_handler(flag: str) -> object:
+    """A :class:`StreamCodec` setting that a decode reads, from the handler's class."""
+
+    def read(self: PackagedCodec) -> Any:
+        return getattr(self.handler, flag)
+
+    return property(read)
+
+
+def packaged_codec(
+    name: StreamFormat | CompressionAlgorithm,
+    package: str,
+    *,
+    codec: CodecId | None = None,
+    entry: HandlerCodecEntry | None = None,
+    files: PluginPackage | None = None,
+    extensions: tuple[str, ...] = (),
+    magic: tuple[tuple[int, bytes], ...] = (),
+) -> PackagedCodec:
+    """The registry's codec for ``name``, which ``package`` decodes. ``extensions`` and
+    ``magic`` are what detection goes by."""
+    stream = name if isinstance(name, StreamFormat) else None
+    signatures: tuple[MagicSignature, ...] = ()
+    if stream is not None:
+        fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
+        signatures = tuple(MagicSignature(offset, data, fmt) for offset, data in magic)
+        codec = stream if codec is None else codec
+    assert codec is not None, name
+    attrs: dict[str, object] = {
+        "name": name,
+        "package": package,
+        "entry": entry,
+        "files": files,
+        "codec": codec,
+        "codec_name": name.value,
+        "stream_format": stream,
+        "magic": signatures,
+        "extension_aliases": extensions,
+    }
+    if entry is not None:
+        for flag in (
+            "checks_content",
+            "concatenated",
+            "restart_points",
+            "holds_back_errors",
+        ):
+            attrs[flag] = _of_handler(flag)
+        attrs["checks_frames"] = property(
+            lambda self: self.handler.frame_check is not None
+        )
+        if entry.probe is not None:
+            assert files is not None
+            attrs["content_probe"] = _lazy_content_probe(entry.probe, files.load)
+    return type(f"{name.value}Codec", (PackagedCodec,), attrs)()
+
+
+def _lazy_content_probe(
+    path: str, load: Callable[[str], object]
+) -> Callable[..., DetectionConfidence]:
+    """:func:`handler_content_probe` for a probe that is imported at its first call."""
+    made: list[Callable[..., DetectionConfidence]] = []
+
+    def content_probe(
+        self: StreamCodec, prefix: bytes, **kwargs: Any
+    ) -> DetectionConfidence:
+        if not made:
+            try:
+                probe = cast("Callable[..., DetectionConfidence]", load(path))
+            except Exception as exc:  # noqa: BLE001 - as a probe that raises
+                failed = exc
+
+                def probe(prefix: bytes) -> DetectionConfidence:
+                    raise failed
+
+            made.append(handler_content_probe(probe))
+        return made[0](self, prefix, **kwargs)
+
+    return content_probe
+
+
+def _check_loaded_codec(
+    entry: HandlerCodecEntry, package: str, handler: object
+) -> None:
+    """Refuse an installed package's handler that is not what its manifest says, as
+    ``format_adapter._check_loaded`` does for a format's."""
+    from archivey.formats import CodecHandler
+
+    if not (isinstance(handler, type) and issubclass(handler, CodecHandler)):
+        problem = "is no CodecHandler"
+    else:
+        try:
+            wants = entry.name if isinstance(entry.name, StreamFormat) else None
+            if getattr(handler, "stream_format", None) != wants:
+                problem = (
+                    f"does not decode {entry.name.value}"
+                    if wants is not None
+                    else "has a stream_format, which a method does not"
+                )
+            elif differ := _unsaid_by_codec(entry, handler):
+                problem = f"says something else for {', '.join(differ)}"
+            else:
+                _check_declaration(handler)
+                return
+        except Exception as exc:  # noqa: BLE001 - nothing has checked the class yet
+            problem = f"has a class attribute archivey cannot read: {exc}"
+    raise PluginRefusedError(
+        f"{package} names {entry.handler} in its manifest, which {problem}"
+    )
+
+
+def _unsaid_by_codec(
+    entry: HandlerCodecEntry, handler: type[CodecHandler]
+) -> list[str]:
+    """What the handler sets and its manifest leaves out."""
+    magic = {(m.offset, m.data) for m in handler.magic}
+    sets: tuple[tuple[str, str, set[Any], tuple[Any, ...]], ...] = (
+        (
+            "extension_aliases",
+            "extensions",
+            set(handler.extension_aliases),
+            entry.extensions,
+        ),
+        ("magic", "signatures", magic, entry.magic),
+        ("requires", "requires", set(handler.requires), entry.requires),
+        ("speedups", "speedups", set(handler.speedups), entry.speedups),
+    )
+    differ = [
+        f"{attribute} ({key} in the manifest)"
+        for attribute, key, has, wants in sets
+        if not has <= set(wants)
+    ]
+    if handler.probe is not None and entry.probe is None:
+        differ.append("probe (probe in the manifest)")
+    if handler.install_hint is not None and handler.install_hint != entry.install_hint:
+        differ.append("install_hint (install_hint in the manifest)")
+    return differ
+
+
+def register_codec_hint(
+    registry: BackendRegistry,
+    codec: Codec,
+    package: str,
+    *,
+    stream: StreamFormat | None,
+    method: CompressionAlgorithm | None,
+    extensions: tuple[str, ...] = (),
+    magic: tuple[tuple[int, bytes], ...] = (),
+) -> None:
+    """Keep the place of a codec that a package of its own decodes
+    (``format_table.CodecEntry.package``), as ``format_adapter.register_hint`` does for
+    a format: a file compressed with it is recognised, and a member whose method it is
+    lists, on every install."""
+    name = stream if stream is not None else method
+    assert name is not None, codec
+    add_stream_codec(
+        packaged_codec(name, package, codec=codec, extensions=extensions, magic=magic)
+    )
+    registry.hint_codec(name, package, method)
+    registry.codecs_changed()
+    if stream is not None:
+        _add_spellings(registry, stream)
+
+
+def register_found_codec(
+    registry: BackendRegistry,
+    entry: HandlerCodecEntry,
+    *,
+    provider: str,
+    package: PluginPackage,
+) -> list[str]:
+    """Register a codec or method of the installed package ``provider``; return what was
+    left out of it (``format_adapter.register_found`` for a ``CodecHandler``)."""
+    name = entry.name
+    if isinstance(name, StreamFormat):
+        who = f"the codec {name.value!r} of {provider}"
+    else:
+        who = f"the method {name.value!r} of {provider}"
+    if registry.hinted_package(name) == provider:
+        return _fill_codec_hint(who, entry, provider=provider, package=package)
+    if not isinstance(name, StreamFormat):
+        raise ArchiveyUsageError(
+            f"{who}: archivey takes a method only from the package its own readers "
+            "know for it"
+        )
+    _check_new_stream(who, name)
+    canonical = f".{name.value}"
+    _check_extensions(who, (canonical, *entry.extensions))
+    for taken, owner in _taken_extensions((canonical,)).items():
+        raise ArchiveyUsageError(
+            f"{who}: extension {taken!r} is already claimed by {owner.display_name}"
+        )
+    signatures = {(s.offset, s.magic): s.format for s in registry.magic_entries()}
+    for offset, data in entry.magic:
+        owner = signatures.get((offset, data))
+        if owner is not None:
+            raise ArchiveyUsageError(
+                f"{who}: its signature 0x{data.hex()} at offset {offset} is "
+                f"{owner.display_name}'s"
+            )
+    left_out = {
+        ext: next(iter(taken.values()))
+        for ext in entry.extensions
+        if (taken := _taken_extensions((ext,)))
+    }
+    add_stream_codec(
+        packaged_codec(
+            name,
+            provider,
+            entry=entry,
+            files=package,
+            extensions=tuple(e for e in entry.extensions if e not in left_out),
+            magic=entry.magic,
+        )
+    )
+    registry.set_provider(name, provider)
+    registry.codecs_changed()
+    _add_spellings(registry, name)
+    return [
+        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+        for ext, owner in left_out.items()
+    ]
+
+
+def _fill_codec_hint(
+    who: str, entry: HandlerCodecEntry, *, provider: str, package: PluginPackage
+) -> list[str]:
+    """Put the package's codec in the place archivey keeps for it. Detection goes by
+    archivey's own signatures and extensions, so a file is the same format whether or
+    not the package is installed; one that only the package lists is reported."""
+    kept = next(
+        c
+        for c in stream_codecs()
+        if isinstance(c, PackagedCodec)
+        and c.name == entry.name
+        # A stream and a method of one name are two codecs.
+        and type(c.name) is type(entry.name)
+    )
+    if kept.entry is not None:
+        raise ArchiveyUsageError(f"{who}: it is registered already")
+    magic = tuple((sig.offset, sig.magic) for sig in kept.magic)
+    assert isinstance(kept.codec, Codec)
+    replace_stream_codec(
+        packaged_codec(
+            entry.name,
+            provider,
+            codec=kept.codec,
+            entry=entry,
+            files=package,
+            extensions=kept.extension_aliases,
+            magic=magic,
+        )
+    )
+    unknown = [
+        *(
+            f"signature 0x{d.hex()} at offset {o}"
+            for o, d in entry.magic
+            if (o, d) not in magic
+        ),
+        *(
+            f"extension {ext!r}"
+            for ext in entry.extensions
+            if ext not in kept.extension_aliases
+        ),
+    ]
+    return [
+        f"{who}: this archivey does not know its {each}, so it is not used"
+        for each in unknown
+    ]
+
+
+def _add_spellings(registry: BackendRegistry, stream: StreamFormat) -> None:
+    """The ``format=`` spellings of a registered stream: its file, and each pair."""
+    add_plugin_spellings(ArchiveFormat(ContainerFormat.RAW_STREAM, stream))
+    for base in registry.stream_pair_bases():
+        pair = ArchiveFormat(base.container, stream)
+        if _spelled(pair):
+            add_plugin_spellings(pair)
 
 
 def _spelled(pair: ArchiveFormat) -> bool:
@@ -1164,11 +1613,7 @@ def register_plugin_codec(
     registry = get_registry()
     registry.set_provider(stream, provider)
     registry.codecs_changed()
-    add_plugin_spellings(ArchiveFormat(ContainerFormat.RAW_STREAM, stream))
-    for base in registry.stream_pair_bases():
-        pair = ArchiveFormat(base.container, stream)
-        if _spelled(pair):
-            add_plugin_spellings(pair)
+    _add_spellings(registry, stream)
 
 
 __all__ = [
@@ -1176,5 +1621,7 @@ __all__ = [
     "handler_decompressor",
     "handler_decompressor_factory",
     "plugin_codec_class",
+    "register_codec_hint",
+    "register_found_codec",
     "register_plugin_codec",
 ]

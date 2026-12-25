@@ -763,11 +763,24 @@ records a `NOT_OVERWRITTEN` result and is not a failure. Existence checks SHALL 
 `lstat` semantics so dangling symlinks count as existing entries. `REPLACE` SHALL
 be atomic wherever the platform permits, and SHALL never write through a symlink.
 
+On Windows, a junction already in `dest` SHALL be treated as a symlink to a directory:
+the policy meets the link and not what it points to, `REPLACE` removes the junction
+alone, and a DIRECTORY member does not merge through it. A volume mounted in a folder
+is stored as a junction too, and is a directory, as a mount point is on POSIX. So is an
+entry stored as a junction whose target cannot be read.
+
+`dest` itself MAY be a symlink or a junction to a directory. No member replaces, renames
+or clashes with it: a `./` member merges into the directory it leads to, under every
+policy.
+
 FILE and HARDLINK replacement SHALL be atomic: the new entry is built beside the
 destination (a temp file for FILE data, a temp link for HARDLINK), metadata is
 applied to it, and `os.replace()` moves it onto the destination. A failure part-way
 through preserves the existing entry and discards only the temp. `os.replace()`
 moves the entry itself, so a destination symlink is replaced rather than followed.
+Windows moves no file over a directory symlink or a junction, so there `REPLACE` removes
+that link once the temp is complete, just before the move: a member that fails while it
+is read or checked leaves the link.
 
 Under `ERROR`, `SKIP` and `RENAME`, a FILE or HARDLINK whose name the existence check
 found free SHALL land only while the name is still free, so an entry another writer
@@ -840,14 +853,12 @@ into it, which would still report `EXTRACTED`, and the caller's own files when t
 directory was already there. When a member of this run wrote the removed directory, under
 any spelling that reaches it (through a directory symlink of the caller's, under every
 policy, or a case variant on a case-insensitive filesystem, under `STRICT` and `STANDARD`),
-that member's result SHALL be revised to `OVERWRITTEN`. Under `TRUSTED` the coordinator keys
-on the exact path and defers to the local OS (see the O2 collision requirement), so a case
-variant there is not recognized and the earlier result is not revised. Outside
+that member's result SHALL be revised to `OVERWRITTEN`, and so SHALL it under `TRUSTED`
+for a case variant that the filesystem makes the same directory. Outside
 `TRUSTED`, the replacing member collided with that directory (see the O2 collision
 requirement), so its `collided_with` names it and `AbortOn.NAME_COLLISION` fires before
 the directory is removed. Under `TRUSTED` there is no collision event: `collided_with`
-stays `None` and the abort does not fire, while the earlier result is still revised when
-the replacing member spells the directory's path exactly.
+stays `None` and the abort does not fire, while the earlier result is still revised.
 
 A DIRECTORY member whose destination is a directory that was there before the run (the
 destination root, for a `./` member, when the call did not create it, or any directory
@@ -860,8 +871,7 @@ compared as Windows would store it (`0o777`, or `0o555` without owner write): a 
 member over a writable directory reports no `kept_mode`. A directory this run wrote or
 created is recognized under any spelling that reaches it, under every policy: through a
 directory symlink of the caller's, and a case variant on a case-insensitive
-filesystem. A case variant on a filesystem that reports inode 0 for every entry cannot be
-told from another directory, and is taken for one that was there before the run.
+filesystem.
 
 A HARDLINK is made against the path its source member was written to only while that
 path still holds the source's content. Once a later member replaces that path, the path
@@ -1285,8 +1295,9 @@ with no target (`archive-reading`, "Link targets stored as member data are read 
 when configured").
 
 `requested_path` carries the destination the coordinator intended before
-overwrite/rename resolution; it equals `path` for an ordinary write, and
-`requested_path != path and status == EXTRACTED` marks a member that
+overwrite/rename resolution; it equals `path` for an ordinary write, one that landed
+under an earlier spelling of the same entry included (see "one spelling for each
+entry"), and `requested_path != path and status == EXTRACTED` marks a member that
 `OverwritePolicy.RENAME` moved (see the cross-platform name-safety requirement): either
 the member was renamed itself, or it lies inside a DIRECTORY member that was, and kept
 its path relative to that directory. An anti-item inside a renamed directory reports the
@@ -1369,7 +1380,7 @@ are the per-result outcome.
 | Same pair under `SKIP` | `A.txt` stays `EXTRACTED`; `a.txt` is `NOT_OVERWRITTEN` with `requested_path` set |
 | Same pair under `RENAME` | Both `EXTRACTED`; second has `requested_path != path` |
 | Same pair under `ERROR` | `A.txt` stays `EXTRACTED`; `a.txt` is `FAILED` with the error |
-| Same pair under `TRUSTED` | No collision event; local OS behavior; no `OVERWRITTEN` |
+| Same pair under `TRUSTED` | No collision event; local OS behavior. Where the filesystem makes both names one file and `REPLACE` applies, `A.txt` is revised to `OVERWRITTEN` and `a.txt` is `EXTRACTED` with `path` and `requested_path` `A.txt` |
 | Result ordering after a retroactive revision | Results stay in member-processing order; only the revised member's fields change |
 
 ### Requirement: One problem setting (on_problem)
@@ -1697,6 +1708,9 @@ decoder error after a read already returned bytes in the same call is held for t
 next read, so the prefix of a cut stream is kept; a seek, even a refused one, drops
 it. `max_ratio=None` turns it off. An `extract_all` call's decodes SHALL be held to the
 same reader limits: `limits=` holds no ratio field, so no call lifts or tightens it.
+The bounded look at what follows a TAR's trailer (at most 4 MiB and one read more) SHALL
+NOT count: a tape's padding is zeros, which compress about 1000:1, so counting it
+refused intact archives (DR-1, DR-4).
 
 #### Scenario: compressed container decode matrix
 
@@ -1852,8 +1866,24 @@ member's result SHALL be revised to `ExtractionStatus.OVERWRITTEN` so the merge 
 observable in `results`. Under `TRUSTED` the coordinator SHALL key on the exact `Path`
 and defer to the local OS (today's behavior), so genuinely distinct files on a
 case-sensitive filesystem both extract. `a\x` and `a/x` are distinct there on POSIX. A
-member that a later one replaces at that exact path under `REPLACE` (`/a`, re-rooted,
-then `a`) is still revised to `OVERWRITTEN`, as a directory is, with no collision event.
+member whose entry a later one replaces under `REPLACE` is still revised to
+`OVERWRITTEN`, as a directory is, with no collision event: at the same path (`/a`,
+re-rooted, then `a`), or under another name the filesystem gives that entry (a case
+variant, an 8.3 short name).
+
+**One spelling for each entry.** Under every policy, when the filesystem makes two
+spellings of a name one entry (case, Unicode normalization, or both, by the rule of the
+directory it is in), the coordinator SHALL use, for each component of a member's path,
+the spelling by which this run first named that entry, for as long as the entry exists.
+Every member written there is reported in that spelling: `Docs/a`, then `docs/b`, land
+at `Docs/a` and `Docs/b`. It SHALL ask the filesystem, not infer the rule from the
+platform, and two names the filesystem keeps apart SHALL keep their own spellings. An
+entry that was there before the run keeps the spelling it has on disk, which a result
+can spell differently. A member that lands under an earlier spelling is not a rename, so
+its `requested_path` equals its `path`. A name `RENAME` derives is made from the
+member's own spelling (`README`, then `readme`: `readme (1)`). Finding the spelling
+SHALL cost a fixed number of lookups for each new name, however many names of one
+directory fold alike.
 
 `OverwritePolicy` SHALL add a `RENAME` member that extracts a colliding entry under a
 deterministic derived name, using the same collision key, for archives with intentional
@@ -1951,8 +1981,9 @@ rewritten name then collides and is renamed).
 
 | Case | `STRICT` / `STANDARD` | `TRUSTED` |
 | --- | --- | --- |
-| `README` and `readme` in one archive | Second is a collision event on all platforms; `OverwritePolicy` applied; `requested_path` recorded | Local OS behavior (both extract on a case-sensitive FS) |
-| `longfilename.txt`, then `LONGFI~1.TXT`, on a Windows volume with 8.3 names | Second is a collision event with the first (same file identity); under `REPLACE` the first is revised to `OVERWRITTEN` | Local OS behavior (the second meets a file already there) |
+| `README` and `readme` in one archive | Second is a collision event on all platforms; `OverwritePolicy` applied; `requested_path` recorded | Local OS behavior (both extract on a case-sensitive FS; elsewhere the second meets a file already there, and under `REPLACE` the first is revised to `OVERWRITTEN`) |
+| `Docs/a`, then `docs/b` | Written as named on a case-sensitive FS; `Docs/a` and `Docs/b` on a case-insensitive one | Same |
+| `longfilename.txt`, then `LONGFI~1.TXT`, on a Windows volume with 8.3 names | Second is a collision event with the first (same file identity); under `REPLACE` the first is revised to `OVERWRITTEN` | Local OS behavior (the second meets a file already there; under `REPLACE` the first is revised to `OVERWRITTEN`) |
 | NFC `café` and NFD `café` | Treated as a collision on all platforms | Local OS behavior |
 | Member named `NUL` / `COM1` / `COM¹` / `CONIN$` | Rejected on all platforms (typed error) | Written if the OS allows |
 | Trailing dot/space (`foo.`, `foo `) | `STRICT` strips to portable spelling (`foo`), `presented_name="foo."`, `rewrites == {PORTABLE_NAME}`; `STANDARD` keeps faithful; either way `foo.` beside `foo` is a collision event on all platforms | Written if the OS allows |
@@ -1965,7 +1996,7 @@ rewritten name then collides and is renamed).
 | A name with a control byte (`line\nbreak`) | `STRICT`: `FilterRejectionError`, `BLOCKED`; `STANDARD`: `%XX` per control (`line%0Abreak`), `presented_name` keeps the stored name | Written if the OS allows (refused on Windows) |
 | Symlink `l -> sub/file` (on Windows) | Created with target `sub\file`; resolves as on POSIX | Same |
 | A member stored `0o444`, then a later member of the same name under `REPLACE` | Replaced on every OS | Same |
-| `REPLACE` with a casefold collision | Not a silent merge; earlier member revised to `OVERWRITTEN` | Local OS behavior |
+| `REPLACE` with a casefold collision | Not a silent merge; earlier member revised to `OVERWRITTEN` | The same where the filesystem makes both names one file, with no collision event; otherwise both extract |
 | `RENAME` with a collision (case/NFC or exact) | Second entry written as `name (1)` before the suffix; `requested_path` = intended name | Same |
 | Filter rename, then a portable rewrite | `member.name`, `presented_name`, and `path.name` are all three spellings | Faithful bytes attempted |
 
@@ -2108,11 +2139,15 @@ the directory that holds `dest`, MAY be refused where a real extraction accepts 
 bytes a real extraction counts for copying a hardlink across a filesystem boundary
 inside `dest` are not counted. And a directory of `dest` gains its owner's read,
 write and search bits in the scratch directory, so a refusal that comes from its
-permissions MAY appear only in a real extraction; a symlink of `dest` that the OS will
-not create there is copied as an empty file; an entry that cannot be copied (the
-scratch filesystem is full, or the name is too long there) is left out; and a path
-whose links expand past `PATH_MAX` cannot be resolved and is refused, so where the
-scratch directory's path and `dest`'s differ in length, a member whose resolution
+permissions MAY appear only in a real extraction; a link that `dest`'s filesystem will
+not create (exFAT, a network share that refuses symlinks) MAY fail only in a real
+extraction, as nothing is created there to find out; a symlink of `dest` that the OS
+will not create in the scratch directory is copied as an empty file (a junction whose
+target is a path on a drive is copied as a junction, which needs no privilege; any other
+junction is copied as a symlink, with the same exemption); an entry that cannot be
+copied (the scratch filesystem is full, or the name is too long there) is left out; and
+a path whose links expand past `PATH_MAX` cannot be resolved and is refused, so where
+the scratch directory's path and `dest`'s differ in length, a member whose resolution
 passes that limit in only one of them MAY be refused in only one of the two runs. The
 scratch directory is on the temp directory's filesystem, so where that filesystem folds
 case and `dest`'s does not, or the other way round, a name in another case MAY meet a

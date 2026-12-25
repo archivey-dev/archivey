@@ -23,12 +23,15 @@ from typing import TypeGuard, TypeVar
 
 from archivey.config import PasswordInput, PasswordProvider, PasswordRequest
 from archivey.exceptions import (
+    ArchiveyError,
     ArchiveyUsageError,
     EncryptionError,
     _UsageTypeError,
     _UsageValueError,
 )
 from archivey.internal.callback_scope import user_callback
+from archivey.internal.caller_stop import ProviderStop, without_stop_iteration
+from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import ArchiveMember
 
 _T = TypeVar("_T")
@@ -53,9 +56,9 @@ _PROVIDER_CALL: ContextVar[object | None] = ContextVar(
 class _PasswordCandidatesExhausted(EncryptionError):
     """Internal marker: candidate decrypts failed or no candidate was supplied.
 
-    An ``EncryptionError`` raised by the provider itself is deliberately not wrapped in
-    this marker, so a backend can customize true candidate exhaustion without rewriting a
-    provider-side failure.
+    An exception the provider itself raises, an ``EncryptionError`` included, never
+    reaches the code that catches this one (``ProviderStop``), so a backend can
+    customize true candidate exhaustion without rewriting a provider-side failure.
     """
 
     def __init__(
@@ -67,7 +70,7 @@ class _PasswordCandidatesExhausted(EncryptionError):
 
 # Set on an ``EncryptionError`` by :func:`wrong_password_error`. An attribute, not a
 # subclass, so the exception a caller catches, prints and names stays a plain
-# ``EncryptionError`` (the error-handling spec's hierarchy has no private classes).
+# ``EncryptionError`` (every type a caller can meet is public).
 _WRONG_PASSWORD_MARK = "_archivey_wrong_password"
 
 
@@ -327,7 +330,7 @@ class _PasswordCandidates:
                     "back into archivey from the provider."
                 )
             # Another thread's provider call is running: wait for it rather than
-            # refuse, so callbacks stay serialized (reader-concurrency).
+            # refuse, so callbacks stay serialized (topics/concurrency.md).
             while self._provider_owner is not None:
                 self._provider_turn.wait()
             self._provider_owner = (me, token)
@@ -337,11 +340,34 @@ class _PasswordCandidates:
             # (a reader's walk lock may be held: see the class docstring).
             with user_callback():
                 raw = self._provider(PasswordRequest(member=member, attempt=attempt))
+        except Exception as exc:  # noqa: BLE001 - carried, raised below
+            # The caller's own exception, carried past every recovery to the public
+            # call (``caller_stop``): ``input()`` and ``getpass()`` raise ``EOFError``
+            # at Ctrl-D, which a decoder raises for a cut stream too.
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame
+            # alive.
+            exc = without_stop_iteration(exc)
+            mark_source_callback(exc)
+            if (
+                isinstance(exc, ArchiveyError)
+                and member is not None
+                and exc.member_name is None
+            ):
+                exc.member_name = member.name
+            raw, stop = None, ProviderStop(exc)
+        else:
+            stop = None
         finally:
             _PROVIDER_CALL.reset(context_token)
             with self._provider_turn:
                 self._provider_owner = None
                 self._provider_turn.notify()
+        if stop is not None:
+            try:
+                raise stop
+            finally:
+                # Or this frame and the exception would hold each other.
+                del stop
         if raw is None:
             return None
         if not isinstance(raw, (str, bytes)):

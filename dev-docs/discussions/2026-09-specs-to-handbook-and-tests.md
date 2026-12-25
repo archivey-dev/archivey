@@ -3,11 +3,11 @@
 **Written to be acted on incrementally**, not as a big-bang rewrite. Dated 2026-09-02
 (alongside PR #280 / pair-workflow adoption).
 
-> **Status: open — direction accepted, migration incremental.**  
-> **DP1 = C for now:** `openspec/specs/` remain the authoritative *machine* contract.  
-> **Goal:** stop growing unread scenario farms; move executable detail into tests and
-> human truth into handbook pages; eventually specs can shrink to thin cards or go away
-> for areas that are fully covered.
+> **Status: decided.** The handbook's Guarantees, the user docs and the tests are the
+> contract, and every spec is retired: its rules move to a page, then its folder is
+> deleted (maintainer, 2026-10-21, and again on 2026-12-24 for the specs shared by all
+> formats). `CONTRIBUTING.md` §"Working with the contract" has the rules that apply
+> today. The text below is the argument as it was written.
 
 Living reading surface: [`../pair-workflow.md`](../pair-workflow.md).  
 Create-on-first-use handbook: `dev-docs/formats/<format>.md`, `dev-docs/topics/<topic>.md`.

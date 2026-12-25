@@ -498,7 +498,13 @@ def _run_ppmd_child(script: str, *, timeout: float = 60.0) -> None:
     accepted here so required CI is not flaky-red on a documented residual.
     Mid-script crashes (no ``ok``, or non-zero before success) still fail the
     test.
+
+    The script decodes PPMd with pyppmd, whether or not archivey-speedups is installed.
     """
+    script = (
+        "from archivey.internal import kernels\n"
+        "kernels.ppmd = lambda excluded, *, isolated: None\n"
+    ) + script
     env = dict(os.environ)
     env.setdefault("PYTHONFAULTHANDLER", "1")
     # ``src`` for archivey; repo root for ``tests.test_ppmd_raw_streams`` helpers.
@@ -1294,3 +1300,27 @@ def test_ppmd7_output_after_the_withheld_byte_drains_in_bounded_chunks() -> None
     assert len(out) == payload_size
     assert dec.finished
     assert dec.pending_error is None
+
+
+@pytest.mark.parametrize("variant", [7, 8])
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
+def test_a_stream_cut_in_its_first_bytes_is_truncated(variant: int) -> None:
+    """pyppmd refuses input too short to start its range coder with a ``ValueError`` of
+    its own, which says the data ends early, not that it is damaged."""
+    if variant == 7:
+        packed = _encode_ppmd7(_CONTENT)
+        params = CodecParams(
+            properties=struct.pack("<BL", _ORDER, _MEM),
+            unpack_size=len(_CONTENT),
+            pack_size=3,
+        )
+    else:
+        packed = _encode_ppmd8(_CONTENT)
+        params = CodecParams(
+            ppmd_order=_ORDER, ppmd_mem_size=_MEM, unpack_size=len(_CONTENT)
+        )
+    with (
+        pytest.raises(TruncatedError),
+        open_codec_stream(Codec.PPMD, io.BytesIO(packed[:3]), params=params) as stream,
+    ):
+        stream.read()

@@ -9,6 +9,7 @@ import json
 import logging
 import lzma
 import os
+import stat
 import tarfile
 import threading
 import zipfile
@@ -426,7 +427,7 @@ def test_a_settled_log_replays_from_its_cases_alone() -> None:
             _emit_race(strict)
     # Nothing is counted or attached again; the emit's own raise still repeats.
     assert member.diagnostics == ()
-    assert second.value is first.value
+    assert second.value.diagnostic is first.value.diagnostic
     assert strict.snapshot().total_count == 2
 
 
@@ -449,13 +450,15 @@ def test_replaying_repeats_the_emit_raise_but_not_a_callback_raise() -> None:
         _emit_norm(strict)
     with pytest.raises(DiagnosticRaisedError) as second, strict.replaying(log):
         _emit_norm(strict)
-    assert second.value is first.value
+    assert second.value.diagnostic is first.value.diagnostic
+    # A copy: the log would keep the frames of the raised one alive.
+    assert second.value is not first.value
     assert strict.snapshot().counts == {DiagnosticCode.MEMBER_NAME_NORMALIZED: 1}
 
 
 def test_replayed_raise_does_not_grow_its_traceback() -> None:
-    # A replay raises the stored exception object again. Each raise adds the frames it
-    # passes to that object's traceback, so without a reset every retry made it longer.
+    # A raise adds the frames it passes to the raised object's traceback, so a replay
+    # that raised one stored object again would make it longer with every retry.
     strict = DiagnosticCollector(
         policy=DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_NAME_NORMALIZED})
     )
@@ -949,6 +952,115 @@ def test_empty_archive_is_emitted_once_per_reader() -> None:
         assert reader.diagnostics.counts[DiagnosticCode.EMPTY_ARCHIVE] == 1
 
 
+@pytest.mark.parametrize(
+    "code", [DiagnosticCode.EMPTY_ARCHIVE, DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY]
+)
+def test_an_empty_listing_refused_by_policy_is_reported_once(
+    code: DiagnosticCode, tmp_path: Path
+) -> None:
+    """The policy refuses each call. The finding is one, so it is counted, retained
+    and called back once, and so is a finding reported before the one that raises."""
+    path = tmp_path / "zeros.bin"
+    path.write_bytes(bytes(10240))
+    seen: list[DiagnosticCode] = []
+    with open_archive(
+        path,
+        format="tar",
+        config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(raise_on={code})),
+        on_diagnostic=lambda diagnostic: seen.append(diagnostic.code),
+    ) as reader:
+        for _ in range(3):
+            with pytest.raises(DiagnosticRaisedError) as caught:
+                reader.members()
+            assert caught.value.diagnostic.code is code
+        assert reader.diagnostics.counts[code] == 1
+        assert len(seen) == len(set(seen)) == reader.diagnostics.total_count
+        assert DiagnosticCode.EMPTY_ARCHIVE in seen
+
+
+def test_a_callback_that_refuses_an_empty_listing_refuses_each_call() -> None:
+    buf = io.BytesIO()
+    zipfile.ZipFile(buf, "w").close()
+    seen: list[Diagnostic] = []
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        seen.append(diagnostic)
+        raise KeyError("the caller's own")
+
+    with open_archive(io.BytesIO(buf.getvalue()), on_diagnostic=refuse) as reader:
+        for _ in range(3):
+            with pytest.raises(KeyError, match="the caller's own"):
+                reader.members()
+        # One finding, delivered and counted once.
+        assert [d.code for d in seen] == [DiagnosticCode.EMPTY_ARCHIVE]
+        assert reader.diagnostics.counts[DiagnosticCode.EMPTY_ARCHIVE] == 1
+
+
+@pytest.mark.parametrize("ask", ["members", "open"])
+def test_a_callback_that_refuses_a_link_target_refuses_each_call(ask: str) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "\u202etarget")
+        zf.writestr("file", b"data")
+    seen: list[Diagnostic] = []
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        seen.append(diagnostic)
+        raise KeyError("the caller's own")
+
+    with open_archive(
+        io.BytesIO(buf.getvalue()),
+        config=ArchiveyConfig(read_link_targets=ask == "members"),
+        on_diagnostic=refuse,
+    ) as reader:
+        for _ in range(3):
+            with pytest.raises(KeyError, match="the caller's own"):
+                reader.members() if ask == "members" else reader.open("link")
+        code = DiagnosticCode.MEMBER_NAME_BIDI_CONTROL
+        assert [d.code for d in seen] == [code]
+        assert reader.diagnostics.counts[code] == 1
+        if ask == "open":
+            assert reader.read("file") == b"data"
+
+
+@pytest.mark.parametrize(
+    ("target", "code"),
+    [
+        ("\u202etarget", DiagnosticCode.MEMBER_NAME_BIDI_CONTROL),
+        ("", DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE),
+    ],
+    ids=["bidi", "empty"],
+)
+@pytest.mark.parametrize("ask", ["members", "open"])
+def test_a_link_target_refused_by_policy_is_reported_once(
+    target: str, code: DiagnosticCode, ask: str
+) -> None:
+    """As for a control character in a name: each call is refused, and the one
+    occurrence is counted and attached to the member once."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, target)
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(raise_on={code}),
+        read_link_targets=ask == "members",
+    )
+    with open_archive(io.BytesIO(buf.getvalue()), config=config) as reader:
+        for _ in range(3):
+            with pytest.raises(DiagnosticRaisedError) as caught:
+                reader.members() if ask == "members" else reader.open("link")
+            assert caught.value.diagnostic.code is code
+        assert reader.diagnostics.counts[code] == 1
+        report = reader.members_report_if_available()
+        assert report is not None
+        assert [d.code for d in report.members[0].diagnostics] == [code]
+
+
 @pytest.mark.parametrize("kind", ["directory", "gzip"])
 def test_auto_detected_open_without_encoding_is_not_reported_unused(
     kind: str, tmp_path: Path
@@ -970,7 +1082,7 @@ def test_auto_detected_open_without_encoding_is_not_reported_unused(
 
 
 def test_unused_argument_context_carries_no_password_material() -> None:
-    """`diagnostics`: no diagnostic surface may contain passwords or candidate counts."""
+    """Diagnostics page: no diagnostic surface may contain passwords or candidate counts."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("a.txt", b"hello")
@@ -1140,8 +1252,8 @@ def test_strict_preset_does_not_raise_on_argument_hygiene(tmp_path: Path) -> Non
 
 
 def test_strict_preset_does_not_raise_on_empty_archive() -> None:
-    """An empty archive is legitimate; the diagnostics spec forbids treating zero
-    members as an error, so STRICT must not turn it into one."""
+    """An empty archive is legitimate; zero members are no error (ADR 0015), so
+    STRICT must not turn it into one."""
     import tarfile
 
     buf = io.BytesIO()

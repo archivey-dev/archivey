@@ -4,19 +4,23 @@ Current maintainer truth for RPM packages, binary and source. A package is two h
 and then a CPIO payload inside a compressor. The main header lists every file, so
 archivey lists the package from the headers alone and decodes the payload only when a
 member's data is read, in one forward pass, from a pipe too. The reader is written
-against `archivey.formats`, the API a format added from outside uses, and is registered
-as a built-in the way ar and CPIO are.
+against `archivey.formats`, the API a format added from outside uses, and ships in a
+package of its own, `archivey-package-formats`
+([`packages/archivey-package-formats/`](../../packages/archivey-package-formats/README.md)),
+which `archivey[recommended]` installs. archivey itself keeps the format's name,
+extension and magic (`internal/format_table.py`, `HINTED_FORMATS`), so without the
+package an RPM is still recognised, and refused with what to install.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/rpm_reader.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/rpm.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
 | Listing cost | `INDEXED`: the file list is the header's, and listing decodes none of the payload |
 | Access cost | `SOLID`: one compression stream holds every file (`DIRECT` for an uncompressed payload) |
-| Core dependencies | None. The payload is decoded by archivey's codecs (gzip, bzip2, xz, LZMA Alone, Zstandard) |
+| Dependencies | archivey. The payload is decoded by archivey's codecs (gzip, bzip2, xz, LZMA Alone, Zstandard) |
 | Encryption | None |
 | Checksums | The main header's SHA-256 and SHA-1 digests from the signature header, each one stored checked as the header is read; each regular file's digest from `FILEDIGESTS` (SHA-256 in current packages, MD5 in old ones), checked as it is read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
@@ -60,7 +64,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the first that differs, SHA-256 before SHA-1. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
-| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked, and each read of it reports `DIGEST_UNVERIFIABLE`. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23) |
+| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. The listing gives the digest in `member.hashes`. Archivey reads MD5, SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; under any other algorithm id the file is unchecked and has no digest in `member.hashes`, and each read of it reports `DIGEST_UNVERIFIABLE` | Bytes that differ from the package's own record must not pass as the file (DR-1). An algorithm that archivey does not have cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23) |
 
 **Refusals and damage**
 
@@ -205,7 +209,8 @@ How the reader behaves past those rules today, not promised:
   not reported.
 
 A regular file's digest (Guarantees, Checksums) is a `MemberDigest`, checked as the data
-is read. It is not in `ArchiveMember.hashes`, which holds only `HashAlgorithm` names.
+is read. The listing puts it in `ArchiveMember.hashes`, under the name `FILEDIGESTALGO`
+gives, for the six algorithms that archivey reads.
 
 ### 2.4 Extract
 
@@ -304,6 +309,11 @@ surface is memory a header can ask for:
 - **Members come in the order rpm writes the payload** (§1), so a pass reads it forward
   once. Header order would put a hard-link set's data before the files rpm writes ahead
   of it.
+- **Bytes after the payload are not reported.** Nothing past the last file a read needs
+  is decoded, and a listing does not read the payload at all, so finding its end would
+  cost every caller a full decode. `rpm2cpio | cpio` and bsdtar accept such bytes
+  silently; `rpm -K` catches them through the payload digest, which is the check that
+  belongs here (§7).
 - **No content probe:** the lead's magic is four bytes at offset 0.
 
 ## 7. Open questions
@@ -320,13 +330,16 @@ surface is memory a header can ask for:
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_rpm.py
+./scripts/test.sh packages/archivey-package-formats/tests
+python scripts/ci/check_format_packages.py   # installed from wheels, as CI does
 ```
 
 `tests/fixtures/rpm/make-rpms.sh` writes the fixtures again with rpmbuild (as root: the
 package has a device node); with `RPM6_PREFIX` set to an rpm 6.0 install it writes
 `rpm6.rpm` alone. Other stripped payloads, RPM 6 headers and damaged packages are built
-in the tests.
+in the tests with `tests/rpm_builder.py`. The fixtures and the builder stay in the
+repository's `tests/`, because archivey's own tests, the fuzz seeds and the library
+comparisons use them too.
 
 ## 9. References
 

@@ -20,7 +20,7 @@ import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import ContainerFormat
-from tests.conftest import requires_unrar_cli
+from tests.conftest import requires, requires_unrar_cli
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -209,9 +209,9 @@ def _ar_with_name(raw: bytes) -> bytes:
 def _rpm_with_name(raw: bytes) -> bytes:
     """An RPM whose one file is ``/opt/`` + ``raw``: its member name is ``./`` + the
     text the stored bytes decode to."""
-    from tests.test_rpm import _F, _build, _Package
+    from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 
-    return _build(_Package([_F(b"/opt/" + raw, data=b"data")]))
+    return build_rpm(RpmPackage([RpmFile(b"/opt/" + raw, data=b"data")]))
 
 
 def _xar_with_nested_name(raw: bytes) -> bytes:
@@ -246,7 +246,11 @@ def _fallbacks(data: bytes, **kwargs: object) -> list[str]:
         (_zip_with_name, "cp437"),
         (_tar_with_name, "surrogateescape"),
         (_ar_with_name, "surrogateescape"),
-        (_rpm_with_name, "surrogateescape"),
+        pytest.param(
+            _rpm_with_name,
+            "surrogateescape",
+            marks=requires("archivey_package_formats"),
+        ),
         (_xar_with_nested_name, "surrogateescape"),
     ],
     ids=["zip", "tar", "ar-through-decode_name", "rpm-prefixed", "xar-nested"],
@@ -437,6 +441,7 @@ def test_an_lha_symlink_whose_target_alone_needs_the_fallback(
     assert [d for d in member.diagnostics if d.code is _FALLBACK] == []
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("raw", [b"\xe9a", b"\xe9\xe9a"])
 def test_an_rpm_name_matches_its_own_payload(raw: bytes) -> None:
     """The RPM presents the name its payload stores (``./`` in front of the header's

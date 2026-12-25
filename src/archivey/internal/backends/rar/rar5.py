@@ -54,6 +54,7 @@ from archivey.internal.backends.rar.headers import (
     _RAR5_XREDIR_WINDOWS_JUNCTION,
     _RAR5_XREDIR_WINDOWS_SYMLINK,
     NEED_FIRST_VOLUME_MSG,
+    RAR5_ENCRYPTION_RECORD,
     RAR5_ID,
     RAR5_QO_UNMATCHED_COPIES,
     DamagedServiceHeader,
@@ -103,6 +104,7 @@ from archivey.internal.backends.rar.headers import (
     _settle_unknown_stored_size,
     _solid_damage_after,
     _span_in_file,
+    _unreadable_encryption,
 )
 from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
@@ -235,7 +237,7 @@ _RAR5_XFILE_OWNER = 6
 # is malformed and dropped. The numeric type travels with it, so a record this
 # map does not name is still identifiable.
 _RAR5_XNAMES: dict[int, str] = {
-    _RAR5_XFILE_ENCRYPTION: "encryption",
+    _RAR5_XFILE_ENCRYPTION: RAR5_ENCRYPTION_RECORD,
     _RAR5_XFILE_HASH: "hash",
     _RAR5_XFILE_TIME: "time",
     _RAR5_XFILE_VERSION: "version",
@@ -670,7 +672,8 @@ def _try_list_via_rar5_qo(
             max_members=max_members,
             max_metadata_bytes=max_metadata_bytes,
         )
-        if qo_members is None:
+        if qo_members is None or any(m.encryption_damaged for m in qo_members):
+            # The walk reads the header itself, and records the damage.
             return None
         if not _qo_spans_consistent(
             qo_members, min_offset=min_file_offset, qopen_abs=qopen_abs
@@ -1347,10 +1350,10 @@ class _Rar5Walk:
         if block.block_type not in (_RAR5_FILE, _RAR5_SERVICE):
             return False
         try:
-            self._parse_file_block(block)
+            member = self._parse_file_block(block)
         except CorruptionError:
             return False
-        return True
+        return not member.encryption_damaged
 
     def _parse_file_block(self, block: _Rar5Block) -> RarMemberInfo:
         return _parse_rar5_file_block(
@@ -1505,6 +1508,15 @@ class _Rar5Walk:
             # File-version history rows (extra 0x04) are kept as members.
             # QO copies are emitted in `_emit_and_skip_qo_run` before this
             # read; this branch is holes, FILE after QO, and the no-QO walk.
+            if member.encryption_damaged:
+                # Its CRC passed, so its sizes lead to the next header.
+                self.damaged = _add_damage(self.damaged, _unreadable_encryption(member))
+                if self._may_be_solid:
+                    # ``unrar`` cannot decrypt it either, so the solid state after
+                    # it is wrong, as after a service header it skips.
+                    self.solid_damage = _solid_damage_after(
+                        self.solid_damage, True, block.add_size
+                    )
             if member.header_offset not in self.seen_file_offsets:
                 if self.past_damage:
                     # Its CRC-32 passed, a 32-bit check: confirmed. A damaged one is
@@ -1836,6 +1848,7 @@ class _Rar5FileExtras:
     owner: RarOwner | None = None
     flags: int = 0
     """RAR3-style member flags: ``_RAR3_FILE_PASSWORD`` for an encryption record."""
+    encryption_damaged: bool = False
     skipped_records: list[tuple[str, int | None, str]] = field(default_factory=list)
     timestamp_issues: list[TimestampIssue] = field(default_factory=list)
     stop_reason: str | None = None
@@ -1856,9 +1869,10 @@ def _walk_rar5_file_extras(
     """Read the extra records of a RAR5 FILE or SERVICE header into ``extras``.
 
     ``pos`` is where the fixed fields end. A record that cannot be read is dropped
-    and listed in ``extras.skipped_records``, except the encryption record, whose
-    failure raises: a member listed as plaintext when it is not is a wrong answer,
-    not a missing one. A walk that cannot go on sets ``extras.stop_reason``.
+    and listed in ``extras.skipped_records``. For the encryption record that also sets
+    ``extras.encryption_damaged``: a member listed as plaintext when it is not is a
+    wrong answer, not a missing one. A walk that cannot go on sets
+    ``extras.stop_reason``.
     """
     unplaced_bytes = 0
     # The extra area is the header's last ``extra_size`` bytes, wherever the
@@ -1958,12 +1972,6 @@ def _walk_rar5_file_extras(
                     issues=extras.timestamp_issues,
                 )
             elif xtype == _RAR5_XFILE_ENCRYPTION:
-                # Deliberately *not* skippable. Dropping this record would
-                # leave ``file_encryption`` unset and the member would list as
-                # plaintext, which is a wrong answer rather than a missing one
-                # — the failure class this library treats as the worst. A
-                # member whose encryption parameters cannot be read is not a
-                # member that can be presented at all.
                 extras.file_encryption = _parse_rar5_file_encryption(xdata, xpos)
                 extras.flags |= _RAR3_FILE_PASSWORD
             elif xtype == _RAR5_XFILE_HASH:
@@ -1988,7 +1996,9 @@ def _walk_rar5_file_extras(
             # SERVICE / unknown: ignore
         except CorruptionError as exc:
             if xtype == _RAR5_XFILE_ENCRYPTION:
-                raise
+                # Dropping it silently would list the member as plaintext, the
+                # wrong answer this library treats as the worst.
+                extras.encryption_damaged = True
             # Drop this record and keep the member. The walk already ignores a
             # record type it does not know; a *known* type it cannot parse is
             # the same amount of missing information, and refusing the archive
@@ -2139,6 +2149,7 @@ def _parse_rar5_file_block(
         rar5_algorithm_version=compress_info & _RAR5_ALGO_MASK,
         skipped_header_records=tuple(extras.skipped_records),
         header_walk_stop_reason=extras.stop_reason,
+        encryption_damaged=extras.encryption_damaged,
         timestamp_issues=tuple(extras.timestamp_issues)
         if extras.timestamp_issues
         else (),

@@ -14,6 +14,7 @@ import pytest
 from archivey import (
     ArchiveyConfig,
     ArchiveyUsageError,
+    EncryptionError,
     ResourceLimitError,
     open_archive,
 )
@@ -920,6 +921,21 @@ def test_7z_open_weighs_names_against_max_metadata_bytes(
     _assert_metadata_budget_holds_at_open(
         path, _7Z_PARSE_DETAIL, password="key" if "-pkey" in flags else None
     )
+
+
+@requires_binary("7z")
+@requires("cryptography")
+def test_7z_encrypted_header_over_max_members_is_the_limits_error(
+    tmp_path: Path,
+) -> None:
+    """Damage in an encrypted header reads as a wrong password; a crossed limit does
+    not, since it is the caller's own setting."""
+    path = _build_7z(tmp_path, "-mhe=on", "-pkey")
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
+    with pytest.raises(ResourceLimitError, match="max_members=1"):
+        open_archive(path, config=config, password="key")
+    with pytest.raises(EncryptionError):
+        open_archive(path, config=config, password="wrong")
 
 
 @requires_binary("rar")

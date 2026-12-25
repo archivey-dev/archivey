@@ -371,6 +371,9 @@ class SlicingStream(ReadOnlyIOStream):
         # Seeking past a defined end is allowed (reads clamp to empty), matching BytesIO.
         if not self._seek_before_read:
             # Single-consumer: keep the underlying handle in sync with the view.
+            # Until the seek returns, the handle may be anywhere: one that raised may
+            # have moved it part of the way, as a read that raised may.
+            self._unpositioned = True
             self._stream.seek(start_abs + new_relative)
             self._unpositioned = False
         # Re-seek mode: only update _pos — the next read seeks under the guard
@@ -388,6 +391,7 @@ class SlicingStream(ReadOnlyIOStream):
         assert self._start is not None
         with self._io_guard:
             self._raise_if_closed()
+            self._unpositioned = not self._seek_before_read
             return self._stream.seek(0, io.SEEK_END) - self._start
 
     @override

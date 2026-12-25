@@ -4,6 +4,7 @@
 
 pub mod adc;
 pub mod bcj2;
+pub mod brotli;
 pub mod crc16;
 pub mod error;
 pub mod filters;
@@ -13,6 +14,7 @@ pub mod lzh;
 pub mod lzo;
 pub mod lzw;
 pub mod lzx;
+pub mod ppmd;
 pub mod state;
 pub mod zip_legacy;
 pub mod zipcrypto;

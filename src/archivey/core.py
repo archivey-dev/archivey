@@ -1203,9 +1203,20 @@ def _decide_format(
             if followed is None:
                 raise
             resolved = followed
-            detected = detect_format_into(
-                slot.current, config=config, collector=collector
-            )
+            try:
+                detected = detect_format_into(
+                    slot.current, config=config, collector=collector
+                )
+            except FormatDetectionError as volume_exc:
+                if not from_source_callback(volume_exc):
+                    # Both passes missed. The error lists what either one left out, as
+                    # ``detect_format``'s does, which shares one receipt between them.
+                    volume_exc.unavailable_tiers = tuple(
+                        dict.fromkeys(
+                            exc.unavailable_tiers + volume_exc.unavailable_tiers
+                        )
+                    )
+                raise
         return _FormatDecision(
             resolved=resolved,
             format=detected.format,
@@ -1273,8 +1284,8 @@ def _refuse_unopenable_format(
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
-    # and whose (disk, offset) pairs the ZIP parser moves into the join. ARJ's reader
-    # goes from one volume of the join to the next. A set named
+    # and whose (disk, offset) pairs the ZIP parser moves into the join. ARJ's
+    # and CAB's readers go from one volume of the join to the next. A set named
     # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
     # so it is read whatever its format; so is a GNU ``tar -M`` set once the headers
     # between its volumes are dropped (``volumes._stitched_tar_volumes``).
@@ -1287,6 +1298,7 @@ def _refuse_unopenable_format(
             ContainerFormat.RAR,
             ContainerFormat.ZIP,
             ContainerFormat.ARJ,
+            ContainerFormat.CAB,
         )
     ):
         raise UnsupportedFeatureError(
@@ -1559,7 +1571,7 @@ def _open_resolved(
     try:
         # A backend that reads its index while it is built can take a change of a
         # remote object for damage it salvages or reports; the open ends with the
-        # change instead (``fsspec-integration`` design D7).
+        # change instead (``dev-docs/topics/remote-archives.md``).
         with raising_source_change(archive_source.remote_sources):
             # Only the backend's build sees the parent and the salvage request, so
             # detection's callbacks cannot join the nest; the first reader built
@@ -1661,9 +1673,9 @@ def open_stream(
     built. A sequential read can still use an accelerator: ``AUTO`` picks rapidgzip for
     a large gzip or bzip2 that qualifies
     (:attr:`~archivey.ArchiveyConfig.use_rapidgzip`), and ``ON`` asks for it. Set it
-    to ``OFF`` to keep it out. Pass ``seekable=True`` to opt into the
-    seekable-decompressor-streams contract (native indexes, demand-driven accelerator
-    ``AUTO``, loud slow rewinds on the non-accelerated path).
+    to ``OFF`` to keep it out. Pass ``seekable=True`` to opt into
+    seeking: native indexes, the accelerator under ``AUTO``, and a diagnostic for a
+    seek back that decompresses much of the stream again.
 
     ``format`` accepts a :class:`~archivey.StreamFormat`, a raw-stream
     :class:`~archivey.ArchiveFormat` (e.g. ``ArchiveFormat.GZ``), a compressed-tar
@@ -1846,6 +1858,11 @@ def _open_stream_from_source(
         effective_config, opened_format, source_name(codec_input)
     )
 
+    if get_registry().knows_unusable_name(stream_format):
+        # The name of an installed package that cannot be used: this raises with why.
+        get_registry().reader_for_format(
+            ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
+        )
     codec = codec_for_stream_format(stream_format)
     # The codec stream is the whole source, so bytes after its end are reported.
     stream_config = replace(

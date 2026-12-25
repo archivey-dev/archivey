@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Native (Rust) speedups for archivey: faster versions of its pure-Python decoders"
+description = "Native (Rust) speedups for archivey: faster and safer decoders, with the same results"
 repository = "https://github.com/archivey-dev/archivey"
 
 [lib]
@@ -13,6 +13,11 @@ name = "_speedups"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# Brotli decoder in safe Rust: without the "unsafe" feature the crate forbids it.
+# Pinned: src/kernels/brotli.rs reads and sets two of its internal fields after an error.
+brotli-decompressor = { version = "=6.4.2", default-features = false }
+# 7-Zip's PPMd decoders in Rust, vendored for one patch (vendor/ppmd-rust/ARCHIVEY.md).
+ppmd-rust = { path = "vendor/ppmd-rust" }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
 
 [profile.release]

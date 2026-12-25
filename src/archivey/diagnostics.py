@@ -11,8 +11,7 @@ Callers read the collected records from ``reader.diagnostics``, a stream's
 :class:`MemberListReport`. A raised record is on the error, as
 ``DiagnosticRaisedError.diagnostic``.
 
-See ``openspec/specs/diagnostics`` (and the ``diagnostics-warnings-as-data`` change)
-for the lifecycle, retention, and policy contracts.
+``dev-docs/topics/diagnostics.md`` has the lifecycle, retention and policy contracts.
 
 Layout of this module:
 
@@ -382,9 +381,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
     and over HTTP so does an answer that names another size, longer included. Over HTTP
     it is recorded when the server, asked for the size, sends no ``ETag`` or
-    ``Last-Modified``, or redirects. An ``OpenFile`` with ``compression=`` records it
-    too: it is read through fsspec's decompressing file, and archivey checks nothing
-    about the object. Advisory: it
+    ``Last-Modified``, or redirects. On S3 and Google Cloud Storage each request is held
+    to the version seen at open, so it is recorded only when the store or the installed
+    ``s3fs`` or ``gcsfs`` cannot tell that version. An ``OpenFile`` with
+    ``compression=`` records it too: it is read through fsspec's decompressing file, and
+    archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
     MEMBER_PATH_REFUSED = "member_path_refused"
     """A member is left out of an ``archivey://`` file system's tree
@@ -451,7 +452,7 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
-    # the placement clause in ``openspec/specs/diagnostics``.
+    # "When to add a code" in ``dev-docs/topics/diagnostics.md``.
 
     @property
     def group(self) -> DiagnosticGroup:
@@ -694,7 +695,7 @@ class UnusedArgumentContext(_JsonSafeContext):
     """An explicit argument the resolved backend cannot act on, accepted anyway.
 
     Carries no argument *value*: the password variant must never surface candidates
-    (``diagnostics`` §"No diagnostic surface SHALL contain passwords"), and the count
+    (``dev-docs/topics/diagnostics.md``, Guarantees), and the count
     would leak a little of the same thing.
     """
 
@@ -847,7 +848,11 @@ class ArchiveEofContext(_JsonSafeContext):
       end-of-central-directory record and its declared comment, ``"cpio"`` for the
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
-      end-of-file byte 0x1A) and ``"dmg"`` for the end of an encrypted DMG image's last
+      end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
+      signature the header places after it is skipped, and so is the rest of a Windows
+      program the cabinet is stored in), ``"xar"`` for the furthest byte
+      a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is
+      skipped) and ``"dmg"`` for the end of an encrypted DMG image's last
       encrypted block; a format plugin names its own format. ``observed_bytes`` is that
       byte's offset past the end. RAR emits one per volume, and its offset counts from
       that volume's end block, unlike member offsets, which count across the whole set;
@@ -1560,10 +1565,11 @@ class NameDuplicateContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
-    way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
+    meaning to a repeated name (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"``). Names are compared
-    after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). A XAR's
+    names are compared after normalization, as the listing presents them, and a
+    cabinet's by their stored bytes. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.
@@ -1985,8 +1991,8 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
-- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and ``diagnostics`` forbids
-  treating zero members as an error.
+- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and no check can tell an empty
+  TAR from a file of zeros (ADR 0015).
 - ``ENCODING_ARGUMENT_UNUSED`` / ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
   pipeline that speculatively passes a password to every call would otherwise raise on
   every unencrypted archive.
@@ -2069,8 +2075,8 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
-  repeated name only in a format with no way to repeat one (CAB), where no writer
-  makes the shape (maintainer, 2026-11-11).
+  repeated name only in a format that gives one no meaning (CAB, XAR), where no known
+  writer makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``MEMBER_HIDDEN``,
   ``ARCHIVE_REGION_SKIPPED`` and ``SALVAGE_UNAVAILABLE`` — recorded only when the caller
   turned salvage on, which lists past damage, and what an index leaves out, on purpose.
@@ -2094,7 +2100,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.SALVAGE_UNAVAILABLE,
     }
 )
-"""Codes whose log record is INFO rather than WARNING (``logging`` spec).
+"""Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of

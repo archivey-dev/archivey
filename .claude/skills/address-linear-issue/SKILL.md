@@ -45,15 +45,15 @@ touching code. The comments are often where the actual acceptance criteria live.
 
 If the issue is a product or contract question rather than an implementation
 request, stop and escalate (`address-review-findings` §6 / pair-workflow decision
-packet). Do not silently pick a winner when specs, handbook, and the ticket
+packet). Do not silently pick a winner when the handbook, the docs and the ticket
 disagree — that is the standing pause-and-ask rule.
 
 ## 2. Fix it
 
 Standard repo loop: `dev-docs/code-map.md` for where to start,
 `CONTRIBUTING.md` for tests and gates, `dev-docs/pair-workflow.md` if the change
-needs a handbook note or a thin brief. Red–green for bug fixes. Specs and
-published docs move with the contract, in the same PR.
+needs a handbook note or a thin brief. Red–green for bug fixes. The
+handbook page and published docs move with the contract, in the same PR.
 
 Before you change a format, read its handbook page (`dev-docs/formats/<format>.md`,
 §5 Sharp edges and §6 Decisions) and `dev-docs/known-issues.md`: a trap someone

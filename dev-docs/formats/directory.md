@@ -22,6 +22,7 @@ and links the row.
 | Encryption | None. `password=` is accepted and dropped with `PASSWORD_ARGUMENT_UNUSED` |
 | Name encoding | The filesystem's own. `encoding=` is dropped with `ENCODING_ARGUMENT_UNUSED` |
 | Refuses | A `format=` other than `DIRECTORY` on a directory path (`ArchiveyUsageError`) · opening a directory or an `OTHER` member (FIFO, socket, device) · writing. `OTHER` members list, and the shared filter skips them at extraction |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
 
 **Four things a reader might expect and will not find.** A read does not return whatever
 is at a member's path now: a file replaced, resized, or swapped for a symlink or FIFO
@@ -32,6 +33,50 @@ the root fails with `LinkTargetNotFoundError` even though the file exists (§2.3
 does not stay on one filesystem: it descends into mount points, including `/proc` and
 `/sys`, whose files list `size` 0 and then read their content (§3). And on Linux `created`
 is always `None`, because `os.stat` exposes no birth time there (§2.2).
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows and the rules a row links to by name, which are
+[Hard-link rules](#hard-link-rules) only. A link to a section for its reasoning does not
+make that section binding, so the rest of this page describes how the reader behaves
+today and may change. Rows also promised in the public docs (`docs/formats.md`,
+Directory, and `docs/security.md`, "What archivey relies on") change only together with
+those pages. Behaviour every reader shares (the reader API, what a conflicting `format=`
+raises, which members have data to read, links followed inside the listing, limits, the
+refusal to extract a folder into itself, how a hard link extracts) is not repeated here.
+
+**Reading a folder**
+
+| Guarantee | Why |
+| --- | --- |
+| Every file, folder, symlink and special file under the folder lists as one member, whose permissions, times and owner are those the filesystem reports for the entry itself. A symlink or a Windows junction is listed and never walked into | Code that takes an archive can take a folder instead. Walking into links could loop, and would list files outside the folder |
+| Member streams have an archive's defaults even though a file on disk could do more: a second overlapping stream raises `ArchiveyUsageError` until concurrent use is declared, and `seek()` raises `io.UnsupportedOperation` until seeking is | Code written against a folder must behave the same when it is pointed at an archive. A more lenient folder reader would hide the mistake until then (§6) |
+| The cost receipt is `REQUIRES_SCANNING` listing, `DIRECT` access and `SEEKABLE` streams | Callers choose between one pass and lookups by these values (DR-10). Nothing short of the walk knows what is in the folder, and each file can be opened on its own (§1) |
+| Several names of one file inside the folder list as one `FILE`, the first the walk reaches, and `HARDLINK` members to it. [Hard-link rules](#hard-link-rules) has the exact conditions | A tar of the same folder lists them so. Extracting or converting the folder then stores the data once and keeps the link (§6) |
+
+**A folder that changes while it is read**
+
+| Guarantee | Why |
+| --- | --- |
+| An entry that disappears between being found and being inspected is skipped and `SCAN_ENTRY_VANISHED` is reported on the reader. The walk goes on, unless the caller's diagnostic policy raises that code | A file deleted during a walk is normal in a live folder, and is no reason to lose the rest. The report keeps the gap visible (DR-3) |
+| Any other `OSError` of the walk, such as a subfolder that may not be read, fails the listing with that same error | A listing with a hole in it would pass for a complete one |
+| On POSIX, a listed subfolder replaced before the walk scans it, by a symlink or by another folder, stops the listing with an `OSError` whose `errno` is `ESTALE`, and nothing in the replacement is listed. A swap for another folder is noticed only where the filesystem reports file identities. Windows has no such check ([`threat-model.md`](../threat-model.md#windows-directory-sources)) | Someone else may be able to write to the folder, and must not be able to steer the listing to files outside it (§4) |
+| A file replaced or resized since the walk passed it, or swapped for a symlink or a FIFO, is refused with an `OSError` when it is opened. A rewrite that keeps the size is not noticed, and neither is a same-size replacement on a filesystem that reports no file identity. A file on `/proc` or `/sys` is listed with no size, so its size is not checked | A read must not leave the folder, hang, or return data the listing did not describe (§4). `docs/security.md` promises this to callers with the same limits |
+
+### Hard-link rules
+
+These rules are part of the guarantee about several names of one file: each numbered
+rule is a promise.
+
+1. Two names are the same file when `lstat` gives them the same device and inode number.
+   A filesystem that reports inode 0 gives no identity, so its files all list as `FILE`.
+2. The walk sorts each folder by name, so which name comes first does not depend on the
+   filesystem. Only regular files are grouped.
+3. A later name has the first name as its `link_target` and `size` `None`, and reading
+   it gives the first name's content.
+4. Names outside the folder do not count: a file with only one name inside it is a
+   `FILE`.
 
 ## 1. Shape
 
@@ -132,13 +177,14 @@ with `FileNotFoundError` (a path past `MAX_PATH` without long-path support), the
 the cached data and lists as `FILE`, not as vanished.
 
 **Races.** `FileNotFoundError` from `scandir` skips that directory with
-`SCAN_ENTRY_VANISHED`; from `lstat` or `readlink` it skips that entry with
-`SCAN_ENTRY_VANISHED`. A subdirectory swapped for something else before its scan
-fails the listing instead (§4). The diagnostic carries the relative path and the entry kind, never
-a `DirEntry`, `Path` or exception, and attaches to the reader, not to a member. Under a
-`RAISE` policy the diagnostic halts the walk. Every other `OSError` propagates unchanged.
-On Windows the cached stat means an entry replaced (not removed) in the window can still
-fail the listing; the code comment says so.
+`SCAN_ENTRY_VANISHED`, except at the root, where it raises: the archive itself is gone,
+and an empty listing would say it holds nothing. From `lstat` or `readlink` it skips
+that entry with `SCAN_ENTRY_VANISHED`. A subdirectory swapped for something else before
+its scan fails the listing instead (§4). The diagnostic carries the relative path and
+the entry kind, never a `DirEntry`, `Path` or exception, and attaches to the reader, not
+to a member. Under a `RAISE` policy the diagnostic halts the walk. Every other `OSError`
+propagates unchanged. On Windows the cached stat means an entry replaced (not removed)
+in the window can still fail the listing; the code comment says so.
 
 **Metadata mapping.**
 
@@ -377,9 +423,8 @@ the `_identity_stat` seam rather than by timing. A junction needs Windows: `cmd 
 - Windows reparse points: `FILE_ATTRIBUTE_REPARSE_POINT`, `IO_REPARSE_TAG_MOUNT_POINT`,
   `IO_REPARSE_TAG_SYMLINK` (winnt.h); the archive-side parser is
   `internal/windows_reparse.py`
-- Specs: [`format-directory`](../../openspec/specs/format-directory/spec.md) ·
-  [`archive-reading`](../../openspec/specs/archive-reading/spec.md) (the uniform stream
-  contract)
+- Specs: [`archive-reading`](../../openspec/specs/archive-reading/spec.md) (the uniform
+  stream contract)
 - Code: `internal/backends/directory_reader.py` · `internal/source.py` (`for_path`) ·
   `internal/detection.py` (`directory_format_info`) · `core.py` (the `format=` refusal)
 - Registers: [`threat-model.md`](../threat-model.md) O21 (the tree changing between listing

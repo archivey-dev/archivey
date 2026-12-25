@@ -27,8 +27,9 @@ import inspect
 import io
 import textwrap
 import threading
+import zlib
 from collections.abc import Callable, Mapping, Set as AbstractSet
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import pytest
 from _pytest.mark import ParameterSet
@@ -39,6 +40,7 @@ from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
+    _FolderChecks,
     _FolderEndCheck,
     _LentFolder,
     _ReadAheadStream,
@@ -49,7 +51,11 @@ from archivey.internal.backends.zip.local_walk import _HeldBytes
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
 from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
-from archivey.internal.bomb_tracker import DecodeRatioGuard
+from archivey.internal.bomb_tracker import (
+    DecodeRatioGuard,
+    MemberRatioCheck,
+    ReadRatioTally,
+)
 from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
@@ -58,11 +64,13 @@ from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.codecs.rapidgzip_select import _StdlibSeekContract
 from archivey.internal.streams.codecs.segmented import SegmentedStream
+from archivey.internal.streams.codecs.zlib_codec import _ZlibAdlerCheckStream
 from archivey.internal.streams.counting import (
     CountingReader,
     OutputCountingStream,
     SeekCountingStream,
 )
+from archivey.internal.streams.crypto import AesDecryptStream, AesParams
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
@@ -75,7 +83,13 @@ from archivey.internal.streams.streamtools.slice import SharedView, SlicingStrea
 from archivey.internal.streams.streamtools.sparse import SparseStream
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.walk_handoff import MemberDataView
-from tests.streams_util import NonSeekableBytesIO
+from archivey.types import ArchiveMember, MemberType
+from tests.conftest import requires
+from tests.streams_util import (
+    FailsOnceAtCall,
+    NonSeekableBytesIO,
+    check_every_failure_can_be_retried,
+)
 from tests.test_decompressor_stream_read import _ScalingDecoder
 from tests.test_stream_bases import (
     _import_all_archivey_modules,
@@ -837,25 +851,31 @@ class _FailsOnceMidway(io.BytesIO):
     once and takes no bytes: a transient error, gone on the next call, the way an
     interrupted read is. Not while ``armed`` is off."""
 
+    # ``None`` for a stall: the call returns ``None`` instead.
+    error: OSError | None = OSError("transient")
+
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
         self.failed = False
         self.armed = True
         self._at = at
 
-    def _fail_once(self) -> None:
+    def _stalls(self) -> bool:
+        """Whether this call stalls. One that fails raises here."""
         if self.armed and not self.failed and self._at <= self.tell() < len(DATA):
             self.failed = True
-            raise OSError("transient")
+            if self.error is None:
+                return True
+            raise self.error
+        return False
 
-    def read(self, n: int | None = -1, /) -> bytes:
-        if n != 0:
-            self._fail_once()
+    def read(self, n: int | None = -1, /) -> Any:
+        if n != 0 and self._stalls():
+            return None
         return super().read(n)
 
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        self._fail_once()
-        return super().readinto(b)
+    def readinto(self, b: WriteableBuffer, /) -> Any:
+        return None if self._stalls() else super().readinto(b)
 
 
 class _ShortFailsOnceMidway(_FailsOnceMidway):
@@ -973,6 +993,21 @@ def _budget_draws(inner: BinaryIO) -> io.IOBase:
     return BudgetDrawStream(inner, cast("NestDraws", _RoomyBudget()))
 
 
+class _SteppedBudget(_RoomyBudget):
+    """One whose reads go in short steps."""
+
+    def _step(self) -> int:
+        return 64
+
+
+def _budget_draws_unsized(inner: BinaryIO) -> io.IOBase:
+    """Over a stream whose end is not known, so a forward seek reads the gap."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    unsized = cast("BinaryIO", _Unsized(inner))
+    return BudgetDrawStream(unsized, cast("NestDraws", _SteppedBudget()))
+
+
 def _decoded_window(inner: BinaryIO) -> io.IOBase:
     from archivey.internal.format_adapter import _Decoded, _DecodedWindow
 
@@ -990,6 +1025,38 @@ def _span_window(inner: BinaryIO) -> io.IOBase:
     return _SpanWindow(forward, span, "archive")
 
 
+def _walk_buffer(inner: BinaryIO) -> io.IOBase:
+    """The buffer of a walk over an uncompressed file."""
+    return ReadAheadStream(
+        SharedView(
+            cast("BinaryIO", _draining_seekable_source(inner)), lock=threading.Lock()
+        ),
+        16,
+        rewind_oversize=True,
+        holds_errors=False,
+    )
+
+
+def _pipe_walk_buffer(inner: BinaryIO) -> io.IOBase:
+    """The buffer of a walk over an uncompressed archive on a pipe."""
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
+    return ReadAheadStream(
+        cast("BinaryIO", source.arrived_view()),
+        16,
+        fill_arrived=True,
+        holds_errors=False,
+    )
+
+
+# The builds that read a pipe themselves, through an ``ArchiveSource``.
+_OVER_A_PIPE: tuple[Factory, ...] = (
+    _replaying_source,
+    _draining_source,
+    _pipe_walk_buffer,
+)
+
 # Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
 # that the matrix's own build of the class does not.
 _RETRY_ONLY: dict[str, Factory] = {
@@ -998,6 +1065,9 @@ _RETRY_ONLY: dict[str, Factory] = {
     "ArchiveSource-drain": _draining_source,
     "ArchiveSource-seekable-drain": _draining_seekable_source,
     "BudgetDrawStream": _budget_draws,
+    "BudgetDrawStream-unsized": _budget_draws_unsized,
+    "ReadAheadStream-walk": _walk_buffer,
+    "ReadAheadStream-pipe-walk": _pipe_walk_buffer,
     "_DecodedWindow": _decoded_window,
     "_SpanWindow": _span_window,
     "_UnconfirmedZipCryptoStream-confirm": lambda inner: _UnconfirmedZipCryptoStream(
@@ -1035,12 +1105,125 @@ def test_a_readall_over_short_reads_that_raised_loses_no_bytes(
     _check_readall_retry(factory, _ShortFailsOnceMidway(DATA, at), prefix)
 
 
+def _aes(inner: BinaryIO) -> io.IOBase:
+    # Any bytes decrypt: CBC checks nothing.
+    return AesDecryptStream(inner, AesParams(key=bytes(16), iv=bytes(16)))
+
+
+def _member_ratio_check(inner: BinaryIO) -> io.IOBase:
+    check = MemberRatioCheck(
+        limits=DecoderLimits(),
+        member=ArchiveMember(name="m", type=MemberType.FILE, size=len(DATA)),
+        tally_key=0,
+        member_name="m",
+        tally=ReadRatioTally(),
+        static_size=None,
+        consumed=None,
+    )
+    check.attach(inner)
+    # Not a stream itself; the member stream over it makes the same calls.
+    return cast("io.IOBase", check)
+
+
+def _zlib_adler_check(inner: BinaryIO) -> io.IOBase:
+    # The trailer matches, so only bytes summed at the wrong offsets ask for the views,
+    # and there are none.
+    return _ZlibAdlerCheckStream(
+        cast("Any", inner), views=cast("Any", None), trailer=zlib.adler32(DATA)
+    )
+
+
+# An inner of this kind that the class never meets.
+_RETRY_INNER_NOT_MET: dict[tuple[type, str], str] = {
+    (ZipCryptoDecryptStream, "seek-moves"): (
+        "it reads a view of the archive, whose seek moves nothing before the next read"
+    ),
+    (_ZlibAdlerCheckStream, "forward-only"): "rapidgzip's stream seeks",
+}
+
+
+def _every_failure_params() -> list[ParameterSet]:
+    return [
+        *_retry_params(),
+        pytest.param(None, _aes, id="AesDecryptStream", marks=requires("cryptography")),
+        pytest.param(None, _member_ratio_check, id="MemberRatioCheck"),
+        pytest.param(
+            _ZlibAdlerCheckStream, _zlib_adler_check, id="_ZlibAdlerCheckStream"
+        ),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["seekable", "seek-moves", "forward-only"])
+@pytest.mark.parametrize(("cls", "factory"), _every_failure_params())
+def test_every_failed_read_or_seek_can_be_retried(
+    cls: type, factory: Factory, mode: str
+) -> None:
+    """The inner fails once at each of its reads and seeks in turn: the call after the
+    failure returns the bytes from ``tell()``, or raises, and never other bytes."""
+    if (cls, mode) in _RETRY_INNER_NOT_MET:
+        pytest.skip(_RETRY_INNER_NOT_MET[cls, mode])
+    seekable = mode != "forward-only"
+
+    def inner(wrap: Callable[[bytes], BinaryIO]) -> BinaryIO:
+        return cast("BinaryIO", factory(wrap(DATA)))
+
+    probe = FailsOnceAtCall(DATA, 0, seekable=seekable, seek_moves=False)
+    try:
+        stream = factory(probe)
+        stream.read(1)
+    except (ValueError, io.UnsupportedOperation):
+        pytest.skip("cannot read this inner")
+    can_seek = not isinstance(stream, io.IOBase) or stream.seekable()
+    stream.close()
+    if seekable and not can_seek:
+        pytest.skip("cannot seek over any inner")
+    assert check_every_failure_can_be_retried(
+        inner,
+        seekable=seekable,
+        seek_moves=mode == "seek-moves",
+        # Every other stream reads a source that turns a stall into a raise.
+        stalls=not seekable and factory in _OVER_A_PIPE,
+    )
+
+
+def test_a_failed_seek_that_moved_does_not_fail_the_folder_checksum() -> None:
+    """The folder hash is told nothing of where a failed seek left the decoder. Bytes
+    hashed on from the old offset would end at the folder's size with a wrong CRC."""
+    data = bytes(range(256)) * 40
+    inner = FailsOnceAtCall(data, 0, seekable=True, seek_moves=True)
+    wrong: list[int] = []
+
+    def mismatch(crc: int, _tail: bool | None) -> None:
+        wrong.append(crc)
+
+    stream = _FolderChecks(
+        inner,
+        size=len(data),
+        folder_crc=zlib.crc32(data),
+        anchors=(),
+        on_folder_match=lambda: None,
+        on_folder_mismatch=mismatch,
+        on_key_proved=lambda: None,
+    )
+    assert stream.read(1000) == data[:1000]
+    inner.fail_at_call(1)
+    with pytest.raises(OSError, match="failed once"):
+        stream.seek(0)
+    at = stream.tell()
+    assert at == 500  # the inner moved half way
+    # Up to where the old offset would reach the folder's size.
+    assert stream.read(len(data) - 1000) == data[at : at + len(data) - 1000]
+    assert not wrong
+
+
 def _check_readall_retry(
     factory: Factory, inner: _FailsOnceMidway, prefix: int
 ) -> None:
     """Read ``prefix`` bytes, then ``readall()``; on a raise, ``readall()`` again.
     The prefix moves the inner up to the failure and leaves a buffering stream
     holding bytes, so the read to the end meets the failure."""
+    if factory in _OVER_A_PIPE:
+        inner.error = None  # a pipe that raised is not read on, one that stalled is
     clean = factory(io.BytesIO(DATA))
     try:
         expected = b"".join(iter(lambda: clean.read(64), b""))
@@ -1218,23 +1401,29 @@ def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
 
 
 class _FailsOnceFrom(io.BytesIO):
-    """An inner whose first read from offset ``at`` on fails once, taking nothing."""
+    """An inner whose first read from offset ``at`` on raises ``error`` once, taking
+    nothing, or returns ``None`` (a stall) when that is ``None``."""
 
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
         self.failed = False
+        self.error: OSError | None = OSError("transient")
         self._at = at
 
-    def read(self, n: int | None = -1, /) -> bytes:
+    def read(self, n: int | None = -1, /) -> Any:
         if n != 0 and not self.failed and self.tell() >= self._at:
             self.failed = True
-            raise OSError("transient")
+            if self.error is None:
+                return None
+            raise self.error
         return super().read(n)
 
-    def readinto(self, b: WriteableBuffer, /) -> int:
+    def readinto(self, b: WriteableBuffer, /) -> Any:
         if not self.failed and self.tell() >= self._at:
             self.failed = True
-            raise OSError("transient")
+            if self.error is None:
+                return None
+            raise self.error
         return super().readinto(b)
 
 
@@ -1243,13 +1432,16 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
     wrap: Callable[[BinaryIO], io.RawIOBase],
 ) -> None:
     """A source of unknown length reads to its end in steps; when a later step
-    raises, the earlier ones are given back, so the retry returns every byte."""
+    raises, the earlier ones are given back, so the retry returns every byte. A pipe
+    is read on only after a stall."""
     from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * 1024
     inner = _FailsOnceFrom(data, at=len(data) - 1000)
+    if wrap is _Unseekable:
+        inner.error = None
     source = ArchiveSource.for_stream(cast("BinaryIO", wrap(cast("BinaryIO", inner))))
-    with pytest.raises(OSError, match="transient"):
+    with pytest.raises(OSError, match="transient|returned no data"):
         source.read()
     assert inner.failed
     assert source.read() == data
@@ -1383,7 +1575,7 @@ def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> No
     data = bytes(range(256)) * (12 << 10)  # 3 MiB: three steps
     inner = _FailsOnceFrom(data, at=len(data) - 1000)
     source = ForwardSource(cast("BinaryIO", inner))
-    with pytest.raises(OSError, match="transient"):
+    with pytest.raises(OSError, match="transient|returned no data"):
         source.read()
     assert inner.failed
     assert source.tell() == 0
@@ -1636,6 +1828,19 @@ def test_a_seek_after_an_interrupted_read_seeks_once(
     assert source.seek(offset, whence) == target
     assert inner.seeks == seeks + 1
     assert source.read(10) == data[target : target + 10]
+
+
+def test_a_pipe_walk_buffer_gives_back_the_short_reads_before_a_failure() -> None:
+    """A sized read of the walk's buffer may take several arrived pieces from a pipe.
+    When a later one raises, the read raises at once and the retry returns them all."""
+    inner = _ShortFailsOnceMidway(DATA, at=300)
+    inner.error = None
+    stream = _pipe_walk_buffer(inner)
+    assert stream.read(10) == DATA[:10]
+    with pytest.raises(OSError, match="returned no data"):
+        stream.read(500)
+    assert stream.read(500) == DATA[10:510]
+    assert stream.read() == DATA[510:]
 
 
 def test_a_held_error_keeps_no_returned_bytes_alive() -> None:

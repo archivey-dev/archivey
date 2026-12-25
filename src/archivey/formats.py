@@ -59,7 +59,6 @@ import functools
 import io
 import re
 import struct
-import threading
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -113,6 +112,7 @@ from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
+from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
@@ -123,6 +123,7 @@ from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
+    BrotliFactory,
     Crc16,
     LzhFactory,
     LzwFactory,
@@ -604,6 +605,9 @@ class ReaderSource:
     # name file offsets (``sfx.file_offset``), so they point where a hex editor shows
     # the bytes. Set by archivey only; a plugin's source always starts the file.
     _origin: int = 0
+    # The resources of the program at the file's start, for the reader of a built-in
+    # format stored in one (``sfx.data_after_program``). Set by archivey only.
+    _program: ProgramResources | None = None
     # Tells archivey that ``[start, end)`` of this source is read next, so a remote
     # source fetches the span in one request (``ArchiveSource.will_read``). Set by
     # archivey only, for its built-in readers, and only on a remote source: ``None``
@@ -1661,6 +1665,8 @@ class ReaderContext:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -1826,7 +1832,8 @@ class ReaderContext:
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
         which draws this budget itself. A member stream's bytes are not charged here.
 
-        Only bytes decoded while archivey lists the archive count: during a member
+        Only bytes decoded while archivey opens or lists the archive count, those of
+        the open with the first listing: during a member
         read the call does nothing, since the member's own limits hold there, and so
         it does in a context archivey did not build. ``nbytes`` is an ``int`` of 0 or
         more.
@@ -2149,7 +2156,7 @@ class ReaderContext:
         any other stream format raises ``UnsupportedFeatureError``. For a method it
         changes nothing. One exception, as for a ZIP member: under rapidgzip, several
         zlib streams whose last trailer matches the Adler-32 of them all read as one
-        (``openspec/specs/seekable-decompressor-streams``).
+        (``dev-docs/formats/gzip.md`` §5).
 
         ``size`` is the decoded length when the format stores it. Raw LZMA1 may have
         no end marker and needs it then.
@@ -2327,8 +2334,8 @@ class SequentialReader(FormatReader):
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
-    walking, up to 4096 bytes, drops NULs at its end, and decodes it as UTF-8, with
-    ``surrogateescape`` for other bytes. A longer one, or one that does not match the
+    walking, up to 4096 bytes, drops NULs at its end, and decodes it as
+    :meth:`ReaderContext.decode_name` does. A longer one, or one that does not match the
     span's digests, is reported and left unset."""
 
     data_on_demand: ClassVar[bool] = False
@@ -2496,9 +2503,6 @@ class SequentialFormatHandler(FormatHandler):
         takes when it opens the archive."""
 
 
-_register_lock = threading.Lock()
-
-
 def register_format(
     handler: type[IndexedFormatHandler | SequentialFormatHandler],
     *,
@@ -2528,8 +2532,9 @@ def register_format(
     # neighbours, so a module-level import would be circular for a caller that imports
     # archivey.formats first.
     from archivey.internal.format_adapter import register_plugin
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         register_plugin(handler, provider=provider)
 
 
@@ -2538,7 +2543,7 @@ class ProviderStatus(Enum):
     point."""
 
     LOADED = "loaded"
-    """At least one of its formats is registered. None of its code need have run."""
+    """At least one of its formats or methods is registered. None of its code need have run."""
     NOT_LOADED = "not loaded"
     """This process does not load installed packages by itself, and has not named this
     one (:func:`load_provider`)."""
@@ -2564,11 +2569,16 @@ class ProviderInfo:
     status: ProviderStatus
 
     formats: tuple[ArchiveFormat, ...] = ()
-    """The formats registered from it."""
+    """The formats registered from it. A compressed file type is listed as the file of
+    its own, ``ArchiveFormat(ContainerFormat.RAW_STREAM, <stream>)``."""
 
     problems: tuple[str, ...] = ()
     """Why it is not loaded, or for a loaded one what was left out: a format whose name
     is taken, an extension another format has."""
+
+    methods: tuple[CompressionAlgorithm, ...] = ()
+    """The compression methods it decodes that only containers use, such as ZIP's
+    Shrink."""
 
 
 def list_providers() -> list[ProviderInfo]:
@@ -2598,8 +2608,9 @@ def disable_autoload() -> None:
     package in one call only, use ``FormatPolicy(providers=)``.
     """
     from archivey.internal import autoload
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         autoload.disable()
 
 
@@ -2614,10 +2625,10 @@ def load_provider(name: str) -> None:
     cannot use it, and ``ArchiveyUsageError`` when ``name`` is not a distribution name.
     """
     from archivey.internal import autoload
-    from archivey.internal.registry import get_registry
+    from archivey.internal.registry import get_registry, registration_lock
 
     registry = get_registry()
-    with _register_lock:
+    with registration_lock():
         autoload.load_one(registry, name)
 
 
@@ -2747,10 +2758,28 @@ class CodecCall:
     state it was reported with. The input then starts at the block's first byte.
     ``None`` at the start of a stream."""
 
+    method_id: int | None = None
+    """For a ZIP member: its compression method's number. One codec may serve several:
+    Reduce is methods 2 to 5, and the number says which compression factor. ``None``
+    everywhere else: a file of the format, a member of another container, and data a
+    format reader passed to :meth:`ReaderContext.decompress`."""
+
+    method_flags: int = 0
+    """For a ZIP member: its general-purpose flags, whose bits 1 and 2 hold settings of
+    some methods (Implode's window and trees). ``0`` where :attr:`method_id` is
+    ``None``."""
+
+    input_runs_on: bool = False
+    """Whether the input goes on after the codec's data: a ZIP member read from a pipe,
+    with its sizes stored after it, is followed by the rest of the archive. A codec
+    whose data has no end marker cannot find its end there without :attr:`size`, and
+    refuses
+    it with ``UnsupportedFeatureError``."""
+
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,
-    # so ``fields()`` and ``asdict()`` show the documented five, while
+    # so ``fields()`` and ``asdict()`` show the documented ones, while
     # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
     # a default from the instance). A copied call asks with the caller's policy, and
     # what it hands out is given back with the stream.
@@ -2784,6 +2813,8 @@ class CodecCall:
     def speedup(
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
+    @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
@@ -2895,9 +2926,9 @@ class CodecCall:
 
     def reopen_input(self) -> BinaryIO | None:
         """The decompressor's input opened again, for a decoder that must decode part
-        of it a second time: ``brotli`` fails the same way on damaged data and on
-        bytes after the end of a stream, and Brotli's handler tells the two apart by
-        decoding again up to the failure.
+        of it a second time: the ``brotli`` package fails the same way on damaged data
+        and on bytes after the end of a stream, and Brotli's handler tells the two apart
+        by decoding again up to the failure.
 
         - Each call gives a new, independent reader, which can seek.
         - Its offset 0 is the first byte fed to this decompressor, also for one built
@@ -3250,8 +3281,9 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     """
     # Imported here for the reason given in register_format.
     from archivey.internal.codec_adapter import register_plugin_codec
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         register_plugin_codec(handler, provider=provider)
 
 
