@@ -473,8 +473,9 @@ maintainer.
     exception is unrecognized, let it propagate (return `None` from the translator) so we
     learn about it and can map it deliberately.
   - Genuine `OSError` / `KeyboardInterrupt` / `MemoryError` propagate unchanged, except
-    where a spec says otherwise (e.g. safe-extraction catches a per-member filesystem
-    `OSError` under `OnProblem.CONTINUE` — see `openspec/specs/safe-extraction/spec.md`).
+    where the handbook says otherwise (e.g. extraction records a per-member filesystem
+    `OSError` as that member's failure unless `on_problem="stop"`; see
+    `dev-docs/topics/extraction.md`).
 
 ## Testing standards
 

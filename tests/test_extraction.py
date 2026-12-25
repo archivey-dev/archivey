@@ -5450,7 +5450,7 @@ def test_a_folder_named_after_an_anti_item_has_its_own_spelling(
 
 
 def test_streaming_duplicate_name_known_differences(tmp_path: Path) -> None:
-    """The two cases ``safe-extraction`` records as differing, pinned so a change shows.
+    """The two cases ``dev-docs/topics/extraction.md`` §5 records as differing, pinned.
 
     Both need the future: a one-pass extraction never sees a later copy the selector
     excludes, and the caller's own file was replaced by the earlier copy before the
@@ -5550,8 +5550,8 @@ def test_hardlink_before_source_is_not_linked_forward(tmp_path: Path) -> None:
 
 
 def test_selector_archivemember_entry_matches_by_identity(tmp_path: Path) -> None:
-    # The collection selector's ArchiveMember entries match by object identity (the Phase 5
-    # semantics, now specced in safe-extraction): with duplicate names, passing one member
+    # The collection selector's ArchiveMember entries match by object identity (the
+    # `MemberSelector` docstring): with duplicate names, passing one member
     # object selects only that occurrence — while a str entry matches every duplicate.
     # Non-current duplicates are reported as SUPERSEDED (no write).
     src = tmp_path / "a.tar"
@@ -5613,7 +5613,7 @@ def test_opaque_seekable_compressed_source_gets_live_ratio(tmp_path: Path) -> No
 
 
 # ---------------------------------------------------------------------------
-# Cross-platform name safety (safe-extraction O2/O3/O4/O7) — asserted
+# Cross-platform name safety (dev-docs/topics/extraction.md) — asserted
 # deterministically on every platform, not gated on the runner OS.
 # See dev-docs/decisions/0013-cross-platform-name-safety-policies.md.
 # ---------------------------------------------------------------------------

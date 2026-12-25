@@ -447,8 +447,8 @@ attribute. The reason is seekability, not trust: a seekable caller stream's `siz
 reported unchecked, and a pipe has no `SEEK_END` to answer instead. `compressed_size` is
 more than metadata. Extraction has two ratio guards: the per-member one divides by
 `compressed_size`, and the archive-wide one divides by
-`BaseArchiveReader.compressed_source_size`. Both follow this rule (`safe-extraction`,
-"Archive-wide decompression ratio for solid containers"), so a pipe's `size` attribute
+`BaseArchiveReader.compressed_source_size`. Both follow this rule
+([`extraction.md`](../topics/extraction.md) §6), so a pipe's `size` attribute
 reaches neither, and the live ratio applies. A member stream's declared length is
 unchecked too: a ZIP member that holds less than it declares is refused with
 `TruncatedError` only after its payload is decoded, and a TAR member answers a
@@ -626,7 +626,7 @@ ratio guard has a denominator; a path or seekable stream uses its length.
 
 Nothing here is codec-specific. The one member is written under its inferred name through
 the shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). gzip's `FNAME` is
+([`extraction.md`](../topics/extraction.md)). gzip's `FNAME` is
 never used as the output name: it is attacker-chosen bytes, and a caller renaming
 `a.gz` to `b.gz` expects `b`.
 

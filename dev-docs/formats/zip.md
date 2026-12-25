@@ -820,11 +820,12 @@ all three formats. A name that is neither a drive path nor `UNC\` after the pref
 it, spelled `//?/`: a junction to a mounted volume, `\??\Volume{guid}\`, lists as
 `//?/Volume{guid}/`, as `Volume{guid}/` alone would be a relative path the archive never
 stored (DR-1). Extraction refuses a symlink target with a drive letter or a UNC root
-at every policy and on every OS (maintainer ruling 2026-10-06, `safe-extraction`): on
-POSIX `C:/Windows` would otherwise be created as a relative link into a directory named
-`C:`, and on Windows the same archive is refused, so one archive would extract two ways.
-`STRICT` and `STANDARD` also refuse a `:` or a Windows-reserved device name in a target
-segment (`file:stream`, `sub/NUL`), as they do in a member name.
+at every policy and on every OS (maintainer ruling 2026-10-06,
+[`extraction.md`](../topics/extraction.md)): on POSIX `C:/Windows` would otherwise be
+created as a relative link into a directory named `C:`, and on Windows the same archive
+is refused, so one archive would extract two ways. `STRICT` and `STANDARD` also refuse a
+`:` or a Windows-reserved device name in a target segment (`file:stream`, `sub/NUL`), as
+they do in a member name.
 
 The junction path in the reader is therefore correct and unreachable from any archive
 these tools produce. It is kept, and tested against an assembled buffer, because the
@@ -1494,7 +1495,7 @@ extra.
 
 Nothing here is ZIP-specific. Path traversal, symlink escape, name collisions,
 cross-platform name safety and the byte/ratio/member caps are all the shared extraction
-spine — see [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) and
+spine — see [`extraction.md`](../topics/extraction.md) and
 [`threat-model.md`](../threat-model.md). A blocked member does not end the run; the rest of
 the archive still extracts.
 
@@ -1589,10 +1590,8 @@ and the ODF family are all ZIPs, and `open_archive` reads them as such with noth
 distinguish them from a backup. A census of 643 readable ZIPs on one Linux image found 363
 JARs (`META-INF/MANIFEST.MF`), 176 ODF-family (a `mimetype` entry stored first, 176/176,
 none compressed), 11 wheels, and 91 with no marker at all — of which 85 were named `.zip`
-and none was user data. Recognising the role is post-1.0 and, if built, must report "not
-recognised" rather than "this is data"; the idea is in [`IDEAS.md`](../IDEAS.md)
-§Detection. For ZIP the cheap tests are nearly free, because the first entry's name and
-its `compress_type` are both already in the central directory.
+and none was user data. Recognising the role is not planned. If it is ever built, it
+must report "not recognised" rather than "this is data".
 
 **Replacing a member leaves one copy, or a newer copy last in both orders.** Info-ZIP
 `zip` (with or without `-g`), 7-Zip `u` and `jar uf` rewrite the archive with one copy;
@@ -1691,9 +1690,9 @@ read none. The failures are at least loud — a wrong offset misses the `PK\x03\
 rather than returning plausible bytes. That is why the parser moves every offset by its
 own part's start (§2.2), not by one constant for the whole set.
 
-A possible later refinement for a lone part — detect first, upgrade a failed detection
-to "parts missing" when the name looks volume-shaped — is in [`IDEAS.md`](../IDEAS.md)
-until someone takes it up; do not invent a ZIP-only half-step here.
+Detecting a lone part first, and only turning a failure into "parts missing" when the
+name looks like a volume, was considered and is not planned; do not invent a ZIP-only
+half-step here.
 
 **Producers disagree about encryption defaults.** 7-Zip's `-tzip` default is ZipCrypto and
 `-mem=AES256` selects WinZip AES; stdlib `zipfile` writes neither. That is why the
@@ -1939,7 +1938,7 @@ ours.
 | Decode a member whose local header names another compression method than its directory entry by the local method, and report `MEMBER_LOCAL_HEADER_DIFFERS` (in `ARCHIVE_INTEGRITY_CODES`, so `STRICT` refuses it), from a file and a pipe (davi, 2026-10-21) | The local header sits next to the data, and a pipe has only it, so a file and a pipe read the same bytes; the CRC-32 still checks them. A tool that trusts the other header decodes other bytes or fails, so `STRICT` refuses it, as for the name. Measured on a one-member ZIP whose local method was set to stored over a deflated body: `unzip` 6.00 takes the local method and fails (exit 2), 7-Zip reports "Headers Error" and "CRC Failed", and stdlib `zipfile` reads it by the central method. No real archive in the backup-drive scan has the shape. WinZip AES (method 99) on one side only is refused: the AES record is read from the central extra field, so the headers disagree on the encryption; so is method 99 in both headers when the two AES records differ in any field (version, strength, real method) or one is missing or unparseable; so is data encrypted in one header only (bit 0, or method 99), which a file read refuses when it opens the member and a pipe at the end of its pass, unless the local header alone says encrypted and the pipe fails on the password first. A file read reports once the local header passes its checks, before it decodes, so a member whose data then fails on a CRC or size the directory contradicts reports from a file and a pipe; one the overlap guard refuses reports only from a pipe (§"Where the pass and a file read differ"). The listing keeps the directory's method in `compression` and `extra["zip.compress_type"]`, as every listed field comes from the directory (a CRC-32 of 0 aside, §5), and the diagnostic carries both methods | Refusing it with `CorruptionError`, as `unzip` and 7-Zip fail it (the first draft); decoding by the central method, which a pipe cannot do, so the two reads would deliver different bytes; reading it silently, as before |
 | A ZIP64 extra field whose values no entry field defers to is not read; where they differ from the entry's, `MEMBER_HEADER_AMBIGUOUS` (`zip64_unused`) reports it (davi, 2026-11-18, project thread on safezip's checks) | APPNOTE 4.5.3, stdlib and unzip use the entry's values, so archivey does; a reader that takes the field whatever the entry holds lists another size or reads other bytes, so `STRICT` refuses it, as for the other header shapes no known writer produces. Writers that always add the field with matching values report nothing. Checked on 2026-11-18 against 894 ZIP, JAR and wheel files found on a development machine (231 157 entries): 6 entries carry such a field, all with matching values, and none reports; the backup-drive scan was not rerun. Reopen the `STRICT` placement if a writer turns up that leaves placeholder values (zeros, say) in the field Only the central directory entry is checked: a local header's sizes are checked against the data anyway | Refusing the archive, as safezip does; reading silently, as before |
 | Two stored names that decode to the same name stay ordinary duplicates (davi, 2026-10-10) | Once each name decodes on its own, `c3 a9` (valid UTF-8) and `82` (cp437) can both become `é.txt`. The later member supersedes the earlier like any duplicate (`is_current=False`, `SUPERSEDED` on extraction) and the two `raw_name`s differ, so nothing is lost and no new public name is needed. Reopen if a real archive shows a collision a user needs both copies of | A dedicated diagnostic or a renaming rule |
-| AppleDouble sidecars (`._name`, `__MACOSX/`) stay ordinary members with no marking key (davi, 2026-10-16, project thread) | Marked by name alone, a key adds nothing over the name filter in `docs/formats.md` and also marks a real file named `._x` | `extra["macos.resource_of"]` set from the name (#839, closed). Reopen with a mark that checks the AppleDouble magic in the data (`IDEAS.md`) |
+| AppleDouble sidecars (`._name`, `__MACOSX/`) stay ordinary members with no marking key (davi, 2026-10-16, project thread) | Marked by name alone, a key adds nothing over the name filter in `docs/formats.md` and also marks a real file named `._x` | `extra["macos.resource_of"]` set from the name (#839, closed). Reopen with a mark that checks the AppleDouble magic (`00 05 16 07`) in the data, if someone needs it |
 | Leave LZMA1 `lc + lp` over 4 unsupported until after 0.4.0 | Decided 2026-10-08 on the grounds that 7-Zip writes it only when asked (`lc=8`). Real archives do use it: Git for Windows' PortableGit self-extractor is a 7z with `lc=8` (corpus comparison, 2026-11-08). Revisited 2026-11-11: still unsupported for 0.4.0; after it, an own LZMA/LZMA2 decoder is tracked internally. It would also give 7z and xz seek points, exact limits and end-marker handling, and the same behaviour on every liblzma version. Its speed cost means it can only be a fallback or a native kernel. Decoding these needs an LZMA1 decoder other than liblzma | `pylzma` 0.6.1, which binds 7-Zip's own LZMA SDK and does decode these (an `lc=8` ZIP member read back byte-identical, one-shot and through `decompressobj`), but ships only an sdist (a C compiler for every install) under the LGPL, the reasons it was rejected for BCJ2 too; handing such members to the `7z` CLI (archivey has no 7z CLI backend). `backports.lzma` and libarchive both use liblzma. An own decoder was first rejected as very slow in pure Python; it is now the plan after 0.4.0, as a fallback |
 
 ## 7. Open questions
