@@ -1,7 +1,7 @@
 """Snappy: the ``.sz`` files of Snappy's framing format.
 
 The chunks are parsed and checked in Python (``snappy_framed``); a raw block is decoded
-by ``compress-utils`` or ``cramjam`` when installed, and the CRC-32C by
+by ``compress-utils`` when installed, and the CRC-32C by
 ``google-crc32c`` or ``crc32c``. archivey-speedups does a job that has no package, and
 Python does it without that one. None of them is required. Under
 ``ProcessIsolation.NATIVE_DECODERS`` the packages run in a decoder child, and so does

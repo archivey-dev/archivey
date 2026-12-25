@@ -56,8 +56,8 @@
   (5.1b). `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi
   12-14): `None` when no speed-up module can run, else the object built with
   `libraries=`; a missing one is listed in `faster_with`; core's table entries keep
-  their own `missing_speedups` reports. Snappy is done: `SnappyHandler` with four
-  `speedups` (`compress_utils`, `cramjam` for blocks; `google_crc32c`, `crc32c` for the
+  their own `missing_speedups` reports. Snappy is done: `SnappyHandler` with three
+  `speedups` (`compress_utils` for blocks; `google_crc32c`, `crc32c` for the
   CRC) built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which
   reports the ones it uses (`libraries_used`); a block a package refuses is decided in
   Python. lzop is done for `.lzo` files: `LzopHandler` with `stored_metadata` (name,

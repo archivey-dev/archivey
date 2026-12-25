@@ -605,7 +605,7 @@ def test_an_interrupt_on_any_line_loses_no_bytes(
 ) -> None:
     """A signal lands anywhere in a read, not only in the decoder call: also between
     the call and the lines that take its output and move the position."""
-    monkeypatch.setattr(decompressor_stream, "_FEED_SLICE", 8192)
+    monkeypatch.setattr(decompressor_stream, "FEED_SLICE", 8192)
     monkeypatch.setattr(decompressor_stream, "_SEEKABLE_FEED_OUTPUT", 4096)
     data = random.Random(5).randbytes(30_000)
     raw = gzip.compress(data)

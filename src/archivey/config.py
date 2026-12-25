@@ -378,7 +378,7 @@ class ListingLimits:
     """Caps on the member listing a reader builds and keeps.
 
     Applied from the reader's open :attr:`ArchiveyConfig.listing_limits` for its lifetime.
-    ``None`` on a field disables that guard. :attr:`UNLIMITED` disables both.
+    ``None`` on a field disables that guard. :attr:`UNLIMITED` disables all three.
     Every call that lists members enforces them, in both access modes: ``members()``,
     ``members_report()``, ``stream_members()``, ``for member in reader`` and
     ``extract_all``. Each raises :class:`~archivey.exceptions.ResourceLimitError` at
@@ -1179,7 +1179,8 @@ class ArchiveyConfig:
     swapping a part for a link after that is not caught. Set this to ``False`` to read
     a path as the one file it names: no other file is opened, and a numbered part is not
     reported as a set with parts missing. ``x.7z.001`` is read alone, so the 7z reader
-    refuses what it finds; ``x.zip.001`` is refused by its name as a ZIP split segment.
+    refuses what it finds; ``x.zip.001`` is read as the start of a cut ZIP, and a later
+    slice (``x.zip.002``) is refused by its name.
     To read a set then, pass its volumes as a list. That suits a directory other users
     can write to, where a planted part (a hard link to a file the caller can read and
     they cannot, which looks like any file) would end up inside an extracted member.
@@ -1583,9 +1584,9 @@ def _convert_format_options(config: ArchiveyConfig) -> None:
     object.__setattr__(config, "format_options", tuple(by_class.values()))
 
 
-# What an options field may hold (archive-reading spec): text, a number, a boolean, a
-# named choice or a path, or nothing. Each is immutable, so a config stays hashable
-# and no caller can change one after it is built.
+# What an options field may hold (`dev-docs/topics/limits.md`): text, a number, a
+# boolean, a named choice or a path, or nothing. Each is immutable, so a config stays
+# hashable and no caller can change one after it is built.
 _PLAIN_VALUE_TYPES: tuple[type, ...] = (str, int, float, Enum, pathlib.PurePath)
 
 

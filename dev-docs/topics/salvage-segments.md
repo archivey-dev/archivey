@@ -7,7 +7,8 @@ looks for the next unit that decodes and goes on there. Each run of units with n
 bytes between them is a **segment**; the start of the stream is segment 1. A TAR, CPIO
 or ar archive inside goes on listing its members in the next segment, and a single file
 such as `data.txt.bz2` lists each later segment as a member of its own
-([Segment rules](../formats/single-file.md#segment-rules)).
+([Segment rules](../formats/single-file.md#segment-rules)). What salvage mode does in
+every format is on [`salvage.md`](salvage.md).
 
 ## Guarantees
 

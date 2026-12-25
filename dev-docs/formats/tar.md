@@ -367,7 +367,8 @@ numbered rule is a promise.
 #### Salvage rules
 
 These rules are part of the guarantee about salvage mode: each numbered rule is a
-promise. What salvage mode does in every format is in `archive-reading`.
+promise. What salvage mode does in every format is in
+[`salvage.md`](../topics/salvage.md).
 
 1. The search starts where the default walk ends on damage: at a header that fails its
    checksum and is not followed, a block that is not a header, or a chain that is not
@@ -502,7 +503,8 @@ is a promise.
 #### Name rules
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
-`fallback_encoding="auto"` guesses is in `archive-reading`.
+`fallback_encoding="auto"` guesses is in [`member-model.md`](../topics/member-model.md)
+§2.
 
 1. The fields of a ustar, v7 or GNU header, long names included, declare no encoding.
    When their bytes are not UTF-8, they are decoded with `fallback_encoding`, and

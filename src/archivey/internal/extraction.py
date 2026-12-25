@@ -2498,8 +2498,8 @@ class ExtractionCoordinator:
             # reported as damaged, which leaves it unresolved: this read raises the
             # fault again and fails the member. The selector and the filter have now
             # both accepted it, with `link_target=None`, so reading it here is the
-            # read the caller asked for (`archive-reading`, "Link targets stored as
-            # member data are read only when configured").
+            # read the caller asked for (`dev-docs/topics/reading-members.md`,
+            # "Link targets stored as data").
             reader._read_link_target_on_request(original)
             if original.type is not MemberType.SYMLINK:
                 # The data showed the member is not a link: a reparse-flagged member

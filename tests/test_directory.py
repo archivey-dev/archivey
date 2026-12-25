@@ -412,7 +412,7 @@ def test_iter_yields_members(simple_dir: Path) -> None:
 
 
 def test_no_len(simple_dir: Path) -> None:
-    # The reader is deliberately not a collection: no __len__ (see archive-reading);
+    # The reader is deliberately not a collection: no __len__ (``reading-members.md``);
     # counting goes through members() or iteration.
     with open_archive(simple_dir) as reader:
         with pytest.raises(TypeError):
@@ -731,7 +731,7 @@ def test_source_name_for_path_and_stream(tmp_path: Path) -> None:
 def test_password_is_accepted_and_recorded(simple_dir: Path) -> None:
     # Directories carry no encryption. A password is a keyring offered, not an assertion
     # about this archive, so it is accepted and the discard is recorded rather than
-    # raising (archive-reading: assertion vs resource).
+    # raising (`dev-docs/topics/reading-members.md`).
     from archivey.diagnostics import DiagnosticCode
 
     with open_archive(simple_dir, password="x") as reader:

@@ -69,7 +69,10 @@ raise `RuntimeError` on a call made while another thread's call on the same obje
 the running call is not affected. Two LZX refusals that only a caller can reach (a frame
 size off the 32 KiB grid) raise `CorruptDataError` where Python raises `IndexError` or
 grows its window; see `src/kernels/lzx.rs`. The kernel modules (`src/kernels/`) forbid
-`unsafe` code. The Brotli decoder is the crate
+`unsafe` code. Outside them, `src/crc32c_cpu.rs` has one `unsafe` call for x86-64 and
+one for ARM64. It starts the CRC-32C that uses the processor's own instruction, after a
+check that the processor has it; elsewhere the table kernel runs. The Brotli decoder is
+the crate
 `brotli-decompressor`, built without its `unsafe` feature, so it has no `unsafe` code
 either. The PPMd decoder is the crate `ppmd-rust` with one small patch, in
 `vendor/ppmd-rust` (see `ARCHIVEY.md` there); its one `unsafe` block allocates the
