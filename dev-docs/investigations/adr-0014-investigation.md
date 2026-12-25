@@ -458,10 +458,10 @@ archivey-aware code, written by someone who already knows what a member size *is
 ported by habit from file-reading code. That is exactly why the sized-read asymmetry is
 safe to expose: the people who write it are the people who understand it.
 
-This is a **narrow first step** toward damaged-input salvage (VISION / `IDEAS.md`), not
-the full salvage mode (e.g. recovering a truncated ZIP that lost its central
-directory). No claims beyond sized-read / streaming prefix delivery for
-truncation-shaped member bodies.
+This is a **narrow first step** toward damaged-input salvage
+([`salvage-design.md`](salvage-design.md)), not the full salvage mode (e.g. recovering a
+truncated ZIP that lost its central directory). No claims beyond sized-read / streaming
+prefix delivery for truncation-shaped member bodies.
 
 A caller who needs to know whether the member was whole has two standard ways — **no
 extra method required**:

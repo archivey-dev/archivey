@@ -38,10 +38,6 @@ Each idea carries a status:
   output, and whether extended attributes, ACLs and owners are kept. A later step is to
   copy compressed data through unchanged when the source and the destination use the
   same codec and parameters.
-- **A stable plugin interface.** Third-party formats and codecs plug in through the
-  experimental `archivey.formats` ([Adding a format](../docs/adding-a-format.md)). Which
-  of its names become stable, and what 1.0 promises for them, must be decided before
-  1.0.
 
 ## Reading
 
@@ -69,6 +65,14 @@ Each idea carries a status:
 - **Configurable symlink extraction.** *Open idea.* What to do when a symlink member cannot
   be created as a symlink (FAT, Windows without the privilege). Today it fails that member.
   An option such as `copy` must not reintroduce a path escape.
+
+## API
+
+- **A stable plugin interface.** *Needs design.* Third-party formats and codecs plug in
+  through the experimental `archivey.formats`
+  ([Adding a format](../docs/adding-a-format.md)). Which of its names become stable, and
+  what 1.0 promises for them, must be decided before 1.0, since it constrains how freely
+  the reader contract can change.
 
 ## CLI
 
