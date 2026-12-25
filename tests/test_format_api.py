@@ -73,6 +73,7 @@ from archivey.types import (
     FormatSupport,
     HashAlgorithm,
 )
+from tests import moved_formats
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
 
@@ -314,7 +315,7 @@ def _sfx_zip() -> bytes:
         pytest.param(
             _hybrid_iso,
             Magic(510, b"\x55\xaa"),
-            ArchiveFormat.ISO,
+            ArchiveFormat("iso"),
             id="far-magic",
             marks=requires("pycdlib"),
         ),
@@ -396,7 +397,7 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
     # built-in format.
     for container in map(
         ContainerFormat,
-        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "unix_compress"),
+        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "gzip"),
     ):
         plugin = type(
             "Clash",
@@ -551,7 +552,13 @@ def _plugin_with(
 
 @pytest.mark.parametrize(
     ("container_name", "owner"),
-    [("tar.gz", "TAR_GZ"), ("TAR_GZ", "TAR_GZ")],
+    [
+        ("tar.gz", "TAR_GZ"),
+        ("TAR_GZ", "TAR_GZ"),
+        # The names of deprecated constants, whose formats left core.
+        ("brotli", "BR"),
+        ("unix-compress", "Z"),
+    ],
 )
 def test_registration_refuses_a_taken_spelling(
     clean_registry: None, container_name: str, owner: str
@@ -568,6 +575,15 @@ def test_registration_refuses_a_taken_spelling(
     )
     with pytest.raises(ArchiveyUsageError, match=f"already names {owner};"):
         register_format(plugin)
+
+
+def test_a_refused_format_leaves_a_deprecated_spelling(clean_registry: None) -> None:
+    fmt = ArchiveFormat(ContainerFormat("brotli"))
+    body = {"format": fmt, "extensions": ()}
+    with pytest.raises(ArchiveyUsageError):
+        register_format(type("Taken", (ToyHandler,), body))
+    with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI"):
+        assert format_availability("brotli").format == moved_formats.BROTLI
 
 
 def test_unknown_format_message_lists_plugins(
@@ -1466,7 +1482,10 @@ def _compress(method: CompressionAlgorithm, data: bytes) -> bytes:
         pytest.param(CompressionAlgorithm.ZSTD, marks=requires_zstd()),
         pytest.param(CompressionAlgorithm.LZ4, marks=requires("lz4")),
         pytest.param(CompressionAlgorithm.BROTLI, marks=requires("brotli")),
-        pytest.param(CompressionAlgorithm.LZW, marks=requires("ncompress")),
+        pytest.param(
+            CompressionAlgorithm.LZW,
+            marks=requires("ncompress", "archivey_legacy_formats"),
+        ),
         pytest.param(CompressionAlgorithm.BZIP3, marks=requires("bz3")),
     ],
 )
@@ -1735,9 +1754,9 @@ def test_decompress_stream_format_reads_as_its_files_do(
 def _one_stream_data(method: StreamFormat, data: bytes) -> bytes:
     if method is StreamFormat.ZSTD:
         return _compress(CompressionAlgorithm.ZSTD, data)
-    if method is StreamFormat.LZ4:
+    if method == StreamFormat("lz4"):
         return _compress(CompressionAlgorithm.LZ4, data)
-    if method is StreamFormat.BROTLI:
+    if method == StreamFormat("br"):
         return _compress(CompressionAlgorithm.BROTLI, data)
     return _stream(method, data)
 
@@ -1749,8 +1768,8 @@ _ONE_STREAM_PARAMS = [
     StreamFormat.XZ,
     StreamFormat.LZMA_ALONE,
     pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
-    pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
-    pytest.param(StreamFormat.BROTLI, marks=requires("brotli")),
+    pytest.param(StreamFormat("lz4"), marks=requires("lz4")),
+    pytest.param(StreamFormat("br"), marks=requires("brotli")),
 ]
 
 
@@ -1781,7 +1800,7 @@ def test_one_stream_refuses_data_after_the_end(
     [
         StreamFormat.XZ,
         pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
-        pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
+        pytest.param(StreamFormat("lz4"), marks=requires("lz4")),
     ],
 )
 def test_one_stream_reads_the_continuations_its_format_defines(

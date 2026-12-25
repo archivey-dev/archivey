@@ -14,7 +14,6 @@ import struct
 import tarfile
 import zipfile
 import zlib
-from typing import Any
 
 import pytest
 
@@ -26,8 +25,6 @@ from archivey.internal import name_encoding
 from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.name_encoding import NameEncodingGuess, NameFallback
 from tests.streams_util import NonSeekableBytesIO
-from tests.test_cab import LIBARCHIVE
-from tests.test_iso import _build_rr_iso, _latin1_names_with_joliet_image
 from tests.test_rar_reader import RAR_ID, _rar3_file_block, _rar3_main_and_end
 
 # One name per code page, long enough to decide alone.
@@ -453,42 +450,6 @@ def test_a_rar3_header_that_fails_its_crc_is_no_evidence() -> None:
     data = RAR_ID + main_header + bytes(damaged) + good + end_header
     parse_rar_archive(io.BytesIO(data), name_fallback=names)
     assert names.decode_path(raw) == (_JAPANESE[1].replace("/", "\\"), "cp932")
-
-
-def test_an_iso_lists_guessed_names_and_link_targets() -> None:
-    pytest.importorskip("pycdlib")
-    text = "日本語の説明書.txt"
-    raw = text.encode("cp932")
-    placeholder = "X" * len(raw)
-
-    def populate(iso: Any) -> None:
-        iso.add_fp(io.BytesIO(b"x"), 1, "/A.TXT;1", rr_name=placeholder)
-        iso.add_symlink("/L.;1", "link", placeholder)
-        iso.add_symlink("/M.;1", "absolute", "/" + placeholder)
-        iso.add_symlink("/N.;1", "outside", "../gone/" + placeholder)
-
-    data = _build_rr_iso(populate).replace(placeholder.encode(), raw)
-    with archivey.open_archive(io.BytesIO(data), config=_AUTO) as reader:
-        members = {m.name: m for m in reader.members()}
-    assert members[text].name_encoding == "cp932"
-    assert members["link"].link_target == text
-    assert members["absolute"].link_target == "/" + text
-    assert members["outside"].link_target == "../gone/" + text
-
-
-def test_an_iso_takes_the_joliet_name_before_a_guess() -> None:
-    pytest.importorskip("pycdlib")
-    data = _latin1_names_with_joliet_image()
-    assert sorted(_listed(data)) == sorted(_listed(data, ArchiveyConfig()))
-
-
-def test_a_cabinet_lists_guessed_names() -> None:
-    path = LIBARCHIVE / "test_read_format_cab_filename_cp932.cab"
-    with archivey.open_archive(path, config=_AUTO) as reader:
-        assert [m.name for m in reader.members()] == [
-            "表だよ/漢字.txt",
-            "表だよ/一覧表.txt",
-        ]
 
 
 def test_an_archive_opened_inside_another_guesses_for_itself() -> None:

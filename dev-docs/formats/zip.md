@@ -63,7 +63,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 
 | Guarantee | Why |
 | --- | --- |
-| Members that are stored, or compressed with Deflate, bzip2, LZMA, XZ or an old PKZIP method (Shrink, Reduce, Implode, DCL Implode), read with no package. Deflate64, PPMd and Zstandard (methods 93 and 20) need the package that `format_availability()` names, and reading one without it raises `PackageNotInstalledError` | The first group is in Python or in archivey. An archive with one member that needs a package still lists, and its other members read |
+| Members that are stored, or compressed with Deflate, bzip2, LZMA or XZ, read with no package. An old PKZIP method (Shrink, Reduce, Implode, DCL Implode; the package `archivey-legacy-formats`), Deflate64, PPMd and Zstandard (methods 93 and 20) need the package that `format_availability()` names, and reading one without it raises `PackageNotInstalledError` | The first group is in Python or in archivey. An archive with one member that needs a package still lists, and its other members read |
 | A member with a method that archivey does not know lists. Reading it raises `UnsupportedFeatureError` | Another tool may read it. The archive is sound (DR-4) |
 | So does reading one with a setting that archivey's decoder does not have: LZMA with `lc + lp` over 4, and PPMd with restore method 2 (under ZipCrypto, [Password rules](#password-rules) 5 says what is raised). A setting that no version of the format allows raises `CorruptionError` | 7-Zip writes or names the first two. It draws the same line, with "Unsupported Method" and "Data Error" (DR-6) |
 | A member's compressed data is the data of its method and nothing else. A byte after its end, a zero included, raises `CorruptionError` once the data before it was read, whatever the size and the CRC-32 cover ([Data end rules](#data-end-rules)) | Such bytes can carry data past a scanner that stops at the end (DR-3). 7-Zip fails these members too |
@@ -1242,7 +1242,8 @@ the ZIP method id to the shared codec layer.
 The reason is coverage and uniformity, in that order. `ZipExtFile` handles STORED, DEFLATE,
 BZIP2 and LZMA; the codec layer adds Deflate64 (9), Zstd (93, and 20 from APPNOTE 6.3.7)
 and PPMd (98), which the registry already advertised for ZIP, and XZ (95), Shrink (1),
-Reduce (2 to 5), Implode (6) and DCL Implode (10), which are core. It also puts ZIP
+Reduce (2 to 5), Implode (6) and DCL Implode (10), which archivey decodes itself (these
+four methods in the package `archivey-legacy-formats`). It also puts ZIP
 member reads on the same `VerifyingStream` and the same exception translation as every
 other backend, so a corrupt body raises `CorruptionError` and a cut-short one raises
 `TruncatedError` through shared code — and it is what lets a ZIP member use the
@@ -1290,24 +1291,24 @@ declared size is their end too: the bits left in the last byte are padding, and 
 byte after it is input after the end, as for LZMA. A member whose size is only in a data
 descriptor (bit 3) therefore reads from a file, where the central directory has the size,
 and is `UnsupportedFeatureError` from a pipe. PKZIP 1.x, the only writer of either,
-predates bit 3. Their decoders (`codecs/zip_legacy_decoder.py`) follow 7-Zip's
-`ShrinkDecoder` and Info-ZIP's `unshrink.c` / `explode.c`: a partial clear can free the
-code just read, which stays the parent of the next entry (7-Zip's "orphan"), and a Shrink
-table that fills with no clear is refused, as both tools refuse it; where the two differ
-(an unknown control code, a code that names a free slot) the decoder refuses as 7-Zip
-does, and `unshrink` would leave it to the CRC-32. An Implode copy from before the start
-of the output reads zeros, as both read it. PKZIP 1.01 and 1.02 counted match lengths
-from the window flag (3 bytes with the 8 KiB window, else 2) where APPNOTE and every
-later writer use the literal-tree flag, so a member of theirs with only one of the two
-flags set reads wrong by the APPNOTE rule. Three of the 13 members of PKZIP 1.01's own
-archive (`pkz101.exe`) are like that, and 7-Zip 23.01 and later PKUNZIPs refuse them. A
-local header has the same version fields for both rules, so the decoder tells them apart
-by the data: a member of up to 8 MiB (or a quarter of `max_decoder_memory`) with only
-one flag set is held until its input ends and decoded by the early rule. Unless that
-rule alone ends exactly at the declared size with all the input used, the ordinary
-decoder gets it (`EarlyImplodeDecompressor`). Of
-about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
-flag set, all by the APPNOTE rule, so few members pay for it.
+predates bit 3. Their decoders (`zip_methods_decoder.py` in `archivey_legacy_formats`)
+follow 7-Zip's `ShrinkDecoder` and Info-ZIP's `unshrink.c` / `explode.c`: a partial
+clear can free the code just read, which stays the parent of the next entry (7-Zip's
+"orphan"), and a Shrink table that fills with no clear is refused, as both tools refuse
+it; where the two differ (an unknown control code, a code that names a free slot) the
+decoder refuses as 7-Zip does, and `unshrink` would leave it to the CRC-32. An Implode
+copy from before the start of the output reads zeros, as both read it. PKZIP 1.01 and
+1.02 counted match lengths from the window flag (3 bytes with the 8 KiB window, else 2)
+where APPNOTE and every later writer use the literal-tree flag, so a member of theirs
+with only one of the two flags set reads wrong by the APPNOTE rule. Three of the 13
+members of PKZIP 1.01's own archive (`pkz101.exe`) are like that, and 7-Zip 23.01 and
+later PKUNZIPs refuse them. A local header has the same version fields for both rules,
+so the decoder tells them apart by the data: a member of up to 8 MiB (or a quarter of
+`max_decoder_memory`) with only one flag set is held until its input ends and decoded by
+the early rule. Unless that rule alone ends exactly at the declared size with all the
+input used, the ordinary decoder gets it (`EarlyImplodeDecompressor`). Of about 6,500
+Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one flag set, all
+by the APPNOTE rule, so few members pay for it.
 
 One of those archives, `DSKUTL11.ZIP` (`PC/UNIX` on the garbo CD, at
 `http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991

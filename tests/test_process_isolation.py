@@ -37,7 +37,7 @@ from archivey.internal.streams.codecs.gzip_codec import (
 )
 from archivey.internal.streams.codecs.isolated import ISOLATED
 from archivey.internal.streams.codecs.rapidgzip_select import _rapidgzip_wanted
-from tests.conftest import importorskip, requires_binary, run_7z
+from tests.conftest import importorskip, requires, requires_binary, run_7z
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
 from tests.streams_util import make_multi_member_lzip, make_multi_stream_xz
 
@@ -310,13 +310,17 @@ def test_probe_decoders_give_their_children_back(
     assert not _leased(made)
 
 
+@requires("archivey_disk_images")
 def test_a_zisofs_block_decoder_gives_its_child_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each zisofs block gets a decoder of its own, used once and dropped; each gives
     its child back when the block is read."""
     pytest.importorskip("pycdlib")
-    from tests.test_iso import _ZISOFS_PLAIN, _zisofs_image
+    from tests.iso_util import (
+        ZISOFS_PLAIN as _ZISOFS_PLAIN,
+        zisofs_image as _zisofs_image,
+    )
 
     made = _keep_every_child(monkeypatch)
     config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)

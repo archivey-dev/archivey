@@ -41,7 +41,12 @@ from archivey.internal.excluded_libraries import (
     bars_provider,
     is_excluded_module,
 )
-from archivey.internal.format_adapter import check_requires, prefix_probe
+from archivey.internal.format_adapter import (
+    check_requires,
+    prefix_probe,
+    source_errors_out,
+    source_read,
+)
 from archivey.internal.format_args import (
     PAIR_SPELLED_CONTAINERS,
     add_plugin_spellings,
@@ -60,6 +65,7 @@ from archivey.internal.streams.codecs.base import (
     Codec,
     CodecId,
     CodecParams,
+    CodecSource,
     ForwardProbeSample,
     MetadataContext,
     ProbeChargeDecode,
@@ -82,6 +88,9 @@ from archivey.internal.streams.codecs.registry import (
     add_stream_codec,
     replace_stream_codec,
     stream_codecs,
+)
+from archivey.internal.streams.codecs.skippable_frames import (
+    magic_behind_skippable_frames,
 )
 from archivey.internal.streams.codecs.xz_decoder import (
     XzStreamDecompressor,
@@ -113,6 +122,7 @@ if TYPE_CHECKING:
     from archivey.internal.discovery import PluginPackage
     from archivey.internal.format_table import HandlerCodecEntry
     from archivey.internal.registry import BackendRegistry
+    from archivey.internal.streams.codecs.codec_hints import CodecHint
 
 
 class PluginCodec(StreamCodec):
@@ -763,8 +773,7 @@ def handler_decompressor(
     handler: CodecHandler, params: CodecParams, config: StreamConfig, label: str
 ) -> Decompressor:
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
-    the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
-    own table (``codecs/core_handler.py``). ``label`` is the stream's name, what
+    the speedups it takes. ``label`` is the stream's name, what
     ``backends_used`` says a speed-up was used for."""
     return HandlerCalls(handler, params, config, label).decompressor()
 
@@ -1066,6 +1075,13 @@ def handler_content_probe(
     ) -> DetectionConfidence:
         if not with_context:
             return check(prefix)
+        if isinstance(read_at, ProbeReadAccess):
+            read_at = ProbeReadAccess(
+                source_read(read_at.read_at),
+                None if read_at.available is None else source_read(read_at.available),
+            )
+        elif read_at is not None:
+            read_at = source_read(read_at)
         context = probe_context(
             self,
             prefix,
@@ -1075,7 +1091,8 @@ def handler_content_probe(
             isolation=isolation,
             decoder_limits=decoder_limits,
         )
-        return check(prefix, context=context)
+        with source_errors_out():
+            return check(prefix, context=context)
 
     return content_probe
 
@@ -1268,12 +1285,14 @@ class PackagedCodec(PluginCodec):
     (:attr:`entry`), or without one the place archivey keeps for :attr:`package`
     (``CodecEntry.package``): then it reads as not installed. The package's code runs at
     the first decode or probe, which the call's policy has allowed by then.
-    :func:`packaged_codec` makes one subclass per entry."""
+    :attr:`hint` is what archivey knows in code of a codec its own packages decode
+    (``codec_hints``). :func:`packaged_codec` makes one subclass per entry."""
 
     name: ClassVar[StreamFormat | CompressionAlgorithm]
     package: ClassVar[str]
     entry: ClassVar[HandlerCodecEntry | None] = None
     files: ClassVar[PluginPackage | None] = None
+    hint: ClassVar[CodecHint | None] = None
     _loaded: CodecHandler | None = None
 
     @property
@@ -1333,12 +1352,81 @@ class PackagedCodec(PluginCodec):
         return None if self.entry is None else self.entry.install_hint
 
     @override
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        uses = super().backend_uses(config)
+        if self.requirement is None:
+            return uses
+        codec = tuple(use for use in uses if use[0] == "codec")
+        if self._speedup_runs(
+            config.excluded_libraries,
+            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
+        ):
+            # ``CodecCall.speedup`` records archivey-speedups itself.
+            return codec
+        # The library by the name archivey has for it, not the module's.
+        return codec + StreamCodec.backend_uses(self, config)
+
+    def _speedup_runs(self, excluded: LibrariesOff, *, isolated: bool) -> bool:
+        """Whether archivey-speedups decodes this in place of the library in
+        ``requirement`` (``CodecHint.speedup_runs``)."""
+        runs = None if self.hint is None else self.hint.speedup_runs
+        return (
+            runs is not None
+            and self.entry is not None
+            and not bars_provider(self.package, excluded)
+            and runs(excluded, isolated=isolated)
+        )
+
+    @override
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
+        # Whether the installed archivey-speedups has the decoder, wherever it would
+        # run; ``open`` checks that it can run there.
+        return super().available(excluded) or self._speedup_runs(
+            excluded, isolated=False
+        )
+
+    @override
+    def open(
+        self, source: CodecSource, params: CodecParams, config: StreamConfig
+    ) -> BinaryIO:
+        excluded = config.excluded_libraries
+        if (
+            config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+            and not super().available(excluded)
+            and self._speedup_runs(excluded, isolated=False)
+            and not self._speedup_runs(excluded, isolated=True)
+        ):
+            # Only a decoder child is missing, and the library would need one too.
+            from archivey.internal.kernels.child import no_child_error
+
+            raise no_child_error(self.stream_name)
+        return super().open(source, params, config)
+
+    @override
+    def missing_speedups(
+        self, excluded: LibrariesOff, config: ArchiveyConfig
+    ) -> tuple[MissingComponent, ...]:
+        if self.hint is not None and self.hint.missing_speedups is not None:
+            return self.hint.missing_speedups(excluded)
+        return super().missing_speedups(excluded, config)
+
+    @override
     def excluded_by(self, excluded: LibrariesOff) -> bool:
-        return bars_provider(self.package, excluded) or super().excluded_by(excluded)
+        if bars_provider(self.package, excluded):
+            return True
+        if self.requirement is not None:
+            return StreamCodec.excluded_by(self, excluded)
+        return super().excluded_by(excluded)
 
     @override
     def _backend_present(self) -> bool:
-        return self.entry is not None and super()._backend_present()
+        if self.entry is None:
+            return False
+        if self.hint is not None and self.hint.present is not None:
+            return self.hint.present()
+        return super()._backend_present()
 
     @override
     def _has_module(self, name: str) -> bool:
@@ -1357,12 +1445,25 @@ class PackagedCodec(PluginCodec):
                 reason="ArchiveyConfig.formats turns it off (providers= does not list "
                 "it)",
             )
+        library = (
+            StreamCodec.requirement_under(self, excluded)
+            if self.requirement is not None
+            else None
+        )
         if self.entry is None:
             from archivey.internal.autoload import missing_package
 
+            if library is not None and library.reason:
+                # The library is barred, or unusable on this interpreter: installing
+                # the package, or both, would not help.
+                return library
             missing = missing_package(self.package, self.name)
+            both = self.hint.install_both if self.hint is not None else None
+            if both and missing.install_hint == f"pip install {self.package}":
+                # One command brings the package and the library it decodes with.
+                missing = replace(missing, install_hint=both)
             return replace(missing, unlocks=(self.stream_name,))
-        return super().requirement_under(excluded)
+        return library or super().requirement_under(excluded)
 
 
 def _of_handler(flag: str) -> object:
@@ -1383,9 +1484,11 @@ def packaged_codec(
     files: PluginPackage | None = None,
     extensions: tuple[str, ...] = (),
     magic: tuple[tuple[int, bytes], ...] = (),
+    hint: CodecHint | None = None,
 ) -> PackagedCodec:
     """The registry's codec for ``name``, which ``package`` decodes. ``extensions`` and
-    ``magic`` are what detection goes by."""
+    ``magic`` are what detection goes by, with ``hint`` what archivey knows of a codec
+    of its own packages."""
     stream = name if isinstance(name, StreamFormat) else None
     signatures: tuple[MagicSignature, ...] = ()
     if stream is not None:
@@ -1418,6 +1521,23 @@ def packaged_codec(
         if entry.probe is not None:
             assert files is not None
             attrs["content_probe"] = _lazy_content_probe(entry.probe, files.load)
+    if hint is not None:
+        attrs |= {
+            "hint": hint,
+            "requirement": hint.requirement,
+            # As archivey knows them, so a listing runs none of the package's code.
+            "checks_content": hint.checks_content,
+            "checks_frames": hint.checks_frames,
+        }
+        if hint.codec_name is not None:
+            attrs["codec_name"] = hint.codec_name
+        if hint.script_payload_check is not None:
+            attrs["script_payload_check"] = staticmethod(hint.script_payload_check)
+        if hint.skippable_frames:
+            starts = tuple(data for offset, data in magic if offset == 0)
+            attrs["magic_behind_prefix"] = lambda self, prefix: (
+                magic_behind_skippable_frames(prefix, starts)
+            )
     return type(f"{name.value}Codec", (PackagedCodec,), attrs)()
 
 
@@ -1517,10 +1637,23 @@ def register_codec_hint(
     (``format_table.CodecEntry.package``), as ``format_adapter.register_hint`` does for
     a format: a file compressed with it is recognised, and a member whose method it is
     lists, on every install."""
+    from archivey.internal.format_table import CORE_CODECS
+    from archivey.internal.streams.codecs.codec_hints import CODEC_HINTS
+
     name = stream if stream is not None else method
     assert name is not None, codec
+    order = [row.codec for row in CORE_CODECS]
     add_stream_codec(
-        packaged_codec(name, package, codec=codec, extensions=extensions, magic=magic)
+        packaged_codec(
+            name,
+            package,
+            codec=codec,
+            extensions=extensions,
+            magic=magic,
+            hint=CODEC_HINTS.get(codec),
+        ),
+        # Detection asks the codecs in the order of archivey's table, whoever has them.
+        before=frozenset(order[order.index(codec) + 1 :]),
     )
     registry.hint_codec(name, package, method)
     registry.codecs_changed()
@@ -1615,6 +1748,7 @@ def _fill_codec_hint(
             files=package,
             extensions=kept.extension_aliases,
             magic=magic,
+            hint=kept.hint,
         )
     )
     unknown = [

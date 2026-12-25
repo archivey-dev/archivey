@@ -26,7 +26,7 @@ from archivey.internal.naming import (
     resolve_link_target_name,
 )
 from archivey.types import ExtractionStatus, MemberType
-from tests.conftest import requires_binary
+from tests.conftest import requires, requires_binary
 from tests.test_audit_rar_iso_dir import (
     _fixture,
     _rar5_build,
@@ -109,6 +109,7 @@ def _links(source: io.BytesIO | Path) -> dict[str, tuple[MemberType, str | None]
         return {m.name: (m.type, m.link_target) for m in reader.members()}
 
 
+@requires("archivey_package_formats")
 @needs_gnu_tar
 def test_the_same_tree_in_tar_and_cpio_lists_the_same_link_target(
     tmp_path: Path,

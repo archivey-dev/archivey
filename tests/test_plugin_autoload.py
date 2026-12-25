@@ -346,9 +346,10 @@ def _zoo_with(old: str, new: str) -> dict[str, str]:
         ('"zoo"', '"tar.gz"', "already names"),
         ('"5a4f4f500001"', '"504b0304"', "ZIP's"),
         ('"5a4f4f500001"', '"1f8b"', "GZ's"),
+        ('"zoo"', '"zoo"\nsalvage = true', "archivey's own packages"),
     ],
 )
-def test_a_taken_name_or_signature_refuses_the_format(
+def test_what_a_plugin_cannot_have_refuses_the_format(
     site: Path, old: str, new: str, problem: str
 ) -> None:
     before = list_known_formats()
@@ -368,7 +369,7 @@ def test_a_taken_extension_is_left_out_alone(site: Path) -> None:
     assert info.status is ProviderStatus.LOADED
     assert len(info.problems) == 1
     assert "'.ISO'" in info.problems[0]
-    assert get_registry().extension_map()[".iso"] == ArchiveFormat.ISO
+    assert get_registry().extension_map()[".iso"] == ArchiveFormat("iso")
     assert get_registry().extension_map()[".zoo"] == ZOO
 
 
