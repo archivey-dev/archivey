@@ -191,11 +191,14 @@ but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
 alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
 another member, so archivey normalizes it the same way, as in every format: give it as
 the archive stores it too.
-`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid
-UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost. For a
-member's name, `decode_name_and_encoding()` also returns the codec that decoded it
+`ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
+way the built-in formats do: valid UTF-8 wins, then the caller's `fallback_encoding`, then
+UTF-8 with no byte lost. It also returns the codec that decoded it
 (`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
-the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a
+the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. Under
+`fallback_encoding="auto"` it guesses the codec from the names it was given so far, so call
+it in the order you yield the members. For other text, such as a comment or a user name,
+`decode_name()` returns the text alone and never guesses. A reader that decodes a
 path one component at a time sets the codec of the deepest component that went through
 the fallback. Set `uses_encoding = True` on the handler when it decodes names this way.
 
@@ -552,9 +555,9 @@ What archivey does with the spans:
   [What archivey checks](#what-archivey-checks)). A `HashAlgorithm` digest, such as the
   CRC-32 above, is also listed in `ArchiveMember.hashes`.
 - **Link targets stored as data.** With `link_target_in_data = True`, a symlink's data is
-  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8, and drops
-  NULs at its end. A longer one, or one that does not match the span's digests, is reported
-  with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
+  its target. archivey reads it while walking, up to 4096 bytes, decodes it as
+  `ReaderContext.decode_name()` does, and drops NULs at its end. A longer one, or one that does not
+  match the span's digests, is reported with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
 - **Other members' data.** The data of a member that is not a file, a directory or such
   a symlink is skipped. A directory with data keeps it as its `size`: a read delivers
   the bytes, extraction creates the directory, and the listing reports
@@ -1224,14 +1227,14 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"adc"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`, `"lzx"` and
-`"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives the same
-bytes and raises the same errors as a correct Python decoder of the same interface, so the
-choice changes speed only. When a speedup runs in a decoder child, archivey gives
-the child back when the reader closes (for `context.speedup()`) or when the member
-stream closes (for `call.speedup()`). It does so too when the reader's `open` or the
-handler's `decompressor()` raises. A reader that makes an `"lzw"` or `"lzx"`
-decompressor for each member calls its `close()` when the member is done, so it does
+The names are `"adc"`, `"brotli"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`,
+`"lzx"` and `"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives
+the same bytes and raises the same errors as a correct Python decoder of the same interface, so the
+choice changes speed only. `"brotli"` also reports where a stream ends, which the `brotli` package
+can't. When a speedup runs in a decoder child, archivey gives the child back when the reader closes
+(for `context.speedup()`) or when the member stream closes (for `call.speedup()`). It does so too
+when the reader's `open` or the handler's `decompressor()` raises. A reader that makes an `"lzw"` or
+`"lzx"` decompressor for each member calls its `close()` when the member is done, so it does
 not hold a decoder child per member until the reader closes. Closing twice is harmless,
 so archivey's own close at the end does no harm. The Python decoder you keep for the
 `None` case needs a `close()` too, one that does nothing.
@@ -1571,7 +1574,7 @@ Answer `PROBABLE` for a match, or `GUESS` for a weak one, which detection raises
 ### Reading the input again
 
 A library that fails the same way on damage and on bytes after the end of its stream
-(`brotli` does) cannot tell its caller where the stream ended. Its decoder can find out
+(the `brotli` package does) cannot tell its caller where the stream ended. Its decoder can find out
 by decoding part of the input a second time: `call.reopen_input()` returns a new,
 independent, seekable reader of the decoder's input. Its offset 0 is the first byte fed
 to this decoder (also for one built at a restart point), and it reads to the end of the

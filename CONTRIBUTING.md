@@ -277,7 +277,7 @@ Whether a release can be a patch follows
   below, not a number.
 - **Zero-dependency core.** The core (incl. native 7z read + RAR metadata) imports no
   third-party packages. Everything else is an optional extra (see
-  `openspec/specs/packaging-and-extras/spec.md`). Don't add a runtime dependency to the
+  `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the
   core.
 
 ## Coding standards
@@ -507,8 +507,8 @@ maintainer.
   exception translator is exercised.
 - **Use the declarative corpus.** Tests are driven by API-agnostic archive specs +
   expected data (generated on demand and cached); cross-validate against the `py7zr` /
-  `rarfile` / frozen-DEV oracles where applicable (see
-  `openspec/specs/testing-contract/spec.md`).
+  `rarfile` / standard-library oracles where applicable. What the suite must cover is in
+  [`dev-docs/topics/testing.md`](dev-docs/topics/testing.md).
 - **Fixing a bug? Red–green TDD.** First write a test that **reproduces** the bug and
   **fails**; then make it pass with the fix. The failing test is the proof the bug
   existed and that you fixed *that* bug.

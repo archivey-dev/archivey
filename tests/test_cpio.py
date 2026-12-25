@@ -421,6 +421,20 @@ def test_a_symlink_target_ends_before_its_nul(tmp_path: Path) -> None:
     assert (tmp_path / "out" / "sh").read_bytes() == b"ELF"
 
 
+def test_a_symlink_target_decodes_as_a_name_does() -> None:
+    """The caller's ``fallback_encoding`` is for every stored name, a target included:
+    decoded otherwise, the link would name no member."""
+    name = "caf\u00e9".encode("latin-1")
+    data = _newc((name, _FILE, 1, 1, b"menu"), (b"link", _LINK, 2, 1, name))
+    config = ArchiveyConfig(fallback_encoding="latin-1")
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        assert reader.get("link").link_target == "caf\u00e9"
+        assert reader.read("link") == b"menu"
+    # Without one, no byte is lost.
+    with open_archive(io.BytesIO(data)) as reader:
+        assert reader.get("link").link_target == "caf\udce9"
+
+
 @pytest.mark.parametrize("nuls", [1, 2, 11])
 def test_a_name_padded_with_nuls(tmp_path: Path, nuls: int) -> None:
     # gen_init_cpio -a and dracut-cpio pad a name, inside its size, to align the data.

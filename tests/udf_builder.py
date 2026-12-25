@@ -104,6 +104,7 @@ class Node:
     children: list[Node] = field(default_factory=list)
     target: str | None = None  # for a symlink
     permissions: int = 0x14A5  # r-x for owner, group, other in UDF's layout
+    icb_flags: int = 0  # ICB flag bits besides the descriptor kind
     uid: int = 1000
     gid: int = 100
     inline: bool = False  # data inside the File Entry
@@ -203,7 +204,7 @@ class _Image:
             node.file_type if file_type is None else file_type,
             0,
             0,
-            kind,
+            kind | node.icb_flags,
         )
         when = node.times if node.times is not None else timestamp(WHEN)
         common = struct.pack("<III", node.uid, node.gid, node.permissions)
