@@ -17,8 +17,8 @@ of two that drift.
 ExtractionPolicy.TRUSTED``), and a string is never any member, so an unconverted string
 would silently take the other branch. ``overwrite="skip"`` would match neither ``ERROR``
 nor ``SKIP`` and fall through to REPLACE, deleting the file the caller asked to keep;
-``on_problem="stop"`` would behave as ``CONTINUE``. Converting at the entry point is
-what makes those unreachable.
+``on_problem="stop"`` would behave as ``CONTINUE``. Converting at the entry point is what
+makes those unreachable.
 
 **The cost, stated plainly.** Accepting a string makes the enum **values** public API.
 ``OverwritePolicy.SKIP.value`` cannot be renamed from ``"skip"`` afterwards without

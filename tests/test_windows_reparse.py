@@ -476,9 +476,9 @@ def test_a_targetless_link_is_skipped_and_the_rest_extracts(
 ) -> None:
     """Nothing can be written for it, and nothing here went wrong, so it is not a failure.
 
-    A per-member failure stops an `OnProblem.STOP` run at the first such member, and
-    makes the default, `OnProblem.FINISH`, raise at the end — and 7-Zip writes one for
-    every directory symlink and every junction.
+    A per-member failure stops an `OnProblem.STOP` run at the first such member, and makes
+    the default, `OnProblem.FINISH`, raise at the end — and 7-Zip writes one for every
+    directory symlink and every junction.
 
     Both read modes, because for a while only one of them did this. The fact that
     settles these two members — the writer stored no data, so it recorded no target —

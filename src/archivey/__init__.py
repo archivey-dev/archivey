@@ -110,8 +110,7 @@ def _pin_public_module() -> None:
     without breaking the caller's data. Pinned here, it names the public module that
     exports it, the root first, and ``repr()``, ``help()`` and ``inspect.getmodule``
     say the same. That path moves only with the public spelling, under the deprecation
-    rule. The internal layout stays free to change; ``internal`` imports still see the
-    same objects.
+    rule. The internal layout stays free to change; ``internal`` imports still see the same objects.
 
     Computed over the ``__all__`` of the root, ``archivey.core``, ``archivey.paths`` and
     ``archivey.formats``, the modules that export functions defined under ``internal``,

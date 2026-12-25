@@ -551,8 +551,8 @@ target when it is a resume point, or the nearest resume point and how far before
 target it is. For the DEFLATE family and bzip2 it also names `rapidgzip`, and suggests
 installing it only when it is absent.
 
-**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2) is
-an `AcceleratorMode`. `OFF` never uses `rapidgzip`; `ON` always does, and raises
+**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2) is an
+`AcceleratorMode`. `OFF` never uses `rapidgzip`; `ON` always does, and raises
 `PackageNotInstalledError` without it and `StreamNotSeekableError` on a source that
 cannot seek; `AUTO` uses it only when seeking was declared (`seekable_members=True`,
 `open_stream(seekable=True)`) and it is installed. For the DEFLATE family `AUTO` adds

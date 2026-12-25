@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import re
 import typing
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from archivey.formats import (
     MemberRecord,
     ReaderContext,
     ReaderSource,
+    block_stream,
     register_format,
 )
 from archivey.internal.format_adapter import registration_scope
@@ -245,3 +247,91 @@ def test_the_guide_lists_every_speedup() -> None:
         for name in re.findall(r'`"(\w+)"`', row.split("|")[1] if "|" in row else "")
     ]
     assert sorted(names) == sorted(typing.get_args(SpeedupName))
+
+
+_BLOCKS = {0: b"onetwo", 1: b"three"}
+_IN_BLOCK = {"one": (0, 0, 3), "two": (0, 3, 3), "three": (1, 0, 5)}
+
+
+@pytest.mark.parametrize("damaged", [None, 0, 1])
+def test_a_block_checksum_fails_only_the_members_in_the_block(
+    damaged: int | None,
+) -> None:
+    sums = {index: zlib.crc32(block) for index, block in _BLOCKS.items()}
+    if damaged is not None:
+        sums[damaged] ^= 1
+
+    class Reader(IndexedReader[str]):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def iter_members(self) -> Iterator[MemberRecord[str]]:
+            for name, (_, _, size) in _IN_BLOCK.items():
+                member = ArchiveMember(type=MemberType.FILE, name=name, size=size)
+                self._context.mark_checked(member)
+                yield MemberRecord(member, name)
+
+        def open_member(self, member: ArchiveMember, locator: str) -> MemberData:
+            index, start, size = _IN_BLOCK[locator]
+
+            def read_block(_: int) -> bytes:
+                if zlib.crc32(_BLOCKS[index]) != sums[index]:
+                    raise CorruptionError(f"block {index} does not match its checksum")
+                return _BLOCKS[index][start : start + size]
+
+            return MemberData(block_stream(size, size, read_block), checked=True)
+
+    class Handler(IndexedFormatHandler):
+        format = ArchiveFormat("blocks")
+        magic = (Magic(0, b"BLOCKS"),)
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> Reader:
+            return Reader(context)
+
+    register_format(Handler)
+    with open_archive(io.BytesIO(b"BLOCKS")) as archive:
+        for member in archive.members():
+            assert member.verifiable is Verification.CHECKSUM
+            index, start, size = _IN_BLOCK[member.name]
+            if index == damaged:
+                with pytest.raises(CorruptionError, match=f"block {index}"):
+                    archive.read(member)
+            else:
+                assert archive.read(member) == _BLOCKS[index][start : start + size]
+                assert member.verified is Verification.CHECKSUM
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+def test_a_seekable_plugin_stream_seeks_only_when_the_caller_asks(
+    seekable_members: bool,
+) -> None:
+    class Reader(IndexedReader[None]):
+        def iter_members(self) -> Iterator[MemberRecord[None]]:
+            yield MemberRecord(
+                ArchiveMember(type=MemberType.FILE, name="a", size=5), None
+            )
+
+        def open_member(self, member: ArchiveMember, locator: None) -> MemberData:
+            return MemberData(io.BytesIO(b"hello"))
+
+    class Handler(IndexedFormatHandler):
+        format = ArchiveFormat("seeks")
+        magic = (Magic(0, b"SEEKS"),)
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> Reader:
+            return Reader()
+
+    register_format(Handler)
+    with (
+        open_archive(
+            io.BytesIO(b"SEEKS"), seekable_members=seekable_members
+        ) as archive,
+        archive.open("a") as stream,
+    ):
+        assert stream.seekable() is seekable_members
+        if seekable_members:
+            stream.seek(2)
+            assert stream.read() == b"llo"
+        else:
+            with pytest.raises(io.UnsupportedOperation):
+                stream.seek(2)

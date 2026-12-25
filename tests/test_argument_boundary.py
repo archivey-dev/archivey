@@ -3,9 +3,9 @@
 Every finding this file guards was found the same way: call a public entry point with
 a value a caller plausibly writes, and look at what comes back. The failures were not
 subtle — ``AttributeError: 'str' object has no attribute 'diagnostic_policy'`` from
-``config="strict"``, ``LookupError`` from a misspelled ``fallback_encoding=``, a
-silently empty extraction from ``members="notes.txt"`` — but each was reachable only by
-making that one call, and nothing made the whole surface answerable at once.
+``config="strict"``, ``LookupError`` from a misspelled ``fallback_encoding=``, a silently
+empty extraction from ``members="notes.txt"`` — but each was reachable only by making that
+one call, and nothing made the whole surface answerable at once.
 
 So the point of this file is the **sweep**, not the individual cases, and it takes two
 tests to be one. :func:`test_no_raw_exception_escapes` walks a table of (entry point,
@@ -928,8 +928,7 @@ def _public_surface() -> list[tuple[str, list[str]]]:
         SalvageLimits,
         SpoolLimits,
     ):
-        # A private field, such as the callback a call puts in its config, is no
-        # argument.
+        # A private field, such as the callback a call puts in its config, is no argument.
         names = [f.name for f in dataclasses.fields(cls)]
         surface.append((cls.__name__, [n for n in names if not n.startswith("_")]))
     return surface

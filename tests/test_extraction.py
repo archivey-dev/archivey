@@ -7979,8 +7979,8 @@ def test_bidi_override_name_is_refused_by_default(
     """The reordering controls make a name display as something it is not.
 
     Refused at the default policy and at `STANDARD`. Like every other name rejection it
-    is a `BLOCKED` result in the report, which `open_and_extract` returns because it
-    runs with `OnProblem.CONTINUE`.
+    is a `BLOCKED` result in the report, which `open_and_extract` returns because it runs
+    with `OnProblem.CONTINUE`.
     """
     src = _tar_with_member(tmp_path / "a.tar", name)
     dest = tmp_path / "out"

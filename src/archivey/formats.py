@@ -1901,7 +1901,10 @@ class ReaderContext:
     def charge_listing_decoded(self, nbytes: int) -> None:
         """Count ``nbytes`` the reader decodes to list the archive (a compressed
         catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
-        ``ResourceLimitError`` past it. Call it before decoding them.
+        ``ResourceLimitError`` past it. Call it before decoding them, or right after,
+        with the length they had, when the archive does not store their decoded size.
+        Then cap the decode yourself (``max_size`` of :meth:`decompress_block`) at the
+        most the format allows, since nothing is counted until it is done.
 
         The reader charges its listing work, whatever decodes it: its own code, a
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
@@ -2394,8 +2397,8 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     ):
         """Yield every member once, in archive order. The order must be the same on a
         second call. The last current member of a name is its current version. A reader
-        whose format marks old versions or deleted files itself sets
-        ``is_current = False`` on them before yielding them, and archivey keeps that.
+        whose format marks old versions or deleted files itself sets ``is_current = False``
+        on them before yielding them, and archivey keeps that.
         Where the listing itself is encrypted, yield a :class:`NeedsPassword` (with no
         ``then``) and take its winner back from the
         yield: ``unlocked, verdict = yield NeedsPassword(...)``."""

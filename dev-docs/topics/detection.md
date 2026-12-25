@@ -208,9 +208,9 @@ This step runs only when the first bytes carry a cue (`MZ`, ELF, a Mach-O header
 parses, or `#!`). It searches up to 2 MiB for a ZIP, 7z or RAR needle, and a hit counts
 only once that format's validator passes it. The validator judges the candidate's whole
 header, which may run past the window end (§4.1). Each format whose own parser scans
-(RAR, 7z, LHA, ARJ and CAB; `stub_parser_scans`) may have 256 candidates rejected, the
-cap its parser stops at. Past that, the scan stops searching for that format's needles,
-so its later candidates are not judged, and it records `sfx_scan` as *budget exhausted*
+(RAR, 7z, LHA, ARJ and CAB; `stub_parser_scans`) may have 256 candidates rejected, the cap
+its parser stops at. Past that, the scan stops searching for that format's needles, so
+its later candidates are not judged, and it records `sfx_scan` as *budget exhausted*
 even when it answers. ZIP has no cap: the ZIP reader finds the end of
 central directory from the tail and runs no scan, so a cap would refuse a file that
 `format=ZIP` opens. A window carpeted with ZIP decoys therefore pays one validation per

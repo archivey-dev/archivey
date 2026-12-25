@@ -1616,7 +1616,8 @@ class ArchiveMember:
     """
 
     mode: int | None = None
-    """Unix permission bits, or ``None`` if the format/entry carries no mode."""
+    """Unix permission bits, without the file type (``stat.S_IMODE`` of an
+    ``st_mode``), or ``None`` if the format/entry carries no mode."""
 
     uid: int | None = None
     """Owner user id, if recorded."""
@@ -2236,10 +2237,10 @@ class ArchiveInfo:
 
 
 # ---------------------------------------------------------------------------------------
-# Extraction value types: the ``ExtractionPolicy`` / ``OverwritePolicy`` / ``OnProblem``
-# / ``ExtractionStatus`` enums, the ``ExtractionProgress`` / ``ExtractionResult``
-# dataclasses, and the ``members`` / ``filter`` type aliases. Pure data, shared by the
-# public ``reader.py`` / ``core.py`` signatures and the internal
+# Extraction value types: the ``ExtractionPolicy`` / ``OverwritePolicy`` / ``OnProblem`` /
+# ``ExtractionStatus`` enums, the ``ExtractionProgress`` /
+# ``ExtractionResult`` dataclasses, and the ``members`` / ``filter`` type aliases. Pure
+# data, shared by the public ``reader.py`` / ``core.py`` signatures and the internal
 # ``ExtractionCoordinator``; the extraction logic lives in ``internal/extraction.py`` and
 # ``internal/filters.py``.
 # ---------------------------------------------------------------------------------------

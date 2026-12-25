@@ -513,8 +513,8 @@ def test_the_cli_offers_every_member_of_its_enum(
 ) -> None:
     """The CLI's spellings are derived from the enum, so a new member reaches it at once.
 
-    These were hand-written lists, with nothing checking them against the enums they
-    mirror. They happened to agree, but a member added to ``OverwritePolicy`` would have
+    These were hand-written lists, with nothing checking them against the enums
+    they mirror. They happened to agree, but a member added to ``OverwritePolicy`` would have
     been accepted by the library, promised by the ``Literal`` alias and documented — and
     then refused by ``archivey extract`` with an argparse invalid-choice error, with
     nothing in this suite going red.

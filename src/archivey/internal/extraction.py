@@ -1805,14 +1805,14 @@ class ExtractionCoordinator:
 
         The universal path-safety checks and the name policy run first, on the member as
         its local header names it (``_check_local_name``). A member they refuse is not
-        staged; the refusal stops the run at once under ``OnProblem.STOP``, and waits
-        for placement otherwise. A FILE with data, or whose size the local header does
-        not give, is then written to the staging directory, counted toward the bomb
-        limits as any write is, but not as an entry where the overwrite policy looks set
-        to keep it out (``_looks_kept_out``): placement counts that one if it writes it
-        after all, and at most ``max_entries`` of them go uncounted
-        (``BombTracker.start_staged``). A failure while it is written stops an
-        ``OnProblem.STOP`` run at once, and is otherwise kept for placement, as
+        staged; the refusal stops the run at once under ``OnProblem.STOP``, and waits for
+        placement otherwise. A FILE with data, or whose size the local header does not
+        give, is then written to the staging directory,
+        counted toward the bomb limits as any write is, but not as an entry where the
+        overwrite policy looks set to keep it out (``_looks_kept_out``): placement
+        counts that one if it writes it after all, and at most ``max_entries`` of them
+        go uncounted (``BombTracker.start_staged``). A failure while it is written
+        stops an ``OnProblem.STOP`` run at once, and is otherwise kept for placement, as
         is a refusal. A directory stages nothing. A FILE the walk does not stage,
         refused or empty, may still be placed as empty, and an empty file's data still
         has a CRC and a decoder to verify: its data is read here (``_verify_unstaged``),
@@ -2129,8 +2129,8 @@ class ExtractionCoordinator:
         the bomb limits counted for it: its bytes, and its entry too if it was
         ``counted`` and its member was not ``placed`` (a link is placed without its
         data). The archive-wide ratio keeps its bytes: they were decoded. A partial file
-        ``OnProblem.KEEP_PARTIAL`` kept while staging is removed too, as placement
-        copied it; its bytes and entry are
+        ``OnProblem.KEEP_PARTIAL`` kept while staging is removed too, as placement copied
+        it; its bytes and entry are
         refunded unless the member was ``placed`` (its partial file landed)."""
         partial, entry.partial = entry.partial, None
         if partial is not None:
@@ -3878,9 +3878,9 @@ class ExtractionCoordinator:
         wrote for a RAR file copy's source (``_open_written_source``); or else
         ``stream``, or the staged file of a pass that stages its members.
 
-        Under ``OnProblem.KEEP_PARTIAL``, a copy that fails part-way returns a
-        ``FAILED`` result whose ``path`` is the partial file kept (``_PartialKept``);
-        every other failure raises.
+        Under ``OnProblem.KEEP_PARTIAL``, a copy that fails part-way returns a ``FAILED``
+        result whose ``path`` is the partial file kept (``_PartialKept``); every
+        other failure raises.
         """
         state = self._state
         declined = self._make_room(original, transformed, dest_path, atomic=True)

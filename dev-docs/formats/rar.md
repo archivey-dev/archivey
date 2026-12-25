@@ -782,9 +782,9 @@ an archive; a lenient one lists the member as a link with no target. The last co
 what extraction does with it: `no_target_data` and `target_empty` are the archive's own
 omission and report `ExtractionStatus.LINK_TARGET_UNAVAILABLE` (`docs/extracting.md`);
 the other five are targets the archive carries and this read could not reach, so they
-stay per-member failures governed by `OnProblem`. `password_required` is kept for a
-target this read can decrypt, as in the ZIP and 7z readers, so a password really is what
-is missing; a target it cannot decrypt is `target_data_encrypted`, because a correct
+stay per-member failures governed by `OnProblem`. `password_required` is kept for a target
+this read can decrypt, as in the ZIP and 7z readers, so a password really is what is
+missing; a target it cannot decrypt is `target_data_encrypted`, because a correct
 password does not change that answer.
 
 A target the direct read does reach is checked twice before it is used. Its declared

@@ -136,8 +136,8 @@ class ArchiveyError(Exception):
     report: ExtractionReport | None = None
     """The :class:`~archivey.ExtractionReport` of the whole call, when
     ``extract_all()`` raised this error at its end, after trying every member (under
-    the default ``on_problem="finish"``): what happened to each one, the failed and
-    refused ones included. ``None`` on an
+    the default ``on_problem="finish"``):
+    what happened to each one, the failed and refused ones included. ``None`` on an
     error raised any other way."""
 
     def __init__(
@@ -356,8 +356,8 @@ class FilterRejectionError(ExtractionError):
 
     ``report`` is the :class:`~archivey.ExtractionReport` of the whole call when
     ``extract_all()`` raised this at its end, after extracting every member it could
-    (under the default ``on_problem="finish"``): every refused member is in it as
-    ``BLOCKED``. It is ``None`` when the error stopped the call at the first refusal
+    (under the default ``on_problem="finish"``): every refused member is in it as ``BLOCKED``.
+    It is ``None`` when the error stopped the call at the first refusal
     (``on_problem="stop"``), and on the error a ``BLOCKED`` result holds.
     """
 

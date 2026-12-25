@@ -320,8 +320,8 @@ bytes. The outcome is the same on every platform. ADR
   `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
   `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
   the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
-  visible. `ExtractionReport.results` is the only record: only `OverwritePolicy.ERROR`
-  makes a collision a failure, and a rewritten name is never one.
+  visible. `ExtractionReport.results` is the only record: only
+  `OverwritePolicy.ERROR` makes a collision a failure, and a rewritten name is never one.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
   `ExtractionError` naming the member (`_typed_os_error` in `internal/extraction.py`).
@@ -1337,8 +1337,8 @@ the deployment's trust boundary. On Windows `shutil.which` also searches the cur
 directory, so the probe and a read can run a program from there. On POSIX it does the
 same when `PATH` holds an empty entry (a leading, trailing or doubled `:`) or `.`: an
 `./unrar` in the current directory is found as `unrar` (`internal/external/cli.py`
-`find`). A pin (`RarOptions(unrar_path=, unar_path=)`) removes both. A pinned file is
-still trusted: archivey checks what it reports, not who wrote it. `unar`'s password is
+`find`). A pin (`RarOptions(unrar_path=, unar_path=)`) removes both. A pinned file is still
+trusted: archivey checks what it reports, not who wrote it. `unar`'s password is
 [visible to other users](#the-unar-password-is-on-its-command-line).
 
 ### Concurrent member streams are race-free where declared
@@ -1389,40 +1389,41 @@ swallowed entry ([ZIP §2.2](formats/zip.md#22-open-and-list)). An LZX stream in
 cabinet made of nothing but block headers decodes at about 2 µs an input byte (0.5 MB/s),
 producing nothing, since each header builds its trees
 ([CAB §2.3](formats/cab.md#the-lzx-decoder)); an LHA member made of blocks with no
-commands and full tables does the same, at about 2 µs an input byte ([LHA
-§2.3](formats/lha.md#the-lzh-decoder)). A CPIO file made of nothing but trailers with
-zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s, CPython 3.13),
-because the padding is read in steps of one header; where a compressed archive holds
-them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before `max_ratio`
-stops it ([CPIO §4](formats/cpio.md#4-threat-surface)). An xz stream made of one-byte
-LZMA2 chunks costs about 360 ns an input byte where a forward read walks its blocks for
-block points (restart points, random access), one Python step per chunk header, against
+commands and full tables does the same, at about 2 µs an input byte
+([LHA §2.3](formats/lha.md#the-lzh-decoder)). A CPIO file made of nothing but
+trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
+CPython 3.13), because the padding is read in steps of one header; where a compressed
+archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before
+`max_ratio` stops it ([CPIO §4](formats/cpio.md#4-threat-surface)).
+An xz stream made of one-byte LZMA2
+chunks costs about 360 ns an input byte where a forward read walks its blocks for block
+points (restart points, random access), one Python step per chunk header, against
 liblzma's near-instant decode; a walk kept only to raise members from block checks gives
 up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts in a 7z
 LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
 average under 4 KiB packed ([7z restart rules](formats/7z.md#restart-rules)), so it
-costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection. A
-file cut into many tiny units costs calls, not bytes, under
-`ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a round trip to the
-child. A plain decode makes about one call per 64 KiB of input. A concatenated stream
-(gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new decoder in the child
-for each unit and makes about three round trips a unit. One child serves them all: a
-child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and one stream's
-decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython 3.11: gzip
-(126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB; zstd (60
-KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5 s; bzip2
-streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s. Inside
-one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the standard
-library engine (the feed up to the block marker, which returns the block, and one empty
-drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB)
-decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the
-block magic inside block data costs the same feed and drain. A 7z salvage search tries a
-decoder at each offset that could start a stream or a header, in one child for the whole
-search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB against
-0.8 s in the parent. A header is searched for in the last 1 MiB only, at about 0.16 ms
-for each zero byte that is not followed by four more. At most four bytes in five are
-such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All of
-these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On
+costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection.
+A file cut into many tiny units costs
+calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
+round trip to the child. A plain decode makes about one call per 64 KiB of input. A
+concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
+decoder in the child for each unit and makes about three round trips a unit. One child
+serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
+one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
+3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
+zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
+s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
+Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
+standard library engine (the feed up to the block marker, which returns the block, and
+one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
+(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
+of the block magic inside block data costs the same feed and drain. A 7z salvage search
+tries a decoder at each offset that could start a stream or a header, in one child for
+the whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
+against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
+0.16 ms for each zero byte that is not followed by four more. At most four bytes in five
+are such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All
+of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On
 declared seek demand, a forward seek past the known points, a `SEEK_END` or a size query
 reads a Seekable Zstandard seek table, and a forward seek past the known points or a
 `SEEK_END` walks a BGZF file's members. Both scans are linear but run one Python step
