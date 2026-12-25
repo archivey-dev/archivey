@@ -495,17 +495,22 @@ def _lz4_legacy(data: bytes) -> bytes:
     return b"\x02\x21\x4c\x18" + len(body).to_bytes(4, "little") + body
 
 
+def _lzma_4k(data: bytes) -> bytes:
+    """An ``.lzma`` file with a 4 KiB dictionary. The header is written here, since
+    PyPy's ``lzma`` takes no filters for this format. It says that the size is unknown,
+    and a raw LZMA1 stream ends in the marker that such a file needs."""
+    filters = [{"id": lzma.FILTER_LZMA1, "dict_size": 4096}]
+    packed = lzma.compress(data, format=lzma.FORMAT_RAW, filters=filters)
+    return b"\x5d" + struct.pack("<I", 4096) + b"\xff" * 8 + packed
+
+
 _COMPRESS: dict[str, Callable[[bytes], bytes]] = {
     "gzip": lambda data: gzip.compress(data, mtime=0),
     "bzip2": bz2.compress,
     "xz": lzma.compress,
     "lzma": lambda data: lzma.compress(data, format=lzma.FORMAT_ALONE),
     # The third byte is the dictionary's: 0x10 here, 0 for the usual sizes.
-    "lzma-4k": lambda data: lzma.compress(
-        data,
-        format=lzma.FORMAT_ALONE,
-        filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 4096}],
-    ),
+    "lzma-4k": _lzma_4k,
     "zstd": lambda data: zstd_backend().compress(data),
     "lz4": _lz4_legacy,
     "lzop": make_lzop,
@@ -712,7 +717,9 @@ class _OneByte(io.RawIOBase):
         return True
 
     def readinto(self, buffer: Any) -> int:
-        return self._data.readinto(memoryview(buffer)[:1])
+        data = self._data.read(1) if len(buffer) else b""
+        buffer[: len(data)] = data
+        return len(data)
 
 
 @pytest.mark.parametrize("kind", ["gzip", "xz", "lzma", "plain", "junk", "short-junk"])
