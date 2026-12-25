@@ -253,10 +253,11 @@ def _reads_full(stream: object) -> bool:
     return _type_reads_full(type(stream))
 
 
-# The walk steps ``ReaderContext.hold()`` tells apart (``_PluginAdapter._walk_step``).
+# Methods that a package decodes, by name: they have no constant.
 _LZ4 = CompressionAlgorithm("lz4")
 _LZO = CompressionAlgorithm("lzo")
 
+# The walk steps ``ReaderContext.hold()`` tells apart (``_PluginAdapter._walk_step``).
 _LISTING = "listing"
 _REWALK = "rewalk"
 

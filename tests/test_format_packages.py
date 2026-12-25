@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import inspect
 import io
 import os
 import re
@@ -298,18 +299,41 @@ def _moved_methods() -> dict[str, CompressionAlgorithm]:
 _PACKAGED_METHODS = packaged_methods()
 
 
+def _packages_of_methods() -> dict[CompressionAlgorithm, set[str]]:
+    """The package that decodes each method, from the format table."""
+    packages: dict[CompressionAlgorithm, set[str]] = {}
+    for codec in CORE_CODECS:
+        if codec.package and codec.method in _PACKAGED_METHODS:
+            packages.setdefault(codec.method, set()).add(codec.package)
+    for entry in HINTED_FORMATS:
+        for method in entry.methods:
+            packages.setdefault(method, set()).add(str(entry.handler))
+    return packages
+
+
 def test_a_moved_method_works_and_warns() -> None:
     """The methods only a package decodes: their constants warn, and name the package."""
     moved = _moved_methods()
     assert set(moved.values()) == _PACKAGED_METHODS
+    packages = _packages_of_methods()
     for constant, method in moved.items():
         with pytest.warns(DeprecationWarning) as caught:
             assert getattr(CompressionAlgorithm, constant) == method
         [warning] = caught
         assert f'Use CompressionAlgorithm("{method.value}")' in str(warning.message)
         package = re.search(r"package (archivey-[a-z-]+)", str(warning.message))
-        assert package is not None and package[1] in PACKAGES
+        assert package is not None and {package[1]} == packages[method]
         assert warning.filename == __file__
+
+
+def test_the_class_names_the_package_of_each_method() -> None:
+    doc = inspect.getdoc(CompressionAlgorithm) or ""
+    listed = {
+        CompressionAlgorithm(name): {package}
+        for names, package in re.findall(r"([^()]*)\(``(archivey-[a-z-]+)``\)", doc)
+        for name in re.findall(r'``"([a-z0-9_]+)"``', names)
+    }
+    assert listed == _packages_of_methods()
 
 
 @pytest.mark.parametrize("method", sorted(m.value for m in _PACKAGED_METHODS))
