@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol, cast
 
 from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
 from archivey.exceptions import (
+    ArchiveyUsageError,
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
@@ -1309,8 +1310,7 @@ class _DecodeLayer(io.RawIOBase):
 
     def __init__(self, raw: BinaryIO, at: int) -> None:
         self._raw = raw
-        # The offset in ``raw`` this decodes on from. Kept here, so that a read of
-        # ``raw`` that raised leaves nothing to undo.
+        # The offset in ``raw`` this decodes on from.
         self._raw_at = at
         self._seeks = raw.seekable()
         self._pos = 0
@@ -1318,6 +1318,9 @@ class _DecodeLayer(io.RawIOBase):
         self._out = memoryview(b"")
         self._ended = False
         self.damage: CorruptionError | None = None
+        # The position to decode to again, once a seek raised, or something else than
+        # damage (Ctrl-C) stopped a decode part way: nothing else here is right then.
+        self._resume_at: int | None = None
 
     @override
     def readable(self) -> bool:
@@ -1329,7 +1332,7 @@ class _DecodeLayer(io.RawIOBase):
 
     @override
     def tell(self) -> int:
-        return self._pos
+        return self._pos if self._resume_at is None else self._resume_at
 
     @override
     def readinto(self, buffer: Any) -> int:
@@ -1343,8 +1346,23 @@ class _DecodeLayer(io.RawIOBase):
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         if not self._seeks:
             raise io.UnsupportedOperation("seek")
+        before = self.tell()
+        try:
+            return self._seek(offset, whence)
+        except BaseException:
+            # Nothing moved, as a ``BufferedReader`` above takes it.
+            self._resume_at = before
+            raise
+
+    def _seek(self, offset: int, whence: int) -> int:
+        if self._resume_at is not None:
+            self._recover(self._resume_at)
         if whence == io.SEEK_END:
             self._move(self._go_near_end)
+            if self.damage is not None and self._ends_at_damage:
+                # The end was not reached, so decode on from here to where the damage
+                # ends the data.
+                self._move(functools.partial(self._go_near, self._pos))
             while self._fill():
                 self._drop(len(self._out))
             offset += self._pos
@@ -1352,7 +1370,9 @@ class _DecodeLayer(io.RawIOBase):
             offset += self._pos
         if offset < 0:
             raise ValueError(f"negative seek position {offset}")
-        if not self._pos <= offset <= self._pos + len(self._out):
+        if self.damage is not None or not self._pos <= offset <= self._pos + len(
+            self._out
+        ):
             self._move(functools.partial(self._go_near, offset))
         while self._pos < offset and self._fill():
             self._drop(min(offset - self._pos, len(self._out)))
@@ -1380,12 +1400,31 @@ class _DecodeLayer(io.RawIOBase):
         else:
             self.damage = None
 
+    def _recover(self, at: int) -> None:
+        """Decode to ``at`` again after an interrupted decode or a failed seek."""
+        if not self._seeks:
+            raise ArchiveyUsageError(
+                "this makeself payload cannot continue: a read of it was interrupted, "
+                "and its source cannot seek back to decode again what that read took"
+            )
+        # ``_go_near`` moves in any case while ``_resume_at`` is set.
+        self._move(functools.partial(self._go_near, at))
+        self._resume_at = None
+        try:
+            while self._pos < at and self._fill():
+                self._drop(min(at - self._pos, len(self._out)))
+        except BaseException:
+            self._resume_at = at
+            raise
+
     def _fill(self) -> bool:
         """Decode on until there is output; ``False`` at the end."""
+        if self._resume_at is not None:
+            self._recover(self._resume_at)
         if self.damage is None:
             try:
                 while not self._out and not self._ended:
-                    self._out = memoryview(self._decode_on())
+                    self._out = memoryview(self._decode(self._read_raw()))
             except CorruptionError as e:
                 self.damage = e
         if self.damage is not None:
@@ -1401,12 +1440,28 @@ class _DecodeLayer(io.RawIOBase):
     def _read_raw(self) -> bytes:
         if self._seeks:
             self._raw.seek(self._raw_at)
-        data = self._raw.read(_READ_SIZE)
+            # One read of the layer below: ``read`` gathers more, and drops it when
+            # that layer raises. The data would then end at a place that depends on
+            # where the reading started.
+            data = cast("io.BufferedIOBase", self._raw).read1(_READ_SIZE)
+        else:
+            data = self._raw.read(_READ_SIZE)
         self._raw_at += len(data)
         return data
 
-    def _decode_on(self) -> bytes:
-        """The output of the next of ``raw``, maybe none; sets ``_ended``."""
+    def _decode(self, chunk: bytes) -> bytes:
+        """``_decode_next``, noting when it was interrupted."""
+        try:
+            return self._decode_next(chunk)
+        except CorruptionError:
+            raise
+        except BaseException:
+            self._resume_at = self.tell()
+            raise
+
+    def _decode_next(self, chunk: bytes) -> bytes:
+        """The output of ``chunk``, the next of ``raw``, maybe none; sets ``_ended``
+        at ``raw``'s end, where ``chunk`` is empty."""
         raise NotImplementedError
 
     def _go_near(self, target: int) -> None:
@@ -1439,8 +1494,7 @@ class _OpenSSLReader(_DecodeLayer):
         self._held = self._decryptor.update(first)
 
     @override
-    def _decode_on(self) -> bytes:
-        chunk = self._read_raw()
+    def _decode_next(self, chunk: bytes) -> bytes:
         if chunk:
             plain = self._held + self._decryptor.update(chunk)
             cut = max(0, len(plain) - _AES_BLOCK)
@@ -1507,8 +1561,7 @@ class _Base64Reader(_DecodeLayer):
         self._notes = [(0, 0, b"")]
 
     @override
-    def _decode_on(self) -> bytes:
-        chunk = self._read_raw()
+    def _decode_next(self, chunk: bytes) -> bytes:
         if not chunk:
             if self._carry:
                 raise CorruptionError(
@@ -1541,6 +1594,7 @@ class _Base64Reader(_DecodeLayer):
         note = self._notes[bisect_right(self._notes, target, key=itemgetter(0)) - 1]
         if (
             self.damage is None
+            and self._resume_at is None
             and note[0] <= self._pos <= target
             and note[1] <= self._raw_at
         ):

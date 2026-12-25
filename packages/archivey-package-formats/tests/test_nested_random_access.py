@@ -22,6 +22,7 @@ from archivey_package_formats.makeself import MakeselfReader
 
 import archivey
 from archivey import CorruptionError, open_archive
+from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import ForwardStream, MemberSpan
 from tests.deb_samples import ar as _ar, deb as _deb, tar_of as _tar
 from tests.makeself_samples import (
@@ -445,6 +446,115 @@ def test_the_files_before_damage_in_the_base64_are_read(cut: bool, kind: str) ->
     assert len(forward) >= 20
     assert list(random_access) == list(forward)
     assert listed == forward_listed
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "base64",
+        pytest.param("openssl", marks=_needs_crypto),
+        pytest.param("openssl over base64", marks=_needs_crypto),
+    ],
+)
+def test_an_interrupted_read_loses_no_bytes(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Ctrl-C while a layer decodes, and again while it goes back for that: the next
+    read gives the bytes at ``tell()``."""
+    plain = _RANDOM.randbytes(500_000)
+    layer = _layer(kind, plain)
+    cls = makeself._Base64Reader if "base64" in kind else makeself._OpenSSLReader
+    decode = cls._decode_next
+    calls = [0]
+
+    def interrupted(self: Any, chunk: bytes) -> bytes:
+        out = decode(self, chunk)
+        calls[0] += 1
+        if calls[0] in (3, 4, 6):
+            raise KeyboardInterrupt
+        return out
+
+    monkeypatch.setattr(cls, "_decode_next", interrupted)
+    got = b""
+    stops = 0
+    while True:
+        assert layer.tell() == len(got)
+        try:
+            part = layer.read(50_000)
+        except KeyboardInterrupt:
+            stops += 1
+            continue
+        if not part:
+            break
+        got += part
+    assert stops == 3
+    assert got == plain
+
+
+def test_an_interrupted_read_without_seeks_is_not_read_past(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layer = makeself._Base64Reader(
+        NonSeekableBytesIO(base64.b64encode(bytes(200_000))), 0
+    )
+    layer.read(10)
+
+    def interrupt(text: bytes) -> bytes:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(makeself, "_decode_base64", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            while layer.read(50_000):
+                pass
+    with pytest.raises(ArchiveyUsageError, match="cannot continue"):
+        layer.read(10)
+
+
+@pytest.mark.parametrize("before", [0, 5000])
+@pytest.mark.parametrize("kind", ["base64", "openssl", "openssl over base64"])
+@_needs_crypto
+def test_the_end_of_damaged_data_is_where_reads_end(kind: str, before: int) -> None:
+    """Under the TAR reader, wherever the layer stood."""
+
+    def damaged() -> Any:
+        layer = _layer(kind, plain)
+        raw = layer._raw
+        if kind == "openssl over base64":
+            raw = raw.raw._raw
+        text = raw.getvalue()
+        at = len(text) * 3 // 4
+        cut = text[:-5] if kind == "openssl" else text[:at] + b"=====" + text[at:]
+        raw.seek(0)
+        raw.truncate()
+        raw.write(cut)
+        layer._ends_at_damage = True  # as ``under_tar`` sets it
+        return layer
+
+    plain = _RANDOM.randbytes(300_000)
+    layer = damaged()
+    read = b"".join(iter(lambda: layer.read(10_000), b""))
+    assert plain.startswith(read)
+    assert len(read) > 100_000
+    layer = damaged()
+    layer.seek(before)
+    assert layer.seek(0, io.SEEK_END) == len(read)
+    layer.seek(before)
+    assert layer.read(100) == plain[before : before + 100]
+    with pytest.raises(CorruptionError):
+        layer.check_to_end()
+
+
+def test_a_seek_that_raised_moved_nothing() -> None:
+    """So a ``BufferedReader`` over the layer goes on where it was."""
+    plain = _RANDOM.randbytes(300_000)
+    text = base64.b64encode(plain)
+    raw = makeself._Base64Reader(io.BytesIO(text + b"====="), 0)
+    layer = io.BufferedReader(raw, 65_536)
+    assert layer.read(1000) == plain[:1000]
+    with pytest.raises(CorruptionError):
+        layer.seek(0, io.SEEK_END)
+    assert layer.read(150_000) == plain[1000:151_000]
 
 
 def test_a_jump_past_skipped_text_does_not_read_it_again() -> None:
