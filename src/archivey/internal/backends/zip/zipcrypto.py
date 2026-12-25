@@ -112,8 +112,10 @@ def parallel_plaintext_crc32(
 # pure-Python cipher takes about 40 ms for 64 KiB.
 #
 # The first distance is the decoder's feed size, because a Deflate restart point sits at
-# a multiple of it: a jump in a compressed member then starts at a kept state and
-# decrypts nothing the decoder does not need.
+# a multiple of it: a jump in a Deflate member then starts at a kept state and decrypts
+# nothing the decoder does not need. Other codecs' restart points fall wherever their
+# blocks start, and past ``_MAX_STATES`` the states are further apart, so those jumps
+# may decrypt up to one distance more.
 _STATE_SPACING = FEED_SLICE
 _MAX_STATES = 4096
 

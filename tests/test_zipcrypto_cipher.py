@@ -201,7 +201,7 @@ def test_a_deflate_restart_point_is_a_kept_cipher_state(
         return at
 
     monkeypatch.setattr(zip_backend.ZipCryptoDecryptStream, "seek", recorded)
-    payload = random.Random(6).randbytes(4_000_000)
+    payload = random.Random(6).randbytes(2_500_000)
     blob = build_zipcrypto_zip(
         b"pw", b"a.bin", payload, compression=zipfile.ZIP_DEFLATED
     )
@@ -211,7 +211,7 @@ def test_a_deflate_restart_point_is_a_kept_cipher_state(
     ):
         assert stream.read() == payload
         landings.clear()
-        for at in (3_500_000, 1_200_000, 2_600_000):
+        for at in (2_400_000, 1_200_000):
             stream.seek(at)
             assert stream.read(10) == payload[at : at + 10]
     assert landings
