@@ -1323,6 +1323,7 @@ class ArchiveyConfig:
         # differ in anything but the widened annotations.
         def __init__(
             self,
+            *,
             use_rapidgzip: AcceleratorMode | AcceleratorModeStr = ...,
             process_isolation: ProcessIsolation | ProcessIsolationStr = ...,
             read_link_targets: bool = ...,
