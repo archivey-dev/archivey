@@ -396,6 +396,12 @@ line. How to write the entry: see
   not apply with `seekable_members=True`, or to a block whose files share one checksum
   or whose password no checksum confirmed. `SOLID_OPEN_REDECOMPRESSES` now reports only
   a 7z read that does start a block over.
+- `open()` and `read()` of a member far into a large solid 7z block no longer decompress
+  the block from its start, when 7-Zip wrote it with several threads (its default) and
+  LZMA2 alone: they start at the last restart point before the member. The last file of
+  a 262 MB block takes 1.4 s instead of 5.7 s. With `seekable_members=True`, seeking
+  back in such a member starts there too. Encrypted and filtered blocks, and archives
+  read from a remote file, are read as before.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
