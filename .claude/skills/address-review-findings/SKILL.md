@@ -278,7 +278,7 @@ Standard repo rules apply — they are not relaxed because the change is review-
   sentence to what you checked ("the LZMA dictionary is capped" while detection probes
   ran uncapped).
 - **Contract moves ⇒ the handbook page and docs move with it**, in the same PR. If a fix
-  contradicts a handbook guarantee, a rule in a remaining spec, the threat model, or a
+  contradicts a handbook guarantee, the threat model, or a
   published doc, that is a §6 escalation, not a silent divergence.
 - **Clean-as-you-go.** Leave touched code in the shape it should have. A deliberate
   shortcut needs a recorded, justified decision.
@@ -385,7 +385,7 @@ onto the person you are asking.
   [`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) settles: a VISION
   trade-off, a guarantee that would have to change, a public-API shape, a threat-model
   residual moving between "closed" and "accepted".
-- Two authoritative sources **conflict** (handbook or remaining spec vs docs vs code),
+- Two authoritative sources **conflict** (handbook vs docs vs code),
   which is the standing pause-and-ask rule.
 - The fix is **out of proportion** to the PR and you want a scope ruling.
 - The fix makes an operation **significantly more expensive** at run time to cover a

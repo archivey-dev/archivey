@@ -2,8 +2,8 @@
 
 Properties that hold for every archive and every call sequence, written so that a
 Hypothesis test can check them against the real readers. Each one comes from a design
-rule, a spec requirement or a maintainer ruling; the source column names it. The rule
-or spec is what binds; this page restates it as something a test can assert.
+rule, a handbook page or a maintainer ruling; the source column names it. The rule
+or page is what binds; this page restates it as something a test can assert.
 
 Why this page exists: the bugs that sweeps keep finding sit in the glue between
 components, in the call after a failure, and in close paths. A unit test pins one
@@ -39,9 +39,9 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | --- | --- | --- | --- |
 | INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows, also after a read or seek that raised: the next call returns the bytes from `tell()`, or raises | member-streams "Reads and errors" | **tested**: `ReaderLifecycle`; `test_every_failed_read_or_seek_can_be_retried` |
 | INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | member-streams "The error stays" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (`read(0)` exempt, Q2) |
-| INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | error-handling "usage error matrix" | **tested**: `ReaderLifecycle` |
+| INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | [errors](topics/errors.md) | **tested**: `ReaderLifecycle` |
 | INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | member-streams, concurrency.md | **tested**: `ReaderLifecycle` |
-| INV-11 | A stream that failed in `close()` stays closed: repeated `close()` neither retries nor re-raises | error-handling "Close teardown failures preserve state" | next (needs a fault-injecting source) |
+| INV-11 | A stream that failed in `close()` stays closed: repeated `close()` neither retries nor re-raises | [concurrency](topics/concurrency.md) | next (needs a fault-injecting source) |
 | INV-12 | A decoder that died (child crash, kill) raises the same error on every later read | [process-isolation](topics/process-isolation.md) Guarantees | unit |
 | INV-13 | `verify()` after a failed `verify()` raises the same error; `read()` after `stream_members()` verification failure raises `ArchiveyUsageError` | [verification](topics/verification.md) §3.1 | next |
 
@@ -49,10 +49,10 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
-| INV-9 | After `reader.close()`, every reader call raises a plain `ArchiveyUsageError` (not a `TypeError` or `ValueError`), an open member stream reports `closed` and its `read` raises `ValueError`, and a second `close()` is quiet | error-handling, concurrency.md | **tested**: `ReaderLifecycle` |
-| INV-14 | A refused call (overlap, misuse) fails before it changes state: the earlier operation or stream stays usable | error-handling "The later operation SHALL fail before changing state" | partly (INV-7); next: overlapping passes |
+| INV-9 | After `reader.close()`, every reader call raises a plain `ArchiveyUsageError` (not a `TypeError` or `ValueError`), an open member stream reports `closed` and its `read` raises `ValueError`, and a second `close()` is quiet | [errors](topics/errors.md), [concurrency](topics/concurrency.md) | **tested**: `ReaderLifecycle` |
+| INV-14 | A refused call (overlap, misuse) fails before it changes state: the earlier operation or stream stays usable | [concurrency](topics/concurrency.md) | partly (INV-7); next: overlapping passes |
 | INV-15 | A second listing matches the first | DR-5 ("a call that works once works every time") | **tested**: `ReaderLifecycle` |
-| INV-16 | A caller's source is borrowed: archivey never closes it, and a caller who closes it early gets `ArchiveyUsageError` on member I/O | error-handling, source boundary | next |
+| INV-16 | A caller's source is borrowed: archivey never closes it, and a caller who closes it early gets `ArchiveyUsageError` on member I/O | [stream ownership](topics/stream-ownership.md) | next |
 
 ## Limits and safety
 

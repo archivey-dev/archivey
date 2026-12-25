@@ -15,8 +15,9 @@ Archivey reads codecs through one uniform, pull-based stream layer
 ([`topics/member-streams.md`](topics/member-streams.md)); format parsers compose those
 streams instead of calling codec libraries directly. Random access *inside* a compressed
 stream is a separate concern owned by [`topics/seeking.md`](topics/seeking.md). The
-packaging contract (which extra pulls which library) lives in `packaging-and-extras`;
-this doc explains the *reasoning* the extras encode.
+packaging contract (which extra pulls which library) lives in
+[`topics/packaging.md`](topics/packaging.md); this doc explains the *reasoning* the
+extras encode.
 
 ## How each candidate is scored
 

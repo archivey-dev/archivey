@@ -1,27 +1,17 @@
-"""Assert no spec prose refers to "this change".
+"""Assert no delta spec refers to "this change", and that the main specs stay gone.
 
-A delta requirement body is written inside a change directory, where "this change" is
-unambiguous. `openspec archive` then folds that body into `openspec/specs/`, where it is
-not: the change has moved to `openspec/changes/archive/` and a reader of the authoritative
-spec has no way to tell which one was meant. Nine such phrases had accumulated across
-`format-detection`, `cli`, `safe-extraction` and `error-handling` before anyone counted.
+An open change with `schema: library` still has delta specs. When it ships, its rules
+are written on the handbook pages, where "this change" names nothing: the change has
+moved to `openspec/changes/archive/`. So a delta states the rule as it stands, and the
+reasoning behind it lives in the change's `design.md`.
 
-Most of them turned out not to be worth naming, either — they were pre-merge arguments
-("this change is a strict increase in what is stamped", "it SHALL ship anyway because…")
-whose other referents, the prior behaviour and the pre-change tree, are gone too. So the
-rule is not "name the change": it is that the spec states the contract as it stands, and
-the reasoning behind it lives in the change's `design.md`.
+Checked: `openspec/changes/<id>/specs/`. Not checked: `design.md`, `proposal.md` and
+`tasks.md`, where "this change" is exactly the right phrase. New changes have no delta
+specs (`schema: plan`), so this check goes away with the last open change that has them.
 
-Two places are checked, for the same reason:
-
-  - `openspec/specs/` — permanent text, so any occurrence is already wrong.
-  - `openspec/changes/<id>/specs/` — becomes permanent on archive, so an occurrence here
-    is the same defect with a delay. `PENDING` below grandfathers the changes that carried
-    one when this check landed; each entry must go before that change archives, and the
-    check fails if an id in `PENDING` has become clean, so the list cannot rot.
-
-`design.md`, `proposal.md` and `tasks.md` are not checked: none of them is archived into
-the specs, and "this change" is exactly the right phrase there.
+`openspec/specs/` was deleted when the handbook replaced it. An `openspec archive`
+without `--skip-specs` writes it again, and then two texts would claim to be the
+contract. So the check fails when the folder exists.
 
 Also runnable by hand:
 
@@ -35,18 +25,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SPECS = ROOT / "openspec" / "specs"
 CHANGES = ROOT / "openspec" / "changes"
+SPECS = ROOT / "openspec" / "specs"
 
 # "this change", "this change's", "This Change" — but not "this changes the…".
 SELF_REF = re.compile(r"\bthis change(?:'s)?\b(?!s)", re.IGNORECASE)
-
-# Changes that already carried the phrase when this check landed. Delete an entry when
-# that change's deltas are cleaned up; the check below fails on a stale entry, so this
-# list shrinks to nothing rather than quietly becoming permanent.
-PENDING = {
-    "single-file-open-time-validation",
-}
 
 
 def hits(path: Path) -> list[tuple[int, str]]:
@@ -57,53 +40,30 @@ def hits(path: Path) -> list[tuple[int, str]]:
     return found
 
 
-failures: list[str] = []
-stale: list[str] = []
-
-for spec in sorted(SPECS.rglob("spec.md")):
-    for lineno, line in hits(spec):
-        failures.append(f"  {spec.relative_to(ROOT)}:{lineno}: {line}")
-
-for change in sorted(CHANGES.iterdir()):
-    if not change.is_dir() or change.name == "archive":
-        continue
-    change_hits = [
-        (spec, lineno, line)
-        for spec in sorted((change / "specs").rglob("spec.md"))
-        for lineno, line in hits(spec)
-    ]
-    if change.name in PENDING:
-        if not change_hits:
-            stale.append(change.name)
-        continue
-    for spec, lineno, line in change_hits:
-        failures.append(f"  {spec.relative_to(ROOT)}:{lineno}: {line}")
-
-if stale:
-    listing = "\n".join(f"  - {name}" for name in stale)
+if SPECS.exists():
     sys.exit(
-        f'FAIL: {len(stale)} change(s) in PENDING no longer refer to "this change":\n\n'
-        f"{listing}\n\n"
-        f"Remove them from PENDING in scripts/checks/check_openspec_self_reference.py. The list\n"
-        f"exists to shrink; an entry that no longer applies makes it look like the debt\n"
-        f"is still there."
+        "FAIL: openspec/specs/ exists. The handbook replaced it (openspec/project.md,\n"
+        "'Where the specs went'). Archive a change with `openspec archive <change> --yes\n"
+        "--skip-specs`, put its rules on the handbook page, and delete the folder."
     )
+
+failures = [
+    f"  {spec.relative_to(ROOT)}:{lineno}: {line}"
+    for change in sorted(CHANGES.iterdir())
+    if change.is_dir() and change.name != "archive"
+    for spec in sorted((change / "specs").rglob("spec.md"))
+    for lineno, line in hits(spec)
+]
 
 if failures:
     listing = "\n".join(failures)
     sys.exit(
-        f'FAIL: {len(failures)} spec line(s) refer to "this change":\n\n'
+        f'FAIL: {len(failures)} delta spec line(s) refer to "this change":\n\n'
         f"{listing}\n\n"
-        f"A requirement body becomes permanent text in openspec/specs/ on `openspec\n"
-        f"archive`, at which point the change it names has moved to\n"
-        f"openspec/changes/archive/ and the referent is gone.\n\n"
-        f"Prefer deleting the clause: it is usually a pre-merge argument (what the change\n"
-        f"moves, what it would have removed, how it compares to the prior behaviour) whose\n"
-        f"other referents are archived too. The spec states the contract as it stands.\n"
-        f"Where the reasoning is worth keeping, it belongs in the change's design.md --\n"
-        f'openspec/config.yaml rules.specs: "Leave investigations and rejected\n'
-        f'alternatives to design.md". Naming the change id is the last resort, for a\n'
-        f"cross-reference a reader of the archived spec would actually follow."
+        f"The rule moves to a handbook page when the change ships, and there the phrase\n"
+        f"names nothing. Prefer deleting the clause: it is usually an argument about what\n"
+        f"the change moves. State the rule as it stands, and keep the reasoning in the\n"
+        f"change's design.md."
     )
 
-print('no spec prose refers to "this change"')
+print('no delta spec refers to "this change"')

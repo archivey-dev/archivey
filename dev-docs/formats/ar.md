@@ -23,7 +23,7 @@ archivey's, which has no public name yet (`archivey.internal.salvage`).
 | Checksums | None. Damage shows only as a header that does not parse |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Refuses | A thin archive (`!<thin>\n`), with `UnsupportedFeatureError` |
-| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8 |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
 `None` (the dialect is in `extra["ar.dialect"]`, [Guarantees](#guarantees)), the symbol
