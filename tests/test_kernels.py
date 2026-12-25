@@ -1204,7 +1204,8 @@ def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
 
 def _legacy_zip_bytes() -> bytes:
     """A ZIP with a member of each legacy method: Shrink, Reduce 1 and 4, Implode
-    with both settings, and DCL Implode."""
+    with both settings, by PKZIP 1.01 and with a zero coded after the data, and DCL
+    Implode."""
     from tests.zip_legacy_build import (
         build_zip,
         dcl_implode_entry,
@@ -1221,6 +1222,12 @@ def _legacy_zip_bytes() -> bytes:
             reduce_entry("reduced4.txt", data, factor=4),
             implode_entry("imploded.txt", data, large_window=False, literal_tree=False),
             implode_entry("imploded8k.txt", data, large_window=True, literal_tree=True),
+            implode_entry(
+                "pkzip101.txt", data, large_window=True, literal_tree=False, early=True
+            ),
+            implode_entry(
+                "extra-zero.txt", data, large_window=True, literal_tree=True, after=[0]
+            ),
             dcl_implode_entry("dcl.txt", data, coded=True, window_bits=5),
         ]
     )
@@ -1286,7 +1293,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     the same bytes."""
     raw = _legacy_zip_bytes()
     expected = _read_bytes(raw, OFF)
-    built = _fake_zip_legacy(monkeypatch, zip_legacy=1)
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=2)
     assert _read_bytes(raw) == expected
     assert sorted(set(built)) == [1, 2, 5, 6, 10]
     built.clear()
@@ -1302,7 +1309,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
 def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=1)
+    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=2)
     with pytest.raises(CorruptionError) as info:
         _read_bytes(_legacy_zip_bytes())
     assert kernels.caused_by_panic(info.value)

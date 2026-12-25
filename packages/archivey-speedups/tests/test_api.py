@@ -60,7 +60,7 @@ def test_kernels_table() -> None:
         "ppmd": 1,
         "riscv": 1,
         "snappy": 1,
-        "zip_legacy": 1,
+        "zip_legacy": 2,
         "zipcrypto": 1,
     }
 

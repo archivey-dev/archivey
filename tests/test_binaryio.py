@@ -10,12 +10,16 @@ from __future__ import annotations
 import io
 import os
 import sys
+import tarfile
 import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import IO
 
 import pytest
 
+from archivey import open_archive
+from archivey.formats import buffered_stream
 from archivey.internal.streams.streamtools import (
     BinaryIOWrapper,
     OverReadError,
@@ -34,6 +38,7 @@ from archivey.internal.streams.streamtools import (
     resolve_seek,
     source_name,
 )
+from archivey.internal.streams.streamtools.binaryio import underlying_stream
 from tests.conftest import CPYTHON
 from tests.streams_util import CountingBytesIO, NonSeekableBytesIO
 
@@ -901,6 +906,111 @@ def test_ensure_bufferedio_rawiobase_with_only_read() -> None:
     buffered = ensure_bufferedio(_OnlyReadRaw(DATA))
     assert buffered.read(4) == DATA[:4]
     assert buffered.read() == DATA[4:]
+
+
+class _SeekableRefusingRaw(io.RawIOBase):
+    """A seekable raw stream that defines ``readinto`` only to refuse it."""
+
+    def __init__(self, data: bytes, refusal: type[Exception]) -> None:
+        super().__init__()
+        self._buf = io.BytesIO(data)
+        self._refusal = refusal
+        self.size = len(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._buf.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._buf.tell()
+
+    def read(self, n: int = -1, /) -> bytes:
+        return self._buf.read(n)
+
+    def readinto(self, b, /) -> int:  # type: ignore[no-untyped-def]  # test double
+        raise self._refusal("readinto")
+
+
+@pytest.mark.parametrize("refusal", [io.UnsupportedOperation, NotImplementedError])
+def test_ensure_bufferedio_reads_a_raw_whose_readinto_refuses(
+    refusal: type[Exception],
+) -> None:
+    raw = _SeekableRefusingRaw(DATA, refusal)
+    buffered = ensure_bufferedio(raw)
+    assert buffered.read(4) == DATA[:4]
+    assert buffered.seek(1) == 1
+    assert buffered.read() == DATA[1:]
+    # The size the class gives without a read is still found under the buffer.
+    assert underlying_stream(buffered) is raw
+    buffered.close()
+    assert not raw.closed
+
+
+def test_ensure_bufferedio_owns_a_raw_whose_readinto_refuses() -> None:
+    raw = _SeekableRefusingRaw(DATA, io.UnsupportedOperation)
+    buffered = ensure_bufferedio(raw, owns=True)
+    assert buffered.read(4) == DATA[:4]
+    buffered.close()
+    assert buffered.closed
+    assert raw.closed
+
+
+def test_a_plugin_package_s_raw_may_refuse_readinto() -> None:
+    """A plugin's module may be named after archivey (``archivey_zoo``); its streams
+    are no more known to work than any other library's."""
+    raw_class = type(
+        "_PluginRaw", (_SeekableRefusingRaw,), {"__module__": "archivey_zoo.reader"}
+    )
+    with buffered_stream(raw_class(DATA, io.UnsupportedOperation)) as buffered:
+        assert buffered.read(4) == DATA[:4]
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_an_archive_opens_from_a_raw_whose_readinto_refuses(compressed: bool) -> None:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz" if compressed else "w") as tar:
+        info = tarfile.TarInfo("a.txt")
+        info.size = len(DATA)
+        tar.addfile(info, io.BytesIO(DATA))
+    raw = _SeekableRefusingRaw(out.getvalue(), io.UnsupportedOperation)
+    with open_archive(raw) as reader:
+        assert reader.read("a.txt") == DATA
+    assert not raw.closed
+
+
+def test_ensure_bufferedio_passes_on_a_callers_raw() -> None:
+    """The adapter over another library's raw stream keeps its ``fileno`` and the
+    ``None`` of a non-blocking read, which the buffer returns as it is."""
+
+    class _Raw(io.RawIOBase):
+        mode = "rb"
+
+        def readable(self) -> bool:
+            return True
+
+        def fileno(self) -> int:
+            return 77
+
+        def readinto(self, b, /) -> int | None:  # type: ignore[no-untyped-def]
+            return None
+
+    buffered = ensure_bufferedio(_Raw())
+    assert buffered.fileno() == 77
+    assert buffered.mode == "rb"  # type: ignore[attr-defined]
+    assert buffered.read(4) is None
+
+
+def test_ensure_bufferedio_reads_a_file_without_an_adapter(tmp_path: Path) -> None:
+    (tmp_path / "f").write_bytes(DATA)
+    with open(tmp_path / "f", "rb", buffering=0) as raw:
+        buffered = ensure_bufferedio(raw)
+        assert isinstance(buffered, io.BufferedReader)
+        assert buffered.raw is raw
 
 
 def test_ensure_bufferedio_does_not_position_a_pending_solid_slice() -> None:

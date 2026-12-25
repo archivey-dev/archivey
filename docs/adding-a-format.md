@@ -191,11 +191,14 @@ but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
 alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
 another member, so archivey normalizes it the same way, as in every format: give it as
 the archive stores it too.
-`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid
-UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost. For a
-member's name, `decode_name_and_encoding()` also returns the codec that decoded it
+`ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
+way the built-in formats do: valid UTF-8 wins, then the caller's `fallback_encoding`, then
+UTF-8 with no byte lost. It also returns the codec that decoded it
 (`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
-the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a
+the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. Under
+`fallback_encoding="auto"` it guesses the codec from the names it was given so far, so call
+it in the order you yield the members. For other text, such as a comment or a user name,
+`decode_name()` returns the text alone and never guesses. A reader that decodes a
 path one component at a time sets the codec of the deepest component that went through
 the fallback. Set `uses_encoding = True` on the handler when it decodes names this way.
 
@@ -548,9 +551,9 @@ What archivey does with the spans:
   [What archivey checks](#what-archivey-checks)). A `HashAlgorithm` digest, such as the
   CRC-32 above, is also listed in `ArchiveMember.hashes`.
 - **Link targets stored as data.** With `link_target_in_data = True`, a symlink's data is
-  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8, and drops
-  NULs at its end. A longer one, or one that does not match the span's digests, is reported
-  with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
+  its target. archivey reads it while walking, up to 4096 bytes, decodes it as
+  `ReaderContext.decode_name()` does, and drops NULs at its end. A longer one, or one that does not
+  match the span's digests, is reported with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
 - **Other members' data.** The data of a member that is not a file, a directory or such
   a symlink is skipped. A directory with data keeps it as its `size`: a read delivers
   the bytes, extraction creates the directory, and the listing reports

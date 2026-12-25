@@ -71,7 +71,7 @@ const KERNELS: &[(&str, u32)] = &[
     ("ppmd", 1),
     ("riscv", 1),
     ("snappy", 1),
-    ("zip_legacy", 1),
+    ("zip_legacy", 2),
     ("zipcrypto", 1),
 ];
 

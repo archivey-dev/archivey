@@ -162,15 +162,21 @@ def gzip_error(exc: Exception) -> CorruptionError | UnsupportedFeatureError:
     return gzip_corruption(exc)
 
 
-def zlib_error(exc: Exception, label: str) -> CorruptionError:
+def zlib_error(exc: Exception, label: str) -> CorruptionError | UnsupportedFeatureError:
     """The error for a ``zlib.error`` from a zlib (``label`` "zlib") or raw DEFLATE
-    ("deflate") stream: always :func:`gzip_corruption`.
+    ("deflate") stream: :func:`gzip_corruption`, except for a zlib stream that needs a
+    preset dictionary. That one is valid, and archivey has no way to be given the
+    dictionary (DR-4).
 
     Unlike :func:`gzip_error`, a refused header is not unsupported. zlib refuses a zlib
     header whose method is not deflate ("unknown compression method"), but RFC 1950
     defines no method other than 8, so that header is damage, not a valid feature
     archivey cannot decode (DR-4).
     """
+    if str(exc).startswith("Error 2 "):  # Z_NEED_DICT; no other failure has this code
+        return UnsupportedFeatureError(
+            "the zlib stream needs a preset dictionary, which archivey cannot supply"
+        )
     return gzip_corruption(exc, label)
 
 

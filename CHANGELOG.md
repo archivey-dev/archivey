@@ -15,18 +15,22 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
-- Salvage mode reads a damaged `.bz2`, multi-block `.xz` or multi-member `.gz` or `.lz`
-  file (joined `.gz` files, BGZF, mgzip, `plzip`) past the damage: each part that
-  decodes again is listed as its own member (`data.txt.segment-0002`), flagged
-  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too, as the
-  format its name gives (`.tar.bz2`). A damaged `.tar.gz` or `.tar.lz` of several
-  members lists the files after the damage, and one of a single member is searched at
+- Salvage mode reads a damaged `.bz2`, `.lz4`, multi-block `.xz`, multi-member `.gz` or
+  `.lz` (joined `.gz` files, BGZF, mgzip, `plzip`) or multi-frame `.zst` file past the
+  damage: each part that decodes again is listed as its own member
+  (`data.txt.segment-0002`), flagged `MEMBER_NAME_UNKNOWN`. A file whose first block is
+  damaged or lost opens too, as the format its name gives (`.tar.bz2`). A damaged
+  `.tar.gz`, `.tar.lz`, `.tar.zst` or `.tar.lz4` of several members, frames or blocks
+  lists the files after the damage, and one of a single member or frame is searched at
   every byte, so damage that shifts the data no longer hides what follows.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
@@ -113,6 +117,10 @@ line. How to write the entry: see
   or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
   that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
   the format.
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
+  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
+  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
+  what it guessed, and the default is unchanged.
 
 ### Changed
 
@@ -227,7 +235,8 @@ line. How to write the entry: see
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
-  open, unless the server redirects.
+  open, unless the server redirects. The same holds for a file replaced on Amazon S3
+  (`s3fs`) or Google Cloud Storage (`gcsfs` 2026.7 or later).
 - **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
   encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
   whose members' data alone is encrypted it was `True` and is now `False`: use

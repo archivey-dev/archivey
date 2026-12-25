@@ -253,6 +253,18 @@ def test_chains_are_read_through_fsspec(memfs: Any) -> None:
     assert "b.txt" in cached.out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the name holds a ':'")
+def test_a_one_letter_link_is_a_path_as_fsspec_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fsspec")
+    monkeypatch.chdir(tmp_path)
+    Path("a:").write_bytes(_zip_bytes({"inner.zip": _zip_bytes(TWO)}))
+    result = _run(["zip://inner.zip::a"])
+    assert result.code == EXIT_OK, result.err
+    assert "a.txt" in result.out
+
+
 def test_url_characters_are_kept_literally(memfs: Any) -> None:
     # Neither a glob nor a second name: one object whose name holds ``*`` and ``[``.
     memfs.pipe("/cli-urls/a*[1].zip", _zip_bytes(TWO))
@@ -401,6 +413,11 @@ def test_an_unlisted_backend_exception_propagates(memfs: Any) -> None:
         "/local/path.zip",
         "HTTPS://Host/A.zip?q",
         "ftp://u@h/x#y",
+        "htps://user:s3c#ret@host/a.zip",
+        "ftp://user:s3c/ret@host/a.zip",
+        "ftp://a@b:s3c#ret@host/a.zip",
+        "https://host?next=a@b.com",
+        "https://[::1]:8080/pkg@v1/a.zip",
     ],
 )
 def test_display_url_matches_the_library_policy(url: str) -> None:

@@ -89,6 +89,7 @@ from archivey.internal.backends.rar.headers import (
 from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.listing_limits import text_bytes
+from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
 from archivey.internal.timestamps import (
@@ -170,28 +171,6 @@ _RAR3_FILE_LARGE = 0x0100
 
 
 _RAR3_FILE_UNICODE = 0x0200
-
-
-def _rar3_fallback_codec(
-    raw: bytes, *, host_os: int, encoding: str | None
-) -> str | None:
-    """The codec :func:`_decode_rar3_8bit_name` decodes ``raw`` with past UTF-8: the
-    caller's fallback encoding, else cp437 or windows-1252 by host; ``None`` when
-    ``raw`` is valid UTF-8."""
-    try:
-        raw.decode("utf-8")
-    except UnicodeDecodeError:
-        pass
-    else:
-        return None
-    if encoding is not None:
-        try:
-            raw.decode(encoding, errors="surrogateescape")
-        except UnicodeError:
-            pass
-        else:
-            return encoding
-    return "cp437" if host_os in _RAR3_OEM_HOSTS else "windows-1252"
 
 
 _RAR3_FILE_SALT = 0x0400
@@ -423,8 +402,11 @@ def _decode_comment_text(raw: bytes, *, encoding: str | None) -> str:
     return text.decode("windows-1252", "surrogateescape")
 
 
-def _decode_rar3_8bit_name(raw: bytes, *, host_os: int, encoding: str | None) -> str:
+def _decode_rar3_8bit_name(
+    raw: bytes, *, host_os: int, name_fallback: NameFallback
+) -> tuple[str, str | None]:
     """Decode a RAR 1.5-4 name stored as 8-bit bytes, whose code page is not recorded.
+    Returns the text and the codec that decoded it past UTF-8, ``None`` for UTF-8.
 
     Strict UTF-8 is tried first, with or without the header's Unicode flag, because
     ``rar`` on Unix stores the locale's bytes, which today are UTF-8. The caller's
@@ -437,23 +419,22 @@ def _decode_rar3_8bit_name(raw: bytes, *, host_os: int, encoding: str | None) ->
     the evidence. UTF-16LE is never tried: almost any even-length byte string decodes as
     UTF-16LE, and a RAR3 UTF-16 name is stored in its own encoded field.
 
-    A codec ``open_archive`` accepted can still fail on these bytes (``idna``, which
-    has no ``surrogateescape``); the name then decodes as it would without one.
-    ``_decode_comment_text`` decodes an 8-bit comment in the same order; keep the two
-    in step.
+    ``_decode_comment_text`` decodes an 8-bit comment in the same order, but never by a
+    guess; keep the two in step.
     """
     try:
-        return raw.decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         pass
-    if encoding is not None:
-        try:
-            return raw.decode(encoding, errors="surrogateescape")
-        except UnicodeError:
-            pass
+    else:
+        name_fallback.note_utf8(raw, text)
+        return text, None
+    known = name_fallback.decode_path(raw)
+    if known is not None:
+        return known
     fallback = "cp437" if host_os in _RAR3_OEM_HOSTS else "windows-1252"
     # windows-1252 leaves five bytes undefined; surrogateescape keeps each one distinct.
-    return raw.decode(fallback, "surrogateescape")
+    return raw.decode(fallback, "surrogateescape"), fallback
 
 
 def _decode_rar3_unicode_name(std_name: bytes, encdata: bytes) -> str | None:
@@ -654,7 +635,7 @@ def _parse_rar3(
     volume_index: int = 0,
     max_members: int | None,
     max_metadata_bytes: int | None,
-    name_encoding: str | None = None,
+    name_fallback: NameFallback = NO_NAME_FALLBACK,
     password_proven: bool = False,
     salvage: _RarSalvage | None = None,
 ) -> RarArchive:
@@ -669,7 +650,7 @@ def _parse_rar3(
         volume_index=volume_index,
         max_members=max_members,
         max_metadata_bytes=max_metadata_bytes,
-        name_encoding=name_encoding,
+        name_fallback=name_fallback,
         password_proven=password_proven,
         salvage=salvage,
     ).run()
@@ -779,7 +760,7 @@ class _Rar3Walk:
         volume_index: int,
         max_members: int | None,
         max_metadata_bytes: int | None,
-        name_encoding: str | None,
+        name_fallback: NameFallback,
         password_proven: bool,
         salvage: _RarSalvage | None = None,
     ) -> None:
@@ -791,7 +772,7 @@ class _Rar3Walk:
         self.volume_index = volume_index
         self.max_members = max_members
         self.max_metadata_bytes = max_metadata_bytes
-        self.name_encoding = name_encoding
+        self.name_fallback = name_fallback
         # Set once an encrypted header decrypted with a matching CRC16, in this volume
         # or an earlier one of the set (the caller passes that in). The walk treats a
         # mismatch as proof of a wrong password, so a match proves the password the
@@ -1304,7 +1285,7 @@ class _Rar3Walk:
         self.resume_from = block.data_offset
         if flags & _RAR3_MAIN_COMMENT:
             self.comment = _parse_rar3_old_comment_subblocks(
-                block.hdata, crc_pos, encoding=self.name_encoding
+                block.hdata, crc_pos, encoding=self.name_fallback.codec
             )
         _seek_after_packed(self.source, block.data_offset, block.add_size)
 
@@ -1434,7 +1415,7 @@ class _Rar3Walk:
             # (FILE_VERSION) are kept as members.
             if block.flags & _RAR3_FILE_COMMENT:
                 member.comment = _parse_rar3_old_comment_subblocks(
-                    block.hdata, crc_pos, encoding=self.name_encoding
+                    block.hdata, crc_pos, encoding=self.name_fallback.codec
                 )
             if self.past_damage:
                 # Confirmed by the position after its data: the walk goes on there,
@@ -1649,15 +1630,21 @@ class _Rar3Walk:
         self, block: _Rar3Block
     ) -> tuple[RarMemberInfo | None, int]:
         """A ``FILE`` or ``SUB`` header's fields and where its CRC stops; ``None``
-        fields when they do not parse under a CRC that fails."""
+        fields when they do not parse under a CRC that fails.
+
+        Under ``fallback_encoding="auto"`` only a header whose CRC matches is guessed
+        from or guessed for. The bytes of any other may be a wrong password's output
+        or a search's false hit, and would mislead the guess for the real names.
+        """
         flags = block.flags
         hdata = block.hdata
         header_size = block.header_size
         # FILE header re-reads pack_size as first field when LONG_BLOCK was set.
         file_pos = block.pos - 4 if (flags & _RAR3_LONG_BLOCK) else block.pos
         member: RarMemberInfo | None = None
-        try:
-            member, crc_pos = _parse_rar3_file_header(
+
+        def parse(name_fallback: NameFallback) -> tuple[RarMemberInfo, int]:
+            return _parse_rar3_file_header(
                 hdata,
                 file_pos,
                 flags=flags,
@@ -1666,8 +1653,18 @@ class _Rar3Walk:
                 data_offset=block.data_offset,
                 volume_index=self.volume_index,
                 is_service=(block.block_type == _RAR3_SUB),
-                name_encoding=self.name_encoding,
+                name_fallback=name_fallback,
             )
+
+        guesses = self.name_fallback.guesses
+        try:
+            member, crc_pos = parse(NO_NAME_FALLBACK if guesses else self.name_fallback)
+            if (
+                guesses
+                and not member.filename.isascii()
+                and block.header_crc == _crc32(hdata[2:crc_pos]) & 0xFFFF
+            ):
+                member, crc_pos = parse(self.name_fallback)
         except CorruptionError:
             # The fields are parsed before the CRC can be checked, since they
             # say how many bytes it covers. A field that does not parse in a
@@ -1764,7 +1761,9 @@ class _Rar3Walk:
         if member.is_stored:
             if not _comment_digest_matches(member, raw):
                 return
-            cmt = decode_rar3_cmt_text(raw, utf16=utf16, encoding=self.name_encoding)
+            cmt = decode_rar3_cmt_text(
+                raw, utf16=utf16, encoding=self.name_fallback.codec
+            )
         else:
             # Compressed: ``unrar`` decodes it in the reader layer, as it
             # does a compressed RAR 1.5-2.x comment, once the listing
@@ -1844,7 +1843,7 @@ class _Rar3Name(NamedTuple):
 
 
 def _decode_rar3_name(
-    name: bytes, *, flags: int, host_os: int, name_encoding: str | None
+    name: bytes, *, flags: int, host_os: int, name_fallback: NameFallback
 ) -> _Rar3Name:
     """Decode a RAR 1.5-4 name field.
 
@@ -1860,20 +1859,16 @@ def _decode_rar3_name(
         decoded = _decode_rar3_unicode_name(orig_filename, name[nul + 1 :])
         if not decoded:
             # ``unrar`` falls back to the 8-bit field on an empty decode too.
-            filename = _decode_rar3_8bit_name(
-                orig_filename, host_os=host_os, encoding=name_encoding
-            )
-            fallback_encoding = _rar3_fallback_codec(
-                orig_filename, host_os=host_os, encoding=name_encoding
+            filename, fallback_encoding = _decode_rar3_8bit_name(
+                orig_filename, host_os=host_os, name_fallback=name_fallback
             )
         else:
             unicode_name = decoded
             filename = _fix_rar3_astral_truncation(decoded, orig_filename)
     else:
         orig_filename = name
-        filename = _decode_rar3_8bit_name(name, host_os=host_os, encoding=name_encoding)
-        fallback_encoding = _rar3_fallback_codec(
-            name, host_os=host_os, encoding=name_encoding
+        filename, fallback_encoding = _decode_rar3_8bit_name(
+            name, host_os=host_os, name_fallback=name_fallback
         )
     return _Rar3Name(filename, orig_filename, unicode_name, fallback_encoding)
 
@@ -1888,7 +1883,7 @@ def _parse_rar3_file_header(
     data_offset: int,
     volume_index: int,
     is_service: bool,
-    name_encoding: str | None = None,
+    name_fallback: NameFallback = NO_NAME_FALLBACK,
 ) -> tuple[RarMemberInfo, int]:
     """Build the member a RAR 1.5-4 FILE or SUB header describes.
 
@@ -1926,7 +1921,7 @@ def _parse_rar3_file_header(
     name, pos = _load_bytes(hdata, name_size, pos)
     name_end = pos
     filename, orig_filename, unicode_name, fallback_encoding = _decode_rar3_name(
-        name, flags=flags, host_os=host_os, name_encoding=name_encoding
+        name, flags=flags, host_os=host_os, name_fallback=name_fallback
     )
     filename = filename.replace("\\", "/").rstrip("/")
     is_directory = (flags & _RAR3_FILE_DIRECTORY) == _RAR3_FILE_DIRECTORY
