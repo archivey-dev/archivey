@@ -96,15 +96,17 @@ def test_bytes_after_the_program_are_reported(
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_a_certificate_table_past_the_file_hides_nothing(fmt: ArchiveFormat) -> None:
     """The program's headers name a table larger than the file: it is no table."""
+    # Built once: a ZIP built again in a later second holds another time.
+    payload = _payload(fmt)
     program, _ = pe_with_resources(
-        [_payload(fmt), _ICON], after_resources=_RELOC, certificate_size=8
+        [payload, _ICON], after_resources=_RELOC, certificate_size=8
     )
     end = len(program) - 8
     data = bytearray(program[:end] + b"\0\0JUNK")
     entry = data.index(struct.pack("<II", end, 8))
     struct.pack_into("<I", data, entry + 4, 10**9)
     (at,) = _trailing(bytes(data), fmt, forced=True)
-    assert data[data.index(_payload(fmt)) + len(_payload(fmt)) + at :] == b"JUNK"
+    assert data[data.index(payload) + len(payload) + at :] == b"JUNK"
 
 
 @pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
