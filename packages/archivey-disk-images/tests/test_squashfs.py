@@ -1424,8 +1424,8 @@ def test_lz4_turned_off_by_the_policy_reads_as_not_installed_at_open() -> None:
 
 
 def test_lz4_excluded_as_a_method_is_refused_at_open() -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZ4}))
-    with pytest.raises(UnsupportedFeatureError, match="LZ4"):
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm("lz4")}))
+    with pytest.raises(UnsupportedFeatureError, match="'lz4'"):
         open_archive(DATA / "lz4.sqfs", config=config)
 
 

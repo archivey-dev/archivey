@@ -74,10 +74,9 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     MemberType,
-    SquashfsExtra,
     StreamFormat,
 )
-from archivey_disk_images import SQUASHFS
+from archivey_disk_images import SQUASHFS, SquashfsExtra
 
 MAGIC = b"hsqs"
 _SWAPPED_MAGIC = b"sqsh"  # big-endian images, written by SquashFS 3 and older
@@ -112,9 +111,9 @@ _DECODED_AS: dict[str, CompressionAlgorithm | StreamFormat] = {
     "xz": StreamFormat.XZ,
     "zstd": CompressionAlgorithm.ZSTD,
     # Raw LZO1X, which archivey decodes with compress-utils, or in Python.
-    "lzo": CompressionAlgorithm.LZO,
+    "lzo": CompressionAlgorithm("lzo"),
     # One raw LZ4 block, with no frame, in a block call.
-    "lz4": CompressionAlgorithm.LZ4,
+    "lz4": CompressionAlgorithm("lz4"),
 }
 
 # Inode types; an extended type is the basic one plus 7.

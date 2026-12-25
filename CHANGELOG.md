@@ -128,9 +128,10 @@ line. How to write the entry: see
   that ships it, and is neither an `ArchiveyError` nor an `ArchiveyUsageError`, so it is
   not mistaken for a damaged archive or for a mistake in your code.
 - `archivey.types.ExtraKey` and a constant for every key of `ArchiveMember.extra` and
-  `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
-  `archivey.types`. A type checker knows the value's type from a subscript and, new,
-  from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+  `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE` and so on in `archivey.types`, and for a
+  format that a package reads, in the package (`archivey_package_formats.DebExtra`). A
+  type checker knows the value's type from a subscript and, new, from `.get()`. A plugin
+  makes its own and lists them in its handler's `extra_keys`.
 - `FormatDetectionError.unavailable_tiers` lists the detection steps that were skipped
   or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
   that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
@@ -340,6 +341,13 @@ line. How to write the entry: see
 
 - `FormatPolicy(plugins=)` and `FormatPolicy.plugins`, which go in the next minor
   release: `plugins=False` is `providers={"archivey"}`.
+- The `CompressionAlgorithm` constants of the methods that only a package decodes now:
+  `LZ4`, `BROTLI`, `LZO`, `BZIP3`, `SNAPPY`, `SHRINK`, `IMPLODE`, `REDUCE`,
+  `DCL_IMPLODE`, `LZH`, `ARJ_FAST`, `LZW`, `LZX`, `QUANTUM`, `LZFSE`, `LZVN` and `ADC`.
+  They go in the next minor release. Write the name, `CompressionAlgorithm("lz4")`,
+  which equals the constant and works in `FormatPolicy(exclude=)` whether the package is
+  installed or not. `repr()` and the messages that name one of these methods now show
+  that spelling.
 
 ### Removed
 

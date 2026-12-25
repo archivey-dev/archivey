@@ -109,12 +109,11 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
-    IsoExtra,
     MemberExtra,
     MemberType,
     StreamFormat,
 )
-from archivey_disk_images import ISO
+from archivey_disk_images import ISO, IsoExtra
 from archivey_disk_images.cd_sectors import (
     PROBE_SIZE,
     RAW_SECTOR_SYNC,

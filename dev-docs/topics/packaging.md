@@ -95,7 +95,9 @@ What is read without a program, and with which options, is in
 | Such a package has archivey's version and is published with it. It needs that minor of archivey (`~=`) and no other package | A user never has to find out which versions go together |
 | `[recommended]` and `[free-threaded]` bring it, and so do `[all]` and `archivey-cli`. No extra is named after a package | It is installed alone by its own name |
 | `[bzip3]` brings `archivey-compressors` with the library | An extra has to make its format open |
-| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) work for one minor release after the move, with a `DeprecationWarning` that names the package | [DR-12a](../design-rules.md) |
+| A package defines what only its formats have: a constant for each format, and a class with the format's keys of `extra` (`archivey_dmg.DmgExtra`) | A third party's package does the same, since archivey cannot hold its names |
+| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) or a method that only a package decodes (`CompressionAlgorithm.LZFSE`) work for one minor release after the move, with a `DeprecationWarning` that names the package. `OptionalLibrary` keeps its constants | [DR-12a](../design-rules.md). archivey's own extras install every library that `OptionalLibrary` names |
+| `FormatPolicy(exclude=)` takes such a method by its name (`CompressionAlgorithm("lzfse")`), whether the package is installed or not | A policy reads the same on every install |
 
 **What can be imported**
 

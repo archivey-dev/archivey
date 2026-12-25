@@ -2536,7 +2536,7 @@ def test_lz4_7z_fixture_reads_members() -> None:
         assert files["setup.py"].size == 559
         assert files["scripts/py7zr"].size == 111
         for member in files.values():
-            assert CompressionAlgorithm.LZ4 in {
+            assert CompressionAlgorithm("lz4") in {
                 method.algo for method in member.compression
             }
             data = archive.read(member)

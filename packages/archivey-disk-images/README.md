@@ -28,7 +28,8 @@ A SquashFS image may need more, depending on how it was compressed:
 `backports.zstd` for Zstandard before Python 3.14. LZO is read 20 to 30 times faster
 with `compress-utils`. `pip install "archivey[recommended]"` brings those, this package
 and archivey's other optional parts. Where a call takes a format, use
-`archivey_disk_images.ISO` or `.SQUASHFS`.
+`archivey_disk_images.ISO` or `.SQUASHFS`. `IsoExtra` and `SquashfsExtra`, beside them,
+have the keys the readers add to `extra`.
 
 It is released together with archivey, under the same version number. The [formats
 page](https://archivey-dev.github.io/archivey/formats/) says what is supported.

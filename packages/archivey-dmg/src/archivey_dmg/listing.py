@@ -34,10 +34,9 @@ from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
     ArchiveMember,
-    DmgExtra,
     MemberType,
 )
-from archivey_dmg import apfs, hfsplus
+from archivey_dmg import DmgExtra, apfs, hfsplus
 from archivey_dmg.udif import UdifImage, detail_of
 
 

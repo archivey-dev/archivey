@@ -385,16 +385,10 @@ enum archivey.types.AbortOn
 value archivey.types.AbortOn.BLOCKED_MEMBER = 'blocked_member'
 value archivey.types.AbortOn.NAME_COLLISION = 'name_collision'
 value archivey.types.AbortOn.NAME_SANITIZED = 'name_sanitized'
-class archivey.types.ArExtra()
-field archivey.types.ArExtra.DIALECT: Final
-field archivey.types.ArExtra.SYMBOL_TABLE: Final
 reexport archivey.types.ArchiveFormat = archivey.ArchiveFormat
 reexport archivey.types.ArchiveInfo = archivey.ArchiveInfo
 class archivey.types.ArchiveInfoExtra(_ExtraBag)
 reexport archivey.types.ArchiveMember = archivey.ArchiveMember
-class archivey.types.ArjExtra()
-field archivey.types.ArjExtra.FILE_TYPE: Final
-field archivey.types.ArjExtra.METHOD: Final
 alias archivey.types.BackendKindStr = Literal['reader', 'codec', 'library', 'program']
 class archivey.types.BackendUse()
 init archivey.types.BackendUse(kind: BackendKindStr, name: str, used_for: str, path: str | None = None) -> None
@@ -411,30 +405,30 @@ value archivey.types.CompressionAlgorithm.BZIP2 = 'bzip2'
 value archivey.types.CompressionAlgorithm.LZMA = 'lzma'
 value archivey.types.CompressionAlgorithm.LZMA2 = 'lzma2'
 value archivey.types.CompressionAlgorithm.ZSTD = 'zstd'
-value archivey.types.CompressionAlgorithm.LZ4 = 'lz4'
-value archivey.types.CompressionAlgorithm.BROTLI = 'brotli'
 value archivey.types.CompressionAlgorithm.PPMD = 'ppmd'
 value archivey.types.CompressionAlgorithm.XZ = 'xz'
 value archivey.types.CompressionAlgorithm.BCJ = 'bcj'
 value archivey.types.CompressionAlgorithm.BCJ2 = 'bcj2'
 value archivey.types.CompressionAlgorithm.DELTA = 'delta'
-value archivey.types.CompressionAlgorithm.SHRINK = 'shrink'
-value archivey.types.CompressionAlgorithm.IMPLODE = 'implode'
-value archivey.types.CompressionAlgorithm.REDUCE = 'reduce'
-value archivey.types.CompressionAlgorithm.DCL_IMPLODE = 'dcl_implode'
-value archivey.types.CompressionAlgorithm.LZO = 'lzo'
-value archivey.types.CompressionAlgorithm.LZX = 'lzx'
-value archivey.types.CompressionAlgorithm.LZH = 'lzh'
-value archivey.types.CompressionAlgorithm.ARJ_FAST = 'arj_fast'
-value archivey.types.CompressionAlgorithm.QUANTUM = 'quantum'
 value archivey.types.CompressionAlgorithm.RAR = 'rar'
-value archivey.types.CompressionAlgorithm.LZW = 'lzw'
-value archivey.types.CompressionAlgorithm.BZIP3 = 'bzip3'
-value archivey.types.CompressionAlgorithm.SNAPPY = 'snappy'
-value archivey.types.CompressionAlgorithm.LZFSE = 'lzfse'
-value archivey.types.CompressionAlgorithm.LZVN = 'lzvn'
-value archivey.types.CompressionAlgorithm.ADC = 'adc'
 value archivey.types.CompressionAlgorithm.UNKNOWN = 'unknown'
+attribute archivey.types.CompressionAlgorithm.ADC = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.ARJ_FAST = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.BROTLI = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.BZIP3 = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.DCL_IMPLODE = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.IMPLODE = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZ4 = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZFSE = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZH = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZO = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZVN = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZW = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.LZX = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.QUANTUM = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.REDUCE = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.SHRINK = <_MovedConstant>
+attribute archivey.types.CompressionAlgorithm.SNAPPY = <_MovedConstant>
 property archivey.types.CompressionAlgorithm.name: str
 property archivey.types.CompressionAlgorithm.value: str
 class archivey.types.CompressionMethod()
@@ -443,8 +437,6 @@ field archivey.types.CompressionMethod.algo: CompressionAlgorithm
 field archivey.types.CompressionMethod.level: int | None = None
 field archivey.types.CompressionMethod.properties: bytes | None = None
 reexport archivey.types.ContainerFormat = archivey.ContainerFormat
-class archivey.types.CpioExtra()
-field archivey.types.CpioExtra.VARIANT: Final
 class archivey.types.CreateSystem(Enum)
 enum archivey.types.CreateSystem
 value archivey.types.CreateSystem.FAT = 0
@@ -468,21 +460,6 @@ value archivey.types.CreateSystem.TANDEM = 17
 value archivey.types.CreateSystem.OS_400 = 18
 value archivey.types.CreateSystem.OS_X_DARWIN = 19
 value archivey.types.CreateSystem.UNKNOWN = 255
-class archivey.types.DebExtra()
-field archivey.types.DebExtra.ARCHITECTURE: Final
-field archivey.types.DebExtra.PACKAGE: Final
-field archivey.types.DebExtra.VERSION: Final
-class archivey.types.DmgExtra()
-field archivey.types.DmgExtra.APFS_VOLUMES: Final
-field archivey.types.DmgExtra.CODE_SIGNATURE: Final
-field archivey.types.DmgExtra.ENCRYPTION: Final
-field archivey.types.DmgExtra.FILESYSTEM: Final
-field archivey.types.DmgExtra.PARTITION_SCHEME: Final
-field archivey.types.DmgExtra.RESOURCE_FORK_SIZE: Final
-field archivey.types.DmgExtra.RUN_CODECS: Final
-field archivey.types.DmgExtra.VOLUMES: Final
-field archivey.types.DmgExtra.VOLUME_NAME: Final
-field archivey.types.DmgExtra.XATTRS: Final
 constant archivey.types.EXTRA_ALTERNATE_RAW_NAME = 'alternate_raw_name'
 constant archivey.types.EXTRA_IS_FILE_COPY = 'is_file_copy'
 constant archivey.types.EXTRA_IS_JUNCTION = 'is_junction'
@@ -549,25 +526,6 @@ value archivey.types.HashAlgorithm.SHA224 = 'sha224'
 value archivey.types.HashAlgorithm.SHA256 = 'sha256'
 value archivey.types.HashAlgorithm.SHA384 = 'sha384'
 value archivey.types.HashAlgorithm.SHA512 = 'sha512'
-class archivey.types.IsoExtra()
-field archivey.types.IsoExtra.NAMESPACE: Final
-field archivey.types.IsoExtra.VERSION: Final
-class archivey.types.LhaExtra()
-field archivey.types.LhaExtra.HEADER_LEVEL: Final
-field archivey.types.LhaExtra.MAC_CREATOR: Final
-field archivey.types.LhaExtra.MAC_TYPE: Final
-field archivey.types.LhaExtra.METHOD: Final
-field archivey.types.LhaExtra.OS_ID: Final
-class archivey.types.LzopExtra()
-field archivey.types.LzopExtra.ORIGINAL_FILENAME: Final
-class archivey.types.MakeselfExtra()
-field archivey.types.MakeselfExtra.COMPRESSION: Final
-field archivey.types.MakeselfExtra.ENCRYPTION: Final
-field archivey.types.MakeselfExtra.LABEL: Final
-field archivey.types.MakeselfExtra.PAYLOADS: Final
-field archivey.types.MakeselfExtra.SCRIPT: Final
-field archivey.types.MakeselfExtra.SIGNED: Final
-field archivey.types.MakeselfExtra.TARGET_DIR: Final
 class archivey.types.MemberExtra(_ExtraBag)
 alias archivey.types.MemberFilter = Callable[[ArchiveMember], ArchiveMember | None]
 reexport archivey.types.MemberType = archivey.MemberType
@@ -624,15 +582,6 @@ field archivey.types.RarExtra.FILE_VERSION: Final
 field archivey.types.RarExtra.TWEAKED_BLAKE2SP: Final
 field archivey.types.RarExtra.TWEAKED_CRC32: Final
 field archivey.types.RarExtra.VOLUME_COUNT: Final
-class archivey.types.RpmExtra()
-field archivey.types.RpmExtra.ARCH: Final
-field archivey.types.RpmExtra.EPOCH: Final
-field archivey.types.RpmExtra.NAME: Final
-field archivey.types.RpmExtra.PAYLOAD_COMPRESSOR: Final
-field archivey.types.RpmExtra.RELEASE: Final
-field archivey.types.RpmExtra.SIGNED: Final
-field archivey.types.RpmExtra.SOURCE: Final
-field archivey.types.RpmExtra.VERSION: Final
 class archivey.types.SevenZExtra()
 field archivey.types.SevenZExtra.VOLUME_COUNT: Final
 class archivey.types.SourceProgress()
@@ -648,9 +597,6 @@ field archivey.types.SourceProgress.request_received: int | None = None
 field archivey.types.SourceProgress.request_start: int | None = None
 field archivey.types.SourceProgress.requests: int | None = None
 field archivey.types.SourceProgress.size: int | None
-class archivey.types.SquashfsExtra()
-field archivey.types.SquashfsExtra.BLOCK_SIZE: Final
-field archivey.types.SquashfsExtra.COMPRESSOR: Final
 reexport archivey.types.StreamFormat = archivey.StreamFormat
 class archivey.types.TarExtra()
 field archivey.types.TarExtra.DEVMAJOR: Final

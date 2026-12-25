@@ -68,20 +68,9 @@ name](opening.md#members-with-the-same-name).
 ::: archivey.types.EXTRA_SIZE_MOD_2_32
 ::: archivey.types.EXTRA_SPECIAL_FILE_TYPE
 ::: archivey.types.EXTRA_RAR_EXTRACT_VERSION
-::: archivey.types.ArExtra
-::: archivey.types.ArjExtra
-::: archivey.types.CpioExtra
-::: archivey.types.DebExtra
-::: archivey.types.DmgExtra
 ::: archivey.types.GzipExtra
-::: archivey.types.IsoExtra
-::: archivey.types.LhaExtra
-::: archivey.types.LzopExtra
-::: archivey.types.MakeselfExtra
 ::: archivey.types.RarExtra
-::: archivey.types.RpmExtra
 ::: archivey.types.SevenZExtra
-::: archivey.types.SquashfsExtra
 ::: archivey.types.TarExtra
 ::: archivey.types.UuExtra
 ::: archivey.types.ZipExtra
@@ -97,6 +86,18 @@ See [Format](opening.md#format).
 ::: archivey.types.CompressionMethod
 ::: archivey.types.CompressionAlgorithm
 ::: archivey.types.CreateSystem
+
+## Format packages
+
+Each package has a constant for every format it reads, and a class with the keys that format adds to
+`ArchiveMember.extra` or `ArchiveInfo.extra`. They import from the package, which `[recommended]`
+installs. See [Formats and extras](formats.md).
+
+::: archivey_compressors
+::: archivey_disk_images
+::: archivey_dmg
+::: archivey_legacy_formats
+::: archivey_package_formats
 
 ## Extraction
 

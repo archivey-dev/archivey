@@ -14,9 +14,12 @@ bzip3 ``bzip3``. The constants are for a call that names the format::
 
 from __future__ import annotations
 
-from archivey import ArchiveFormat, ContainerFormat, StreamFormat
+from typing import Final
 
-__all__ = ["BROTLI", "BZIP3", "LZ4", "LZOP", "MOZLZ4", "SNAPPY"]
+from archivey import ArchiveFormat, ContainerFormat, StreamFormat
+from archivey.types import ExtraKey
+
+__all__ = ["BROTLI", "BZIP3", "LZ4", "LZOP", "MOZLZ4", "SNAPPY", "LzopExtra"]
 
 LZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lz4"))
 """An LZ4 file (``.lz4``), frames or the older legacy format. Needs ``lz4``."""
@@ -45,3 +48,10 @@ SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("sz"))
 ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or ``crc32c``
 speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no signature and are not
 read."""
+
+
+class LzopExtra:
+    """The keys of ``ArchiveMember.extra`` for a ``.lzo`` file."""
+
+    ORIGINAL_FILENAME: Final = ExtraKey[str]("lzop.original_filename")
+    """The name the lzop header stores, as ``gzip.original_filename`` is for gzip."""
