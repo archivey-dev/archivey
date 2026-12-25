@@ -21,7 +21,8 @@ line. How to write the entry: see
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
-  to. The members an undamaged index leaves out carry the new
+  to. Where a member's own header disagrees with the index on its name, size or CRC-32,
+  both are listed. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
 - Salvage mode reads a damaged `.bz2`, `.lz4`, multi-block `.xz`, multi-member `.gz` or

@@ -1426,10 +1426,28 @@ only:
 - members the directory of an intact archive leaves out: an archive with another one
   appended, an entry deleted from the directory alone, members after the end record.
 
-The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`. An archive
-with an entry whose local header cannot be read counts as damaged. Bytes searched with
-no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact archive too, so
-an APK's signing block gives one.
+It also lists the local header of a member whose directory entry disagrees with it
+(`_second_copy`, `method="second_copy"`), next to the listed one: another name, CRC-32,
+size, or encryption. The default goes by the directory, and either copy may be the
+damaged or the planted one. When the local header holds its own CRC-32 and sizes, a
+damaged one in the directory then still leaves one copy that reads. A bit-3 member's
+local header holds neither, so only its name and encryption can disagree, and its data
+descriptor is not compared: a damaged CRC or size in its entry gives no second copy. The
+two are not a disagreement when the names differ only in encoding, separator or Unicode
+form, when a writer left a field zero in one of them, or when only the method differs (a
+read goes by the local one anyway). WinZip AES against anything else, or two WinZip AES
+records that differ, is a difference in encryption, as for a read. A member both headers
+mark with strong encryption is not compared, since that can mask the local one's fields;
+the mark in one of them alone is a disagreement. None of 476 ZIP, JAR and wheel files on
+a build machine had such a pair.
+
+The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`; a second copy
+carries the one that fits its archive. The listing decides which: an archive counts as
+damaged when the default's listing raises, or when an entry's local header cannot be
+read. A CRC-32 or size that only a read of the data checks does not count, so the second
+copy of a member with a damaged CRC-32 in the directory is `MEMBER_HIDDEN`. Bytes
+searched with no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact
+archive too, so an APK's signing block gives one.
 
 A local header has no checksum. What follows the data confirms it: a ZIP record, the end
 of the searched bytes, or for stored data its CRC-32. Only stored data is worth a CRC
@@ -1829,7 +1847,7 @@ not move.
 | Spanned set with a part missing names it; its last part alone, an explicit list of the wrong length or out of order (the archive starting inside the join, or the end record not in the last part), and an unjoinable segment are `TruncatedError`; the message for parts out of order says so |
 | A numbered part that is not on disk is `FileNotFoundError`, not an incomplete set |
 | Split checks do not fire on single-volume archives |
-| Salvage: intact archives read the same, hidden and past-damage members are listed and read, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
+| Salvage: intact archives read the same, hidden and past-damage members are listed and read, a local header that disagrees with its entry is listed too, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
 | `7z -v` set joined, read across a part boundary, opened from any part |
 | Numbered-part discovery, ordering and gap rejection, `.zNN` left alone |
 | Joiner caches a few Path handles, cursor on sequential read |
