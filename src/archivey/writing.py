@@ -1,0 +1,569 @@
+"""Create archives and compressed files.
+
+**Experimental.** Every name in this module is outside the stability policy: any release
+may change or remove it, a patch release included, with no deprecation warning first.
+
+:func:`create_archive` starts a TAR, plain or compressed, and returns an
+:class:`ArchiveWriter` to add members to. :func:`create_stream` compresses one stream of
+bytes (gzip, bzip2, xz or zstd).
+
+Both write to a path or to a binary stream such as a pipe, and both follow the same rule
+on failure: output that looks complete is complete. A path gets its file only when
+everything was written, so a failed write leaves an older file there untouched. A stream
+is left with output that readers refuse.
+
+The same calls give the same bytes. Nothing written holds the current time, the user or
+the machine. Compressed bytes do depend on the version of the compression library.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import warnings
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+
+from archivey.config import ArchiveyConfig
+from archivey.diagnostics import (
+    DiagnosticCode,
+    DiagnosticSummary,
+    MemberMetadataDroppedContext,
+)
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    UnsupportedFeatureError,
+    _UsageTypeError,
+    _UsageValueError,
+)
+from archivey.internal.arg_checks import (
+    check_bool,
+    check_config,
+    check_instance,
+    describe_value,
+)
+from archivey.internal.diagnostics_collector import collector_from_config
+from archivey.internal.format_args import (
+    coerce_archive_format,
+    coerce_stream_or_archive_format,
+)
+from archivey.internal.overrides import override
+from archivey.internal.writing.destination import (
+    coerce_overwrite,
+    destination_path,
+    open_destination,
+)
+from archivey.internal.writing.encoders import EncodedOutput, stream_encoder
+from archivey.internal.writing.names import checked_name
+from archivey.internal.writing.tar import TarWriteBackend
+from archivey.internal.writing.writer import MemberWriter, bytes_chunks, stream_chunks
+from archivey.terminal import quoted
+from archivey.types import (
+    ArchiveFormat,
+    ArchiveMember,
+    ContainerFormat,
+    MemberType,
+    StreamFormat,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from os import PathLike
+    from types import TracebackType
+    from typing import BinaryIO, Final, Self
+
+    from archivey.internal.diagnostics_collector import (
+        DiagnosticCollector,
+        DiagnosticScope,
+    )
+    from archivey.internal.writing.backend import WriteBackend
+
+__all__ = ["ArchiveWriter", "create_archive", "create_stream"]
+
+_Level = int | Literal["fast", "default", "max"]
+_FormatT = TypeVar("_FormatT", ArchiveFormat, StreamFormat)
+_Data = bytes | bytearray | memoryview
+
+_ARCHIVE_SUFFIXES: Final[Mapping[str, ArchiveFormat]] = {
+    ".tar": ArchiveFormat.TAR,
+    ".tar.gz": ArchiveFormat.TAR_GZ,
+    ".tgz": ArchiveFormat.TAR_GZ,
+    ".tar.bz2": ArchiveFormat.TAR_BZ2,
+    ".tbz2": ArchiveFormat.TAR_BZ2,
+    ".tbz": ArchiveFormat.TAR_BZ2,
+    ".tar.xz": ArchiveFormat.TAR_XZ,
+    ".txz": ArchiveFormat.TAR_XZ,
+    ".tar.zst": ArchiveFormat.TAR_ZST,
+    ".tzst": ArchiveFormat.TAR_ZST,
+}
+_STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
+    ".gz": StreamFormat.GZIP,
+    ".tgz": StreamFormat.GZIP,
+    ".bz2": StreamFormat.BZIP2,
+    ".tbz2": StreamFormat.BZIP2,
+    ".tbz": StreamFormat.BZIP2,
+    ".xz": StreamFormat.XZ,
+    ".txz": StreamFormat.XZ,
+    ".zst": StreamFormat.ZSTD,
+    ".tzst": StreamFormat.ZSTD,
+}
+
+
+def _format_from_name(
+    dest: object, suffixes: Mapping[str, _FormatT], *, call: str
+) -> _FormatT:
+    path = destination_path(dest, call=call)
+    if path is None:
+        raise _UsageValueError(f"{call} needs format= when it writes to a stream.")
+    name = os.path.basename(path).lower()
+    for suffix in sorted(suffixes, key=len, reverse=True):
+        # The suffix alone, as in ".tar", is a hidden file's whole name.
+        if name.endswith(suffix) and name != suffix:
+            return suffixes[suffix]
+    raise _UsageValueError(
+        f"{call} cannot tell the format from the name {quoted(os.path.basename(path))}."
+        f" Pass format=, or use one of the endings {', '.join(suffixes)}."
+    )
+
+
+def create_archive(
+    dest: str | PathLike[str] | BinaryIO,
+    format: ArchiveFormat | str | None = None,
+    *,
+    level: _Level = "default",
+    overwrite: Literal["error", "replace"] = "error",
+    reproducible: bool = False,
+    config: ArchiveyConfig | None = None,
+) -> ArchiveWriter:
+    """Start an archive at ``dest`` and return the :class:`ArchiveWriter` that fills it.
+
+    ```python with create_archive("backup.tar.gz") as archive:
+        archive.add_bytes("notes/hello.txt", b"hello\\n")
+    ```
+
+    ``dest`` is a path, or a writable binary stream, which is never closed, sought or
+    read. ``format`` is taken from the path's ending when left out; a stream needs it.
+    TAR can be written plain or with gzip, bzip2, xz or zstd compression.
+
+    ``level`` is a number the compression method knows, or ``"fast"``, ``"default"`` or
+    ``"max"``.
+
+    ``overwrite`` says what to do when a file is already at the path: raise
+    ``FileExistsError``, or ``"replace"`` it once the new archive is complete.
+
+    ``reproducible`` removes what differs between two machines packing the same files:
+    every time becomes ``SOURCE_DATE_EPOCH`` from the environment (1980-01-01 when
+    unset), owners are cleared, and permissions become 0644 or 0755.
+
+    ``config`` sets the diagnostic policy; see ``ArchiveWriter.diagnostics``.
+    """
+    call = "create_archive()"
+    replace = coerce_overwrite(overwrite, call=call)
+    check_bool(reproducible, call=f"{call} reproducible=")
+    if config is not None:
+        check_config(config, call=call)
+    destination_path(dest, call=call)
+    fmt = coerce_archive_format(format, call=call, allow_none=True)
+    if fmt is None:
+        fmt = _format_from_name(dest, _ARCHIVE_SUFFIXES, call=call)
+    if fmt.container == ContainerFormat.RAW_STREAM:
+        raise _UsageValueError(
+            f"{fmt.display_name} holds one stream and no names. Use create_stream(), or "
+            f"a TAR inside it, such as {quoted('tar.' + fmt.file_extension())}."
+        )
+    if fmt.container != ContainerFormat.TAR:
+        raise UnsupportedFeatureError(
+            f"archivey cannot write {fmt.display_name} yet. It can write "
+            f"{', '.join(dict.fromkeys(f.display_name for f in _ARCHIVE_SUFFIXES.values()))}."
+        )
+    # A plain TAR compresses nothing, so any other level is a mistake worth naming.
+    encoder = stream_encoder(fmt.stream, level, call=call)
+    output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
+    backend = TarWriteBackend(output, naive_as_utc=reproducible)
+    try:
+        return ArchiveWriter._create(
+            fmt, backend, output, config or ArchiveyConfig(), reproducible=reproducible
+        )
+    except BaseException:
+        output.destination.discard()
+        raise
+
+
+class ArchiveWriter:
+    """An archive being written. :func:`create_archive` makes one.
+
+    Use it in a ``with`` block. Leaving the block finishes the archive; leaving it
+    through an exception gives the archive up, as :meth:`abort` does.
+
+    An error raised before a member's first byte is written, such as a refused name,
+    leaves the writer usable. After a member failed part-way the archive cannot be
+    completed any more: every later call raises :class:`~archivey.ArchiveyUsageError`,
+    :meth:`close` included.
+
+    A writer takes one call at a time.
+    """
+
+    _format: ArchiveFormat
+    _name: str | None
+    _collector: DiagnosticCollector
+    _scope: DiagnosticScope
+    _writer: MemberWriter
+
+    def __init__(self) -> None:
+        raise _UsageTypeError("Call create_archive() to get an ArchiveWriter.")
+
+    @classmethod
+    def _create(
+        cls,
+        fmt: ArchiveFormat,
+        backend: WriteBackend,
+        output: EncodedOutput,
+        config: ArchiveyConfig,
+        *,
+        reproducible: bool,
+    ) -> ArchiveWriter:
+        self = object.__new__(cls)
+        self._format = fmt
+        self._name = output.destination.name
+        self._collector = collector_from_config(config)
+        self._scope = self._collector.new_scope()
+        self._writer = MemberWriter(
+            backend,
+            output,
+            reproducible=reproducible,
+            report_dropped=self._report_dropped,
+        )
+        return self
+
+    @override
+    def __repr__(self) -> str:
+        return f"<ArchiveWriter {self._format.display_name} {self._name!r}>"
+
+    @property
+    def diagnostics(self) -> DiagnosticSummary:
+        """What the archive could not hold: ``MEMBER_METADATA_DROPPED`` for a member
+        that lost part of its description. A
+        :class:`~archivey.diagnostics.DiagnosticPolicy` that raises on it demands an
+        archive that loses nothing."""
+        return self._scope.summary()
+
+    def _report_dropped(self, member: ArchiveMember, fields: tuple[str, ...]) -> None:
+        with self._collector.inside(self._scope):
+            self._collector.emit(
+                code=DiagnosticCode.MEMBER_METADATA_DROPPED,
+                message=(
+                    f"{self._format.display_name} cannot hold {', '.join(fields)} of "
+                    f"{quoted(member.name)}"
+                ),
+                context=MemberMetadataDroppedContext(
+                    archive_name=self._name, member_name=member.name, fields=fields
+                ),
+            )
+
+    def add_bytes(
+        self,
+        name: str,
+        data: _Data,
+        *,
+        modified: datetime | None = None,
+        mode: int | None = None,
+    ) -> None:
+        """Add a file that holds ``data``.
+
+        ``name`` separates folders with ``/``. An absolute name, one with a ``..`` part
+        and one already in the archive are refused. Without ``modified`` the archive
+        stores no time, rather than the current one. ``mode`` holds the permission bits,
+        0644 when left out.
+        """
+        call = "add_bytes()"
+        size, chunks = bytes_chunks(data, call=call)
+        self._add_file(name, chunks, size, modified, mode, call)
+
+    def add_stream(
+        self,
+        name: str,
+        stream: BinaryIO,
+        *,
+        size: int | None = None,
+        modified: datetime | None = None,
+        mode: int | None = None,
+    ) -> None:
+        """Add a file from ``stream``, read to its end and left open.
+
+        A TAR needs ``size``, because it is written before the data. A stream that gives
+        more or fewer bytes fails the archive. The other arguments are as in
+        :meth:`add_bytes`.
+        """
+        call = "add_stream()"
+        if not callable(getattr(stream, "read", None)) or isinstance(stream, type):
+            raise _UsageTypeError(
+                f"{call} takes a readable binary stream, but got "
+                f"{describe_value(stream)}."
+            )
+        chunks = stream_chunks(stream, call=call)
+        self._add_file(name, chunks, _checked_size(size, call), modified, mode, call)
+
+    def _add_file(
+        self,
+        name: str,
+        chunks: Iterator[bytes],
+        size: int | None,
+        modified: datetime | None,
+        mode: int | None,
+        call: str,
+    ) -> None:
+        if modified is not None:
+            check_instance(modified, datetime, call=f"{call} modified=")
+        member = ArchiveMember(
+            type=MemberType.FILE,
+            name=checked_name(name, is_dir=False, call=call),
+            size=size,
+            modified=modified,
+            mode=_checked_mode(mode, call),
+        )
+        self._add(member, chunks, size, call)
+
+    def _add(
+        self,
+        member: ArchiveMember,
+        chunks: Iterator[bytes],
+        size: int | None,
+        call: str,
+    ) -> None:
+        if size is None and not self._writer.backend.unknown_size:
+            raise _UsageValueError(
+                f"{call} needs size= for {quoted(member.name)}: a TAR stores the size "
+                f"before the data."
+            )
+        self._writer.add(member, chunks, size, compression=None, level=None, call=call)
+
+    def add_member(
+        self, member: ArchiveMember, data: _Data | BinaryIO | None = None
+    ) -> None:
+        """Add ``member`` with everything the format can hold of it.
+
+        This is how folders, links and special files are added, and files with an owner
+        or more than one time. A file needs ``data``: bytes, or a stream that gives
+        ``member.size`` bytes. Nothing else takes data. A hard link's ``link_target`` is
+        the name of a file already in the archive. The name follows the rules of
+        :meth:`add_bytes`.
+
+        A member the format has no entry for, such as a socket in a TAR, raises
+        :class:`~archivey.UnsupportedFeatureError` and leaves the writer usable. A field
+        it cannot hold is left out and reported in ``diagnostics``.
+        """
+        call = "add_member()"
+        check_instance(member, ArchiveMember, call=call)
+        name = checked_name(
+            member.name, is_dir=member.type is MemberType.DIRECTORY, call=call
+        )
+        _checked_mode(member.mode, call)
+        if name != member.name:
+            member = member.replace(name=name)
+        if member.type is MemberType.FILE:
+            if data is None:
+                raise _UsageValueError(
+                    f"{call} needs data for the file {quoted(name)}."
+                )
+            if callable(getattr(data, "read", None)):
+                chunks = stream_chunks(cast("BinaryIO", data), call=call)
+                size = member.size
+            else:
+                size, chunks = bytes_chunks(data, call=call)
+            self._add(member, chunks, size, call)
+            return
+        if data is not None:
+            raise _UsageValueError(
+                f"{call} got data for {quoted(name)}, which is a {member.type.value}."
+            )
+        if member.is_link and not member.link_target:
+            raise _UsageValueError(
+                f"{call} needs a link_target for the link {quoted(name)}."
+            )
+        self._add(member, iter(()), 0, call)
+
+    def close(self) -> None:
+        """Finish the archive. The file appears at its path only now.
+
+        Raises :class:`~archivey.ArchiveyUsageError` when a member failed part-way: the
+        archive was given up then. A second call does nothing."""
+        self._writer.close()
+
+    def abort(self) -> None:
+        """Give the archive up. A path keeps what it had before; a stream is left with
+        an archive that readers refuse. Does nothing after :meth:`close`."""
+        self._writer.abort()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is None:
+            self.close()
+        else:
+            self.abort()
+
+    def __del__(self) -> None:
+        writer = getattr(self, "_writer", None)
+        if writer is not None:
+            writer.warn_unclosed(self)
+
+
+def _checked_mode(mode: object, call: str) -> int | None:
+    if mode is None:
+        return None
+    if not isinstance(mode, int) or isinstance(mode, bool):
+        raise _UsageTypeError(
+            f"{call} takes an int mode, but got {describe_value(mode)}."
+        )
+    if not 0 <= mode <= 0o7777:
+        raise _UsageValueError(
+            f"{call} takes permission bits from 0 to 0o7777 for mode, but got {mode:#o}."
+        )
+    return mode
+
+
+def _checked_size(size: object, call: str) -> int | None:
+    if size is None:
+        return None
+    if not isinstance(size, int) or isinstance(size, bool):
+        raise _UsageTypeError(
+            f"{call} takes an int size, but got {describe_value(size)}."
+        )
+    if size < 0:
+        raise _UsageValueError(f"{call} got a negative size, {size}.")
+    return size
+
+
+def create_stream(
+    dest: str | PathLike[str] | BinaryIO,
+    format: ArchiveFormat | StreamFormat | str | None = None,
+    *,
+    level: _Level = "default",
+    overwrite: Literal["error", "replace"] = "error",
+) -> BinaryIO:
+    """Start a compressed file at ``dest`` and return a stream to write the data to.
+
+    ```python with create_stream("log.txt.zst") as out:
+        shutil.copyfileobj(source, out)
+    ```
+
+    The formats are gzip, bzip2, xz and zstd. The arguments are those of
+    :func:`create_archive`.
+
+    Closing the stream finishes the file; ``dest`` itself is left open when it is a
+    stream. Leaving the ``with`` block through an exception gives the file up. Wrap the
+    result in ``io.TextIOWrapper`` only outside such a block: the wrapper closes the
+    stream before the block sees the exception, which finishes the file.
+    """
+    call = "create_stream()"
+    replace = coerce_overwrite(overwrite, call=call)
+    destination_path(dest, call=call)
+    if format is None:
+        stream = _format_from_name(dest, _STREAM_SUFFIXES, call=call)
+    else:
+        fmt = coerce_stream_or_archive_format(format, call=call)
+        if isinstance(fmt, ArchiveFormat):
+            if fmt.container != ContainerFormat.RAW_STREAM:
+                raise _UsageValueError(
+                    f"{call} writes one compressed stream. Use create_archive() for "
+                    f"{fmt.display_name}."
+                )
+            fmt = fmt.stream
+        assert fmt is not None  # Only None gives None.
+        stream = fmt
+    if stream == StreamFormat.UNCOMPRESSED:
+        raise _UsageValueError(f"{call} needs a compressed format.")
+    encoder = stream_encoder(stream, level, call=call)
+    output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
+    return cast("BinaryIO", _CompressedStream(output))
+
+
+class _CompressedStream(io.BufferedIOBase):
+    """What :func:`create_stream` returns."""
+
+    def __init__(self, output: EncodedOutput) -> None:
+        self._output = output
+        self._ended = False
+        self._failure: BaseException | None = None
+        self._size = 0
+        self.name = output.destination.name
+
+    @override
+    def writable(self) -> bool:
+        return True
+
+    @override
+    def write(self, data: Any, /) -> int:
+        if self._failure is not None:
+            self._refuse()
+        if self._ended:
+            raise ValueError("write to closed file")
+        size, chunks = bytes_chunks(data, call="write()")
+        try:
+            for chunk in chunks:
+                self._output.write(chunk)
+        except BaseException as exc:
+            self._give_up(exc)
+            raise
+        self._size += size
+        return size
+
+    @override
+    def tell(self) -> int:
+        """How many bytes were written to this stream, before compression."""
+        return self._size
+
+    def _refuse(self) -> None:
+        raise ArchiveyUsageError(
+            "Writing this stream failed, so its file cannot be completed. Start a new "
+            "one."
+        ) from self._failure
+
+    def _give_up(self, reason: BaseException | None) -> None:
+        self._failure = reason
+        if not self._ended:
+            self._ended = True
+            self._output.abandon()
+
+    @override
+    def close(self) -> None:
+        if self._failure is not None and not self.closed:
+            super().close()
+            self._refuse()
+        if not self._ended:
+            self._ended = True
+            try:
+                self._output.finish()
+            except BaseException as exc:
+                self._failure = exc
+                super().close()
+                raise
+        super().close()
+
+    @override
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        if exc_type is not None:
+            self._give_up(None)
+            super().close()
+            return
+        self.close()
+
+    @override
+    def __del__(self) -> None:
+        # The base class would close the stream, and so finish a file nobody finished.
+        if getattr(self, "_ended", True):
+            return
+        warnings.warn(f"unclosed {self!r}", ResourceWarning, source=self)
+        self._give_up(None)
+        super().close()

@@ -1,0 +1,318 @@
+"""The writer behind :class:`archivey.writing.ArchiveWriter`: order, sizes and failure.
+
+One rule runs through it: the archive is finished only when every member that was begun
+was also completed. A member that fails before its first byte is written leaves the
+writer usable. One that fails later ends it for good, whatever the caller catches.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import warnings
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, cast
+
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    UnsupportedFeatureError,
+    _UsageTypeError,
+    _UsageValueError,
+)
+from archivey.internal.arg_checks import describe_value
+from archivey.terminal import quoted
+from archivey.types import MemberType
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from types import TracebackType
+    from typing import BinaryIO
+
+    from typing_extensions import Buffer
+
+    from archivey.internal.writing.backend import WriteBackend
+    from archivey.internal.writing.encoders import EncodedOutput
+    from archivey.types import ArchiveMember, CompressionAlgorithm
+
+CHUNK = 1 << 20
+
+
+def bytes_chunks(data: object, *, call: str) -> tuple[int, Iterator[bytes]]:
+    """The size of a bytes-like object and its pieces, of at most :data:`CHUNK`."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        try:
+            data = memoryview(cast("Buffer", data))
+        except TypeError:
+            raise _UsageTypeError(
+                f"{call} takes bytes, but got {describe_value(data)}."
+            ) from None
+    view = memoryview(data).cast("B") if len(memoryview(data)) else memoryview(b"")
+    return len(view), (
+        bytes(view[at : at + CHUNK]) for at in range(0, len(view), CHUNK)
+    )
+
+
+def stream_chunks(stream: BinaryIO, *, call: str) -> Iterator[bytes]:
+    """The pieces a caller's stream gives until its end."""
+    while True:
+        data = stream.read(CHUNK)
+        if data is None:
+            raise BlockingIOError("The member's stream is non-blocking and had no data")
+        if isinstance(data, str):
+            raise _UsageTypeError(
+                f'{call} needs a binary stream, but got a text one. Open it with "rb".'
+            )
+        if not data:
+            return
+        yield bytes(data)
+
+
+def reproducible_time() -> datetime:
+    """``SOURCE_DATE_EPOCH``, or the first moment every format can store."""
+    value = os.environ.get("SOURCE_DATE_EPOCH")
+    if value is None:
+        return datetime(1980, 1, 1, tzinfo=UTC)
+    try:
+        return datetime.fromtimestamp(int(value), UTC)
+    except (ValueError, OverflowError, OSError):
+        raise _UsageValueError(
+            f"SOURCE_DATE_EPOCH must be a number of seconds since 1970, but it is "
+            f"{quoted(value)}."
+        ) from None
+
+
+class MemberWriter:
+    """Runs members through a :class:`WriteBackend`, one at a time."""
+
+    def __init__(
+        self,
+        backend: WriteBackend,
+        output: EncodedOutput,
+        *,
+        reproducible: bool,
+        report_dropped: Callable[[ArchiveMember, tuple[str, ...]], None],
+    ) -> None:
+        self.backend = backend
+        self.output = output
+        self._time = reproducible_time() if reproducible else None
+        self._report_dropped = report_dropped
+        self._types: dict[str, MemberType] = {}
+        self._lock = threading.Lock()
+        self._in_member = False
+        self._failure: BaseException | None = None
+        self._state = "open"
+
+    # -- the state every call checks ---------------------------------------------------
+
+    def __enter__(self) -> None:
+        # Not a wait: a second call can come from the member's own stream or from a
+        # diagnostic callback, where waiting would never end.
+        if not self._lock.acquire(blocking=False):
+            raise ArchiveyUsageError(
+                "This ArchiveWriter is busy with another call. Add members one at a "
+                "time, and not from inside a stream or callback the writer is using."
+            )
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._lock.release()
+
+    def _check_open(self) -> None:
+        if self._failure is not None:
+            raise ArchiveyUsageError(
+                "This ArchiveWriter failed while writing, so its archive cannot be "
+                "completed. Start a new one."
+            ) from self._failure
+        if self._state != "open":
+            raise ArchiveyUsageError("This ArchiveWriter is closed.")
+
+    def _fail(self, exc: BaseException) -> None:
+        self._failure = exc
+        self._state = "failed"
+        self._abandon()
+
+    def _abandon(self) -> None:
+        try:
+            if not self._in_member and not self.output.destination.vanishes:
+                self.backend.poison()
+        except (OSError, ValueError):
+            pass  # The destination is what failed: nothing more can be written to it.
+        finally:
+            self.output.abandon()
+
+    # -- members -----------------------------------------------------------------------
+
+    def add(
+        self,
+        member: ArchiveMember,
+        chunks: Iterator[bytes],
+        size: int | None,
+        *,
+        compression: CompressionAlgorithm | None,
+        level: object,
+        call: str,
+        keep_duplicates: bool = False,
+        size_error: Callable[[str], Exception] = _UsageValueError,
+    ) -> None:
+        """Write one member. ``size`` is ``None`` when it is not known."""
+        with self:
+            self._check_open()
+            key = member.name.rstrip("/")
+            if not keep_duplicates and key in self._types:
+                raise _UsageValueError(
+                    f"{call} got the name {quoted(member.name)} a second time."
+                )
+            refusal = self.backend.refusal(member)
+            if refusal is not None:
+                raise UnsupportedFeatureError(
+                    f"Cannot write {quoted(member.name)}: {refusal}.",
+                    member_name=member.name,
+                )
+            if (
+                member.type is MemberType.HARDLINK
+                and self._types.get(member.link_target or "") is not MemberType.FILE
+            ):
+                raise _UsageValueError(
+                    f"The hard link {quoted(member.name)} must point at a file added "
+                    f"before it, and {quoted(member.link_target or '')} is not one."
+                )
+            if self._time is not None:
+                member = _reproducible(member, self._time)
+            # The first piece is read before the header is written, so that a source
+            # that cannot be read at all costs only its own member.
+            held = next(chunks, b"")
+            if size is not None:
+                _check_size(member.name, len(held), size, size_error)
+                if not held and size:
+                    raise _short(member.name, 0, size, size_error)
+            dropped = self.backend.dropped(member)
+            if dropped:
+                self._report_dropped(member, dropped)
+            self._in_member = True
+            try:
+                self._write(member, held, chunks, size, compression, level, size_error)
+            except _NothingWritten as exc:
+                self._in_member = False
+                raise exc.error from exc.error.__cause__
+            except BaseException as exc:
+                self._fail(exc)
+                raise
+            self._in_member = False
+            self._types[key] = member.type
+
+    def _write(
+        self,
+        member: ArchiveMember,
+        held: bytes,
+        chunks: Iterator[bytes],
+        size: int | None,
+        compression: CompressionAlgorithm | None,
+        level: object,
+        size_error: Callable[[str], Exception],
+    ) -> None:
+        try:
+            self.backend.begin(member, size, compression=compression, level=level)
+        except (ArchiveyUsageError, UnsupportedFeatureError) as exc:
+            # A backend refuses only before its first byte.
+            raise _NothingWritten(exc) from exc
+        done = 0
+        # One piece is always held back. A source that checks itself does so at its end,
+        # and a member whose check failed must not be complete in the output.
+        for chunk in chunks:
+            done += len(held)
+            # Checked before the held piece goes out: a member that gives too much must
+            # not be left complete either.
+            if size is not None:
+                _check_size(member.name, done + len(chunk), size, size_error)
+            self.backend.data(held)
+            held = chunk
+        if size is not None and done + len(held) != size:
+            raise _short(member.name, done + len(held), size, size_error)
+        if held:
+            self.backend.data(held)
+        self.backend.end()
+
+    # -- the end -----------------------------------------------------------------------
+
+    def close(self) -> None:
+        with self:
+            if self._state == "closed":
+                return
+            self._check_open()
+            try:
+                self.backend.finish()
+            except BaseException as exc:
+                self._in_member = True  # An end that is half written needs no poison.
+                self._fail(exc)
+                raise
+            try:
+                self.output.finish()
+            except BaseException as exc:
+                self._failure = exc
+                self._state = "failed"
+                raise
+            self._state = "closed"
+
+    def abort(self) -> None:
+        with self:
+            if self._state == "open":
+                self._state = "closed"
+                self._abandon()
+
+    @property
+    def is_open(self) -> bool:
+        return self._state == "open"
+
+    def warn_unclosed(self, owner: object) -> None:
+        """For ``__del__``: an unclosed writer is abandoned, never finished."""
+        if self.is_open:
+            warnings.warn(f"unclosed {owner!r}", ResourceWarning, source=owner)
+            self.abort()
+
+
+class _NothingWritten(Exception):
+    """Carries a refusal out of ``_write`` past the handler that ends the writer."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
+def _check_size(
+    name: str, got: int, size: int, error: Callable[[str], Exception]
+) -> None:
+    if got > size:
+        raise error(f"{quoted(name)} has more than the {size} bytes announced for it.")
+
+
+def _short(
+    name: str, got: int, size: int, error: Callable[[str], Exception]
+) -> Exception:
+    return error(f"{quoted(name)} ended after {got} of the {size} bytes announced.")
+
+
+def _reproducible(member: ArchiveMember, moment: datetime) -> ArchiveMember:
+    """``member`` without what differs between two machines packing the same files."""
+    is_dir = member.type is MemberType.DIRECTORY
+    executable = member.mode is not None and member.mode & 0o100
+    return member.replace(
+        modified=moment,
+        accessed=None,
+        created=None,
+        ctime=None,
+        uid=0,
+        gid=0,
+        uname=None,
+        gname=None,
+        windows_attrs=None,
+        # A symlink's own mode means nothing on Linux, where it always reads as 0777.
+        mode=0o777
+        if member.type is MemberType.SYMLINK
+        else 0o755
+        if is_dir or executable
+        else 0o644,
+    )

@@ -439,7 +439,7 @@ as it's recorded, the same record the summaries keep. An exception it raises sto
 and reaches your code. An archive opened from a member with `parent=` reports to the same
 function unless you pass it one of its own.
 
-Seven codes are logged at INFO rather than as a warning, because they don't report a problem with
+Eight codes are logged at INFO rather than as a warning, because they don't report a problem with
 the archive:
 
 - `STREAM_REWIND_REDECOMPRESSES` and `SOLID_OPEN_REDECOMPRESSES` report how your code reads the
@@ -453,6 +453,7 @@ the archive:
   compare archivey with another reader.
 - `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive and archivey can't
   tell whether the file is replaced while it reads.
+- `MEMBER_METADATA_DROPPED` says what the format you write to can't hold.
 - `SALVAGE_UNAVAILABLE` says how archivey took your salvage request, not what the archive holds.
 
 `logging.basicConfig()` and the `archivey` command without `-v` show only warnings, so these print

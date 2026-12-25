@@ -65,6 +65,7 @@ PUBLIC_MODULES = (
     "archivey.diagnostics",
     "archivey.paths",
     "archivey.formats",
+    "archivey.writing",
     "archivey.speedups",
     "archivey.terminal",
     "archivey.fsspec",
@@ -91,6 +92,7 @@ OPEN_ENUMS = frozenset(
 #: callers.
 EXPERIMENTAL = (
     "archivey.formats",
+    "archivey.writing",
     "archivey.FormatPolicy.replace",
     "archivey.types.Verification",
     "archivey.ArchiveStream.verified",

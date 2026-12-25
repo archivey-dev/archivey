@@ -224,6 +224,15 @@ once archivey is installed.
     options:
       members: [reader, close]
 
+## Writing
+
+`archivey.writing` creates archives and compressed files. It is experimental: any release may change
+or remove it (see [Versioning](versioning.md)).
+
+::: archivey.writing.create_archive
+::: archivey.writing.create_stream
+::: archivey.writing.ArchiveWriter
+
 ## Display and naming helpers
 
 These live in the `archivey.terminal` and `archivey.paths` modules and are not
