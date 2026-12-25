@@ -843,9 +843,9 @@ def _decode_first_block(
 
     Only the decoder's refusal of the data fails the block: ``OSError`` and
     ``EOFError`` from ``bz2``, and archivey's ``CorruptionError``. Any other error,
-    ``MemoryError`` included, propagates as from the default decode (proof pass P2),
+    ``MemoryError`` included, propagates as from the default decode,
     and so do limit errors and errors from a caller's source. What ``draw`` raises
-    propagates as that same exception, whatever its type (review C7)."""
+    propagates as that same exception, whatever its type."""
     decomp = Bzip2BlockDecompressor(
         config.natives.bz2_decompressor,
         memory_cap=config.decoder_limits.max_decoder_memory,
