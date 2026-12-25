@@ -71,8 +71,8 @@ showed a v7 header.
 - **7z, an exception to Q16** (2026-12-01): at offset 32, a chain that the cut ends
   inside its first chunk, an uncompressed (`01`) one, is not listed, because its plain
   bytes have nothing to check. Source: [`7z.md`](../formats/7z.md) (salvage walk) and
-  [`salvage-7z/design.md`](../../openspec/changes/salvage-7z/design.md), open
-  question 3.
+  [`salvage-7z/design.md`](../../openspec/changes/archive/2026-12-22-salvage-7z/design.md),
+  open question 3.
 
 **State of `main` when §0 was written (f3a8781, 2026-11-20):** the ZIP per-member offset
 (#1413) and ISO padding (#1406) fixes were merged. Step 1 (RAR follow-size, #1323) and
@@ -804,8 +804,8 @@ the next step needs.
 | 2 | TAR and ZIP follow-size (ruled 2026-11-07); ZIP per-member offset delta (F3); ISO padding leniency (F1) | default | | small each | Done: `archive/2026-11-21-salvage-step-2-tar`, `-step-2-zip`; F3 #1413, F1 #1406 |
 | 3 | The switch, `SalvageLimits`, the diagnostics, CLI `--salvage`, the shared header-resync driver; TAR, CPIO, ar | salvage | 2 | medium-large | Built (#1756, #1767, #1768, #1774); change `salvage-mode` |
 | 3b | ZIP local-header search, hidden members (Q2) | salvage | 3 | medium | Built: `archive/2026-12-22-salvage-zip`; the CD-against-local variants (Q17) not yet |
-| 4 | RAR CRC search, lost start, later volumes | salvage | 1, 3 | medium | Built (#1769, #1871); change `salvage-rar-search` |
-| 5 | 7z: start-header repair, cut or lost end header as unnamed content | salvage | 3 | medium | Built (#1770, #1880, #1882); change `salvage-7z` |
+| 4 | RAR CRC search, lost start, later volumes | salvage | 1, 3 | medium | Built (#1769, #1871): `archive/2026-12-22-salvage-rar-search` |
+| 5 | 7z: start-header repair, cut or lost end header as unnamed content | salvage | 3 | medium | Built (#1770, #1880, #1882): `archive/2026-12-22-salvage-7z` |
 | 6 | Stream segments: bzip2, xz, multi-member gzip/BGZF, lzip, zstd, lz4; unaligned TAR on segments | salvage | 3 | large | Done: `archive/2026-12-23-salvage-stream-segments` |
 | 7 | `OnError.KEEP_PARTIAL` | both | | small | Done: `archive/2026-11-21-keep-partial-on-error` (#1715) |
 | 8 | ISO second tree and path tables; RPM digests on salvaged payloads | salvage | 3, 6 | medium | Not started |

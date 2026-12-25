@@ -135,9 +135,9 @@ def test_rapidgzip_truncation_is_reported(tmp_path: Path) -> None:
     pytest.importorskip("rapidgzip")
     full = gzip.compress(b"the quick brown fox " * 5000)
     path = _write(tmp_path, "truncated.gz", full[: len(full) // 2])
-    # Truncation must surface as a read/close error (testing-contract: "CorruptionError or
-    # TruncatedError"). Linux often soft-EOFs then empty→stdlib / ISIZE → TruncatedError;
-    # macOS often raises from rapidgzip itself (CorruptionError). Either satisfies.
+    # Truncation must surface as a read/close error (CorruptionError or TruncatedError).
+    # Linux often soft-EOFs then empty→stdlib / ISIZE → TruncatedError; macOS often
+    # raises from rapidgzip itself (CorruptionError). Either satisfies.
     with (
         pytest.raises(CorruptionError),
         open_codec_stream(Codec.GZIP, path, config=_GZ_ON) as s,

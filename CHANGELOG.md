@@ -15,6 +15,9 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
@@ -311,6 +314,12 @@ line. How to write the entry: see
   pyppmd. `backends_used` then names `archivey_speedups`, and
   `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
   that.
+- With archivey-speedups installed, Brotli decodes with its Rust decoder, at about the
+  speed of the `brotli` package, which is no longer needed then. It finds where the
+  Brotli data ends, so a `.br` file with other bytes after it reads from a pipe too, and
+  those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
+  `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
+  plugin asks for the decoder as `speedup("brotli")`.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does

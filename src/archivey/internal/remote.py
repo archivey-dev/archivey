@@ -1,9 +1,10 @@
 """Remote sources: an ``fsspec.core.OpenFile`` read through archivey's own fetch planner.
 
 ``open_archive()``, ``open_stream()`` and ``detect_format()`` accept the unentered
-object ``fsspec.open(url, **options)`` returns (``openspec`` change
-``fsspec-integration``, design D1). archivey never enters it and, unless it carries a
-``compression`` (:func:`open_decompressed`), opens no file object from it: every byte
+object ``fsspec.open(url, **options)`` returns (``dev-docs/topics/remote-archives.md``;
+the design numbers below are those of the archived ``fsspec-integration`` change).
+archivey never enters it and, unless it carries a ``compression``
+(:func:`open_decompressed`), opens no file object from it: every byte
 comes from one range request at a time on the ``OpenFile``'s file system, through
 :class:`RangeSource`, so fsspec's file caches are never in the path. Over fsspec's HTTP
 file system, when the installed fsspec has what the adapter needs, a request goes
@@ -16,7 +17,7 @@ volume of a set, all drawing on one :class:`WindowPool`) and wraps it in an
 :class:`~archivey.internal.source.ArchiveSource`, so detection and the backends read it
 as any other seekable source.
 
-A change of the object that a fetch catches stays caught (design D7): the
+A change of the object that a fetch catches stays caught: the
 :class:`RangeSource` raises :class:`~archivey.exceptions.SourceChangedError` on every later read,
 and :func:`source_change` gives the error that ends the operation, so a handler that
 takes the first one for damage to the archive cannot turn it into a result.
@@ -61,6 +62,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import re
 import sys
 import threading
 from collections.abc import Generator
@@ -172,6 +174,19 @@ def check_open_file(of: Any) -> None:
 _QUERY_DROPPED_SCHEMES = frozenset({"http", "https"})
 
 
+# A host name or a bracketed IPv6 address, with or without a port.
+_HOST_PORT = re.compile(r"(?:\[[^\]]*\]|[^:]*)(?::[0-9]*)?")
+
+
+def _split_authority(rest: str) -> tuple[str, str]:
+    """What follows ``://`` as the authority, without its ``user:password@``, and what
+    is after it."""
+    end = min(
+        (at for stop in "/?#" if (at := rest.find(stop)) != -1), default=len(rest)
+    )
+    return rest[:end].rpartition("@")[2], rest[end:]
+
+
 def display_url(url: str) -> str:
     """``url`` as archivey shows it in a message, a name or a diagnostic.
 
@@ -183,13 +198,18 @@ def display_url(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    end = len(rest)
-    for stop in "/?#":
-        at = rest.find(stop)
-        if at != -1:
-            end = min(end, at)
-    authority, tail = rest[:end], rest[end:]
-    authority = authority.rpartition("@")[2]
+    authority, tail = _split_authority(rest)
+    if "@" in tail and _HOST_PORT.fullmatch(authority) is None:
+        # Not "host:port", so a raw "?", "#" or "/" in the password ended it early: the
+        # user part runs to the last "@" before the path, or the last of all. A password
+        # of digits before such a character, or a user name alone, reads as "host:port",
+        # and is shown: nothing tells it from a host with an "@" in its path or query.
+        before_path, slash, path = rest.partition("/")
+        if "@" in before_path:
+            rest = before_path.rpartition("@")[2] + slash + path
+        else:
+            rest = rest.rpartition("@")[2]
+        authority, tail = _split_authority(rest)
     if scheme.lower() in _QUERY_DROPPED_SCHEMES:
         for stop in "?#":
             tail = tail.partition(stop)[0]
