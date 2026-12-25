@@ -56,6 +56,10 @@ class PolicyLibraries(Container[str]):
 
     exclude: frozenset[OptionalLibrary] = frozenset()
     only: frozenset[OptionalLibrary] | None = None
+    providers: frozenset[str] | None = None
+    """``FormatPolicy.providers``, for a codec that an installed plugin package decodes
+    inside a container of archivey's own (:func:`bars_provider`). It turns no library
+    off, so it does not count for the truth value."""
 
     def __bool__(self) -> bool:
         return bool(self.exclude) or self.only is not None
@@ -85,6 +89,13 @@ def is_stdlib(module: str) -> bool:
     in 3.14, so a policy gets one answer on all of them."""
     top = module.partition(".")[0]
     return top in sys.stdlib_module_names or top in ("archivey", "compression")
+
+
+def bars_provider(provider: str, off: LibrariesOff) -> bool:
+    """Whether the call's ``FormatPolicy.providers`` leaves out the package ``provider``,
+    whose codec then reads as not installed."""
+    providers = off.providers if isinstance(off, PolicyLibraries) else None
+    return providers is not None and provider not in providers
 
 
 def as_excluded(component: MissingComponent) -> MissingComponent:

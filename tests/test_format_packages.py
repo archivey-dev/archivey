@@ -1,0 +1,213 @@
+"""The formats that left archivey for the packages under ``packages/``: what archivey
+keeps of them (the hint table and the deprecated constants), and what ties each package
+to the archivey it is released with."""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import io
+import os
+import re
+import subprocess
+import sys
+import tomllib
+import warnings
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from archivey import (
+    ArchiveFormat,
+    ContainerFormat,
+    detect_format,
+    format_availability,
+)
+from archivey.internal.format_table import HINTED_FORMATS
+from archivey.internal.manifest import read_manifest
+from tests.conftest import has_package
+from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RPM = ArchiveFormat("rpm")
+
+
+def _project(path: Path) -> dict[str, Any]:
+    return tomllib.loads((path / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+ROOT = _project(REPO_ROOT)["project"]
+PACKAGES = {
+    path.parent.parent.name: path.parent.parent
+    for path in sorted(REPO_ROOT.glob("packages/*/src/*"))
+    if (path / "archivey-manifest.toml").exists()
+}
+each_package = pytest.mark.parametrize("name", PACKAGES)
+
+
+def _module(name: str) -> str:
+    return name.replace("-", "_")
+
+
+# -- the hint table --------------------------------------------------------------------
+
+
+@each_package
+def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
+    """archivey recognises the format from its own copy where the package is missing, so
+    the copy has to be right. ``speedup_codecs`` and ``optional_codecs`` are
+    archivey's alone."""
+    module = _module(name)
+    path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
+    manifest = read_manifest(path.read_bytes(), package=module)
+    assert manifest.compatible
+    hinted = [
+        dataclasses.replace(hint, handler="", speedup_codecs=(), optional_codecs=())
+        for hint in HINTED_FORMATS
+        if hint.handler == name
+    ]
+    assert hinted == [dataclasses.replace(e, handler="") for e in manifest.formats]
+
+
+def test_every_hinted_format_has_a_package_here() -> None:
+    assert {hint.handler for hint in HINTED_FORMATS} == set(PACKAGES)
+
+
+def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
+    """The hint table is that place, with the deprecated constants. A second one (a list
+    of containers, a check on a name) would be a rule no other plugin gets."""
+    names = {hint.format.container.value for hint in HINTED_FORMATS}
+    found = []
+    for path in sorted((REPO_ROOT / "src" / "archivey").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Constant) and node.value in names) or (
+                isinstance(node, ast.Attribute)
+                and node.attr in {name.upper() for name in names}
+            ):
+                found.append(path.name)
+    assert sorted(set(found)) == ["format_table.py", "types.py"]
+
+
+# -- an archivey without the package ---------------------------------------------------
+
+
+def _rpm() -> bytes:
+    return build_rpm(RpmPackage([RpmFile(b"/opt/a", data=b"data")]))
+
+
+def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
+    """In a process that loads no installed package, so also where the package is
+    installed. Where it is not, the message says how to install it."""
+    path = tmp_path / "a.bin"
+    path.write_bytes(_rpm())
+    script = (
+        "import sys, archivey\n"
+        "try:\n"
+        "    archivey.open_archive(sys.argv[1])\n"
+        "except archivey.PackageNotInstalledError as exc:\n"
+        "    print(exc)\n"
+    )
+    printed = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        env={**os.environ, "ARCHIVEY_PLUGIN_AUTOLOAD": "0"},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    advice = (
+        "load_provider('archivey-package-formats')"
+        if has_package("archivey_package_formats")
+        else "pip install archivey-package-formats"
+    )
+    assert advice in printed
+
+
+# -- the deprecated constants ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("read", "value", "instead"),
+    [
+        (
+            lambda: ArchiveFormat.RPM,
+            RPM,
+            "archivey_package_formats.RPM",
+        ),
+        (
+            lambda: ContainerFormat.RPM,
+            ContainerFormat("rpm"),
+            'ContainerFormat("rpm")',
+        ),
+    ],
+    ids=["archive-format", "container-format"],
+)
+def test_a_moved_constant_works_and_warns(
+    read: Callable[[], object], value: object, instead: str
+) -> None:
+    with pytest.warns(DeprecationWarning, match=re.escape(instead)) as caught:
+        assert read() == value
+    [warning] = caught
+    assert "archivey-package-formats" in str(warning.message)
+    assert warning.filename == __file__
+
+
+def test_a_moved_name_is_a_plugins_name() -> None:
+    """Without a warning: only the constant is deprecated, not the name."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert repr(ContainerFormat("rpm")) == "ContainerFormat('rpm')"
+        assert RPM.display_name == "RPM"
+        assert RPM.file_extension() == "rpm"
+        assert detect_format(io.BytesIO(_rpm())).format == RPM
+        assert format_availability("rpm").format == RPM
+
+
+# -- the packages' metadata ------------------------------------------------------------
+
+
+@each_package
+def test_a_package_is_released_with_archivey(name: str) -> None:
+    """One version, and each asks for the other's minor: ``~=0.7.2`` is 0.7.2 or a later
+    0.7."""
+    project = _project(PACKAGES[name])["project"]
+    version = ROOT["version"]
+    assert project["name"] == name
+    assert project["version"] == version
+    assert project["dependencies"] == [f"archivey~={version}"]
+    assert project["requires-python"] == ROOT["requires-python"]
+    for extra in ("recommended", "free-threaded"):
+        assert f"{name}~={version}" in ROOT["optional-dependencies"][extra]
+    assert (PACKAGES[name] / "LICENSE").read_bytes() == (
+        REPO_ROOT / "LICENSE"
+    ).read_bytes()
+
+
+@each_package
+def test_a_package_is_found_by_its_entry_point(name: str) -> None:
+    points = _project(PACKAGES[name])["project"]["entry-points"]
+    assert list(points) == ["archivey.plugins"]
+    assert list(points["archivey.plugins"].values()) == [_module(name)]
+
+
+@each_package
+def test_the_tools_check_a_package_as_they_check_archivey(name: str) -> None:
+    """The type checkers and the test run name each package's folder."""
+    tool = _project(REPO_ROOT)["tool"]
+    source = f"packages/{name}/src"
+    assert source in tool["pyrefly"]["project-includes"]
+    assert source in tool["pyrefly"]["search-path"]
+    assert source in tool["ty"]["src"]["include"]
+    assert source in tool["ty"]["environment"]["root"]
+    assert f"packages/{name}/tests" in tool["pytest"]["ini_options"]["testpaths"]
+    assert f"packages/{name}" in tool["uv"]["workspace"]["members"]
+
+
+@each_package
+def test_the_publish_workflow_builds_and_uploads_a_package(name: str) -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "publish.yml").read_text(
+        encoding="utf-8"
+    )
+    assert f"uv build packages/{name} --out-dir dist/{name}" in workflow
+    assert workflow.count(f"packages-dir: dist/{name}/") == 2
