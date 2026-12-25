@@ -88,10 +88,12 @@ def has_package(name: str) -> bool:
 
 
 def importorskip(name: str) -> types.ModuleType:
-    """``pytest.importorskip``, also skipping a package archivey does not use here."""
-    if name in UNUSED_UNDER_PYPY:
-        pytest.skip(f"archivey does not use {name} under PyPy")
-    if name in COMPRESSORS_LIBRARIES:
+    """``pytest.importorskip``, also skipping a package archivey does not use here.
+    ``name`` may be a module of the package."""
+    package = name.partition(".")[0]
+    if package in UNUSED_UNDER_PYPY:
+        pytest.skip(f"archivey does not use {package} under PyPy")
+    if package in COMPRESSORS_LIBRARIES:
         pytest.importorskip("archivey_compressors")
     return pytest.importorskip(name)
 
