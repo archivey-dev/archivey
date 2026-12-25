@@ -39,6 +39,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.source import (
     ArchiveSource,
+    raise_if_source_ended_early,
     seek_is_expensive,
     seek_to_is_cheap,
     seeks_to_end_are_cheap,
@@ -592,9 +593,12 @@ class PrefixWorkspace:
         assert self._entry_pos is not None
         entry = self._entry_pos
         restore = entry + len(self._buf)
-        handle.seek(entry + offset)
         try:
+            handle.seek(entry + offset)
             data = read_exact(handle, length)
+        except EOFError as exc:
+            raise_if_source_ended_early(exc)
+            raise
         finally:
             # The handle must leave the cursor at the end of the prefix buffer —
             # `_fetch_forward` assumes that; an interrupted probe must not splice the
@@ -745,6 +749,16 @@ class PrefixWorkspace:
             )
 
     def _fetch_forward(self, nbytes: int, *, arrived: bool) -> tuple[bytes, bool]:
+        """:meth:`_read_forward`, with an ``EOFError`` of the source as
+        ``TruncatedError``: :class:`ArchiveSource` maps its own, and ``detect_format``
+        reads a caller's stream without one."""
+        try:
+            return self._read_forward(nbytes, arrived=arrived)
+        except EOFError as exc:
+            raise_if_source_ended_early(exc)
+            raise
+
+    def _read_forward(self, nbytes: int, *, arrived: bool) -> tuple[bytes, bool]:
         """The next bytes after the buffer, and whether the source has ended.
 
         Up to ``nbytes`` bytes. Without ``arrived``, or from a random-access handle,
