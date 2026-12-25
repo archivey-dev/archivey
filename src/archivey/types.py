@@ -821,7 +821,8 @@ class MagicSignature(NamedTuple):
 
     Detection accepts a match on the byte comparison alone. Formats too unspecific
     for an exact magic (zlib's 2-byte CMF/FLG header) or with no signature (Brotli)
-    use a content probe instead — see codec ``content_probe`` and ``format-detection``.
+    use a content probe instead — see codec ``content_probe`` and
+    ``dev-docs/topics/detection.md`` §2.6.
     """
 
     offset: int

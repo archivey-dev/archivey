@@ -1153,11 +1153,12 @@ def _search_bait(body: bytes) -> bytes:
 def test_a_run_of_01_bytes_is_searched_in_linear_time() -> None:
     """Each ``01`` is a candidate whose uncompressed chunks run to the window's end.
     Each run is walked once, not once per candidate (review C1: 80 000 bytes took
-    4 s)."""
-    data = _search_bait(b"\x01" * 80_000)
+    4 s, so these would take 16 s). A linear search takes about 0.2 s, and the bound
+    leaves room for a slow CI machine."""
+    data = _search_bait(b"\x01" * 160_000)
     started = time.perf_counter()
     listing = _salvage(data)
-    assert time.perf_counter() - started < 1
+    assert time.perf_counter() - started < 5
     assert listing.names == []
 
 

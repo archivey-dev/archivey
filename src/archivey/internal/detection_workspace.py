@@ -54,7 +54,7 @@ from archivey.types import CompressionAlgorithm
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
-# Default amount detection peeks (``format-detection``'s DETECTION_LIMIT). A peek grows
+# Default amount detection peeks (``dev-docs/topics/detection.md`` §2). A peek grows
 # past it on demand — 32 774 bytes when the ISO probe is triggered — so this is the
 # typical case, not a cap on what a non-seekable source's replay prefix may hold.
 DETECTION_LIMIT = 4096

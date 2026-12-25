@@ -206,12 +206,17 @@ as one a tool deleted from the index alone.
 
 In a damaged `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` or `.xz` file, each stretch that decodes again
 after damage becomes a file of its own: `data.txt.bz2` gives `data.txt`, then
-`data.txt.segment-0002`, and so on. An `.xz` written as one block, as `xz` before 5.6 or with one
-thread does, has nowhere to start again. Nor does a `.gz` that `gzip` or `pigz` wrote in one go:
-only several `.gz` files joined together, or one written by `bgzip` or mgzip, can go on past damage.
-An `.lz` goes on when it has several members, as `plzip` writes for a large file, and a `.zst` when
-it has several frames, as `pzstd` writes. The `zstd` tool writes one. An `.lz4` from the `lz4` tool
-goes on at the next block, unless it was written with `-BD`.
+`data.txt.segment-0002`, and so on. A TAR or CPIO inside goes on listing its members from there. How
+much comes back depends on the tool that wrote the file:
+
+| File | Goes on past damage | Nothing after the damage |
+| --- | --- | --- |
+| `.bz2` | Any with more than one block (up to 900 kB of data each) | |
+| `.xz` | Several blocks: `xz` 5.6 or later, or `xz -T0`, for a large file | One block: older `xz`, or one thread |
+| `.gz` | Several `.gz` files joined, `bgzip`, mgzip | `gzip`, `pigz` |
+| `.lz` | Several members: `plzip`, for a large file | `lzip`, unless split into members |
+| `.zst` | Several frames: `pzstd` | `zstd` |
+| `.lz4` | `lz4`, at the next block | `lz4 -BD` |
 
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.
