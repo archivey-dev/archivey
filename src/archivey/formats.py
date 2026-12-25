@@ -802,6 +802,9 @@ class ForwardStream:
         # Internal, set with ``_view_fn`` on random access: moves what the stream reads
         # to an offset (``take_watched``).
         self._seek_fn: Callable[[int], object] | None = None
+        # Internal, set by the adapter: one read of up to ``n`` bytes that waits only
+        # while nothing has arrived (``read1``). ``None`` reads as ``read`` does.
+        self._read1_fn: Callable[[int], bytes] | None = None
 
     @property
     def offset(self) -> int:
@@ -820,6 +823,27 @@ class ForwardStream:
         self._end_take()
         self._pay_owed()
         data = self._read_fn(n)
+        self._offset += len(data)
+        return data
+
+    def read1(self, n: int) -> bytes:
+        """Up to ``n`` bytes, as they have arrived: it waits only while there are none,
+        where :meth:`read` waits for all ``n``. ``b""`` only at the end of the archive;
+        a shorter result says nothing about the end.
+
+        For a consumer that takes the bytes as they come, such as a decoder's input:
+        with a pipe whose writer keeps it open, it then reads what was written.
+        """
+        if n < 0:
+            raise ValueError(
+                f"ForwardStream.read1() takes a size of 0 or more, got {n}"
+            )
+        self._check_not_handed_off()
+        if not n:
+            return b""
+        self._end_take()
+        self._pay_owed()
+        data = (self._read1_fn or self._read_fn)(n)
         self._offset += len(data)
         return data
 
@@ -1044,10 +1068,10 @@ class _TakeWatch:
             self._update(data if new == len(data) else data[-new:])
 
 
-class _TakenBytes(io.RawIOBase):
+class _TakenBytes(io.BufferedIOBase):
     """What :meth:`ForwardStream.take` reads: the next bytes of its stream, up to
-    ``end``. A read fills what it asks for, up to ``end``, as a buffered stream's
-    does."""
+    ``end``. ``read`` and ``readinto`` fill what they ask for, up to ``end``;
+    ``read1`` gives what has arrived, for an inner archive read from a pipe."""
 
     def __init__(self, forward: ForwardStream, n: int) -> None:
         self._forward = forward
@@ -1063,31 +1087,64 @@ class _TakenBytes(io.RawIOBase):
         return True
 
     @override
-    def readinto(self, buffer: Any) -> int:
+    def read(self, n: int | None = -1, /) -> bytes:
+        left = self._left()
+        want = left if n is None or n < 0 else min(n, left)
+        parts = []
+        while want:
+            data = self._step(self._forward._read_fn, want, started=bool(parts))
+            if not data:
+                break
+            parts.append(data)
+            want -= len(data)
+        return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    @override
+    def read1(self, n: int = -1, /) -> bytes:
+        left = self._left()
+        want = min(n if n >= 0 else _WATCH_READ, left)
+        forward = self._forward
+        return self._step(forward._read1_fn or forward._read_fn, want) if want else b""
+
+    @override
+    def readinto(self, buffer: Any, /) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+    @override
+    def readinto1(self, buffer: Any, /) -> int:
+        data = self.read1(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+    def _left(self) -> int:
+        self._checkClosed()
         if self.ended:
             raise ArchiveyUsageError(
                 "the stream ForwardStream.take() returned was read after the walk "
                 "moved past its bytes"
             )
+        return self.end - self._forward._offset
+
+    def _step(
+        self, read: Callable[[int], bytes], n: int, *, started: bool = False
+    ) -> bytes:
+        """One read of the walk's stream. At its end the bytes read before (``started``)
+        come first, and the next read raises."""
         forward = self._forward
-        want = min(len(buffer), self.end - forward._offset)
-        got = 0
-        while got < want:
-            data = forward._read_fn(want - got)
-            if not data:
-                if got:
-                    # The bytes before the cut first: the next read raises.
-                    break
-                raise TruncatedError(
-                    f"the archive ends at offset {forward._offset}, inside the "
-                    f"{self.end - forward._offset} bytes up to offset {self.end}"
-                )
-            if self.watch is not None:
-                self.watch.saw(forward._offset, data)
-            forward._offset += len(data)
-            buffer[got : got + len(data)] = data
-            got += len(data)
-        return got
+        data = read(n)
+        if not data:
+            if started:
+                return b""
+            raise TruncatedError(
+                f"the archive ends at offset {forward._offset}, inside the "
+                f"{self.end - forward._offset} bytes up to offset {self.end}"
+            )
+        if self.watch is not None:
+            self.watch.saw(forward._offset, data)
+        forward._offset += len(data)
+        return data
 
 
 class _TakenView(io.BufferedIOBase):
@@ -1317,6 +1374,8 @@ class ReaderContext:
     # salvage or reads that layer forward only. Internal, set by the adapter; not
     # for plugins.
     _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
+    # What :meth:`read_tail` calls. Internal, set by the adapter of a sequential reader.
+    _read_tail: Callable[[int], bytes | None] | None = None
     # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
     _keep_metadata: Callable[[int, str], None] | None = None
     # What :meth:`charge_retained_metadata` has counted in a context archivey did not
@@ -1848,6 +1907,22 @@ class ReaderContext:
         draw = self._listing_draw
         if draw is not None:
             draw(nbytes)
+
+    @_while_open
+    def read_tail(self, n: int) -> bytes | None:
+        """The last ``n`` bytes of the archive, or all of it when it is shorter, for a
+        :class:`SequentialReader` that must know at its open how the file ends: what
+        it lists may cost more than the first header tells. The walk's stream does
+        not move.
+
+        ``None`` where the end cannot be reached cheaply: a pipe, a stream whose size
+        is not known, one whose seeks decode, and an archive inside a compression
+        stream. So a reader must do without it. An indexed reader gets ``None`` too:
+        it has its :class:`ReaderSource`. ``n`` is an ``int`` of 0 or more.
+        """
+        _check_declared(n, "read_tail")
+        read = self._read_tail
+        return None if read is None else read(n)
 
     @_while_open
     def check_archive_ratio(
