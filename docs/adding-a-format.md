@@ -66,7 +66,10 @@ own. The RPM reader
 ([`rpm.py`](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-package-formats/src/archivey_package_formats/rpm.py))
 reads an archive in one pass, and the CAB reader
 ([`cab.py`](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-package-formats/src/archivey_package_formats/cab.py))
-reads a format with an index. Both import only archivey's public names, as your package would.
+reads a format with an index. The RPM reader imports only archivey's public names, as your package
+should. In 0.7 the CAB reader also imports two functions from `archivey.internal.sfx`, for cabinets
+inside a self-extracting program. Don't copy that import: `archivey.internal` can change in any
+release, and a plugin from outside archivey is never given an archive inside such a program.
 
 ## A complete example
 
