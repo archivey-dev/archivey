@@ -46,10 +46,9 @@ any member is listed. The digests are not signed: they detect damage, not tamper
 names (MD5 when absent): it is checked as the member is read. Signatures are reported in
 the archive info, not checked.
 
-The reader is written against ``archivey.formats`` and archivey's public names only,
-as a format added from outside would be (``tests/test_plugin_modules_use_public_api.py``
-checks); core's format table registers its handler. Handbook page:
-``dev-docs/formats/rpm.md``.
+The reader is written against ``archivey.formats`` and archivey's public names only, as
+any plugin is. ``archivey-manifest.toml`` in this package names its handler. Handbook
+page: ``dev-docs/formats/rpm.md`` in the repository.
 """
 
 from __future__ import annotations
@@ -88,13 +87,13 @@ from archivey.formats import (
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     MemberType,
     RpmExtra,
     StreamFormat,
 )
+from archivey_package_formats import RPM
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -705,7 +704,9 @@ class RpmReader(SequentialReader):
             context.set_unix_time(member, "modified", mtimes[file.index], source="rpm")
         if member_type is MemberType.SYMLINK:
             assert package.targets is not None  # _files checked it
-            member.link_target = context.decode_name(package.targets[file.index])
+            member.link_target, _ = context.decode_name_and_encoding(
+                package.targets[file.index]
+            )
         if special is not None:
             member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":
@@ -1129,7 +1130,7 @@ def _hex(raw: bytes, what: str, offset: int) -> int:
 class RpmHandler(SequentialFormatHandler):
     """RPM packages, binary and source: ``.rpm``."""
 
-    format = ArchiveFormat.RPM
+    format = RPM
     extra_keys = (
         RpmExtra.NAME,
         RpmExtra.VERSION,

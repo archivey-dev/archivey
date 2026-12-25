@@ -33,21 +33,24 @@ from __future__ import annotations
 
 import heapq
 import operator
+import typing
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.unix_compress_decoder import (
     _MAX_ENTRY_TAIL,
     _MAX_FLAT_ENTRY,
     _Entry,
     _expand,
 )
-from archivey.internal.streams.decompressor_stream import truncated_message
 
 if TYPE_CHECKING:
+    from typing_extensions import override
+
     from archivey.speedups import ZipLegacyDecompressor
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 #: What the decode generator yields: True when it paused with output past the read's
 #: budget (it can go on without input), False when it needs more input.
@@ -213,7 +216,7 @@ class _BitDecompressor:
                 raise
         if self._truncation is not None:
             raise TruncatedError(
-                f"{truncated_message(self.label)} ({self._truncation})"
+                f"{self.label} stream is truncated ({self._truncation})"
             )
 
     def close(self) -> None:

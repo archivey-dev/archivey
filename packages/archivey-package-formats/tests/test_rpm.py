@@ -1,19 +1,20 @@
-"""The RPM reader against packages rpmbuild wrote (``fixtures/rpm/make-rpms.sh``), and
+"""The RPM reader against packages rpmbuild wrote (``tests/fixtures/rpm/make-rpms.sh``), and
 against packages this file builds: the stripped payload form (``07070X``) rpm 4.18
 writes only for a file of 4 GiB or more, and damaged packages."""
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import io
 import os
 import random
 import struct
-from dataclasses import dataclass, field
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import RPM, rpm
+from archivey_package_formats.rpm import RpmReader
 
 import archivey
 from archivey import (
@@ -37,14 +38,30 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.formats import SequentialReader
-from archivey.internal.backends import rpm_reader
-from archivey.internal.backends.rpm_reader import RpmReader
+from archivey.testing import (
+    SAMPLE_CHECKS,
+    FormatSample,
+    check_extraction_stays_inside,
+    check_not_detected,
+)
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
+from tests.rpm_builder import (
+    BIN as _BIN,
+    INT8 as _INT8,
+    INT16 as _INT16,
+    INT32 as _INT32,
+    INT64 as _INT64,
+    STRING as _STRING,
+    STRING_ARRAY as _STRING_ARRAY,
+    RpmFile as _F,
+    RpmPackage as _Package,
+    build_rpm as _build,
+    rpm_header as _header,
+)
 from tests.streams_util import NonSeekableBytesIO, open_mode
 
-RPM = archivey.ArchiveFormat.RPM
-DATA = Path(__file__).parent / "fixtures" / "rpm"
+DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "rpm"
 # zstd needs backports.zstd before Python 3.14, which the core-only leg does not install.
 COMPRESSORS = [
     "gzip",
@@ -293,208 +310,6 @@ def test_the_reader_is_a_sequential_reader() -> None:
 
 # Packages built here -------------------------------------------------------------
 
-_INT8, _INT16, _INT32, _INT64, _STRING, _BIN, _STRING_ARRAY = 2, 3, 4, 5, 6, 7, 8
-_ALIGN = {_INT16: 2, _INT32: 4, _INT64: 8}
-_FORMATS = {_INT16: ">H", _INT32: ">I", _INT64: ">Q"}
-
-
-def _header(tags: dict[int, tuple[int, object]]) -> bytes:
-    """An RPM header store: the intro, the index sorted by tag, and the data."""
-    index = b""
-    store = b""
-    for tag in sorted(tags):
-        kind, value = tags[tag]
-        store += b"\0" * (-len(store) % _ALIGN.get(kind, 1))
-        offset = len(store)
-        if kind == _STRING:
-            assert isinstance(value, bytes)
-            store += value + b"\0"
-            count = 1
-        elif kind == _STRING_ARRAY:
-            assert isinstance(value, list)
-            store += b"".join(v + b"\0" for v in value)
-            count = len(value)
-        elif kind == _BIN:
-            assert isinstance(value, bytes)
-            store += value
-            count = len(value)
-        else:
-            assert isinstance(value, list)
-            store += b"".join(struct.pack(_FORMATS[kind], v) for v in value)
-            count = len(value)
-        index += struct.pack(">IIiI", tag, kind, offset, count)
-    return (
-        b"\x8e\xad\xe8\x01\0\0\0\0"
-        + struct.pack(">II", len(tags), len(store))
-        + index
-        + store
-    )
-
-
-@dataclass
-class _F:
-    path: bytes
-    mode: int = 0o100644
-    data: bytes = b""
-    link: bytes = b""
-    flags: int = 0
-    inode: int = 0
-    # The FILEINODES value as stored, when it must be one a set would not use (0).
-    raw_inode: int | None = None
-
-
-@dataclass
-class _Package:
-    files: list[_F]
-    stripped: bool = False
-    compressor: bytes | None = b"gzip"
-    digest_algo: int | None = 8
-    lead_major: int = 3
-    signature: dict[int, tuple[int, object]] = field(default_factory=dict)
-    # Signature-header tags to store the main header's digest under, as rpm does:
-    # 273 (SHA-256) and 269 (SHA-1).
-    header_digests: tuple[int, ...] = ()
-    extra_tags: dict[int, tuple[int, object]] = field(default_factory=dict)
-    drop_tags: tuple[int, ...] = ()
-    # Change the payload's entries: the files to store, in order, by index.
-    order: list[int] | None = None
-    tamper_digest: int | None = None
-    after_trailer: bytes = b""
-    # End a stripped payload with rpm's index -1 rather than the newc trailer.
-    stripped_end: bool = False
-    # Name the files with OLDFILENAMES, as packages before rpm 4.0 did.
-    old_names: bool = False
-
-
-def _size(f: _F) -> int:
-    if f.mode & 0o170000 == 0o120000:
-        return len(f.link)
-    return len(f.data)
-
-
-def _build(package: _Package) -> bytes:
-    files = package.files
-    paths = [f.path for f in files]
-    dirs: list[bytes] = []
-    indexes = []
-    bases = []
-    for path in paths:
-        head, _, base = path.rpartition(b"/")
-        head += b"/"
-        if head not in dirs:
-            dirs.append(head)
-        indexes.append(dirs.index(head))
-        bases.append(base)
-    digests = []
-    for i, f in enumerate(files):
-        if f.mode & 0o170000 == 0o100000:
-            digest = hashlib.sha256(f.data).hexdigest().encode()
-            if package.tamper_digest == i:
-                digest = hashlib.sha256(f.data + b"!").hexdigest().encode()
-            digests.append(digest)
-        else:
-            digests.append(b"")
-    sizes = [_size(f) for f in files]
-    tags: dict[int, tuple[int, object]] = {
-        63: (_BIN, b"\0" * 16),
-        1000: (_STRING, b"built"),
-        1001: (_STRING, b"1"),
-        1002: (_STRING, b"1"),
-        1022: (_STRING, b"noarch"),
-        1030: (_INT16, [f.mode for f in files]),
-        1034: (_INT32, [0 for _ in files]),
-        1035: (_STRING_ARRAY, digests),
-        1036: (_STRING_ARRAY, [f.link for f in files]),
-        1037: (_INT32, [f.flags for f in files]),
-        1039: (_STRING_ARRAY, [b"root" for _ in files]),
-        1040: (_STRING_ARRAY, [b"root" for _ in files]),
-        1044: (_STRING, b"built-1-1.src.rpm"),
-        1095: (_INT32, [1 for _ in files]),
-        1096: (
-            _INT32,
-            [
-                f.raw_inode if f.raw_inode is not None else f.inode or i + 1
-                for i, f in enumerate(files)
-            ],
-        ),
-        1116: (_INT32, indexes),
-        1117: (_STRING_ARRAY, bases),
-        1118: (_STRING_ARRAY, dirs),
-        1124: (_STRING, b"cpio"),
-    }
-    if package.stripped:
-        tags[5008] = (_INT64, sizes)
-    else:
-        tags[1028] = (_INT32, sizes)
-    if package.compressor is not None:
-        tags[1125] = (_STRING, package.compressor)
-    if package.digest_algo is not None:
-        tags[5011] = (_INT32, [package.digest_algo])
-    if package.old_names:
-        for tag in (1116, 1117, 1118):
-            del tags[tag]
-        tags[1027] = (_STRING_ARRAY, paths)
-    tags.update(package.extra_tags)
-    for tag in package.drop_tags:
-        del tags[tag]
-    if not files:
-        for tag in (1030, 1034, 1035, 1036, 1037, 1039, 1040, 1095, 1096, 1116):
-            tags.pop(tag)
-        for tag in (1117, 1118, 1028, 5008):
-            tags.pop(tag, None)
-
-    # Hard-link sets: data with the last in index order. As rpm builds them, only
-    # regular files that are not ghosts join one.
-    sets: dict[int, list[int]] = {}
-    for i, f in enumerate(files):
-        regular = f.mode & 0o170000 == 0o100000
-        if f.inode and regular and not f.flags & (1 << 6):
-            sets.setdefault(f.inode, []).append(i)
-    payload = io.BytesIO()
-
-    def pad() -> None:
-        payload.write(b"\0" * (-payload.tell() % 4))
-
-    order = package.order
-    if order is None:
-        order = [i for i, f in enumerate(files) if not f.flags & (1 << 6)]
-    for i in order:
-        f = files[i]
-        data = f.link if f.mode & 0o170000 == 0o120000 else f.data
-        linked = sets.get(f.inode, [])
-        if i in linked and linked[-1] != i:
-            data = b""
-        pad()
-        if package.stripped:
-            payload.write(b"07070X" + b"%08x" % i)
-        else:
-            name = b"." + f.path + b"\0"
-            fields = [i + 1, f.mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0]
-            payload.write(b"070701" + b"".join(b"%08x" % v for v in fields) + name)
-        pad()
-        payload.write(data)
-    pad()
-    if package.stripped_end:
-        payload.write(b"07070Xffffffff")
-    else:
-        trailer = b"TRAILER!!!\0"
-        fields = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(trailer), 0]
-        payload.write(b"070701" + b"".join(b"%08x" % v for v in fields) + trailer)
-    pad()
-    raw = payload.getvalue() + package.after_trailer
-    if package.compressor == b"gzip":
-        raw = gzip.compress(raw, mtime=0)
-    lead = b"\xed\xab\xee\xdb" + bytes([package.lead_major, 0]) + b"\0" * 90
-    header = _header(tags)
-    hashes = {273: hashlib.sha256, 269: hashlib.sha1}
-    digests = {
-        tag: (_STRING, hashes[tag](header).hexdigest().encode())
-        for tag in package.header_digests
-    }
-    signature = _header({62: (_BIN, b"\0" * 16), **digests, **package.signature})
-    signature += b"\0" * (-len(signature) % 8)
-    return lead + signature + header + raw
-
 
 def _tree() -> list[_F]:
     return [
@@ -626,9 +441,7 @@ def test_the_one_value_accessors_check_the_entry_as_the_array_ones_do() -> None:
         "empty int16 array at the end": (_INT16, 0, len(data)),
     }
     for what, (kind, count, offset) in cases.items():
-        header = rpm_reader.Header(
-            {1: rpm_reader._Entry(kind, count, offset)}, data, "header"
-        )
+        header = rpm.Header({1: rpm._Entry(kind, count, offset)}, data, "header")
         for one, many in (
             (header.string, header.strings),
             (header.number, header.ints),
@@ -1230,11 +1043,11 @@ def _with_main_header(header: bytes) -> bytes:
     return lead + signature + b"\0" * (-len(signature) % 8) + header
 
 
-def _store(entries: dict[int, rpm_reader._Entry], data: bytes) -> rpm_reader.Header:
-    return rpm_reader.Header(entries, data, "header")
+def _store(entries: dict[int, rpm._Entry], data: bytes) -> rpm.Header:
+    return rpm.Header(entries, data, "header")
 
 
-_CHAR, _INT8, _INT64, _I18NSTRING = 1, 2, 5, 9
+_CHAR, _I18NSTRING = 1, 9
 
 
 @pytest.mark.parametrize(
@@ -1252,7 +1065,7 @@ def test_an_integer_entry_that_ends_at_the_store_end_reads(
 ) -> None:
     data = bytes(range(1, 9))
     offset = len(data) - struct.calcsize(f">{count}{fmt}")
-    header = _store({7: rpm_reader._Entry(kind, count, offset)}, data)
+    header = _store({7: rpm._Entry(kind, count, offset)}, data)
     expected = list(struct.unpack_from(f">{count}{fmt}", data, offset))
     assert header.ints(7) == expected
     assert header.number(7) == expected[0]
@@ -1262,22 +1075,22 @@ def test_an_integer_entry_that_ends_at_the_store_end_reads(
     ("entry", "match"),
     [
         (
-            rpm_reader._Entry(_INT32, 2, 4),
+            rpm._Entry(_INT32, 2, 4),
             "tag 7 runs past the end of the header's data",
         ),
         (
-            rpm_reader._Entry(_INT16, 3, 4),
+            rpm._Entry(_INT16, 3, 4),
             "tag 7 runs past the end of the header's data",
         ),
-        (rpm_reader._Entry(_BIN, 1, 0), "tag 7 has type 7, not an integer"),
-        (rpm_reader._Entry(_STRING, 1, 0), "tag 7 has type 6, not an integer"),
+        (rpm._Entry(_BIN, 1, 0), "tag 7 has type 7, not an integer"),
+        (rpm._Entry(_STRING, 1, 0), "tag 7 has type 6, not an integer"),
     ],
     ids=["int32-past", "int16-past", "bin", "string"],
 )
 def test_an_integer_entry_that_cannot_be_read_names_its_tag(
-    entry: rpm_reader._Entry, match: str
+    entry: rpm._Entry, match: str
 ) -> None:
-    header = rpm_reader.Header({7: entry}, bytes(8), "signature header")
+    header = rpm.Header({7: entry}, bytes(8), "signature header")
     with pytest.raises(CorruptionError, match=f"^RPM signature header: {match}"):
         header.ints(7)
 
@@ -1286,9 +1099,9 @@ def test_a_string_entry_reads_its_values_and_no_further() -> None:
     data = b"one\0two\0three\0"
     header = _store(
         {
-            1: rpm_reader._Entry(_STRING, 1, 0),
-            2: rpm_reader._Entry(_STRING_ARRAY, 2, 4),
-            3: rpm_reader._Entry(_I18NSTRING, 1, 8),
+            1: rpm._Entry(_STRING, 1, 0),
+            2: rpm._Entry(_STRING_ARRAY, 2, 4),
+            3: rpm._Entry(_I18NSTRING, 1, 8),
         },
         data,
     )
@@ -1303,7 +1116,7 @@ def test_a_string_entry_reads_its_values_and_no_further() -> None:
 
 def test_a_string_entry_with_a_count_over_one_is_damage() -> None:
     """A STRING holds one value; rpm's headerVerifyInfo refuses any other count."""
-    header = _store({1: rpm_reader._Entry(_STRING, 5, 0)}, b"one\0two\0three\0")
+    header = _store({1: rpm._Entry(_STRING, 5, 0)}, b"one\0two\0three\0")
     for read in (header.strings, header.string):
         with pytest.raises(
             CorruptionError, match="tag 1 is a single string with count 5"
@@ -1314,24 +1127,24 @@ def test_a_string_entry_with_a_count_over_one_is_damage() -> None:
 @pytest.mark.parametrize(
     ("entry", "data", "match"),
     [
-        (rpm_reader._Entry(_INT32, 1, 0), b"x\0", "tag 7 has type 4, not a string"),
+        (rpm._Entry(_INT32, 1, 0), b"x\0", "tag 7 has type 4, not a string"),
         (
-            rpm_reader._Entry(_STRING_ARRAY, 4, 0),
+            rpm._Entry(_STRING_ARRAY, 4, 0),
             b"a\0b",
             "tag 7 declares 4 strings in fewer bytes",
         ),
         (
-            rpm_reader._Entry(_STRING_ARRAY, 3, 2),
+            rpm._Entry(_STRING_ARRAY, 3, 2),
             b"a\0b\0",
             "tag 7 declares 3 strings in fewer bytes",
         ),
         (
-            rpm_reader._Entry(_STRING_ARRAY, 2, 0),
+            rpm._Entry(_STRING_ARRAY, 2, 0),
             b"a\0bc",
             "tag 7 has a string with no NUL before the data's end",
         ),
         (
-            rpm_reader._Entry(_STRING, 1, 0),
+            rpm._Entry(_STRING, 1, 0),
             b"a",
             "tag 7 has a string with no NUL before the data's end",
         ),
@@ -1339,7 +1152,7 @@ def test_a_string_entry_with_a_count_over_one_is_damage() -> None:
     ids=["type", "count", "count-past-offset", "no-nul", "no-nul-at-0"],
 )
 def test_a_string_entry_that_cannot_be_read_names_its_tag(
-    entry: rpm_reader._Entry, data: bytes, match: str
+    entry: rpm._Entry, data: bytes, match: str
 ) -> None:
     header = _store({7: entry}, data)
     with pytest.raises(CorruptionError, match=f"^RPM header: {match}"):
@@ -1348,7 +1161,7 @@ def test_a_string_entry_that_cannot_be_read_names_its_tag(
 
 def test_a_string_count_that_fills_the_store_exactly_reads() -> None:
     """Three strings of one NUL each in three bytes: as many values as bytes."""
-    header = _store({7: rpm_reader._Entry(_STRING_ARRAY, 3, 0)}, b"\0\0\0")
+    header = _store({7: rpm._Entry(_STRING_ARRAY, 3, 0)}, b"\0\0\0")
     assert header.strings(7) == [b"", b"", b""]
 
 
@@ -1872,3 +1685,25 @@ def test_a_matching_payload_target_is_not_reported() -> None:
             if member.type is MemberType.FILE:
                 reader.read(member)
         assert not reader.diagnostics.retained
+
+
+# -- archivey's own checks for a reader ------------------------------------------------
+
+_KIT_FILES = {"usr/bin/tool": b"#!/bin/sh\n" * 20, "usr/share/doc": bytes(range(256))}
+
+
+def _kit_package(files: dict[str, bytes]) -> bytes:
+    return _build(_Package([_F(b"/" + n.encode(), data=d) for n, d in files.items()]))
+
+
+@pytest.mark.parametrize("check", SAMPLE_CHECKS.values(), ids=list(SAMPLE_CHECKS))
+def test_archivey_s_checks(check: Callable[[FormatSample], None]) -> None:
+    check(FormatSample(_kit_package(_KIT_FILES), RPM, _KIT_FILES))
+
+
+def test_no_other_file_is_an_rpm() -> None:
+    check_not_detected(RPM)
+
+
+def test_hostile_names_stay_inside() -> None:
+    check_extraction_stays_inside(lambda name: _kit_package({name: b"x"}), RPM)

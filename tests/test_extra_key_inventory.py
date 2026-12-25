@@ -51,6 +51,8 @@ from tests.lzop_build import make_lzop
 from tests.test_pkg import _PRODUCT
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
+PACKAGES_SRC = REPO_SRC.parents[1] / "packages" / "archivey-package-formats" / "src"
+"""The formats that archivey's own packages read, whose keys core declares."""
 REPO_TESTS = Path(__file__).resolve().parents[0]
 
 # ``EXTRA_IS_JUNCTION`` or ``ZipExtra.COMPRESS_TYPE`` to its key.
@@ -366,11 +368,11 @@ def _written_keys_from_source(
     return _written_keys_from_tree(ast.parse(source), path)
 
 
-def _written_keys(root: Path) -> tuple[set[str], set[str], set[str]]:
+def _written_keys(*roots: Path) -> tuple[set[str], set[str], set[str]]:
     member: set[str] = set()
     info: set[str] = set()
     either: set[str] = set()
-    for path in root.rglob("*.py"):
+    for path in (path for root in roots for path in root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         written_member, written_info, written_either = _written_keys_from_tree(
             tree, path
@@ -395,18 +397,18 @@ def _assert_keys_match_writes(
 
 
 def test_member_extra_keys_match_src_writers() -> None:
-    written, _, either = _written_keys(REPO_SRC)
+    written, _, either = _written_keys(REPO_SRC, PACKAGES_SRC)
     _assert_keys_match_writes(MemberExtra, written, either)
 
 
 def test_archive_info_extra_keys_match_src_writers() -> None:
-    _, written, either = _written_keys(REPO_SRC)
+    _, written, either = _written_keys(REPO_SRC, PACKAGES_SRC)
     _assert_keys_match_writes(ArchiveInfoExtra, written, either)
 
 
 def test_unannotated_extra_keys_are_in_some_register() -> None:
     declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
-    _, _, either = _written_keys(REPO_SRC)
+    _, _, either = _written_keys(REPO_SRC, PACKAGES_SRC)
     unknown = either - declared
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
@@ -428,8 +430,8 @@ def test_the_readers_name_each_key_by_its_constant() -> None:
     """A key's text is written once, in ``types.py``: a literal elsewhere would keep its
     spelling when the constant's changes."""
     literals = [
-        f"{path.relative_to(REPO_SRC)}:{line}: {key}"
-        for path in sorted(REPO_SRC.rglob("*.py"))
+        f"{path.name}:{line}: {key}"
+        for path in sorted((*REPO_SRC.rglob("*.py"), *PACKAGES_SRC.rglob("*.py")))
         if path.name != "types.py"
         for line, key in _literal_keys(path.read_text(encoding="utf-8"))
     ]
@@ -534,6 +536,11 @@ def test_a_handler_declares_the_keys_its_reader_sets(
     shared = {key for key in _CONST_KEYS.values() if "." not in key}
     assert set(handler.extra_keys) == written - shared
     assert len(set(handler.extra_keys)) == len(handler.extra_keys)
+
+
+def test_a_packaged_handler_declares_the_keys_its_reader_sets() -> None:
+    rpm = pytest.importorskip("archivey_package_formats.rpm")
+    test_a_handler_declares_the_keys_its_reader_sets(rpm.RpmHandler, Path(rpm.__file__))
 
 
 def test_a_codec_handler_declares_the_keys_its_metadata_sets() -> None:

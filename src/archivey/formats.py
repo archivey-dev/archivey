@@ -108,6 +108,7 @@ from archivey.internal.arg_checks import check_bool
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.manifest import API_VERSION
+from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
@@ -1352,7 +1353,9 @@ class ReaderContext:
         usage: ResourceUsageRecorder | None = None,
         charge_key_derivation: Callable[[int], None] | None = None,
     ) -> None:
-        self._encoding = encoding
+        # Decodes stored paths that are not UTF-8. A built-in reader that decodes its
+        # names itself (ISO) uses it directly.
+        self._names = NameFallback(encoding)
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1379,8 +1382,10 @@ class ReaderContext:
     @property
     def encoding(self) -> str | None:
         """The caller's fallback encoding for names that declare none and are not
-        valid UTF-8 (``ArchiveyConfig.fallback_encoding``), or ``None``."""
-        return self._encoding
+        valid UTF-8 (``ArchiveyConfig.fallback_encoding``), or ``None``. ``None`` too
+        when the caller asked for a guess (``"auto"``): there is no codec to name, and
+        :meth:`decode_name_and_encoding` makes the guess."""
+        return self._names.codec
 
     @property
     def archive_name(self) -> str | None:
@@ -1830,7 +1835,8 @@ class ReaderContext:
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
         which draws this budget itself. A member stream's bytes are not charged here.
 
-        Only bytes decoded while archivey lists the archive count: during a member
+        Only bytes decoded while archivey opens or lists the archive count, those of
+        the open with the first listing: during a member
         read the call does nothing, since the member's own limits hold there, and so
         it does in a context archivey did not build. ``nbytes`` is an ``int`` of 0 or
         more.
@@ -1977,7 +1983,9 @@ class ReaderContext:
         archivey normalizes every name a reader yields, and every hard link's
         ``link_target``, so a reader yields names as the archive stores them. It
         calls this only to match a name from elsewhere in the archive with the name
-        a member is listed by: a checksum list that names files, say.
+        a member is listed by: a checksum list that names files, say. Match names that
+        are not UTF-8 by their stored bytes (``raw_name``), decoded the same way on both
+        sides: with ``fallback_encoding="auto"`` a member's ``name`` is a guess.
         """
         return normalize_member_name(name, member_type, backslash_is_separator=False)
 
@@ -2049,31 +2057,45 @@ class ReaderContext:
         )
 
     def decode_name(self, raw: bytes) -> str:
-        """Decode a stored name the way built-in formats do.
+        """Decode stored text that is not a path (a comment, a user or group name) the
+        way built-in formats do.
 
         Valid UTF-8 wins. Other bytes decode with the caller's fallback encoding
         (:attr:`encoding`) when there is one, else as UTF-8 with ``surrogateescape``, so
-        no byte is lost. For a member's name, use :meth:`decode_name_and_encoding`,
-        which also returns the codec to set as the member's ``name_encoding``.
+        no byte is lost. For a member's name or a link's target, use
+        :meth:`decode_name_and_encoding`: it also guesses, when the caller asked for
+        that, and returns the codec to set as the member's ``name_encoding``.
         """
-        return self.decode_name_and_encoding(raw)[0]
-
-    def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
-        """``raw`` decoded as :meth:`decode_name` decodes it, and the codec that decoded
-        it: ``None`` for valid UTF-8, else the caller's fallback encoding when it
-        decodes ``raw``, else ``"surrogateescape"``. Set the codec of a member's name
-        as its :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports
-        as ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``."""
         try:
-            return raw.decode("utf-8"), None
+            return raw.decode("utf-8")
         except UnicodeDecodeError:
             pass
-        encoding = self._encoding
-        if encoding is not None:
-            try:
-                return raw.decode(encoding, errors="surrogateescape"), encoding
-            except UnicodeError:
-                pass
+        known = self._names.decode_text(raw)
+        if known is not None:
+            return known[0]
+        return raw.decode("utf-8", errors="surrogateescape")
+
+    def decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]:
+        """Decode a member's name or a link's target, and say which codec decoded it:
+        ``None`` for valid UTF-8, else the caller's fallback encoding when it decodes
+        ``raw``, else ``"surrogateescape"``. Set the codec of a member's name as its
+        :attr:`~archivey.ArchiveMember.name_encoding`, which archivey reports as
+        ``MEMBER_NAME_FALLBACK_ENCODING`` when it is not ``None``.
+
+        With ``fallback_encoding="auto"`` the codec is a guess from the names decoded
+        so far, or ``"surrogateescape"`` while they do not settle it. So decode the
+        names in the order the reader yields the members. The same bytes always get
+        the same answer."""
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            self._names.note_utf8(raw, text)
+            return text, None
+        known = self._names.decode_path(raw)
+        if known is not None:
+            return known
         return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     @_while_open
@@ -2525,7 +2547,7 @@ class ProviderStatus(Enum):
     point."""
 
     LOADED = "loaded"
-    """At least one of its formats is registered. None of its code need have run."""
+    """At least one of its formats or methods is registered. None of its code need have run."""
     NOT_LOADED = "not loaded"
     """This process does not load installed packages by itself, and has not named this
     one (:func:`load_provider`)."""
@@ -2551,11 +2573,16 @@ class ProviderInfo:
     status: ProviderStatus
 
     formats: tuple[ArchiveFormat, ...] = ()
-    """The formats registered from it."""
+    """The formats registered from it. A compressed file type is listed as the file of
+    its own, ``ArchiveFormat(ContainerFormat.RAW_STREAM, <stream>)``."""
 
     problems: tuple[str, ...] = ()
     """Why it is not loaded, or for a loaded one what was left out: a format whose name
     is taken, an extension another format has."""
+
+    methods: tuple[CompressionAlgorithm, ...] = ()
+    """The compression methods it decodes that only containers use, such as ZIP's
+    Shrink."""
 
 
 def list_providers() -> list[ProviderInfo]:
@@ -2735,10 +2762,28 @@ class CodecCall:
     state it was reported with. The input then starts at the block's first byte.
     ``None`` at the start of a stream."""
 
+    method_id: int | None = None
+    """For a ZIP member: its compression method's number. One codec may serve several:
+    Reduce is methods 2 to 5, and the number says which compression factor. ``None``
+    everywhere else: a file of the format, a member of another container, and data a
+    format reader passed to :meth:`ReaderContext.decompress`."""
+
+    method_flags: int = 0
+    """For a ZIP member: its general-purpose flags, whose bits 1 and 2 hold settings of
+    some methods (Implode's window and trees). ``0`` where :attr:`method_id` is
+    ``None``."""
+
+    input_runs_on: bool = False
+    """Whether the input goes on after the codec's data: a ZIP member read from a pipe,
+    with its sizes stored after it, is followed by the rest of the archive. A codec
+    whose data has no end marker cannot find its end there without :attr:`size`, and
+    refuses
+    it with ``UnsupportedFeatureError``."""
+
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,
-    # so ``fields()`` and ``asdict()`` show the documented five, while
+    # so ``fields()`` and ``asdict()`` show the documented ones, while
     # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
     # a default from the instance). A copied call asks with the caller's policy, and
     # what it hands out is given back with the stream.

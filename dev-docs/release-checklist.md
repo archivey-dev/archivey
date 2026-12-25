@@ -8,10 +8,12 @@ The one-time **repo rename / PyPI Trusted Publishing / Pages** steps are done;
 is left. This page is the **every release** loop.
 
 Package version is the static `[project].version` in `pyproject.toml` (not derived
-from the git tag), repeated in `packages/archivey-cli/pyproject.toml` (the `archivey-cli`
-companion, published from the same tag) in both `version` and its `archivey[recommended]==`
-pin. `tests/test_cli_companion_package.py` fails if the two disagree, and `publish.yml`
-fails if the tag and either packaged version disagree.
+from the git tag). Two more packages are published from the same tag and repeat it:
+`packages/archivey-cli/pyproject.toml` in its `version` and its
+`archivey[recommended]==` pin, and `packages/archivey-package-formats/pyproject.toml` in
+its `version` and its `archivey~=` requirement, which archivey's extras mirror.
+`tests/test_cli_companion_package.py` and `tests/test_format_packages.py` fail if they
+disagree, and `publish.yml` fails if the tag and a packaged version disagree.
 
 ---
 
@@ -25,6 +27,11 @@ fails if the tag and either packaged version disagree.
 - [ ] Nothing in the one-time publishing setup changed since the last release (a new
       package or a renamed workflow needs its own; see the header of `publish.yml`).
       Do a TestPyPI dry run first (§6).
+- [ ] First release of a new package only (next: `archivey-package-formats`): you
+      own its name on PyPI and TestPyPI since before `main` asked for the package (a
+      placeholder upload; a "pending publisher" reserves no name), and each has a
+      trusted publisher (the top of `publish.yml` lists the fields). The upload of
+      archivey waits for it.
 
 ---
 
@@ -184,7 +191,7 @@ operation slower, and the comparison against the previous tag is how that shows.
 - [x] `SECURITY.md` present with a disclosure path (required before any public
       “safe extraction” marketing).
 - [ ] `pyproject.toml` metadata: name, description, classifiers, URLs, extras ↔
-      capabilities (`packaging-and-extras` spec).
+      capabilities ([`packaging.md`](topics/packaging.md)).
 - [ ] Free-threading / platform support statement matches CI: the `3.13t` job runs
       the full suite on the zero-dep core, then again with the GIL-safe
       `[free-threaded]` extra (`docs/install.md`).
@@ -236,14 +243,14 @@ would do. A patch release is §1 to §5 and these four commands.
 1. `uv run python scripts/release/release.py notes` lists the merged pull requests since the last
    tag. Write the entry under `## [Unreleased]` from it (§1). This can be its own small
    PR, or an agent can write it.
-2. `uv run python scripts/release/release.py start X.Y.Z` sets `X.Y.Z` in both pyproject files
-   (and the `archivey[recommended]==` pin), refreshes `uv.lock`, moves the `[Unreleased]`
-   text under a dated `## [X.Y.Z]` heading with its compare links, opens the release PR
-   from `release/vX.Y.Z`, and starts the TestPyPI dry run on that branch (Actions →
-   Publish). It also starts each release gate workflow on that branch. These jobs do
-   not run in full on every change, so a regression that only they catch could otherwise
-   ship. `RELEASE_GATE_WORKFLOWS` in `scripts/release/release.py` is the one list of them.
-   `start` refuses an empty `[Unreleased]`.
+2. `uv run python scripts/release/release.py start X.Y.Z` sets `X.Y.Z` in the pyproject
+   file of each package (and in what they require of each other), refreshes `uv.lock`,
+   moves the `[Unreleased]` text under a dated `## [X.Y.Z]` heading with its compare
+   links, opens the release PR from `release/vX.Y.Z`, and starts the TestPyPI dry run on
+   that branch (Actions → Publish). It also starts each release gate workflow on that
+   branch. These jobs do not run in full on every change, so a regression that only they
+   catch could otherwise ship. `RELEASE_GATE_WORKFLOWS` in `scripts/release/release.py`
+   is the one list of them. `start` refuses an empty `[Unreleased]`.
 3. When CI, the TestPyPI run and the release gates are green, merge the release PR. Then
    `uv run python scripts/release/release.py tag X.Y.Z` checks that each gate's newest run on the
    release PR's last commit is green. If one is missing, still running or red, it refuses
@@ -262,9 +269,10 @@ would do. A patch release is §1 to §5 and these four commands.
    makes is lightweight; `publish.yml` and `git describe --tags` need only the ref, so an
    annotated tag is not required. For a release PR that `start` did not open, pass its
    branch with `--branch`, and start each gate on that branch yourself first.
-4. Confirm both `archivey` and `archivey-cli` are on PyPI at `X.Y.Z`, and that each
-   file shows provenance (an attestation) on its PyPI page. The upload action skips the
-   attestation with only a warning when Trusted Publishing is not in use.
+4. Confirm `archivey`, `archivey-package-formats` and `archivey-cli` are on PyPI at
+   `X.Y.Z`, and that each file shows provenance (an attestation) on its PyPI page. The
+   upload action skips the attestation with only a warning when Trusted Publishing is
+   not in use.
 
 ---
 
@@ -321,6 +329,6 @@ Release when a kernel is added or its revision changes, or for a security fix.
 | Structural bench | `uv run --no-sync python -m benchmarks.harness --mode structural --scale ci` |
 | Realistic wall + JSON | `uv run --no-sync python -m benchmarks.harness --mode full --scale realistic --warmup --json-out /tmp/wall.json --text-out /tmp/wall.md` |
 | Docs | `uv run --group docs mkdocs build --strict` |
-| Build only | `uv build` and `uv build packages/archivey-cli --out-dir dist` (both publish), then inspect `dist/` |
+| Build only | `uv build`, and `uv build packages/<name> --out-dir dist` for `archivey-package-formats` and `archivey-cli` (all three publish), then inspect `dist/` |
 | Release steps | `uv run python scripts/release/release.py --help` |
-| Version source | `pyproject.toml` → `[project].version` (copied in `packages/archivey-cli/pyproject.toml`) |
+| Version source | `pyproject.toml` → `[project].version` (copied in each `packages/*/pyproject.toml` it is published with) |

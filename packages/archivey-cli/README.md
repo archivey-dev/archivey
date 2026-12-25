@@ -1,12 +1,12 @@
 # archivey-cli
 
 The [`archivey`](https://pypi.org/project/archivey/) command-line tool, installed together
-with archivey's recommended optional packages: ISO images, LZ4, Brotli and Zstandard,
-PPMd and Deflate64 inside 7z and ZIP, AES decryption, and progress bars. Where they
-install from a ready-made wheel, it also brings `.bz3` support and parallel decoding of
-large gzip, bzip2 and DEFLATE data. It also brings `fsspec` and `aiohttp`, so the
-command reads archives from HTTP and HTTPS URLs. `archivey --version -v` lists what this
-install reads, and how to add anything missing.
+with archivey's recommended optional packages: RPM packages, ISO images, LZ4, Brotli and
+Zstandard, PPMd and Deflate64 inside 7z and ZIP, AES decryption, and progress bars.
+Where they install from a ready-made wheel, it also brings `.bz3` support and parallel
+decoding of large gzip, bzip2 and DEFLATE data. It also brings `fsspec` and `aiohttp`,
+so the command reads archives from HTTP and HTTPS URLs. `archivey --version -v` lists
+what this install reads, and how to add anything missing.
 
 ```bash
 uvx archivey-cli photos.zip          # run it once, without installing
