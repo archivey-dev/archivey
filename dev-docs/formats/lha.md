@@ -64,7 +64,7 @@ cases.
 | `modified` is the Unix mtime, in UTC, when the header stores one, and the DOS time, naive, when it does not. A Windows timestamps record (`0x41`) adds `created` and `accessed` | A DOS time is local time with no zone, so it stays naive, as in every format that stores one (DR-5). A Unix time counts from a fixed instant in UTC, so it stays aware |
 | `mode`, `uid`, `gid`, `uname` and `gname` are set when the header stores them. `create_system` is the system the OS id names: `UNKNOWN` for an id archivey does not map, `None` when the header has no OS id | Callers restore or show ownership and permissions from the fields every format fills, not from LHA records (DR-5) |
 | `extra["lha.method"]` and `extra["lha.header_level"]` are set on every member, and `extra["lha.os_id"]` when the header has an OS id | The method says why a member cannot be read; the raw OS id keeps what `create_system` cannot name. The keys are documented in `MemberExtra` |
-| A comment record (`0x3F`), or an Amiga file note after a NUL in a level 0 or 1 name, is `member.comment`. The name ends at the NUL | Callers find the note where every format puts a member's comment (DR-5), and a level 0 or 1 name does not carry the note as part of it |
+| A comment record (`0x3F`), or an Amiga file note after a NUL in a level 0 or 1 name, is `member.comment`; the note, when the member has both. The name ends at the NUL | Callers find the note where every format puts a member's comment (DR-5), and a level 0 or 1 name does not carry the note as part of it |
 | A `-lhd-` member is a `DIRECTORY`, or a `SYMLINK` when its mode says symlink, with the target after the first `\|` of its stored name. A symlink with no `\|` is listed with no target and `SYMLINK_TARGET_UNAVAILABLE` | The type comes from the field the format uses for it (DR-25). A missing target is reported, never guessed (DR-1) |
 | Where writers disagree on what a header means, it is read as lhasa reads it. [Writer quirks](#writer-quirks) has the exact cases | lhasa (Debian's `lha`) is the reader this page takes as the reference for the format (§1). Following it where the writers split means an archive lhasa reads, archivey reads the same |
 
@@ -245,7 +245,8 @@ archived MacBinary file, which rarely matches both, whole. The check costs one d
 of 128 bytes per `m` member at listing (`LzhReads.read_head`), plus the decoder's
 window, filled with spaces before the first byte: 1 MiB for `-lhx-`, 128 KiB or less
 for the other methods. A member that fails to decode there is left as it is,
-and its read fails as before.
+and its read fails as before. The decoded bytes count toward `max_nest_decoded_bytes`,
+as the bytes a read drops do.
 
 ### 2.3 Member data
 

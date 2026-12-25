@@ -1370,6 +1370,39 @@ def test_cpio_held_links_are_listed_when_the_pass_ends_in_damage(
     assert isinstance(error, CorruptionError)
 
 
+def test_cpio_unconfirmed_empty_link_does_not_become_the_groups_file(
+    tmp_path: Path,
+) -> None:
+    """An empty newc header nothing confirms is not the file of a group whose data
+    never comes: the first confirmed name is, and the stray links to it."""
+    raw = _newc("x.txt", b"x" * 4, 1) + b"\1" * 8
+    raw += _newc_link("bogus", b"", 7) + b"\1" * 8
+    raw += _newc_link("a.txt", b"", 7) + _newc_link("b.txt", b"", 7)
+    raw += _newc("TRAILER!!!", b"", 0)
+    links = _links(_write(tmp_path, raw, "a.cpio"), lost_start=False)
+    assert links == {
+        "x.txt": (None, b"xxxx"),
+        "a.txt": (None, b""),
+        "bogus": ("a.txt", b""),
+        "b.txt": ("a.txt", b""),
+    }
+
+
+def test_cpio_unconfirmed_empty_links_alone_are_files_of_their_own(
+    tmp_path: Path,
+) -> None:
+    raw = _newc("x.txt", b"x" * 4, 1) + b"\1" * 8
+    raw += _newc_link("bogus", b"", 7) + b"\1" * 8
+    raw += _newc_link("stray", b"", 7) + b"\1" * 8
+    raw += _newc("TRAILER!!!", b"", 0)
+    links = _links(_write(tmp_path, raw, "a.cpio"), lost_start=False)
+    assert links == {
+        "x.txt": (None, b"xxxx"),
+        "bogus": (None, b""),
+        "stray": (None, b""),
+    }
+
+
 # Only a confirmed header changes what the walk carries forward -----------------------
 #
 # One rule for every format here (design.md, "Notes from the CPIO and ar PR"): a header
