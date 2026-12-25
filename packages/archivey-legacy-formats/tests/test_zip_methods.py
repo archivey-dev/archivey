@@ -155,9 +155,9 @@ def test_members_decode_from_a_file(legacy_zip: tuple[Path, dict]) -> None:
             seen[member.name] = stream.read()
             algo = member.compression[0].algo
             if member.name.startswith("shrink/"):
-                assert algo is CompressionAlgorithm.SHRINK
+                assert algo == CompressionAlgorithm("shrink")
             else:
-                assert algo is CompressionAlgorithm.IMPLODE
+                assert algo == CompressionAlgorithm("implode")
     assert seen == expected
 
 

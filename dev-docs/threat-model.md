@@ -320,9 +320,8 @@ bytes. The outcome is the same on every platform. ADR
   `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
   `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
   the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
-  visible. `ExtractionReport.results` is the only record. The deprecated
-  `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
-  `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
+  visible. `ExtractionReport.results` is the only record: only
+  `OverwritePolicy.ERROR` makes a collision a failure, and a rewritten name is never one.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
   `ExtractionError` naming the member (`_typed_os_error` in `internal/extraction.py`).
@@ -939,7 +938,7 @@ must not stop the whole run. A non-seekable
 caller stream's `size` attribute counts as unknown size: nothing can check it, and an
 inflated claim used as the static denominator would also switch off the live ratio
 (`BaseArchiveReader._trusted_source_size`). The global guards
-raise `AlwaysStopResourceLimitError`, so they halt even under `OnError.CONTINUE`.
+raise `AlwaysStopResourceLimitError`, so they halt even under `OnProblem.CONTINUE`.
 
 **Residual.** The tracker is per archive and not aware of the nesting a caller does
 ([accepted](#nested-archive-amplification)); a format's own nesting (`open_nested`)
@@ -1338,7 +1337,7 @@ the deployment's trust boundary. On Windows `shutil.which` also searches the cur
 directory, so the probe and a read can run a program from there. On POSIX it does the
 same when `PATH` holds an empty entry (a leading, trailing or doubled `:`) or `.`: an
 `./unrar` in the current directory is found as `unrar` (`internal/external/cli.py`
-`find`). A pin (`unrar_path=`, `RarOptions(unar_path=)`) removes both. A pinned file is still
+`find`). A pin (`RarOptions(unrar_path=, unar_path=)`) removes both. A pinned file is still
 trusted: archivey checks what it reports, not who wrote it. `unar`'s password is
 [visible to other users](#the-unar-password-is-on-its-command-line).
 
@@ -1418,14 +1417,19 @@ Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block i
 standard library engine (the feed up to the block marker, which returns the block, and
 one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
 (671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
-of the block magic inside block data costs the same feed and drain. All of these are
-linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
-demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
-Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
-walks a BGZF file's members. Both scans are linear but run one Python step per table
-entry or member, and the scan is paid before the table's final consistency check can
-raise. A table whose entries each name a one-byte frame, or a file of empty members,
-costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+of the block magic inside block data costs the same feed and drain. A 7z salvage search
+tries a decoder at each offset that could start a stream or a header, in one child for
+the whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
+against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
+0.16 ms for each zero byte that is not followed by four more. At most four bytes in five
+are such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All
+of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On
+declared seek demand, a forward seek past the known points, a `SEEK_END` or a size query
+reads a Seekable Zstandard seek table, and a forward seek past the known points or a
+`SEEK_END` walks a BGZF file's members. Both scans are linear but run one Python step
+per table entry or member, and the scan is paid before the table's final consistency
+check can raise. A table whose entries each name a one-byte frame, or a file of empty
+members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
 ([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z

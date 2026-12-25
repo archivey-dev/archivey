@@ -65,12 +65,11 @@ from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
     ContainerFormat,
-    DebExtra,
     HashAlgorithm,
     MemberType,
     StreamFormat,
 )
-from archivey_package_formats import DEB
+from archivey_package_formats import DEB, DebExtra
 from archivey_package_formats.ar import AR_HEADER_SEARCH, ar_confirmed
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside

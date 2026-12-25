@@ -22,6 +22,7 @@ from archivey.internal.format_table import (
     decodes_with,
     handler_entry,
     load,
+    packaged_methods,
     stream_methods,
 )
 from archivey.internal.open_names import core_names
@@ -131,13 +132,13 @@ def test_the_method_each_whole_file_compression_runs() -> None:
         s.LZMA_ALONE: m.LZMA,
         s.LZIP: m.LZMA,
         s.ZSTD: m.ZSTD,
-        s.LZ4: m.LZ4,
-        s.MOZLZ4: m.LZ4,
-        s.BROTLI: m.BROTLI,
-        s.LZOP: m.LZO,
-        s("Z"): m.LZW,
-        s.BZIP3: m.BZIP3,
-        s.SNAPPY: m.SNAPPY,
+        s("lz4"): m("lz4"),
+        s("mozlz4"): m("lz4"),
+        s("br"): m("brotli"),
+        s("lzo"): m("lzo"),
+        s("Z"): m("lzw"),
+        s("bz3"): m("bzip3"),
+        s("sz"): m("snappy"),
         s("pbzx"): m.XZ,
     }
 
@@ -146,8 +147,10 @@ def test_the_methods_a_method_s_data_runs_too() -> None:
     """xz data is LZMA2 inside, and an LZFSE stream (decoded by the DMG reader) may hold
     LZVN blocks. Every other method runs only itself."""
     m = CompressionAlgorithm
-    expected = {m.XZ: (m.XZ, m.LZMA2), m.LZFSE: (m.LZFSE, m.LZVN)}
-    for method in core_names(m):
+    expected = {m.XZ: (m.XZ, m.LZMA2), m("lzfse"): (m("lzfse"), m("lzvn"))}
+    methods = {*core_names(m), *packaged_methods()}
+    assert methods >= expected.keys()
+    for method in methods:
         assert decodes_with(method) == expected.get(method, (method,))
     # Entries that share a method (xz and pbzx) say the same.
     for entry in CORE_CODECS:
@@ -208,7 +211,7 @@ def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:
     }
     pairs |= {(m.algorithm, m.codec) for m in _METHODS if m.codec is not None}
     pairs |= set(_PLUGIN_CODECS.items())
-    pairs.add((CompressionAlgorithm.LZ4, Codec.LZ4_BLOCK))
+    pairs.add((CompressionAlgorithm("lz4"), Codec.LZ4_BLOCK))
     return pairs
 
 

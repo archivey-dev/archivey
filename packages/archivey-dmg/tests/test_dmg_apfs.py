@@ -1235,6 +1235,23 @@ def test_an_unreadable_volume_is_refused_by_name(options: dict, match: str) -> N
         reader.members()
 
 
+def test_a_container_with_no_volumes_is_refused_by_name() -> None:
+    info = a.write_apfs([])
+    container = bytearray(info.container)
+    size = info.block_size
+    for block in range(len(container) // size):
+        at = block * size
+        if container[at + 32 : at + 36] == b"NXSB":
+            container[at + 184 : at + 184 + 800] = bytes(800)  # nx_fs_oid
+            a.reseal(container, block, size)
+    with _open(a.apfs_dmg(bytes(container))) as reader:
+        for _ in range(2):
+            with pytest.raises(
+                UnsupportedFeatureError, match="its APFS container holds no volume"
+            ):
+                reader.members()
+
+
 def test_a_refused_volume_is_reported_once_however_often_the_listing_is_asked() -> None:
     image = a.apfs_dmg(
         a.write_apfs([d.Node("a.txt", data=b"a")], volume_flags=0).container

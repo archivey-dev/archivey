@@ -34,6 +34,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
+from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
 from tests.xar_util import ENCODINGS, HEADER, XarFile, pack_xar, write_xar
@@ -1148,3 +1149,19 @@ def test_listing_comes_from_the_index_and_access_is_direct() -> None:
         cost = reader.cost
     assert cost.listing_cost.name == "INDEXED"
     assert cost.access_cost.name == "DIRECT"
+
+
+def test_the_table_of_contents_decodes_in_a_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under ``NATIVE_DECODERS`` no zlib decoder runs in the caller's process, for the
+    table of contents too."""
+    raw = write_xar([XarFile("a.txt", b"stored", encoding="none")])
+    damaged = bytearray(raw)
+    damaged[HEADER.size + 10] ^= 0xFF
+    refuse_decoders_in_this_process(monkeypatch)
+    with _open(raw, config=ISOLATED) as archive:
+        assert archive.read("a.txt") == b"stored"
+    # The child's zlib error is reported as this process's is.
+    with pytest.raises(CorruptionError, match="table of contents"):
+        _open(bytes(damaged), config=ISOLATED)

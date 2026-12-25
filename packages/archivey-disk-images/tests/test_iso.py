@@ -8,6 +8,7 @@ import builtins
 import contextlib
 import io
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -62,6 +63,7 @@ from tests.iso_util import (
 )
 from tests.streams_util import (
     FactSizedReadRecorder,
+    FailsOnce,
     NonSeekableBytesIO,
     ReadSizeRecorder,
     assert_seek_underflow_matches_bytesio,
@@ -2256,6 +2258,28 @@ def test_a_zisofs_member_seeks_across_blocks() -> None:
             assert stream.read(10) == _ZISOFS_PLAIN[offset : offset + 10]
 
 
+def test_a_zisofs_read_that_raised_starts_again_at_the_same_byte() -> None:
+    """The source fails once inside a later block, after the first was decoded: the
+    read returns nothing, so the next one starts where it did."""
+    # Incompressible, and the block is 256 KiB in: past any read-ahead made at the open
+    # (128 KiB from Python 3.15).
+    failing = 8
+    plain = random.Random(3).randbytes(300_000)
+    data = _zisofs_image(plain)
+    stored = _zisofs(plain)
+    start = struct.unpack_from("<I", stored, 16 + 4 * failing)[0]
+    source = FailsOnce(data)
+    with (
+        open_archive(source, seekable_members=True) as ar,
+        ar.open("zzz") as stream,
+    ):
+        source.arm(data.index(stored) + start)
+        with pytest.raises(OSError):
+            stream.read(len(plain))
+        assert stream.tell() == 0
+        assert stream.read(len(plain)) == plain
+
+
 def test_a_zisofs_member_seeks_relative_and_clamps_underflow_to_zero() -> None:
     """``SEEK_CUR`` and ``SEEK_END`` land where they say, and a relative seek to
     before the start clamps to 0 as every member stream does; it is the caller's
@@ -2702,7 +2726,6 @@ def _latin1_name_image() -> bytes:
 def test_a_latin1_rock_ridge_name_decodes_with_encoding() -> None:
     """UTF-8 first, then ``encoding=`` for bytes that are not UTF-8, as TAR does;
     ``raw_name`` is the stored bytes either way."""
-    from archivey import DiagnosticCode
 
     data = _latin1_name_image()
     with open_archive(io.BytesIO(data)) as ar:
@@ -2717,7 +2740,6 @@ def test_a_latin1_rock_ridge_name_decodes_with_encoding() -> None:
         assert member.raw_name == b"caf\xe9\xe9.txt"
         assert by_name["lnk"].link_target == "caféé.txt"
         assert ar.read("caféé.txt") == b"x"
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in ar.diagnostics.counts
 
 
 def test_a_latin1_rock_ridge_name_takes_its_joliet_name() -> None:

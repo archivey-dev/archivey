@@ -74,10 +74,9 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     MemberType,
-    SquashfsExtra,
     StreamFormat,
 )
-from archivey_disk_images import SQUASHFS
+from archivey_disk_images import SQUASHFS, SquashfsExtra
 
 MAGIC = b"hsqs"
 _SWAPPED_MAGIC = b"sqsh"  # big-endian images, written by SquashFS 3 and older
@@ -85,6 +84,7 @@ _SWAPPED_MAGIC = b"sqsh"  # big-endian images, written by SquashFS 3 and older
 _SUPERBLOCK = struct.Struct("<IIIIIHHHHHHQQQQQQQQ")
 _METADATA_SIZE = 8192
 _METADATA_UNCOMPRESSED = 0x8000
+_METADATA_MIN = 3  # the smallest metadata block: its header and one byte
 _BLOCK_UNCOMPRESSED = 1 << 24
 _NO_FRAGMENT = 0xFFFFFFFF
 _NO_TABLE = 0xFFFFFFFFFFFFFFFF
@@ -111,9 +111,9 @@ _DECODED_AS: dict[str, CompressionAlgorithm | StreamFormat] = {
     "xz": StreamFormat.XZ,
     "zstd": CompressionAlgorithm.ZSTD,
     # Raw LZO1X, which archivey decodes with compress-utils, or in Python.
-    "lzo": CompressionAlgorithm.LZO,
+    "lzo": CompressionAlgorithm("lzo"),
     # One raw LZ4 block, with no frame, in a block call.
-    "lz4": CompressionAlgorithm.LZ4,
+    "lz4": CompressionAlgorithm("lz4"),
 }
 
 # Inode types; an extended type is the basic one plus 7.
@@ -443,8 +443,18 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
 
         return decode
 
+    def _check_inside(self, start: int, length: int, what: str) -> None:
+        """Refuse a read past the bytes the superblock declares. What follows them in
+        the file (padding, a hash tree, another partition) is not the image's."""
+        end = self._sb.bytes_used
+        if start >= end:
+            raise CorruptionError(f"{what} at {start} starts past the image end")
+        if start + length > end:
+            raise TruncatedError(f"{what} at {start} runs past the image end")
+
     def _read_exact(self, start: int, length: int, what: str) -> bytes:
         """:meth:`ReaderSource.read_exact`, naming the structure the image ends in."""
+        self._check_inside(start, length, what)
         try:
             return self._source.read_exact(start, length)
         except TruncatedError:
@@ -452,6 +462,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
 
     def _read_struct(self, pos: int, fmt: str, what: str) -> tuple[Any, ...]:
         """:meth:`ReaderSource.read_struct`, naming the structure the image ends in."""
+        self._check_inside(pos, struct.calcsize(fmt), what)
         try:
             return self._source.read_struct(pos, fmt)
         except TruncatedError:
@@ -463,10 +474,6 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         if cached is not None:
             self._metadata.move_to_end(pos)
             return cached
-        if pos + 2 > self._sb.bytes_used:
-            raise CorruptionError(
-                f"a metadata block at {pos} starts past the image end"
-            )
         (header,) = self._read_struct(pos, "<H", "a metadata header")
         length = header & ~_METADATA_UNCOMPRESSED
         if not 0 < length <= _METADATA_SIZE:
@@ -688,16 +695,17 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
     def _inode_table_capacity(self) -> int:
         """At most how many bytes the inode table decodes to: every metadata block
         but the last decodes to 8 KiB, so its blocks, counted by their headers, times
-        8 KiB. The table on disk is compressed, so its own size is no bound."""
+        8 KiB. The table on disk is compressed, so its own size is no bound. Past a
+        damaged header the blocks cannot be counted, and count as the smallest there
+        can be: that damage costs the files in it, not the others."""
         if self._inode_capacity is None:
             pos, blocks = self._sb.inode_table, 0
             while pos < self._sb.directory_table:
                 (header,) = self._read_struct(pos, "<H", "a metadata header")
                 length = header & ~_METADATA_UNCOMPRESSED
                 if not 0 < length <= _METADATA_SIZE:
-                    raise CorruptionError(
-                        f"the metadata block at {pos} declares {length} bytes"
-                    )
+                    blocks += -(-(self._sb.directory_table - pos) // _METADATA_MIN)
+                    break
                 pos += 2 + length
                 blocks += 1
             self._inode_capacity = blocks * _METADATA_SIZE

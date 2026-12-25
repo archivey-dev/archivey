@@ -29,14 +29,13 @@ import base64
 import dataclasses
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import EnumType, StrEnum
+from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeVar, overload
+from typing import ClassVar, Literal, NoReturn, TypeVar, overload
 
 from archivey.exceptions import ArchiveyError, _UsageTypeError, _UsageValueError
 from archivey.internal.enum_args import coerce_enum_collection
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsage
 from archivey.terminal import escape_control_chars
@@ -68,66 +67,6 @@ class _JsonSafeContext:
             name: list(value) if isinstance(value, tuple) else value
             for name, value in dataclasses.asdict(self).items()
         }
-
-
-#: The codes merged in 0.6.0 (DR-13): each old member name, and the member it became.
-#: Through the 0.6 series the old name and its value still convert to the new member,
-#: with a ``DeprecationWarning`` at the caller's line (DR-12a). 0.7.0 deletes this table.
-_MERGED_IN_0_6: Mapping[str, str] = MappingProxyType(
-    {
-        "SCAN_DIRECTORY_VANISHED": "SCAN_ENTRY_VANISHED",
-        "MEMBER_LOCAL_NAME_DIFFERS": "MEMBER_LOCAL_HEADER_DIFFERS",
-        "MEMBER_LOCAL_METHOD_DIFFERS": "MEMBER_LOCAL_HEADER_DIFFERS",
-        "MEMBER_LOCAL_OFFSET_SHIFTED": "MEMBER_LOCAL_HEADER_DIFFERS",
-        "MEMBER_DIRECTORY_DATA_IGNORED": "MEMBER_DATA_IGNORED",
-        "MEMBER_LINK_DATA_IGNORED": "MEMBER_DATA_IGNORED",
-    }
-)
-
-
-# The old values, mapped to the old names: a value converts only as it was spelled.
-# ``str.upper`` would also take near matches such as a long s for ``s``.
-_MERGED_BY_OLD_VALUE: Mapping[str, str] = MappingProxyType(
-    {old.lower(): old for old in _MERGED_IN_0_6}
-)
-
-
-def _warn_merged(old: str, new: str) -> None:
-    import warnings
-
-    warnings.warn(
-        f"DiagnosticCode.{old} ({old.lower()!r}) is deprecated: it merged into "
-        f"DiagnosticCode.{new} in archivey 0.6.0, whose context tells the cases "
-        "apart, so a policy that names it covers every case merged with it. "
-        "Diagnostics carry the new code. The old spelling is removed in 0.7.0.",
-        DeprecationWarning,
-        stacklevel=caller_stacklevel(),
-    )
-
-
-class _DiagnosticCodeType(EnumType):
-    """Serves the member names merged in 0.6.0, with a ``DeprecationWarning``.
-
-    ``__getattr__`` runs only when the normal lookup fails, so a current member never
-    reaches it.
-    """
-
-    def __getattr__(cls, name: str) -> Any:
-        new = _MERGED_IN_0_6.get(name)
-        if new is None:
-            raise AttributeError(
-                f"type object {cls.__name__!r} has no attribute {name!r}"
-            )
-        _warn_merged(name, new)
-        return cls._member_map_[new]
-
-    @override
-    def __getitem__(cls, name: str) -> Any:
-        new = _MERGED_IN_0_6.get(name)
-        if new is not None:
-            _warn_merged(name, new)
-            name = new
-        return cls._member_map_[name]
 
 
 class DiagnosticGroup(StrEnum):
@@ -166,7 +105,7 @@ class DiagnosticGroup(StrEnum):
     """Recorded only when the caller turned salvage on: what salvage found or skipped."""
 
 
-class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
+class DiagnosticCode(StrEnum):
     """Stable machine codes for advisory events.
 
     The codes in :data:`ARCHIVE_INTEGRITY_CODES` report the archive's own bytes or
@@ -229,12 +168,6 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     refuses the same decoder."""
     EMPTY_ARCHIVE = "empty_archive"
     """The listing finished without error and found no members."""
-    ENCODING_ARGUMENT_UNUSED = "encoding_argument_unused"
-    """The deprecated ``open_archive(encoding=)`` was passed for a format that decodes
-    member names without it (7z, a directory, a single-file format), or for a format
-    whose replacement reader (``FormatPolicy(replace=)``) does not apply one. An
-    ``ArchiveyConfig.fallback_encoding`` applies to every format, so it is never
-    reported."""
     PASSWORD_ARGUMENT_UNUSED = "password_argument_unused"
     """A password was passed for a format with no encryption (TAR, ISO, a directory,
     a single-file format), or for a format whose replacement reader
@@ -459,31 +392,6 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
         """What the code tells the caller (:class:`DiagnosticGroup`)."""
         return _CODE_GROUPS[self]
 
-    if TYPE_CHECKING:
-        # The names merged in 0.6.0, for type checkers; ``_MERGED_IN_0_6`` serves them
-        # at run time, with a warning. They come after the members, so a type checker
-        # takes them as the aliases and the current names as the members.
-        SCAN_DIRECTORY_VANISHED = "scan_entry_vanished"
-        MEMBER_LOCAL_NAME_DIFFERS = "member_local_header_differs"
-        MEMBER_LOCAL_METHOD_DIFFERS = "member_local_header_differs"
-        MEMBER_LOCAL_OFFSET_SHIFTED = "member_local_header_differs"
-        MEMBER_DIRECTORY_DATA_IGNORED = "member_data_ignored"
-        MEMBER_LINK_DATA_IGNORED = "member_data_ignored"
-
-    @classmethod
-    @override
-    def _missing_(cls, value: object) -> DiagnosticCode | None:
-        """Convert a merged code's old value, spelled exactly; ``coerce_enum`` folds the
-        other spellings a policy takes before it asks."""
-        if not isinstance(value, str):
-            return None
-        old = _MERGED_BY_OLD_VALUE.get(value)
-        if old is None:
-            return None
-        new = _MERGED_IN_0_6[old]
-        _warn_merged(old, new)
-        return cls[new]
-
 
 #: The string spellings of :class:`DiagnosticCode` a type checker accepts: each value, and
 #: its dash form. The runtime also accepts a member's name in any case.
@@ -510,8 +418,6 @@ DiagnosticCodeStr = Literal[
     "probe-format-unconfirmed",
     "empty_archive",
     "empty-archive",
-    "encoding_argument_unused",
-    "encoding-argument-unused",
     "password_argument_unused",
     "password-argument-unused",
     "scan_entry_vanished",
@@ -586,20 +492,6 @@ DiagnosticCodeStr = Literal[
     "member-name-unknown",
     "member_hidden",
     "member-hidden",
-    # The codes merged in 0.6.0 (``_MERGED_IN_0_6``), which convert with a warning
-    # through the 0.6 series; 0.7.0 drops them.
-    "scan_directory_vanished",
-    "scan-directory-vanished",
-    "member_local_name_differs",
-    "member-local-name-differs",
-    "member_local_method_differs",
-    "member-local-method-differs",
-    "member_local_offset_shifted",
-    "member-local-offset-shifted",
-    "member_directory_data_ignored",
-    "member-directory-data-ignored",
-    "member_link_data_ignored",
-    "member-link-data-ignored",
 ]
 
 
@@ -701,7 +593,7 @@ class UnusedArgumentContext(_JsonSafeContext):
 
     kind: Literal["unused_argument"] = "unused_argument"
     archive_name: str | None = None
-    argument: Literal["encoding", "password"] = "encoding"
+    argument: Literal["password"] = "password"
     format: str = ""
     reason: str = ""
 
@@ -1880,7 +1772,6 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.PROBE_FORMAT_UNCONFIRMED: "unconfirmed_format",
         DiagnosticCode.DETECTION_DECODER_LIMITED: "detection_decoder_limit",
         DiagnosticCode.EMPTY_ARCHIVE: "empty_archive",
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED: "unused_argument",
         DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: "unused_argument",
         DiagnosticCode.SCAN_ENTRY_VANISHED: "scan_race",
         DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: "archive_eof",
@@ -1955,7 +1846,6 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.MEMBER_TYPE_UNKNOWN: DiagnosticGroup.TOLERATED_SHAPE,
         DiagnosticCode.MEMBER_NAME_DUPLICATE: DiagnosticGroup.TOLERATED_SHAPE,
         DiagnosticCode.MEMBER_READERS_DISAGREE: DiagnosticGroup.TOLERATED_SHAPE,
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
         DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
@@ -2005,12 +1895,12 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 )
 """Codes reporting the archive's own bytes or metadata as anomalous.
 
-The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
+The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
 - ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and no check can tell an empty
   TAR from a file of zeros (ADR 0015).
-- ``ENCODING_ARGUMENT_UNUSED`` / ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
+- ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
   pipeline that speculatively passes a password to every call would otherwise raise on
   every unencrypted archive.
 - ``EXPLICIT_FORMAT_LISTED_EMPTY`` — ``format=`` is an override, and an override that
@@ -2171,14 +2061,6 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             DiagnosticCode.MEMBER_HIDDEN: (
                 "method",
                 frozenset({"unlisted_header", "second_copy"}),
-            ),
-            DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
-                "argument",
-                frozenset({"encoding"}),
-            ),
-            DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: (
-                "argument",
-                frozenset({"password"}),
             ),
             DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: (
                 "chosen_by",
@@ -2401,12 +2283,9 @@ class DiagnosticSummary:
         object.__setattr__(self, "counts", _freeze_mapping(self.counts))
         counted = sum(self.counts.values())
         if counted != self.total_count:
-            # Also how a summary pickled before 0.6.0 that counted two codes since
-            # merged into one arrives: pickle builds its counts with one key for both.
             raise _UsageValueError(
                 f"DiagnosticSummary counts add up to {counted}, not total_count="
-                f"{self.total_count}. A summary pickled before 0.6.0 that counted two "
-                "codes 0.6.0 merged cannot be restored."
+                f"{self.total_count}."
             )
         if len(self.retained) > self.total_count:
             raise _UsageValueError(

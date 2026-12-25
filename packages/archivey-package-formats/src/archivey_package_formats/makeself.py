@@ -73,9 +73,9 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
     ContainerFormat,
-    MakeselfExtra,
     StreamFormat,
 )
+from archivey_package_formats import MakeselfExtra
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.

@@ -27,6 +27,8 @@ with archivey.open_archive("gcc-1.42.tar.Z") as tar:
 
 `pip install "archivey[recommended]"` brings this package and archivey's other optional
 parts. Where a call takes a format, use `archivey_legacy_formats.LHA`, `.ARJ` or `.Z`.
+`LhaExtra` and `ArjExtra`, beside them, have the keys the readers add to a member's
+`extra`.
 
 It is released together with archivey, under the same version number. The [formats
 page](https://archivey-dev.github.io/archivey/formats/) says what is supported.

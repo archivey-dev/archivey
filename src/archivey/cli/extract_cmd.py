@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import os
 import sys
-import warnings
 from pathlib import Path
 from typing import TextIO
 
@@ -48,73 +47,10 @@ from archivey.cli.sources import (
 from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.exceptions import ArchiveyError
 from archivey.types import (
-    AbortOn,
     ExtractionProgress,
-    OnBlockedStr,
-    OnError,
     OnProblemStr,
     OverwritePolicy,
 )
-
-
-def _problem_handling(
-    stop_on_error: bool,
-    abort_on: list[str] | None,
-    *,
-    err: TextIO,
-    keep_partial: bool = False,
-) -> tuple[
-    OnProblemStr | None, OnError | None, OnBlockedStr | None, frozenset[AbortOn] | None
-]:
-    """The ``extract_all()`` problem keywords for ``--stop-on-error`` and ``--abort-on``.
-
-    Returns ``(on_problem, on_error, on_blocked, abort_on)``, with either the first or
-    the other three set. Without a flag the command tries every member and reports the
-    rest itself (exit 3 for refusals, 1 for failures), so it asks for
-    ``on_problem="continue"`` and gets the report back. ``--stop-on-error`` is
-    ``on_problem="stop"``. ``--abort-on`` is deprecated: ``blocked-member`` acts as
-    ``--stop-on-error``, and the name events keep their old meaning through the
-    deprecated keywords until 0.7.0. ``keep_partial`` (``--salvage``) keeps the bytes
-    of a member whose data fails part-way where the run goes on past it:
-    ``on_problem="keep_partial"``, or ``OnError.KEEP_PARTIAL`` on the deprecated path.
-    """
-    events = frozenset(from_cli_choice(AbortOn, item) for item in abort_on or ())
-    if events:
-        advice = []
-        if AbortOn.BLOCKED_MEMBER in events:
-            advice.append(
-                "use --stop-on-error for blocked-member, which now stops at the "
-                "first failed or refused member."
-            )
-        if events - {AbortOn.BLOCKED_MEMBER}:
-            advice.append("name-collision and name-sanitized have no replacement.")
-        print(
-            "archivey: --abort-on is deprecated; "
-            + " ".join(advice)
-            + " archivey 0.7.0 removes --abort-on.",
-            file=err,
-        )
-    if AbortOn.BLOCKED_MEMBER in events:
-        stop_on_error = True
-    name_events = events - {AbortOn.BLOCKED_MEMBER}
-    if not name_events:
-        if stop_on_error:
-            return "stop", None, None, None
-        return ("keep_partial" if keep_partial else "continue"), None, None, None
-    if stop_on_error:
-        name_events |= {AbortOn.BLOCKED_MEMBER}
-    return (
-        None,
-        (
-            OnError.STOP
-            if stop_on_error
-            else OnError.KEEP_PARTIAL
-            if keep_partial
-            else OnError.CONTINUE
-        ),
-        "skip",
-        name_events,
-    )
 
 
 def _missing_dirs(target: Path) -> list[Path]:
@@ -189,7 +125,6 @@ def run_extract(
     hide_progress: bool,
     verbose: bool,
     stop_on_error: bool = False,
-    abort_on: list[str] | None = None,
     dry_run: bool = False,
     outer: bool = False,
     out: TextIO | None = None,
@@ -197,8 +132,8 @@ def run_extract(
 ) -> int:
     """Run ``archivey extract`` and return its exit code.
 
-    The string options are the command-line spellings (``policy``, ``overwrite``,
-    ``abort_on``); ``dest`` is ``-d``, or ``None`` for the default destination. Every
+    The string options are the command-line spellings (``policy``,
+    ``overwrite``); ``dest`` is ``-d``, or ``None`` for the default destination. Every
     line goes to ``err``: the extracted files are the output.
     """
     del out  # extract reports to stderr; files go to the filesystem
@@ -213,13 +148,16 @@ def run_extract(
     pred = selection.predicate
     policy_enum = from_cli_choice(ExtractionPolicy, policy)
     overwrite_enum = from_cli_choice(OverwritePolicy, overwrite)
-    on_problem, on_error, on_blocked, abort_on_events = _problem_handling(
-        stop_on_error,
-        abort_on,
-        err=err,
-        # --salvage: a member salvage found may be cut by the damage after it.
-        keep_partial=config is not None and config.salvage is not None,
-    )
+    # Without a flag the command tries every member and reports the rest itself (exit 3
+    # for refusals, 1 for failures), so it asks for the report. --salvage also keeps the
+    # bytes of a member whose data fails part-way: the damage after it may cut it.
+    on_problem: OnProblemStr
+    if stop_on_error:
+        on_problem = "stop"
+    elif config is not None and config.salvage is not None:
+        on_problem = "keep_partial"
+    else:
+        on_problem = "continue"
     # --outer opens the compression layer as a one-file archive: its member is the
     # tar of a .tar.gz, so the extraction writes that file, as gunzip -k would.
     fmt = (
@@ -289,16 +227,7 @@ def run_extract(
 
         try:
             try:
-                with member_skips_reported_elsewhere(), warnings.catch_warnings():
-                    # --abort-on name-* still passes the deprecated keywords until
-                    # 0.7.0; the command printed its own deprecation line for it.
-                    # Only that warning is hidden, and only on that path.
-                    if on_problem is None:
-                        warnings.filterwarnings(
-                            "ignore",
-                            message=r"extract_all\((on_error|on_blocked|abort_on)=",
-                            category=DeprecationWarning,
-                        )
+                with member_skips_reported_elsewhere():
                     report = reader.extract_all(
                         target,
                         members=pred,
@@ -307,9 +236,6 @@ def run_extract(
                         on_progress=on_progress,
                         dry_run=dry_run,
                         on_problem=on_problem,
-                        on_error=on_error,
-                        on_blocked=on_blocked,
-                        abort_on=abort_on_events,
                     )
             except BrokenPipeError:
                 # The progress bar's stream lost its reader. That must reach

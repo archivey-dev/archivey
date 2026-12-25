@@ -294,7 +294,9 @@ Rules:
   `CompressionAlgorithm` (the four legacy ZIP methods, LZX, LZH, ARJ_FAST, QUANTUM,
   LZFSE, LZVN, ADC, and those of R11). The warning needs a class-level hook that
   both type checkers accept, and core's own code (`FormatPolicy.COMMON`) names the
-  moved methods by string so that importing archivey does not warn.
+  moved methods by string so that importing archivey does not warn. A format's class of
+  `extra` keys (`DmgExtra`) is in its package too (maintainer, 2026-12-25: archivey's
+  packages define what a third party's would).
 
 ### 3. Discovery and loading
 
@@ -765,7 +767,7 @@ Seven couplings sit outside the readers (reviews AG7 and F2), and no step may fi
 them by breaking:
 
 - `format_policy.py` holds two tables that name moved formats: `_STREAM_METHODS`
-  (stream format to its method, so that `exclude={CompressionAlgorithm.LZ4}` also
+  (stream format to its method, so that `exclude={CompressionAlgorithm("lz4")}` also
   refuses a `.lz4` file) and `_DECODES_WITH` (LZFSE also decodes LZVN). Both become
   data on the codec entry: which method a stream facet runs, and which other methods
   a decoder also decodes.
