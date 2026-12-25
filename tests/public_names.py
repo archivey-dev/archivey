@@ -42,7 +42,15 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
 # oldest one.
 _SALVAGE = "archivey.internal.salvage"
 _WALK = ((_SALVAGE, "WalkSalvage"), (_SALVAGE, "walk_salvage"))
+_WORKSPACE = "archivey.internal.detection_workspace"
+_INFLATE = "archivey.internal.block_inflate"
 OUR_PACKAGES_USE = {
+    # A deflate block they decode themselves, where ``process_isolation`` says.
+    "pkg.py": (
+        (_INFLATE, "inflate_block"),
+        (_WORKSPACE, "peek_isolation"),
+    ),
+    "xar.py": ((_INFLATE, "inflate_block"),),
     "ar.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "deb.py": _WALK,
@@ -51,6 +59,7 @@ OUR_PACKAGES_USE = {
     # A message's offset in the file, for a reader that got the archive alone, and
     # whether a byte after a cabinet is the program's.
     "cab.py": (
+        (_INFLATE, "inflate_block"),
         ("archivey.internal.sfx", "data_after_program"),
         ("archivey.internal.sfx", "file_offset"),
     ),

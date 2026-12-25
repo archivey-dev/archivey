@@ -69,6 +69,7 @@ from archivey.exceptions import (
     PackageNotInstalledError,
     PluginError,
     ResourceLimitError,
+    ResourceUnavailableError,
     TruncatedError,
     UnsupportedFeatureError,
     _UsageTypeError,
@@ -112,6 +113,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
+from archivey.internal.detection_workspace import RefinementPeek, peek_isolation
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -5324,7 +5326,14 @@ def _backend_class(
         "MAGIC": magic,
         "INNER_MAGIC": magic if sequential else (),
         "CONTENT_PROBES": (
-            ((fmt, prefix_probe(_lazy(entry.probe, load))),)
+            (
+                (
+                    fmt,
+                    prefix_probe(
+                        _lazy(entry.probe, functools.partial(load_probe, load=load))
+                    ),
+                ),
+            )
             if entry.probe is not None
             else ()
         ),
@@ -5379,6 +5388,17 @@ def _lazy(
     return call
 
 
+def load_probe(probe: str, load: Callable[[str], object] = load) -> object:
+    """The probe that ``probe`` (``"module:name"``) names. A module that fails to load
+    with an ``OSError`` (a shared library it needs is not there) raises ``ImportError``:
+    :func:`prefix_probe` lets an ``OSError`` through as the source's, and this one is
+    the package's."""
+    try:
+        return load(probe)
+    except OSError as exc:
+        raise ImportError(f"importing {probe} failed: {exc}") from exc
+
+
 def _refinement_check(
     path: str, load: Callable[[str], object], provider: str | None
 ) -> Callable[..., bool] | None:
@@ -5396,10 +5416,17 @@ def _refinement_check(
         failure of the check: it ends the detection. So an ``OSError`` that arrives here
         is the check's own (a data file its package lacks)."""
         with source_errors_out():
+            guarded = RefinementPeek(source_read(peek), peek_isolation(peek))
             try:
-                return bool(check(source_read(peek), name))
+                return bool(check(guarded, name))
             except MemoryError:
                 raise
+            except ResourceUnavailableError as exc:
+                # No decoder child could run: the check could not tell, as for a probe.
+                detection_logger.info(
+                    "refinement check %r could not run: %s", path, exc
+                )
+                return False
             except Exception as exc:  # noqa: BLE001 - as for a probe
                 detection_logger.warning("refinement check %r failed: %r", path, exc)
                 return False
