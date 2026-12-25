@@ -50,12 +50,17 @@ _ENTRIES_PER_READ = 4096
 
 
 @dataclass(frozen=True, slots=True)
-class _FrameBounds:
-    """One frame of the table: where it starts in the source and in the output."""
+class FrameBounds:
+    """One frame of the table: where it lies in the source and in the output."""
 
     compressed_start: int
+    compressed_end: int
     decompressed_start: int
     decompressed_end: int
+
+    @property
+    def decompressed_size(self) -> int:
+        return self.decompressed_end - self.decompressed_start
 
 
 def _read_exact(stream: BinaryIO, offset: int, size: int) -> bytes:
@@ -75,7 +80,7 @@ def read_seek_table(
     start_decompressed_offset: int = 0,
     on_thinned: Callable[[], None] | None = None,
     origin: int = 0,
-) -> list[_FrameBounds]:
+) -> list[FrameBounds]:
     """The frames the seek table at the end of ``stream`` lists, first to last.
 
     An empty list when the file does not end with a seek table: an ordinary zstd file.
@@ -114,9 +119,7 @@ def read_seek_table(
         raise CorruptionError(
             "zstd seek table footer is not at the end of its skippable frame"
         )
-    kept: SpacedCollector[_FrameBounds] = SpacedCollector(
-        lambda f: f.decompressed_start
-    )
+    kept: SpacedCollector[FrameBounds] = SpacedCollector(lambda f: f.decompressed_start)
     compressed = decompressed = 0
     offset = table_start + _HEADER.size
     left = count
@@ -131,8 +134,11 @@ def read_seek_table(
                 # No zstd frame is empty: the magic alone is four bytes.
                 raise CorruptionError("zstd seek table lists a frame of 0 bytes")
             kept.add(
-                _FrameBounds(
-                    compressed, decompressed, decompressed + frame_decompressed
+                FrameBounds(
+                    compressed,
+                    compressed + frame_compressed,
+                    decompressed,
+                    decompressed + frame_decompressed,
                 )
             )
             compressed += frame_compressed
@@ -147,7 +153,7 @@ def read_seek_table(
     frames = kept.items
     if frames and frames[-1].decompressed_end != decompressed:
         # Thinning dropped the last frame; its end is the total size.
-        frames.append(_FrameBounds(compressed, decompressed, decompressed))
+        frames.append(FrameBounds(compressed, compressed, decompressed, decompressed))
     return frames
 
 

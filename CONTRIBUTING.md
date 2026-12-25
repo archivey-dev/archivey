@@ -279,7 +279,7 @@ Whether a release can be a patch follows
   below, not a number.
 - **Zero-dependency core.** The core (incl. native 7z read + RAR metadata) imports no
   third-party packages. Everything else is an optional extra (see
-  `openspec/specs/packaging-and-extras/spec.md`). Don't add a runtime dependency to the
+  `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the
   core.
 - **Format packages.** A format under `packages/` (RPM, CAB and others) is a plugin of
   archivey's own: it imports archivey's public names only. `uv sync --extra all`

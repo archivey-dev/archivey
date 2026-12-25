@@ -432,7 +432,7 @@ the bound that holds.
 `is_solid=False`.
 
 **In salvage mode a damaged stream can list more than one member**
-(`ArchiveyConfig(salvage=SalvageLimits())`, gzip, lzip, bzip2 and xz so far;
+(`ArchiveyConfig(salvage=SalvageLimits())`, gzip, lzip, zstd, LZ4, bzip2 and xz so far;
 `backends/single_file_salvage.py`). The default member comes first, unchanged. Then each
 run of units that decode after a gap (a *segment*, `streams/codecs/segments.py`) is a
 member of its own, `data.txt.segment-0002` for the first, flagged `MEMBER_NAME_UNKNOWN`

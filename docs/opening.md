@@ -177,6 +177,41 @@ with archivey.open_archive("old.zip", config=config) as archive:
     ...
 ```
 
+If you don't know it, `fallback_encoding="auto"` guesses the encoding of each archive from the names
+in it:
+
+```python
+config = archivey.ArchiveyConfig(fallback_encoding="auto")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    for member in archive:
+        print(member.name, member.name_encoding)  # 資料/説明書.txt cp932
+```
+
+The guess is good at Japanese, Chinese, Korean, Russian, Greek and other scripts that aren't Latin,
+where a few names usually settle it. It rarely settles the accented letters of Western European
+languages, because several encodings turn the same few bytes into believable letters. When the names
+don't settle it, they are decoded as they would be without the option. archivey guesses each name
+from the names listed up to it, so the first ones, often a short folder name, can stay undecoded in
+an archive whose other names come out right. A guess can also be wrong. `member.name_encoding` says
+what it was, and `member.raw_name` still has the stored bytes. Comments and user names are never
+guessed.
+
+To get those first names too, open the archive again with the encoding guessed for the others.
+The three encodings skipped here are the formats' own, used where nothing was guessed:
+
+```python
+import collections
+
+not_guessed = (None, "cp437", "windows-1252", "surrogateescape")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    guesses = collections.Counter(
+        m.name_encoding for m in archive if m.name_encoding not in not_guessed
+    )
+if guesses:
+    encoding = guesses.most_common(1)[0][0]
+    config = archivey.ArchiveyConfig(fallback_encoding=encoding)
+```
+
 Each name a fallback decoded, the format's or yours, gets a `MEMBER_NAME_FALLBACK_ENCODING`
 diagnostic on its member, whose context names the codec used. Those are the names another
 `fallback_encoding` could change, so a program can look for them to decide whether to ask which

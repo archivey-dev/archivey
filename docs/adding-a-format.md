@@ -197,20 +197,26 @@ a constant for each container archivey reads, and takes any other name.
 the same members in the same order if archivey calls it again.
 
 Each record holds an `ArchiveMember` and a locator. The member carries the public fields
-your format stores: at least `type`, `name` and, for a file, `size`. The others (`mode`, `modified`,
-`link_target` and so on) are the fields of [`ArchiveMember`](api.md#archivey.ArchiveMember). The
-name is decoded but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
-`MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./` alone, or a
-directory's added `/`, is not reported. A hard link's `link_target` names another member, so
-archivey normalizes it the same way, as in every format: give it as the archive stores it too.
-`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid UTF-8
-wins, then the caller's `ArchiveyConfig(fallback_encoding=...)`, then UTF-8 with no byte lost. For a
-member's name, `decode_name_and_encoding()` also returns the codec that decoded it (`None` for valid
-UTF-8): set it as the member's `name_encoding`, and archivey reports the member as
-`MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a path one component at a
-time sets the codec of the deepest component that went through the fallback. Set
-`uses_encoding = True` on the handler when it decodes names this way, and `encoding = true` in the
-manifest if it has one: without it the caller's encoding never reaches the reader.
+your format stores: at least `type`, `name` and, for a file, `size`. The others (`mode`,
+`modified`, `link_target` and so on) are the fields of
+[`ArchiveMember`](api.md#archivey.ArchiveMember). The name is decoded but not cleaned up.
+archivey normalizes it (`./a//b` becomes `a/b`) and reports
+`MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./`
+alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
+another member, so archivey normalizes it the same way, as in every format: give it as
+the archive stores it too.
+`ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
+way the built-in formats do: valid UTF-8 wins, then the caller's `fallback_encoding`, then
+UTF-8 with no byte lost. It also returns the codec that decoded it
+(`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
+the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. Under
+`fallback_encoding="auto"` it guesses the codec from the names it was given so far, so call
+it in the order you yield the members. For other text, such as a comment or a user name,
+`decode_name()` returns the text alone and never guesses. A reader that decodes a
+path one component at a time sets the codec of the deepest component that went through
+the fallback. Set `uses_encoding = True` on the handler when it decodes names this way,
+and `encoding = true` in the manifest if it has one: without it the caller's encoding never
+reaches the reader.
 
 Three helpers fill fields many formats store the same way, and report a bad value as a
 built-in format does:

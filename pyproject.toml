@@ -63,7 +63,7 @@ archivey = "archivey.fsspec:ArchiveyFileSystem"
 # [recommended-lite]) was capability-scoped in fact — [7z] was a codec bundle shared with
 # ZIP and TAR, [rar] was byte-identical to [crypto] — so install hints named the wrong
 # thing. Removed names must NOT come back as aliases: an extra, once published, can never
-# be removed. See openspec/specs/packaging-and-extras/spec.md.
+# be removed. See dev-docs/topics/packaging.md.
 [project.optional-dependencies]
 #
 # The formats that archivey's own packages read (packages/) come with [recommended],
@@ -274,7 +274,7 @@ docs = [
     "mkdocs-llmstxt>=0.5.1,<0.6",
 ]
 # Coverage-guided fuzz harness (Atheris / libFuzzer). CI-only: never a user-facing
-# runtime extra and never folded into `[all]` — see packaging-and-extras + threat-model O5.
+# runtime extra and never folded into `[all]` — see dev-docs/topics/packaging.md and threat-model O5.
 # Install with `uv sync --group fuzz` (plus `--group dev --extra all` for seed fixtures).
 fuzz = [
     # 3.1+ drops cp311 wheels; keep 3.0.x on 3.11, allow latest on 3.12+.

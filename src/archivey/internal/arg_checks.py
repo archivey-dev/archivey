@@ -53,6 +53,7 @@ from dataclasses import fields
 from typing import TYPE_CHECKING, NoReturn
 
 from archivey.exceptions import _UsageTypeError, _UsageValueError
+from archivey.internal.name_encoding import AUTO
 from archivey.internal.remote import is_open_file
 from archivey.internal.streams import streamtools
 
@@ -189,8 +190,9 @@ def check_dest(value: object, *, call: str) -> str:
     )
 
 
-def check_encoding(value: object, *, call: str, allow_none: bool = True) -> None:
-    """Raise ``ArchiveyUsageError`` unless ``value`` names a usable byte codec.
+def check_encoding(value: object, *, call: str) -> None:
+    """Raise ``ArchiveyUsageError`` unless ``value`` is ``None``, ``"auto"`` (guess the
+    codec, ``name_encoding.AUTO``) or the name of a usable byte codec.
 
     This check is about a *value* rather than a type, and it is worth the lookup
     because, unchecked, the three ways of getting it wrong would each fail differently
@@ -206,17 +208,15 @@ def check_encoding(value: object, *, call: str, allow_none: bool = True) -> None
     later accepts. The ``_is_text_encoding`` flag is what ``bytes.decode`` itself tests
     — a codec without it transforms text and cannot decode a member name.
     """
-    if value is None and allow_none:
+    if value is None or value == AUTO:
         return
     if not isinstance(value, str):
         raise _UsageTypeError(
-            f"{call} takes a codec name as a str"
-            f"{' or None' if allow_none else ''}, but got {describe_value(value)}."
+            f"{call} takes a codec name as a str, 'auto' or None, but got {describe_value(value)}."
         )
-    # The advice has to follow ``allow_none`` too. On a field that refuses ``None``,
-    # telling the caller to pass it sends them from one usage error to the next.
-    advice = "Pass a codec name such as 'utf-8', 'cp437' or 'latin-1'" + (
-        ", or None to let the backend choose." if allow_none else "."
+    advice = (
+        "Pass a codec name such as 'utf-8', 'cp437' or 'latin-1', 'auto' to guess it "
+        "from the archive's names, or None for the format's own fallback."
     )
     try:
         info = codecs.lookup(value)
