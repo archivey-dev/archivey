@@ -1235,6 +1235,9 @@ class _FolderStream:
         self._pending = b""
         # MSZIP: the last 32 KiB of output, the next block's deflate dictionary.
         self._history = b""
+        # Stands for this stream in ``inflate_block``. The pool of decoder children keeps
+        # it after the archive closes, so it is not the stream itself.
+        self._child_key = object()
         # Set when a decode raised, so the stream is not parked for the next member.
         self.failed = False
         self._lzx: LzxDecompressor | None = None
@@ -1408,7 +1411,7 @@ class _FolderStream:
                 block.decoded + 1,
                 wbits=-15,
                 zdict=self._history or None,
-                stream=self,
+                stream=self._child_key,
             )
         except zlib.error as exc:
             raise CorruptionError(

@@ -61,6 +61,7 @@ from archivey.exceptions import (
     CorruptionError,
     PackageNotInstalledError,
     ResourceLimitError,
+    ResourceUnavailableError,
     TruncatedError,
     UnsupportedFeatureError,
     _UsageTypeError,
@@ -5413,6 +5414,12 @@ def _refinement_check(
                 return bool(check(guarded, name))
             except MemoryError:
                 raise
+            except ResourceUnavailableError as exc:
+                # No decoder child could run: the check could not tell, as for a probe.
+                detection_logger.info(
+                    "refinement check %r could not run: %s", path, exc
+                )
+                return False
             except Exception as exc:  # noqa: BLE001 - as for a probe
                 detection_logger.warning("refinement check %r failed: %r", path, exc)
                 return False

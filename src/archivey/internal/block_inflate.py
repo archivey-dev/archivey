@@ -15,6 +15,7 @@ import zlib
 
 from archivey.config import ProcessIsolation
 from archivey.internal.streams.codecs.isolated import natives_for
+from archivey.internal.streams.decompressor_stream import release_decoder
 
 
 def inflate_block(
@@ -32,12 +33,9 @@ def inflate_block(
     Raises ``zlib.error`` on damaged data, in a child process too, and
     ``ResourceUnavailableError`` when ``isolation`` asks for a child and none can run.
     ``stream`` stands for the one stream the blocks belong to
-    (``StreamConfig.child_stream``)."""
+    (``StreamConfig.child_stream``): a bare ``object()``, as for :func:`natives_for`."""
     decoder = natives_for(isolation, stream).zlib_decompressobj(wbits, zdict)
     try:
         return decoder.decompress(data, max_length), decoder.eof
     finally:
-        # Gives the child back now: PyPy collects a dropped proxy much later.
-        close = getattr(decoder, "close", None)
-        if close is not None:
-            close()
+        release_decoder(decoder)

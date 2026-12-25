@@ -330,7 +330,9 @@ ISOLATED = Natives(isolated=True)
 
 def natives_for(isolation: ProcessIsolation, stream: object | None = None) -> Natives:
     """The :class:`Natives` for a ``process_isolation`` setting, and for the one stream
-    ``stream`` stands for when that is set (``StreamConfig.child_stream``)."""
+    ``stream`` stands for when that is set (``StreamConfig.child_stream``). An idle child
+    keeps ``stream`` after its decoder is released, so pass a bare ``object()``: anything
+    that leads to a source would keep a closed archive's source alive."""
     if isolation is not ProcessIsolation.NATIVE_DECODERS:
         return IN_PROCESS
     return ISOLATED if stream is None else Natives(isolated=True, stream=stream)

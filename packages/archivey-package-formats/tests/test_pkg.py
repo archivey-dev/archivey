@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import gzip
 import io
+import logging
 import lzma
 import random
 from pathlib import Path
@@ -648,10 +649,11 @@ def test_listing_says_it_decodes() -> None:
 
 
 def test_a_package_without_a_name_is_told_by_a_decoder_in_a_child(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Under ``NATIVE_DECODERS`` detection's look into the table of contents makes no
-    zlib decoder in the caller's process, and where no child can run, it says XAR."""
+    zlib decoder in the caller's process. Where no child can run, it says XAR, and an
+    INFO log says that the check could not run."""
     refuse_decoders_in_this_process(monkeypatch)
     assert detect_format(io.BytesIO(_PRODUCT), config=ISOLATED).format == PKG
     from archivey.internal.streams.codecs import isolated
@@ -659,4 +661,8 @@ def test_a_package_without_a_name_is_told_by_a_decoder_in_a_child(
     monkeypatch.setattr(
         isolated, "decoder_child_unavailable_reason", lambda codec: "no child here"
     )
-    assert detect_format(io.BytesIO(_PRODUCT), config=ISOLATED).format == XAR
+    with caplog.at_level(logging.INFO, logger="archivey"):
+        assert detect_format(io.BytesIO(_PRODUCT), config=ISOLATED).format == XAR
+    (record,) = [r for r in caplog.records if "refinement check" in r.getMessage()]
+    assert record.levelno == logging.INFO
+    assert "could not run" in record.getMessage()

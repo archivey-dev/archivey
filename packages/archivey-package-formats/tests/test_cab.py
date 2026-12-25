@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import functools
+import gc
 import io
 import random
 import shutil
 import struct
 import subprocess
+import weakref
 from pathlib import Path
 from typing import BinaryIO
 
@@ -2164,3 +2166,18 @@ def test_mszip_decodes_in_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
         (member,) = archive.members()
         with pytest.raises(CorruptionError, match="MSZIP data block"):
             archive.read(member)
+
+
+def test_an_idle_decoder_child_keeps_no_closed_cabinet_alive() -> None:
+    """The pool keeps the key of the last stream a child served, so that key must not
+    lead to the caller's source."""
+    source = io.BytesIO(_case("mszip"))
+    kept = weakref.ref(source)
+    with open_archive(source, config=ISOLATED) as archive:
+        for member in archive.members():
+            archive.read(member)
+    del source, archive, member
+    # PyPy frees an object with a finalizer, and what it holds, over several passes.
+    for _ in range(5):
+        gc.collect()
+    assert kept() is None
