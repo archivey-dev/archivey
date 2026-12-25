@@ -12,7 +12,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "archivey-legacy-formats"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 description = "Old formats for archivey: LHA, ARJ, Unix compress (.Z) and the DOS-era ZIP methods"
 readme = "README.md"
 license = { text = "MIT" }
@@ -35,7 +35,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "archivey~=0.6.3.dev0",
+    "archivey~=0.7.0.dev3",
 ]
 
 [project.urls]

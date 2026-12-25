@@ -12,7 +12,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "archivey-package-formats"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 description = "Software package formats for archivey: RPM, macOS pkg and XAR, CAB, makeself"
 readme = "README.md"
 license = { text = "MIT" }
@@ -35,7 +35,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "archivey~=0.6.3.dev0",
+    "archivey~=0.7.0.dev3",
 ]
 
 [project.urls]

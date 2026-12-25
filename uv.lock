@@ -203,7 +203,7 @@ wheels = [
 
 [[package]]
 name = "archivey"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -387,7 +387,7 @@ fuzz = [
 
 [[package]]
 name = "archivey-compressors"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 source = { editable = "packages/archivey-compressors" }
 dependencies = [
     { name = "archivey" },
@@ -398,7 +398,7 @@ requires-dist = [{ name = "archivey", editable = "." }]
 
 [[package]]
 name = "archivey-disk-images"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 source = { editable = "packages/archivey-disk-images" }
 dependencies = [
     { name = "archivey" },
@@ -409,7 +409,7 @@ requires-dist = [{ name = "archivey", editable = "." }]
 
 [[package]]
 name = "archivey-dmg"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 source = { editable = "packages/archivey-dmg" }
 dependencies = [
     { name = "archivey" },
@@ -420,7 +420,7 @@ requires-dist = [{ name = "archivey", editable = "." }]
 
 [[package]]
 name = "archivey-legacy-formats"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 source = { editable = "packages/archivey-legacy-formats" }
 dependencies = [
     { name = "archivey" },
@@ -431,7 +431,7 @@ requires-dist = [{ name = "archivey", editable = "." }]
 
 [[package]]
 name = "archivey-package-formats"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 source = { editable = "packages/archivey-package-formats" }
 dependencies = [
     { name = "archivey" },

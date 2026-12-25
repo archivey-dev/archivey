@@ -15,7 +15,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "archivey-compressors"
-version = "0.6.3.dev0"
+version = "0.7.0.dev3"
 description = "More compression formats for archivey: LZ4, Brotli, lzop, bzip3, Snappy and mozlz4 (.lz4, .br, .lzo, .bz3, .sz, .jsonlz4)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -38,7 +38,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "archivey~=0.6.3.dev0",
+    "archivey~=0.7.0.dev3",
 ]
 
 [project.urls]
