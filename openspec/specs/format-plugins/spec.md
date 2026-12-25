@@ -36,6 +36,11 @@ first. The next `read`, `skip`, `take` or `decompress` on the `ForwardStream` SH
 what the stream left unread; a read of the stream after that SHALL raise
 `ArchiveyUsageError`.
 
+`ForwardStream.read1(n)` SHALL return at least one and at most `n` bytes of what has
+arrived, wait only while none has, and return `b""` only at the end of the archive (or
+for `n` of 0). The `read1` of a `take` stream SHALL do the same within its bytes, and an
+archive opened on that stream SHALL be decoded from what has arrived.
+
 `ReaderContext.open_nested(data, format)`, called from `SequentialReader.walk`, SHALL
 read `data` with archivey's reader for `format` (or the caller's `FormatPolicy`
 replacement for it) in one forward pass and yield one `MemberSpan` per inner member, in
@@ -73,6 +78,7 @@ that member's inner archive.
 | The same name twice across two inner archives | One `MEMBER_NAME_DUPLICATE` |
 | An inner archive shorter than its `take` | The walk resumes after the taken bytes |
 | A ZIP inside, read from a pipe | Its members |
+| A `.tar.gz` inside a `.deb`, cut after 30 KB, from a pipe its writer keeps open | The members whose bytes have arrived |
 | A 7z inside | `UnsupportedFeatureError` |
 | `open_nested` called outside `walk()` | `ArchiveyUsageError` |
 | A format that names itself as its inner format, 9 levels deep | `UnsupportedFeatureError` |
@@ -540,6 +546,11 @@ pass through `stream_members()`, iteration and `extract_all()`, with the listing
 enforced as members arrive. The adapter SHALL own each member's data window and skip
 what the caller leaves unread. On a seekable source the adapter SHALL serve random
 access without an `open_member` from the plugin.
+`ReaderContext.read_tail(n)` SHALL return the last `n` bytes of the archive (all of it
+when it is shorter) without moving the walk's stream, and `None` where the end is not
+cheap to reach (a pipe, a stream of unknown size, one whose seeks decode, an archive
+inside a compression stream), in an indexed reader and on a context archivey did not
+build.
 
 #### Scenario: sequential plugin sources
 
@@ -548,6 +559,8 @@ access without an `open_member` from the plugin.
 | An archive of a sequential plugin format piped to `open_archive(stream, pipe=True)`; `stream_members()` | Every member with its data, in one pass |
 | `x.lha.gz` from a file; `open(member)` on the third member | Its data |
 | A caller reads half of a member's stream and advances | The next member's header and data are read correctly |
+| `read_tail(16)` at open, from a path | The last 16 bytes; the walk then lists every member |
+| `read_tail(16)` from a pipe or in a `.gz` | `None` |
 
 ### Requirement: Sequential plugins may hand over decoded member data
 

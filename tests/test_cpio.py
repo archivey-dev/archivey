@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
 import lzma
@@ -10,9 +11,11 @@ import os
 import random
 import struct
 import threading
+import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,15 +31,22 @@ from archivey import (
     open_archive,
 )
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import DiagnosticCode, SpecialFileDataContext
-from archivey.formats import SequentialReader
+from archivey.diagnostics import (
+    ArchiveEofContext,
+    DiagnosticCode,
+    SpecialFileDataContext,
+)
+from archivey.formats import ForwardStream, SequentialReader
 from archivey.internal.backends.cpio_reader import (
     MAX_NAME_BYTES,
     CpioHandler,
     CpioReader,
 )
 from archivey.internal.listing_limits import member_metadata_bytes
-from tests.streams_util import ShortReadBytesIO, open_mode
+from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.lzop_build import make_lzop
+from tests.salvage_util import SALVAGE
+from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, open_mode
 
 CPIO = archivey.ArchiveFormat.CPIO
 DATA = Path(__file__).parent / "fixtures" / "cpio"
@@ -492,17 +502,267 @@ def test_data_after_the_trailer_is_reported(tmp_path: Path) -> None:
         assert DiagnosticCode.ARCHIVE_TRAILING_DATA not in reader.diagnostics.counts
 
 
-def test_a_second_archive_after_the_trailer_is_reported_not_listed(
-    tmp_path: Path,
+def _lz4_legacy(data: bytes) -> bytes:
+    import lz4.block
+
+    body = lz4.block.compress(data, store_size=False)
+    return b"\x02\x21\x4c\x18" + len(body).to_bytes(4, "little") + body
+
+
+def _lzma_4k(data: bytes) -> bytes:
+    """An ``.lzma`` file with a 4 KiB dictionary. The header is written here, since
+    PyPy's ``lzma`` takes no filters for this format. It says that the size is unknown,
+    and a raw LZMA1 stream ends in the marker that such a file needs."""
+    filters = [{"id": lzma.FILTER_LZMA1, "dict_size": 4096}]
+    packed = lzma.compress(data, format=lzma.FORMAT_RAW, filters=filters)
+    return b"\x5d" + struct.pack("<I", 4096) + b"\xff" * 8 + packed
+
+
+_COMPRESS: dict[str, Callable[[bytes], bytes]] = {
+    "gzip": lambda data: gzip.compress(data, mtime=0),
+    "bzip2": bz2.compress,
+    "xz": lzma.compress,
+    "lzma": lambda data: lzma.compress(data, format=lzma.FORMAT_ALONE),
+    # The third byte is the dictionary's: 0x10 here, 0 for the usual sizes.
+    "lzma-4k": _lzma_4k,
+    "zstd": lambda data: zstd_backend().compress(data),
+    "lz4": _lz4_legacy,
+    "lzop": make_lzop,
+}
+
+
+def _padded(data: bytes, to: int = 512) -> bytes:
+    return data + bytes(-len(data) % to)
+
+
+def _all(reader: archivey.ArchiveReader) -> dict[str, bytes | None]:
+    return {
+        member.name: stream.read() if stream is not None else None
+        for member, stream in reader.stream_members()
+    }
+
+
+def test_archives_one_after_another_are_all_listed(tmp_path: Path) -> None:
+    """Each archive's inode numbers are its own, so a link names a file of its own
+    archive, and each may be another ASCII variant, after any zero padding."""
+    first = _newc((b"early", _FILE, 7, 2, b"x"), (b"early-link", _FILE, 7, 2, b""))
+    second = _newc((b"main-link", _FILE, 7, 2, b""), (b"main", _FILE, 7, 2, b"main"))
+    third = _odc_member(b"old", b"old data", ino=1) + _odc_trailer()
+    data = _padded(first) + second + bytes(3) + third + bytes(700)
+    with open_archive(_archive(tmp_path, data)) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("early", None),
+            ("early-link", "early"),
+            ("main", None),
+            ("main-link", "main"),
+            ("old", None),
+        ]
+        assert reader.read("old") == b"old data"
+        assert reader.read("main-link") == b"main"
+        assert reader.info.extra["cpio.variant"] == "newc"
+        assert reader.cost.access_cost is archivey.cost.AccessCost.DIRECT
+        assert reader.diagnostics.total_count == 0
+    with open_archive(_archive(tmp_path, data + b"junk")) as reader:
+        assert len(reader.members()) == 5
+        (record,) = reader.diagnostics.retained
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.observed_bytes == 700
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "gzip",
+        "bzip2",
+        "xz",
+        "lzma",
+        "lzma-4k",
+        "lzop",
+        pytest.param("zstd", marks=requires_zstd()),
+        pytest.param("lz4", marks=requires("lz4")),
+    ],
+)
+@pytest.mark.parametrize("mode", ["file", "pipe"])
+def test_an_initramfs_lists_its_compressed_main_archive(
+    tmp_path: Path, method: str, mode: str
 ) -> None:
-    """An initramfs often holds two archives back to back: the listing ends at the
-    first trailer."""
-    first = _newc((b"early", _FILE, 1, 1, b"x"))
-    first += bytes(-len(first) % 512)
-    path = _archive(tmp_path, first + _newc((b"main", _FILE, 1, 1, b"y")))
+    """What Linux distributions write: CPU microcode in a plain archive, sometimes
+    more plain ones, then the main archive, compressed."""
+    main = b"main data " * 5000
+    data = (
+        _padded(_newc((b"microcode", _FILE, 1, 1, b"m")))
+        + _padded(_newc((b"module.ko", _FILE, 1, 1, b"k")))
+        + _COMPRESS[method](
+            _newc((b"init", _FILE, 1, 1, main), (b"z", _FILE, 2, 1, b"z"))
+        )
+    )
+    expected = {"microcode": b"m", "module.ko": b"k", "init": main, "z": b"z"}
+    if mode == "pipe":
+        with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+            assert _all(reader) == expected
+        return
+    with open_archive(_archive(tmp_path, data)) as reader:
+        # The test's lzop stores its data as it is, trailer included, so the end of
+        # that file looks plain (as a real one's does when its last block is stored).
+        assert _cost(reader) == (_PLAIN_COST if method == "lzop" else _COMPRESSED_COST)
+        assert [m.name for m in reader.members()] == list(expected)
+        for name in ("z", "module.ko", "init", "microcode"):
+            assert reader.read(name) == expected[name]
+        assert _cost(reader) == _COMPRESSED_COST
+        assert reader.diagnostics.total_count == 0
+
+
+def test_a_compressed_archive_may_hold_several(tmp_path: Path) -> None:
+    a, b = (_padded(_newc((name, _FILE, 1, 1, name))) for name in (b"a", b"b"))
+    with open_archive(_archive(tmp_path, a + gzip.compress(b + a))) as reader:
+        assert [m.name for m in reader.members()] == ["a", "b", "a"]
+
+
+def test_what_follows_a_compressed_archive_is_reported(tmp_path: Path) -> None:
+    a = _padded(_newc((b"a", _FILE, 1, 1, b"a")))
+    b = gzip.compress(_newc((b"b", _FILE, 1, 1, b"b")))
+    path = _archive(tmp_path, a + b + bytes(-len(b) % 4) + a)
     with open_archive(path) as reader:
-        assert [m.name for m in reader.members()] == ["early"]
+        assert [m.name for m in reader.members()] == ["a", "b"]
         counts = reader.diagnostics.counts
+    assert counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
+
+
+def test_a_later_archive_that_is_damaged_fails_after_the_first(tmp_path: Path) -> None:
+    first = _padded(_newc((b"early", _FILE, 1, 1, b"x")))
+    main = _newc((b"main", _FILE, 1, 1, b"y" * 5000))
+    for rest, error in (
+        (gzip.compress(main)[:-30], TruncatedError),
+        (gzip.compress(b"not a CPIO archive"), CorruptionError),
+        (main[:-200], TruncatedError),
+        (b"070701" + b"z" * 200, CorruptionError),
+    ):
+        names = []
+        with (
+            open_archive(_archive(tmp_path, first + rest)) as reader,
+            pytest.raises(error) as raised,
+        ):
+            for member in reader:
+                names.append(member.name)
+        assert names[0] == "early"
+        # The offsets of a compressed archive's errors are not the file's.
+        compressed = rest[:2] == b"\x1f\x8b"
+        notes = "".join(getattr(raised.value, "__notes__", []))
+        assert (
+            f"starts at offset {len(first)} of the CPIO data" in notes
+        ) == compressed
+
+
+def test_each_compressed_archive_around_the_damage_is_named(tmp_path: Path) -> None:
+    cut = gzip.compress(_newc((b"late", _FILE, 1, 1, b"z"))[:50])
+    middle = _padded(_newc((b"mid", _FILE, 1, 1, b"y" * 3000)))
+    first = _padded(_newc((b"early", _FILE, 1, 1, b"x")))
+    path = _archive(tmp_path, first + gzip.compress(middle + cut))
+    names = []
+    with open_archive(path) as reader, pytest.raises(TruncatedError) as raised:
+        for member in reader:
+            names.append(member.name)
+    assert names == ["early", "mid"]
+    # From the innermost out: each offset counts in the archive the next line names.
+    assert len(first) != len(middle)
+    assert [note.split(";")[0] for note in raised.value.__notes__] == [
+        f"in a compressed archive that starts at offset {len(start)} of the CPIO data "
+        f"around it"
+        for start in (middle, first)
+    ]
+
+
+@pytest.mark.parametrize("variant", ["odc", "newc", "afio"])
+def test_a_later_archive_starts_at_any_byte(tmp_path: Path, variant: str) -> None:
+    """The search for the next archive may stop anywhere in its header."""
+    first = _newc((b"early", _FILE, 7, 1, b"x"))
+    second = {
+        "odc": _odc_member(b"late", b"data", ino=1) + _odc_trailer(),
+        "newc": _newc((b"late", _FILE, 8, 1, b"data")),
+        "afio": _afio_large_member(b"late", b"data", ino=1, uid=1) + _odc_trailer(),
+    }[variant]
+    for zeros in range(120):
+        with open_archive(_archive(tmp_path, first + bytes(zeros) + second)) as reader:
+            assert [m.name for m in reader.members()] == ["early", "late"], zeros
+            assert reader.read("late") == b"data"
+            assert reader.diagnostics.total_count == 0
+
+
+def test_the_padding_before_a_later_archive_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Up to 1 MiB of zeros, in reads of a header's size and not of a few bytes. What
+    follows more zeros than that is not looked at, so it is not reported either."""
+    first = _newc((b"early", _FILE, 7, 1, b"x"))
+    second = _newc((b"late", _FILE, 8, 1, b"data"))
+    reads = 0
+
+    def counted(
+        read: Callable[[ForwardStream, int], bytes],
+    ) -> Callable[[ForwardStream, int], bytes]:
+        def count(self: ForwardStream, size: int) -> bytes:
+            nonlocal reads
+            reads += 1
+            return read(self, size)
+
+        return count
+
+    monkeypatch.setattr(ForwardStream, "read", counted(ForwardStream.read))
+    monkeypatch.setattr(ForwardStream, "read1", counted(ForwardStream.read1))
+    for zeros, names in (
+        ((1 << 20) - 1, ["early", "late"]),
+        (1 << 20, ["early"]),
+        ((1 << 20) + 1, ["early"]),
+    ):
+        with open_archive(_archive(tmp_path, first + bytes(zeros) + second)) as reader:
+            assert [m.name for m in reader.members()] == names
+            assert reader.diagnostics.total_count == 0
+    assert reads < 3 * ((1 << 20) // 64)
+
+
+class _OneByte(io.RawIOBase):
+    """A pipe that gives one byte to a read, whatever it asks for."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        data = self._data.read(1) if len(buffer) else b""
+        buffer[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize("kind", ["gzip", "xz", "lzma", "plain", "junk", "short-junk"])
+@pytest.mark.parametrize("zeros", [0, 100])
+def test_a_later_archive_that_arrives_a_byte_at_a_time(kind: str, zeros: int) -> None:
+    """How much each read of a pipe gives does not change what is found."""
+    second = _newc((b"late", _FILE, 8, 1, b"data"))
+    later = {
+        "plain": second,
+        "junk": b"0707xx, not an archive",
+        "short-junk": b"07",
+    }.get(kind) or _COMPRESS[kind](second)
+    data = _newc((b"early", _FILE, 7, 1, b"x")) + bytes(zeros) + later
+    with open_archive(_OneByte(data), streaming=True, pipe=True) as reader:
+        names = [member.name for member, _stream in reader.stream_members()]
+        counts = reader.diagnostics.counts
+    junk = kind.endswith("junk")
+    assert names == (["early"] if junk else ["early", "late"])
+    assert counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0) == junk
+
+
+def test_a_second_binary_archive_is_reported(tmp_path: Path) -> None:
+    """Two bytes of magic do not tell a binary header from other data."""
+    data = (DATA / "gnu-bin.cpio").read_bytes()
+    with open_archive(_archive(tmp_path, data + data)) as reader:
+        count = len(reader.members())
+        counts = reader.diagnostics.counts
+    with open_archive(_archive(tmp_path, data)) as reader:
+        assert len(reader.members()) == count
     assert counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
 
 
@@ -881,6 +1141,154 @@ def test_the_cost_follows_the_compression_layer(compressed: bool) -> None:
             archivey.cost.AccessCost.DIRECT,
         )
     )
+
+
+_PLAIN_COST = (
+    archivey.cost.ListingCost.REQUIRES_SCANNING,
+    archivey.cost.AccessCost.DIRECT,
+    False,
+)
+_COMPRESSED_COST = (
+    archivey.cost.ListingCost.REQUIRES_DECOMPRESSION,
+    archivey.cost.AccessCost.SOLID,
+    True,
+)
+
+
+def _cost(reader: archivey.ArchiveReader) -> tuple[object, ...]:
+    info = reader.info
+    assert reader.cost == info.cost
+    return (info.cost.listing_cost, info.cost.access_cost, info.is_solid)
+
+
+def _drain(reader: archivey.ArchiveReader) -> None:
+    """Read the archive to its end, or to the damage it ends in."""
+    try:
+        for _, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+    except (CorruptionError, TruncatedError):
+        pass
+
+
+_ONE = _newc((b"a", _FILE, 1, 1, b"a" * 300))
+
+
+@pytest.mark.parametrize(
+    ("data", "cost"),
+    [
+        *(
+            pytest.param((DATA / name).read_bytes(), _PLAIN_COST, id=name)
+            for name in sorted(p.name for p in DATA.glob("*.cpio"))
+        ),
+        pytest.param(_ONE, _PLAIN_COST, id="no-padding"),
+        pytest.param(_ONE + bytes(40_000), _PLAIN_COST, id="long-padding"),
+        pytest.param(_padded(_ONE) + _ONE, _PLAIN_COST, id="two-plain"),
+        # On the costly side: nothing at the end says that the file is plain.
+        pytest.param(_ONE + bytes(70_000), _COMPRESSED_COST, id="padding-past-tail"),
+        pytest.param(_ONE + b"junk", _COMPRESSED_COST, id="junk"),
+        pytest.param(_ONE[:-6], _COMPRESSED_COST, id="cut-in-the-trailer"),
+        pytest.param(_ONE[:200], _COMPRESSED_COST, id="cut-in-the-data"),
+        # A compressor may leave the trailer's name as it is, but not its header.
+        pytest.param(
+            _padded(_ONE) + gzip.compress(_ONE) + b"0" * 60 + b"TRAILER!!!\0\0",
+            _COMPRESSED_COST,
+            id="only-the-name",
+        ),
+    ],
+)
+@pytest.mark.parametrize("mode", ["path", "stream", "streaming", "salvage"])
+def test_the_cost_is_right_at_the_open_and_stays(
+    tmp_path: Path, data: bytes, cost: tuple[object, ...], mode: str
+) -> None:
+    """A caller may list a file only when that is cheap, so a cost that rises once
+    the listing is under way comes too late."""
+    source = _archive(tmp_path, data) if mode == "path" else io.BytesIO(data)
+    config = SALVAGE if mode == "salvage" else None
+    with open_archive(
+        source, format="cpio", streaming=mode == "streaming", config=config
+    ) as reader:
+        assert _cost(reader) == cost
+        _drain(reader)
+        assert _cost(reader) == cost
+
+
+class _SeekLog(io.RawIOBase):
+    """A caller's stream that counts its reads near the end, with a length or without."""
+
+    def __init__(self, data: bytes, known_size: bool) -> None:
+        self._data = io.BytesIO(data)
+        self._tail = len(data) - 64 * 1024
+        self.far_reads = 0
+        if known_size:
+            self.size = len(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        return self._data.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def readinto(self, buffer: Any, /) -> int:
+        self.far_reads += self.tell() >= self._tail
+        return self._data.readinto(buffer)
+
+
+@pytest.mark.parametrize("known_size", [True, False])
+def test_the_end_is_read_once_and_only_where_the_size_is_known(
+    known_size: bool,
+) -> None:
+    """Finding the end of a seekable stream of unknown size may cost a whole decode,
+    so its cost follows the listing, as a pipe's does."""
+    data = _padded(_ONE) + bytes(200_000) + gzip.compress(_ONE)
+    source = _SeekLog(data, known_size)
+    with open_archive(source, format="cpio") as reader:
+        assert _cost(reader) == (_COMPRESSED_COST if known_size else _PLAIN_COST)
+        assert source.far_reads == (1 if known_size else 0)
+        reader.members()
+        assert _cost(reader) == _COMPRESSED_COST
+
+
+@pytest.mark.parametrize("claimed", [0, 1000, 100_352, 10**9])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_size_the_caller_claims_does_not_move_the_end(
+    claimed: int, streaming: bool
+) -> None:
+    first = _padded(_newc((b"a", _FILE, 1, 1, bytes(100_000))))
+    assert len(first) == 100_352
+    later = gzip.compress(random.Random(1).randbytes(100_000))
+    source = _SeekLog(first + later, True)
+    source.size = claimed
+    with open_archive(source, format="cpio", streaming=streaming) as reader:
+        assert _cost(reader) == _COMPRESSED_COST
+
+
+def test_a_compressed_member_is_not_decoded_to_find_its_end(tmp_path: Path) -> None:
+    """An image inside a ZIP: its end is known, but reading it decodes all of it."""
+    data = _padded(_ONE) + gzip.compress(random.Random(1).randbytes(300_000))
+    outer = tmp_path / "outer.zip"
+    with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("initrd", data)
+    with (
+        open_archive(outer, seekable_members=True) as zipped,
+        zipped.open("initrd") as member,
+        open_archive(member, format="cpio") as reader,
+    ):
+        assert _cost(reader) == _PLAIN_COST
+
+
+def test_from_a_pipe_the_cost_follows_the_listing() -> None:
+    data = _padded(_ONE) + gzip.compress(_ONE)
+    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+        assert _cost(reader) == _PLAIN_COST
+        _drain(reader)
+        assert _cost(reader) == _COMPRESSED_COST
 
 
 def test_hostile_headers(tmp_path: Path) -> None:
