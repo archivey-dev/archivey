@@ -1124,8 +1124,8 @@ rule is a promise.
 3. An LZMA member without an end marker, and a PPMd, Shrink, Reduce or Implode member,
    end at their declared size. For LZMA and PPMd, a size that is less than the data
    holds raises `CorruptionError`, not `TruncatedError`. For the other three it raises
-   `TruncatedError`. One zero byte after LZMA data of this kind is allowed. A PPMd
-   member must have its end mark.
+   `TruncatedError`. One zero byte after LZMA data of this kind is allowed, and one more
+   coded zero after Implode data. A PPMd member must have its end mark.
 4. The result is the same with an accelerator and without. The one exception is a
    Deflate member with a second stream that holds the last point of `rapidgzip`'s index,
    whose size and CRC-32 cover both: `rapidgzip` reads it as both.
