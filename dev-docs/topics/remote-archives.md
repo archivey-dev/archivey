@@ -71,8 +71,21 @@ change. What an `OpenFile` source reports (its size, name and cost) is in the
   address is compared with itself, so an answer from a new address
   has nothing to be compared with. Any redirect up to the open records
   `SOURCE_CHANGE_UNDETECTABLE`.
-- **Other stores** offer only the short answer today. A store on which archivey does not
-  read a version counts as one that offers none.
+- **On S3 (`s3fs`), the `ETag`** of every answer, against the one seen at open. An
+  answer with another one is refused before its body is read. The comparison is
+  archivey's own rather than an `If-Match` header, which some stores that speak S3
+  ignore. A store that sends no `ETag` offers only the short answer.
+- **On Google Cloud Storage (`gcsfs` 2026.7 and later), the generation**, the number the
+  store gives each write. Each request names the one seen at open. In a bucket that
+  keeps old versions the read then goes on from the old object, whole; elsewhere the
+  store answers "not found", which is a change (or a deletion: the two look the same).
+  Older `gcsfs` releases ignore the name, so there only the short answer is left.
+- **The version seen at open is the store's own answer** on both, not one from a folder
+  listing the file system kept. An object replaced between the listing and the open is
+  not a change during the read. It costs no request more than asking for the size does,
+  except where that listing would have answered.
+- **Other stores**, Azure included, offer only the short answer. `adlfs` has no way to
+  ask for a version or to see the one an answer came from.
 - **An `OpenFile` with `compression=`** is not compared at all, and says so.
 
 What stays undetected is an accepted risk, in
