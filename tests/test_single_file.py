@@ -938,7 +938,7 @@ def test_explicit_format_bypasses_detection() -> None:
 
 # ---------------------------------------------------------------------------
 # Corrupt / truncated input -> CorruptionError / TruncatedError end-to-end.
-# (Per-format slice of testing-contract's adversarial-corpus requirement, pulled
+# (Per-format slice of the "Mutation" layer in topics/testing.md, pulled
 # forward so the backend wires the codec layer's translation through correctly.
 # gzip is used because it is always available: zero-dep stdlib.)
 # ---------------------------------------------------------------------------
@@ -1505,7 +1505,7 @@ def test_open_with_accelerator_on_reports_a_zlib_header_rapidgzip_refuses(
     compressor = zlib.compressobj(zdict=b"dictionary bytes here")
     path = tmp_path / "data.zz"
     path.write_bytes(compressor.compress(b"payload") + compressor.flush())
-    with pytest.raises(CorruptionError):
+    with pytest.raises(UnsupportedFeatureError, match="preset dictionary"):
         open_archive(path, config=ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON))
 
 

@@ -255,6 +255,66 @@ def test_the_callback_s_exception_propagates_unchanged(
     assert type(caught.value) is stop_type
 
 
+def test_a_stop_iteration_from_the_callback_does_not_end_the_loop(
+    tmp_path: Path,
+) -> None:
+    """Raised out of the iterator, it would be the loop's own end: the caller would take
+    the members so far for all of them. It arrives as ``RuntimeError``, as from a
+    generator (PEP 479)."""
+    path = tmp_path / "many.tar.gz"
+    with tarfile.open(path, "w:gz") as tf:
+        for index in range(4):
+            info = tarfile.TarInfo(str(index))
+            info.size = 2 * LOCAL_REPORT_STEP
+            tf.addfile(info, io.BytesIO(os.urandom(info.size)))
+    seen: list[str] = []
+
+    def callback(progress: SourceProgress) -> None:
+        if seen:
+            raise StopIteration
+
+    with open_archive(path, streaming=True, on_source_read=callback) as ar:
+        with pytest.raises(RuntimeError, match="StopIteration") as caught:
+            # No member is read, so the reads are the loop's own steps.
+            for member, _ in ar.stream_members():
+                seen.append(member.name)
+        assert isinstance(caught.value.__cause__, StopIteration)
+
+
+@pytest.mark.parametrize("hook", ["on_diagnostic", "password"])
+def test_a_stop_iteration_from_another_callback_does_not_end_the_loop(
+    hook: str,
+) -> None:
+    """The same for the two callbacks a pass calls between members."""
+
+    def callback(_: object) -> Any:
+        raise StopIteration
+
+    if hook == "password":
+        source = Path(__file__).parent / "fixtures/rar/symlinks_encrypted__rar4.rar"
+        with (
+            open_archive(source, password=callback) as ar,
+            pytest.raises(RuntimeError, match="StopIteration"),
+        ):
+            for _, stream in ar.stream_members():
+                if stream is not None:
+                    stream.read()
+        return
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        for name in ("a", "b\u202e", "c"):
+            tf.addfile(tarfile.TarInfo(name))
+    seen: list[str] = []
+    raw.seek(0)
+    with (
+        open_archive(raw, streaming=True, on_diagnostic=callback) as ar,
+        pytest.raises(RuntimeError, match="StopIteration"),
+    ):
+        for member, _ in ar.stream_members():
+            seen.append(member.name)
+    assert "c" not in seen
+
+
 @pytest.mark.parametrize("shape", ["zip", "bz2"])
 def test_accelerated_members_still_report_every_mib(tmp_path: Path, shape: str) -> None:
     # A deflate or bzip2 member of a ZIP is handed to an accelerator as a file region,

@@ -123,9 +123,8 @@ that leaves the package out on the Python that has no wheel, for example
 `"pyppmd>=1.3.3,<2; python_version < '3.16'"`, in a patch release. The members it decodes
 then raise `PackageNotInstalledError` on that Python until the package catches up. The
 same PR updates the other places that list `[recommended]`: the table in
-`openspec/specs/packaging-and-extras/spec.md`, and `docs/formats.md` and
-`docs/install.md` where they say what `[recommended]` reads. The CHANGELOG entry gets a
-line for it.
+`docs/install.md`, and `docs/formats.md` where it says what `[recommended]` reads. The
+CHANGELOG entry gets a line for it.
 
 What to do per package if its upstream stops for good:
 

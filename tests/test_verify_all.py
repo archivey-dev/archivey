@@ -29,19 +29,20 @@ from archivey import (
     DiagnosticPolicy,
     open_archive,
 )
-from archivey.config import PasswordRequest
+from archivey.config import DecoderLimits, PasswordRequest
 from archivey.diagnostics import VerifyReport
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     EncryptionError,
+    ResourceLimitError,
     TruncatedError,
 )
 from archivey.internal.streams.verification import raise_member_level
 from archivey.types import ArchiveMember, MemberType, Verification
-from tests.conftest import requires_binary
-from tests.streams_util import CountingBytesIO
+from tests.conftest import requires_binary, requires_for
+from tests.streams_util import CountingBytesIO, NonSeekableBytesIO
 from tests.test_sequential_verification_levels import _archive
 
 NONE = Verification.NONE
@@ -703,6 +704,7 @@ _CODECS = {"gz": gzip.compress, "bz2": bz2.compress, "xz": lzma.compress}
 @pytest.mark.parametrize("passes", [(1,), (2, 1), (1, 4)], ids=str)
 @pytest.mark.parametrize("size", [900, 200_000])
 @pytest.mark.parametrize("codec", list(_CODECS))
+@requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("container", ["tar", "cpio", "ar"])
 def test_verify_all_of_an_intact_archive_after_a_pass_left_part_way(
     container: str, codec: str, size: int, passes: tuple[int, ...]
@@ -717,6 +719,7 @@ def test_verify_all_of_an_intact_archive_after_a_pass_left_part_way(
 
 
 @pytest.mark.parametrize("passes", [(1,), (1, 4)], ids=str)
+@requires_for("archivey_package_formats", "cpio")
 @pytest.mark.parametrize("container", ["tar", "cpio"])
 def test_verify_all_after_a_pass_left_part_way_reads_the_archive_once_at_most(
     container: str, passes: tuple[int, ...]
@@ -733,6 +736,7 @@ def test_verify_all_after_a_pass_left_part_way_reads_the_archive_once_at_most(
 
 
 @pytest.mark.parametrize("passes", [(1,), (2, 1), (1, 4)], ids=str)
+@requires_for("archivey_package_formats", "cpio")
 @pytest.mark.parametrize("container", ["tar", "cpio"])
 def test_verify_all_of_a_cut_archive_after_a_pass_left_part_way(
     container: str, passes: tuple[int, ...]
@@ -755,3 +759,95 @@ def test_verify_all_after_two_passes_reports_trailing_data_once() -> None:
         _pass_over(reader, 4)
         reader.verify_all()
         assert reader.diagnostics.counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
+
+
+@pytest.mark.parametrize("mode", ["w:gz", "w:bz2", "w:xz"])
+def test_an_intact_tar_padded_to_a_tape_record_passes(
+    tmp_path: Path, mode: str
+) -> None:
+    """``tar -b 4096`` pads to 2 MiB. The checksum past the zeros is still reached, so
+    no file is reported as unverified."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 5
+        tf.addfile(info, io.BytesIO(b"hello"))
+    data = raw.getvalue().ljust(4096 * 512, b"\0")
+    pack = {"w:gz": gzip.compress, "w:bz2": bz2.compress, "w:xz": lzma.compress}[mode]
+    path = tmp_path / f"tape.tar.{mode[2:]}"
+    path.write_bytes(pack(data))
+    with open_archive(path) as ar:
+        report = ar.verify_all()
+    report.raise_for_failure()
+
+
+@pytest.mark.parametrize("from_pipe", [False, True], ids=["file", "pipe"])
+def test_the_padding_of_a_tape_record_is_not_a_decompression_bomb(
+    from_pipe: bool,
+) -> None:
+    """``tar -b 8192`` pads to 4 MiB. The zeros compress about 1000:1, and a member
+    that compresses well brings the total past the 5 MiB where the ratio check starts;
+    the padding does not count toward it."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = (4 << 20) + 100 * 1024
+        tf.addfile(info, io.BytesIO(b"A" * info.size))
+    data = gzip.compress(raw.getvalue().ljust(8 << 20, b"\0"), 9)
+    assert (8 << 20) / len(data) > 800
+    source = NonSeekableBytesIO(data) if from_pipe else io.BytesIO(data)
+    with open_archive(source, pipe=from_pipe) as ar:
+        ar.verify_all().raise_for_failure()
+
+
+@pytest.mark.parametrize("mode", ["random", "streaming", "pipe"])
+@pytest.mark.parametrize("short_of_limit", [8192, 1536, 1024])
+def test_padding_does_not_change_the_ratio_verdict_near_the_limit(
+    mode: str, short_of_limit: int
+) -> None:
+    """The walk reads ahead of the end-of-archive marker, into the padding. A member
+    just under the 5 MiB where the check starts passes with or without padding, and one
+    that takes the marker over it is refused with or without."""
+    size = (5 << 20) - short_of_limit
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = size
+        tf.addfile(info, io.BytesIO(b"A" * size))
+    bare = raw.getvalue()[: 512 + size + 1024]
+    config = ArchiveyConfig(
+        decoder_limits=DecoderLimits(live_ratio_activation_threshold=5 << 20)
+    )
+
+    def passes(tar: bytes) -> bool:
+        data = gzip.compress(tar, 9)
+        source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
+        try:
+            with open_archive(
+                source,
+                streaming=mode == "streaming",
+                pipe=mode == "pipe",
+                config=config,
+            ) as ar:
+                ar.verify_all().raise_for_failure()
+        except ResourceLimitError:
+            return False
+        return True
+
+    # The header and the two zero blocks of the marker count, as they always did.
+    fits = short_of_limit >= 512 + 1024
+    assert (passes(bare), passes(bare.ljust(6 << 20, b"\0"))) == (fits, fits)
+
+
+def test_a_member_that_is_a_decompression_bomb_is_still_refused() -> None:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = 12 << 20
+        tf.addfile(info, io.BytesIO(bytes(info.size)))
+    data = gzip.compress(raw.getvalue(), 9)
+    with (
+        pytest.raises(ResourceLimitError, match="decompression ratio"),
+        open_archive(io.BytesIO(data)) as ar,
+    ):
+        ar.members()

@@ -64,6 +64,7 @@ from archivey.internal.streams.callers_source import (
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _T = TypeVar("_T", bound=type)
+_E = TypeVar("_E", bound=BaseException)
 
 
 class CallerStop(BaseException):
@@ -145,6 +146,17 @@ def raise_collected(failures: list[BaseException], message: str) -> None:
     if len(failures) == 1:
         raise failures[0]
     raise BaseExceptionGroup(message, failures)
+
+
+def without_stop_iteration(error: _E) -> _E | RuntimeError:
+    """``error``, out of a caller's callback, or a ``RuntimeError`` it caused when it is a
+    ``StopIteration``, as in a generator (PEP 479): raised out of one of archivey's
+    iterators, it would end the caller's loop as if there were no more members."""
+    if not isinstance(error, StopIteration):
+        return error
+    stopped = RuntimeError("a callback raised StopIteration")
+    stopped.__cause__ = error
+    return stopped
 
 
 def carried(error: BaseException) -> BaseException:

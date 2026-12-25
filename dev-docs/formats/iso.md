@@ -294,20 +294,22 @@ What is ISO-specific in turning a record into a member:
   takes the Joliet name of the same file or directory, with
   `MEMBER_NAME_FALLBACK_ENCODING` (`_joliet_name`). The trees are separate, so the
   match goes through the data: a file by its extent, a directory as the Joliet parent of a
-  non-empty file found in the first 64 records under it. The Joliet name is used only when
-  its ASCII runs equal the stored bytes' (`_ascii_runs_match`), which rejects a Joliet
-  name cut at 64 characters and singles out one of several empty files sharing an extent.
-  Joliet files are indexed by extent and ASCII runs together, because every empty file of
-  a genisoimage image shares one extent: matching each name against all of them made
-  listing quadratic. A record with Rock Ridge entries but no `NM` (RRIP allows it, and an
-  area cut before its `NM` leaves one) lists under its ISO 9660 identifier, `;1` and an
-  empty extension's dot removed (`_iso_ident_name`). An `NM` that spells an empty name
-  does the same, with `member_header_record_skipped` (`record="NM"`), as Linux's isofs
-  falls back: joined into a path, the empty component would list the directory's
-  children one level up. When the ISO 9660 identifier is empty too, no name is left and
-  the empty component collapses as `a//b` does in any format, with
-  `member_name_normalized`. A directory with no such file under it, or a multi-byte
-  legacy name whose trail bytes are ASCII (Shift-JIS), stays escaped. A relative link
+  non-empty file found in the first 64 records under it. `fallback_encoding="auto"`
+  guesses a name only when no Joliet name lines up, and never the volume identifier. The
+  Joliet name is used only when its ASCII runs equal the stored bytes'
+  (`_ascii_runs_match`), which rejects a Joliet name cut at 64 characters and singles
+  out one of several empty files sharing an extent. Joliet files are indexed by extent
+  and ASCII runs together, because every empty file of a genisoimage image shares one
+  extent: matching each name against all of them made listing quadratic. A record with
+  Rock Ridge entries but no `NM` (RRIP allows it, and an area cut before its `NM` leaves
+  one) lists under its ISO 9660 identifier, `;1` and an empty extension's dot removed
+  (`_iso_ident_name`). An `NM` that spells an empty name does the same, with
+  `member_header_record_skipped` (`record="NM"`), as Linux's isofs falls back: joined
+  into a path, the empty component would list the directory's children one level up.
+  When the ISO 9660 identifier is empty too, no name is left and the empty component
+  collapses as `a//b` does in any format, with `member_name_normalized`. A directory
+  with no such file under it, or a multi-byte legacy name whose trail bytes are ASCII
+  (Shift-JIS), stays escaped unless it is guessed. A relative link
   target that falls through is followed from the symlink's directory
   (`_decode_link_target`), and each component that names a record there decodes as that
   record's name does, so a link keeps naming its target's member; an absolute target
@@ -556,10 +558,10 @@ Joliet name. `raw_name` is the stored bytes without the compression ID, joined b
 (type 5, or 0), a symlink (12), or `OTHER` with `extra["special_file_type"]` for a
 device, FIFO or socket with no data. `mode` is the permission bits: UDF keeps execute 1,
 write 2 and read 4 for other, group and owner at bits 0, 5 and 10, the POSIX order.
-setuid, setgid and sticky live in an extended attribute that is not read. A uid or gid
-of `0xFFFFFFFF` ("not specified") is `None`. The times are the File Entry's
-modification, access and attribute times (`ctime`), plus the creation time of an
-Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
+setuid, setgid and sticky are bits 6, 7 and 8 of the ICB tag's flags (ECMA-167
+4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is `None`. The times are the
+File Entry's modification, access and attribute times (`ctime`), plus the creation time
+of an Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
 symlink's target is its path components, read at open (at most 64 KiB). Hidden File
 Identifiers are listed; deleted ones and the parent entry are not. Two File Identifiers
 naming one File Entry (a hard link) list as two files with the same data, as ISO 9660
