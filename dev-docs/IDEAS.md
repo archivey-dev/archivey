@@ -28,9 +28,6 @@ Each idea carries a status:
 - **Parallel extraction.** An opt-in `decode_threads` setting decodes ahead on several
   cores: [PR 2357](https://github.com/archivey-dev/archivey/pull/2357), measured in
   [`investigations/parallel-extraction-2026-12.md`](investigations/parallel-extraction-2026-12.md).
-- **`--json` output in the CLI.** [PR
-  2385](https://github.com/archivey-dev/archivey/pull/2385). It also covers scripts that
-  need exact names, which a `--raw` option was once meant for.
 - **Writing archives.** [PR 2384](https://github.com/archivey-dev/archivey/pull/2384)
   and
   [`investigations/archive-writing-design.md`](investigations/archive-writing-design.md).
