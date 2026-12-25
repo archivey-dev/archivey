@@ -958,9 +958,10 @@ class DiagnosticCollector:
         readable; escalation is control flow for a caller who explicitly asked to be
         stopped, and a guard that disarms after firing once is not a guard.
 
-        This is the rule for **every** once-per-stream code (see ``diagnostics``), not a
-        per-code exception. The dedup bookkeeping stays with the emitter, which is what
-        knows the scope; this collector only knows the policy.
+        This is the rule for **every** once-per-stream code (see
+        ``dev-docs/topics/diagnostics.md``), not a per-code exception. The dedup
+        bookkeeping stays with the emitter, which is what knows the scope; this
+        collector only knows the policy.
 
         Nothing is counted, retained, logged or called back, so a caller reading
         ``reader.diagnostics`` sees exactly the one record the first occurrence left. The

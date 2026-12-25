@@ -359,7 +359,8 @@ These rules are part of the guarantee about a damaged end block: each numbered r
 promise.
 
 1. The report comes once for each volume whose end block is damaged. Its fields, and the
-   way it names the volume, are in the `diagnostics` spec. `members_report().error` is
+   way it names the volume, are in the docstring of
+   `ArchiveEofContext`. `members_report().error` is
    `None`.
 2. A header that fails its checksum is taken for the end block only when its type says
    so, it has the shape of one, and nothing but zeros comes after it, as far as the 1
