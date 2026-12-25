@@ -131,8 +131,8 @@ class RpmExtra:
     SIGNED: Final = ExtraKey[bool]("rpm.signed")
     """Whether the package carries a signature. archivey does not check it."""
     PAYLOAD_COMPRESSOR: Final = ExtraKey[str]("rpm.payload_compressor")
-    """What the payload is compressed with, as the header names it. ``"none"`` when the
-    header names nothing, ``"identity"`` and ``"ufdio"`` all mean not compressed."""
+    """What the payload is compressed with, as the header names it, or ``"none"`` when it
+    names nothing. ``"none"``, ``"identity"`` and ``"ufdio"`` mean not compressed."""
 
 
 class MakeselfExtra:
