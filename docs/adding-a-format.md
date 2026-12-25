@@ -1331,9 +1331,9 @@ The replacement is an indexed plugin whose `format` is the built-in one, here
 found by the built-in detection, which does not change. `reader.format` is the built-in
 format and `format_info.provider` is `"archivey"`, or the package that reads the format:
 `"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS,
-`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
-RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be replaced. `FormatPolicy` checks the plugin
-when it is built, so a plugin that does not fit fails there, before any open.
+`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA, ARJ and Zoo. ZIP, 7z, RAR,
+ISO, SquashFS, XAR, CAB, LHA, ARJ, Zoo and DMG can be replaced. `FormatPolicy` checks the
+plugin when it is built, so a plugin that does not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
 start of the archive. archivey refuses, before `open()` runs, a multi-volume set and an
