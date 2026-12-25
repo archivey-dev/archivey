@@ -17,8 +17,9 @@ Other pages own parts of this, and this page links them rather than repeating th
 
 - [`docs/errors-and-diagnostics.md`](../../docs/errors-and-diagnostics.md#damaged-archives)
   is the user-facing version, in the "Damaged archives" section.
-- The specs own the requirements: `compressed-streams` (the levels and `verify()`),
-  `archive-reading` (`verify_all()`). The member fields are described here.
+- [`member-streams.md`](member-streams.md) owns the reads: which read raises when a
+  check fails, and what a seek does to a checksum. §3.4 here is the contract of the
+  levels and the two calls.
 - Each format page owns how its own checks work: what the format stores, where a
   password is confirmed, and its seek points. [`formats/7z.md`](../formats/7z.md),
   [`formats/zip.md`](../formats/zip.md), [`formats/rar.md`](../formats/rar.md),
@@ -257,6 +258,12 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   (`StreamChecksumError`) returns every listed file (§3.2). A walk the caller cut
   short changes nothing. Listing such an archive on a random-access reader reads it to
   the end, so its members are often at `CHECKSUM` before any read.
+- **A `.tar.bz2`, `.tar.bz3` or `.tar.xz` can prove files before its end.** Each block
+  has a check of its own, so a file whose data lies in blocks that passed is `CHECKSUM`
+  once the decode is past them. Bytes decoded from a restart point the file's index
+  named do not count, nor do bytes an accelerator decoded. If damage then keeps the
+  whole check from passing, `verify_all()` still returns those files as failures: only
+  the whole check shows that no block is missing.
 - **7z folders.** A folder can store one CRC for its whole unpacked stream and none per
   file.
   - With one file in the folder and no CRC of its own, the folder CRC covers exactly that
@@ -335,9 +342,12 @@ is lower). It never reads past its own member, so a spanning check is not reache
 
 Returns a `VerifyReport`. `failures` holds each failed member with its error, in listing
 order; `structure_error` holds damage that stopped the walk through the archive (the same
-object as `members_report().error`); `diagnostics` holds what this call emitted. `ok` is
-`True` only when both of the first two are empty, and it is the one answer to "did every
-check pass". `raise_for_failure()` raises `structure_error`, else the first failure. The
+object as `members_report().error`); `diagnostics` holds what the listing emitted,
+whether it ran before the call or in it, and what the call emitted itself, each counted
+once. Detection's findings, notices about unused arguments, and what an earlier read of
+a member emitted stay on `reader.diagnostics` only. `ok` is `True` only when both of the
+first two are empty, and it is the one answer to "did every check pass".
+`raise_for_failure()` raises `structure_error`, else the first failure. The
 report has no length or truth value: `bool(report)` raises `TypeError`. It runs one `stream_members()` pass over a
 selector that keeps the members with something left to prove:
 
@@ -387,7 +397,7 @@ Afterwards every listed member has `verified == verifiable`, except the ones in
 report = reader.verify_all()
 if not report.ok:                    # a member failed, or the listing stopped early
     report.raise_for_failure()
-findings = report.diagnostics        # archive-level findings from this call
+findings = report.diagnostics        # what the listing and this call found
 ```
 
 Archive-level damage, such as a missing end-of-archive marker

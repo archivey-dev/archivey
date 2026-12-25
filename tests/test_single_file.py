@@ -1040,9 +1040,9 @@ def test_reentrant_open_after_first_read(tmp_path: Path) -> None:
 
 
 def test_read_after_reader_and_source_close_raises_typed_error() -> None:
-    # archive-reading "fail loudly" scenario: when the caller closes the source out from
-    # under a live member stream, the next read surfaces a typed error at the reader
-    # boundary — never a raw ValueError. Archivey never closes a caller-supplied
+    # `dev-docs/topics/reading-members.md`, "Opening": when the caller closes the source
+    # out from under a live member stream, the next read surfaces a typed error at the
+    # reader boundary — never a raw ValueError. Archivey never closes a caller-supplied
     # BinaryIO itself, so this state is only reachable by the caller doing it.
     # Pinned to the stdlib gzip path with an incompressible payload larger than its
     # read-ahead, so the read deterministically touches the closed source (the

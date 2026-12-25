@@ -535,6 +535,7 @@ Where resume points come from, per codec:
 | LZ4 | On declared seek demand or restart points: every frame after the first, and every block of a legacy (`lz4 -l`) stream, recorded as a forward read reaches it. A frame's own blocks are not points ([`zstd-lz4.md`](zstd-lz4.md) §2.3) |
 | lzop | On declared seek demand or restart points: every block, recorded as a forward read reaches it; nothing indexes the blocks without decoding |
 | Snappy | On declared seek demand or restart points: every data chunk with output, recorded as a forward read reaches it; nothing indexes the chunks without decoding |
+| uuencode, base64 | On declared seek demand or restart points: about every 192 KiB of output, recorded as a forward read reaches it. Skipped characters and short lines put no fixed distance between text and output, so no point can be computed |
 | LZMA Alone, Brotli | None |
 
 **The rewind report.** A backward seek emits `STREAM_REWIND_REDECOMPRESSES`, once per
@@ -792,7 +793,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 ## 9. References
 
 - Pages and specs:
-  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
+  [`member-streams.md`](../topics/member-streams.md) ·
   [`seeking.md`](../topics/seeking.md) ·
   [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`

@@ -145,7 +145,7 @@ class Bzip3Decompressor:
         self._block_buffered = False
         # A block that fails its framing check or its decode after a good block's
         # output went into the same call: that output is returned first, and this
-        # raises on the next call (spec ``compressed-streams``).
+        # raises on the next call (``dev-docs/topics/member-streams.md`` §2).
         self._raise_after: ArchiveyError | None = None
         self._ended = False
         # Nothing can follow the last block, so no byte is ever left over.

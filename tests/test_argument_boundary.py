@@ -16,7 +16,7 @@ when an argument has neither a row nor a written exemption — which is what mak
 argument added with no check a failure here rather than a silence.
 
 **What the contract permits**, and therefore what this test allows through
-(``topics/errors.md`` and ``archive-reading``):
+(``topics/errors.md`` and ``topics/reading-members.md``):
 
 * :class:`~archivey.ArchiveyUsageError` — a detected caller bug (ADR 0012), outside
   ``ArchiveyError`` so ``except ArchiveyError`` cannot swallow it. The only answer, and
@@ -32,7 +32,7 @@ argument added with no check a failure here rather than a silence.
 * :class:`~archivey.exceptions.ArchiveyError` — an archive/environment failure, and
   only on a source row, where a wrong-typed value can also be real archive bytes.
 * ``TypeError`` for ``len()``/``in``, which this file does not exercise.
-* ``KeyError`` for an unknown member name (``archive-reading`` specifies it), plus
+* ``KeyError`` for an unknown member name (``topics/reading-members.md``), plus
   ``io.UnsupportedOperation`` for an unsupported ``seek`` and ``ValueError`` for I/O
   on a closed stream — neither of which this file exercises.
 
@@ -1089,7 +1089,8 @@ def test_unknown_member_name_still_raises_keyerror(archive: Path) -> None:
     """``KeyError`` for an absent name is specified, and the member guard keeps it.
 
     The guard added for a wrong-typed member sits on the other branch; a string that
-    names nothing must still behave like a mapping lookup (``archive-reading``).
+    names nothing must still behave like a mapping lookup
+    (``topics/reading-members.md``).
     """
     with open_archive(archive) as reader, pytest.raises(KeyError):
         reader.open("nope.txt")

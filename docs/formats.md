@@ -683,6 +683,7 @@ restart, or from the start of the stream when there is none.
 - **lzop:** from the start of the block, 256 KiB of data by default.
 - **Snappy:** from the start of the chunk, which holds at most 64 KiB of data.
 - **Legacy LZ4** (`lz4 -l`): from the start of the block, which holds 8 MiB of data.
+- **uuencode and base64:** from a point archivey keeps about every 192 KiB that a read has passed.
 
 **Near the target only if the file was written in pieces:**
 
