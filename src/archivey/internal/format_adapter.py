@@ -5382,8 +5382,7 @@ def load_probe(probe: str, load: Callable[[str], object] = load) -> object:
     """The probe that ``probe`` (``"module:name"``) names. A module that fails to load
     with an ``OSError`` (a shared library it needs is not there) raises ``ImportError``:
     :func:`prefix_probe` lets an ``OSError`` through as the source's, and this one is
-    the
-    package's."""
+    the package's."""
     try:
         return load(probe)
     except OSError as exc:
