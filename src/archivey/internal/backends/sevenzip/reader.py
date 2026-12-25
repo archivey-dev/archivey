@@ -96,6 +96,7 @@ from archivey.internal.backends.sevenzip.pipeline import (
     decode_encoded_header,
     encoded_header_needs_password,
     folder_aes_tail,
+    is_plain_lzma2,
     open_folder_pipeline,
 )
 from archivey.internal.backends.sevenzip.salvage import (
@@ -173,6 +174,10 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
+)
+from archivey.internal.streams.codecs.lzma2_restarts import (
+    MIN_RESTART_DISTANCE,
+    Lzma2Restarts,
 )
 from archivey.internal.streams.crypto import _AesCbcTruncatedError, note_crypto_use
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
@@ -1253,6 +1258,8 @@ class SevenZipReader(BaseArchiveReader):
         # ``_folder_last_member`` per folder, filled on first use: each member's open
         # asks, and a scan per open makes a folder's read quadratic in its size.
         self._folder_last: dict[int, ArchiveMember | None] = {}
+        # Each folder's restart points, found so far (``_folder_restarts``).
+        self._restarts: dict[int, Lzma2Restarts | None] = {}
         for index, members in self._folder_members.items():
             folder = self._archive.folders[index]
             if (
@@ -2484,8 +2491,10 @@ class SevenZipReader(BaseArchiveReader):
         *,
         seekable: bool = False,
         track_output: bool = False,
+        start: int = 0,
     ) -> BinaryIO:
-        """Open the decoded output of one folder, from its first byte.
+        """Open the decoded output of one folder, from its first byte, or from ``start``,
+        a restart of it (:meth:`_restart_before`).
 
         Finds the folder's password first (:meth:`_password_for_folder`). A member
         is a slice of this stream; the caller skips to it.
@@ -2500,14 +2509,84 @@ class SevenZipReader(BaseArchiveReader):
             key_cache=self._key_cache,
             stream_config=self._stream_config,
             collector=self._diagnostics_collector,
-            seekable=seekable,
+            seekable=seekable or start > 0,
+            restarts=self._folder_restarts(folder_index),
         )
+        if start:
+            # Below the counters: the bytes before it are never decoded. It decodes
+            # nothing itself, since the codec has a seek point there.
+            try:
+                stream.seek(start)
+            except BaseException:
+                stream.close()
+                raise
         stream = self._watch_folder_checks(folder_index, stream)
         # Random ``open()`` passes track_output=True so each from-start folder decode
         # counts; sequential ``_iter_with_data`` already wraps once around SolidBlockReader.
         if track_output:
             return self._track_decompressed(stream)
         return stream
+
+    def _folder_restarts(self, folder_index: int) -> Lzma2Restarts | None:
+        """Where else the folder's decode can start than at its first byte, or ``None``.
+
+        Only a folder of one LZMA2 coder and no other has restarts (its chunk headers
+        show them); an encrypted folder has a second coder. And only one whose members
+        each have a CRC: a damaged chunk size before a restart moves the restart's
+        offset, and nothing else would see that the bytes read there are the wrong ones.
+        (So no folder in ``_folder_crc_only``, whose CRC needs a decode from the start.)
+        Not on a source whose seeks cost a request or a decode: the walk hops through
+        the packed bytes, which one fetch from the start would bring in at once.
+        """
+        try:
+            return self._restarts[folder_index]
+        except KeyError:
+            pass
+        restarts: Lzma2Restarts | None = None
+        source = self._source
+        if (
+            source is not None
+            and not source.seek_is_expensive
+            and is_plain_lzma2(self._archive.folders[folder_index])
+            and all(
+                _member_crc(member) is not None
+                for member in self._folder_members.get(folder_index, ())
+            )
+        ):
+            restarts = Lzma2Restarts()
+        # Two threads may both build one: the walk is repeated, nothing else.
+        return self._restarts.setdefault(folder_index, restarts)
+
+    def _restart_before(self, folder_index: int, prefix: int) -> int:
+        """The last restart of the folder at or before ``prefix``, else 0."""
+        if prefix < MIN_RESTART_DISTANCE:
+            return 0
+        restarts = self._folder_restarts(folder_index)
+        if restarts is None:
+            return 0
+        (view,) = self._folder_pack_views(folder_index)
+        try:
+            point = restarts.nearest(view, prefix)
+        finally:
+            view.close()
+        return 0 if point is None else point.decompressed_offset
+
+    def _folder_start(self, folder_index: int, prefix: int) -> int:
+        """Where a forward read at ``prefix`` starts decoding: where the kept decoder
+        stands, or at a restart after it, or at the folder's start.
+
+        A restart after the kept decoder wins however close they are, so that damage
+        before the restart fails the read whatever was read before, or never.
+        """
+        start = self._restart_before(folder_index, prefix)
+        kept = self._kept_folder
+        if (
+            kept is not None
+            and kept.index == folder_index
+            and start <= kept.position <= prefix
+        ):
+            return kept.position
+        return start
 
     def _keeps_folders(self) -> bool:
         """Whether an ``open()`` now reads on from the kept decoder, and leaves its own.
@@ -2521,32 +2600,42 @@ class SevenZipReader(BaseArchiveReader):
 
     def _take_folder(self, folder_index: int, member: ArchiveMember) -> _LentFolder:
         """The folder's decode for a forward read of ``member``, at or before its first
-        byte: the kept decoder when it can still reach the member, else a fresh one."""
-        kept = self._take_kept_folder(folder_index, self._member_prefix(member))
+        byte: the kept decoder when it can still reach the member and no restart lies
+        between them, else a fresh one from the last restart before the member."""
+        prefix = self._member_prefix(member)
+        restart = self._restart_before(folder_index, prefix)
+        kept = self._take_kept_folder(folder_index, prefix, restart)
         if kept is not None:
             stream, position = kept.stream, kept.position
         else:
-            stream = self._open_folder_stream(folder_index, member, track_output=True)
-            position = 0
+            position = restart
+            stream = self._open_folder_stream(
+                folder_index, member, track_output=True, start=restart
+            )
 
-        end = self._member_prefix(member) + _member_stream_size(member)
+        end = prefix + _member_stream_size(member)
 
         def give_back(stream: BinaryIO, position: int) -> None:
             self._keep_folder(_KeptFolder(folder_index, stream, position))
 
         def on_stop(position: int) -> None:
-            self._solid_open_stopped(folder_index, end, position)
+            self._solid_open_stopped(folder_index, prefix, end, position)
 
         return _LentFolder(stream, position, give_back, on_stop)
 
-    def _take_kept_folder(self, folder_index: int, prefix: int) -> _KeptFolder | None:
+    def _take_kept_folder(
+        self, folder_index: int, prefix: int, start: int
+    ) -> _KeptFolder | None:
+        """The kept decoder, when it stands from ``start`` to ``prefix`` in the folder."""
         # Where the open was judged to start (``_solid_run``). Another thread's stream
         # can give a decoder back since: taking that one would leave a reported restart
         # that never happened.
         judged = self._solid_starts(folder_index, prefix)
         with self._kept_folder_lock:
             kept = self._kept_folder
-            if kept is None or kept.index != folder_index or kept.position > prefix:
+            if kept is None or kept.index != folder_index:
+                return None
+            if not start <= kept.position <= prefix:
                 return None
             if judged and kept.position not in judged:
                 return None
@@ -3041,8 +3130,9 @@ class SevenZipReader(BaseArchiveReader):
 
     @override
     def _solid_run(self, member: ArchiveMember) -> SolidRun | None:
-        # An open() decodes from where the kept decoder stands, or from the folder's
-        # start. A member alone in its folder decodes no other member's bytes.
+        # An open() decodes from where the kept decoder stands, from a restart, or from
+        # the folder's start. A member alone in its folder decodes no other member's
+        # bytes.
         raw = member._raw
         assert isinstance(raw, _MemberRaw)
         if (
@@ -3050,19 +3140,18 @@ class SevenZipReader(BaseArchiveReader):
             or len(self._folder_members.get(raw.folder_index, ())) <= 1
         ):
             return None
-        kept = self._kept_folder
-        start = 0
         lends = self._keeps_folders()  # ``_open_member`` asks the same
-        if (
-            lends
-            and kept is not None
-            and kept.index == raw.folder_index
-            and kept.position <= raw.folder_prefix
-        ):
-            # Another thread's open can take the decoder, or its stream replace it,
+        if lends:
+            # Another thread's open can take the kept decoder, or its stream replace it,
             # before this one does (``_take_kept_folder``). This open then decodes from
-            # the folder's start unreported: a lost advisory.
-            start = kept.position
+            # further back unreported: a lost advisory.
+            start = self._folder_start(raw.folder_index, raw.folder_prefix)
+        elif self._seek_declared() and self._nest.max_decoded_bytes is not None:
+            # The seek to the member draws the bytes it passes from the nest's limit,
+            # which reads them (``BudgetDrawStream``).
+            start = 0
+        else:
+            start = self._restart_before(raw.folder_index, raw.folder_prefix)
         return SolidRun(
             raw.folder_index,
             raw.folder_prefix,
@@ -3172,12 +3261,17 @@ class SevenZipReader(BaseArchiveReader):
             folder_stream = self._take_folder(raw.folder_index, member)
             skip -= folder_stream.tell()
         else:
+            start = (
+                0 if want_seekable else self._restart_before(raw.folder_index, prefix)
+            )
             folder_stream = self._open_folder_stream(
                 raw.folder_index,
                 member,
                 seekable=want_seekable,
                 track_output=True,
+                start=start,
             )
+            skip -= start
         try:
             # A seekable folder stream leaves positioning to the slice's first read
             # and to the codec (free on a stored folder, decode-and-discard inside

@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
+    from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 CodecSource = str | os.PathLike[str] | BinaryIO
@@ -205,6 +206,9 @@ class CodecParams:
     - ``restart`` — the block a codec with ``restart_points`` starts this decompressor
       at, inside its stream (:class:`BlockStart`); ``None`` at a stream's start. Set
       only by :class:`FramedDecoder`, for a seek.
+    - ``restarts`` — where a seek in raw LZMA2 with no other filter and no
+      ``unpack_size`` may resume (:class:`Lzma2Restarts`), found from its chunk headers
+      and shared by the decoders of one stream. ``None``: a seek decodes from the start.
     """
 
     filters: list[dict] | None = None
@@ -219,6 +223,7 @@ class CodecParams:
     single_stream: bool = False
     input_runs_on: bool = False
     restart: BlockStart | None = None
+    restarts: Lzma2Restarts | None = None
 
 
 _DEFAULT_PARAMS = CodecParams()
