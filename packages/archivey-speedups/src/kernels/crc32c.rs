@@ -1,6 +1,6 @@
 //! CRC-32C (Castagnoli: polynomial 0x1EDC6F41, reflected, initial value and final XOR
 //! all ones), as Snappy's framing format checks its chunks. 16 bytes per step with 16
-//! tables. The processor's own instruction would need `unsafe` code.
+//! tables, for a processor without an instruction for it (`src/crc32c_cpu.rs`).
 
 const POLY: u32 = 0x82F6_3B78;
 

@@ -1320,10 +1320,10 @@ class _UnrarOwnedStream(ProcessOutputStream):
     (:meth:`RarReader._password_in_doubt`) and we read zero plaintext bytes, map exit
     2/3 to ``EncryptionError``. It is asked when the exit code is mapped.
 
-    ``holds_undecryptable`` says, when it is asked then, that the archive of a pass lists
-    a member whose encryption record is damaged. ``unrar`` fails on it whatever the
-    password (exit 11 in 7.00, exit 2 in 7.23), and the listing reports the damage. A run
-    that does not hold that member ignores the code too, which loses nothing: each
+    ``holds_undecryptable`` says, when it is asked then, that the archive of a pass
+    lists a member whose encryption record is damaged. ``unrar`` fails on it whatever
+    the password (exit 11 in 7.00, exit 2 in 7.23), and the listing reports the damage.
+    A run that does not hold that member ignores the code too, which loses nothing: each
     member of a pass is still checked against its own length and digest.
 
     Exit mapping runs on the **empty/completing read** when the process has already

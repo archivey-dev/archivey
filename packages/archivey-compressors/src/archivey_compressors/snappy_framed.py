@@ -31,11 +31,11 @@ Snappy's worst case for 64 KiB is refused before it is buffered. Skippable chunk
 one chunk of input and one decoded chunk, whatever the input declares; nothing is left
 for ``DecoderLimits.max_decoder_memory`` to cap.
 
-**Raw blocks.** ``compress-utils``, else ``cramjam``, decodes a raw block when one is
+**Raw blocks.** ``compress-utils`` decodes a raw block when it is
 installed (``snappy_worker``, through ``call.native(optional=True)``), else
 archivey-speedups (``call.speedup("snappy")``), else :func:`decode_raw_python`. Every
 check of the framing, the sizes and the CRC is done here, the same for all of them, and
-a block a native package refuses is decoded again in Python, which decides
+a block compress-utils refuses is decoded again in Python, which decides
 (:class:`NativeChunks`). So the installed packages change the speed, never which files
 read or what they read to.
 
@@ -53,8 +53,8 @@ table-driven Python CRC runs at about 20 MB/s.
 **Speed.** With a native decoder and the Python CRC, the CRC bounds the decode. With
 nothing installed, the Python decoder costs about as much again as the Python CRC, and
 a read runs at about 10 MB/s; with native code for both, at hundreds of MB/s. On text,
-archivey-speedups alone gives about half the speed of compress-utils with
-google-crc32c, so the packages come first.
+archivey-speedups alone gives about 80% of the speed of compress-utils with
+google-crc32c (60% before its version 0.2.1), so the packages come first.
 """
 
 from __future__ import annotations
@@ -300,10 +300,8 @@ class NativeChunks:
     (``snappy_worker.SnappyNative``, here or in a decoder child): one call per chunk,
     whichever of the two jobs has a package; ``local`` does the other.
 
-    The packages are tried in this order. compress-utils first: it matched Google
-    Snappy on every input measured, while cramjam refuses three valid but unusual raw
-    encodings (dev-docs/investigations/snappy-framing-backends.md). cramjam second: it
-    has wheels for more interpreters, PyPy included. A block the package refuses, or
+    compress-utils matched Google Snappy on every input measured
+    (dev-docs/investigations/snappy-framing-backends.md). A block it refuses, or
     decodes to the wrong length, is decoded again here in Python, which decides. So
     which blocks are accepted, and what they decode to, does not depend on the package
     installed (DR-1). A valid block costs nothing more; only a refused one is decoded
@@ -357,8 +355,7 @@ def has_crc(used: Sequence[str]) -> bool:
 def chunk_decoder(call: CodecCall) -> ChunkDecoder:
     """What decodes ``call``'s data chunks and computes their CRC-32C. For each of the
     two jobs: a native package, else archivey-speedups, else Python. The packages come
-    first because they are faster: Google's decoder, and CRCs that use the processor's
-    CRC instruction."""
+    first because they are faster (the module's "Speed" section)."""
     native = call.native(optional=True)
     used = () if native is None else native.libraries_used()
     block = None if has_decoder(used) else call.speedup("snappy")

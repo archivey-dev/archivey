@@ -48,7 +48,7 @@ install_hint = "pip install archivey[bzip3]"
 name = "sz"
 signatures = [{ offset = 0, hex = "ff060000734e61507059" }]
 handler = "archivey_compressors.snappy_codec:SnappyHandler"
-speedups = ["compress_utils", "cramjam", "google_crc32c", "crc32c"]
+speedups = ["compress_utils", "google_crc32c", "crc32c"]
 
 # One raw LZ4 block, with no frame: a SquashFS block.
 [[method]]

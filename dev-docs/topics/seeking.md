@@ -16,8 +16,8 @@ codecs](../guide/06-streams-and-codecs.md) page shows where it sits, and users r
 What callers may rely on, with why each rule is worth keeping. The rows and the rules
 they link to by name are the contract. Rows also stated in `docs/` change only together
 with it. Which streams can seek at all (`seekable_members=True`,
-`open_stream(seekable=True)`) is in the
-[`archive-reading`](../../openspec/specs/archive-reading/spec.md) spec until that moves.
+`open_stream(seekable=True)`) is in [`reading-members.md`](reading-members.md), under
+"Reading data".
 
 | Guarantee | Why |
 | --- | --- |
@@ -118,7 +118,8 @@ and a decode resumed there that disagrees raises `CorruptionError`.
 
 ```bash
 ./scripts/test.sh tests/test_seekable_streams.py tests/test_bgzf_seek.py \
-    tests/test_zstd_seekable.py tests/test_bzip3_seek.py tests/test_bzip2_blocks.py
+    tests/test_zstd_seekable.py packages/archivey-compressors/tests/test_bzip3_seek.py \
+    tests/test_bzip2_blocks.py
 ```
 
 Each format page's Verify section lists its own tests.

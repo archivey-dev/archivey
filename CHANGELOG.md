@@ -123,6 +123,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 - **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`
   alone no longer refuses PPMd, nor `{"brotli"}` Brotli, because its Rust decoders read
   them. List `"archivey_speedups"` too.
+- **Breaking:** archivey no longer reads `.sz` files with `cramjam`, and
+  `OptionalLibrary.CRAMJAM` is gone. `archivey-speedups` or `compress-utils` decodes them
+  fast; without either, archivey decodes them in Python. A policy that names `cramjam` in
+  `exclude_libraries=` or `only_libraries=` now raises, so drop it there.
 - **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
   encrypted. For encrypted data, use
   `any(member.is_encrypted for member in archive.members())`. The line of `archivey info`

@@ -44,7 +44,7 @@ child process unless ``process_isolation`` is ``NONE``."""
 
 SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("sz"))
 """Snappy's framing format (``.sz``), as ``snzip`` and the Snappy libraries write it:
-64 KiB chunks, each with a CRC-32C. Decoded in Python; ``cramjam`` or
+64 KiB chunks, each with a CRC-32C. Decoded in Python;
 ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or ``crc32c``
 speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no signature and are not
 read."""

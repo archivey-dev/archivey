@@ -2,6 +2,12 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
+## Unreleased
+
+- `crc32c` uses the processor's CRC-32C instruction on x86-64 and ARM64, about 10 times
+  as fast as before, and `snappy.decompress` is about 30% faster on text. The results
+  and the kernel revisions stay the same.
+
 ## 0.2.0 - 2026-12-25
 
 - `adc.decompress`: Apple Data Compression (ADC) runs, as old DMG images store them,
