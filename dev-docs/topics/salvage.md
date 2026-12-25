@@ -35,10 +35,12 @@ takes it from its parent, and is refused with it when it is opened in one pass.
 ## 1. How the search is bounded
 
 A walk examines each byte of a layer once at most, where a layer is the file itself or a
-decompressed stream in it. Trial decodes of a damaged stream's next segment stop when
-the failed ones have done more than four times the bytes searched and 1 MiB. A reader
-that has to walk again to reach a member's data searches again, counts from zero, finds
-the same members, and records nothing a second time.
+decompressed stream in it. The exception is a look ahead that does not confirm an
+offset: the search then examines those bytes again and counts them again
+([guarantee](salvage-segments.md#guarantees)). Trial decodes of a damaged stream's next
+segment stop when the failed ones have done more than four times the bytes searched and
+1 MiB. A reader that has to walk again to reach a member's data searches again, counts
+from zero, finds the same members, and records nothing a second time.
 
 In the file itself, headers are looked for only at the format's own step, counted from
 the start: 512 bytes for a TAR, 4 for CPIO `newc` and `crc`, 2 for ar, 1 for CPIO `odc`.
