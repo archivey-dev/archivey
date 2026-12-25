@@ -150,6 +150,9 @@ class SeekCountingStream(DelegatingStream):
         self._counter.record()
         return self._inner.seek(offset, whence)
 
+    def nearest_resume_offset(self, target: int) -> int | None:
+        return ask_resume_offset(self._inner, target)
+
 
 class BudgetDrawStream(DelegatingStream):
     """Wrap a decoded (or stored) stream and draw every delivered byte from a shared

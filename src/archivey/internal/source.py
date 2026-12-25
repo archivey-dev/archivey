@@ -116,6 +116,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
     ask_resume_offset,
+    ask_seek_is_expensive,
     is_stall_of,
     read_arrived,
     read_blocking,
@@ -1883,7 +1884,8 @@ def seek_is_expensive(stream: BinaryIO) -> bool:
     own = getattr(stream, "seek_is_expensive", None)
     if isinstance(own, bool):
         return own
-    return isinstance(underlying_stream(stream), _DECODING_STREAMS)
+    under = underlying_stream(stream)
+    return ask_seek_is_expensive(under) or isinstance(under, _DECODING_STREAMS)
 
 
 # How far before a probe's target a resume point may sit and still count as cheap: a

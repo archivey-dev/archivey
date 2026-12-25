@@ -112,9 +112,15 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
 def ask_seek_is_expensive(inner: object | None) -> bool:
     """Whether ``inner`` says that a seek on it may decode what it skips.
 
-    ``False`` when it does not say (no such attribute, or one that is not a ``bool``).
+    Asked of the stream under the pass-through layers too, since a seek counter says
+    nothing itself. ``False`` when neither says: a bare ``GzipFile`` has no such
+    attribute, and only ``archivey.internal.source.seek_is_expensive`` knows its type.
+    The library's codecs read an ``ArchiveSource``, which does say.
     """
-    return getattr(inner, "seek_is_expensive", None) is True
+    return any(
+        getattr(stream, "seek_is_expensive", None) is True
+        for stream in (inner, underlying_stream(inner))
+    )
 
 
 def ask_cheap_size(inner: object | None) -> int | None:

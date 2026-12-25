@@ -12,6 +12,7 @@ oracle, which run unchanged over this object.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import gzip
 import io
 import lzma
@@ -33,6 +34,7 @@ import archivey
 from archivey import TruncatedError, detect_format, open_archive
 from archivey.internal import source as source_module, volumes as volumes_module
 from archivey.internal.detection_workspace import DETECTION_LIMIT
+from archivey.internal.measurement import enable_measurement
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
@@ -1932,8 +1934,11 @@ def test_a_compressed_tar_gives_the_members_before_its_source_was_cut(
     assert read > 0
 
 
+@pytest.mark.parametrize("measured", [False, True])
 @pytest.mark.parametrize("inner", ["tar.gz", "gz"])
-def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(inner: str) -> None:
+def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(
+    inner: str, measured: bool
+) -> None:
     """That seek decodes the whole source, only to help pick a decoder."""
 
     class Watched(gzip.GzipFile):
@@ -1945,7 +1950,8 @@ def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(inner: str) 
 
     data = _small_members_tar_gz() if inner == "tar.gz" else gzip.compress(b"x" * 9000)
     source = Watched(fileobj=io.BytesIO(gzip.compress(data)))
-    with open_archive(cast("BinaryIO", source)) as reader:
+    measuring = enable_measurement() if measured else contextlib.nullcontext()
+    with measuring, open_archive(cast("BinaryIO", source)) as reader:
         for _member, stream in reader.stream_members():
             assert stream is not None
             stream.read()
