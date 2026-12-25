@@ -881,8 +881,9 @@ def test_the_version_report_lists_the_packages(
     _load()
     main(["--version", "-v"])
     out = capsys.readouterr().out.split("\nplugin packages\n")[1].split("\n\n")[0]
-    assert "  archivey-ace 1.2: ace\n" in out
-    assert "  ace-newer 1.2: incompatible\n" in out
+    lines = out.splitlines()
+    assert "  archivey-ace 1.2: ace" in lines
+    assert "  ace-newer 1.2: incompatible" in lines
     assert "7.2" in out
 
 
