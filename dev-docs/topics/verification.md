@@ -342,9 +342,12 @@ is lower). It never reads past its own member, so a spanning check is not reache
 
 Returns a `VerifyReport`. `failures` holds each failed member with its error, in listing
 order; `structure_error` holds damage that stopped the walk through the archive (the same
-object as `members_report().error`); `diagnostics` holds what this call emitted. `ok` is
-`True` only when both of the first two are empty, and it is the one answer to "did every
-check pass". `raise_for_failure()` raises `structure_error`, else the first failure. The
+object as `members_report().error`); `diagnostics` holds what the listing emitted,
+whether it ran before the call or in it, and what the call emitted itself, each counted
+once. Detection's findings, notices about unused arguments, and what an earlier read of
+a member emitted stay on `reader.diagnostics` only. `ok` is `True` only when both of the
+first two are empty, and it is the one answer to "did every check pass".
+`raise_for_failure()` raises `structure_error`, else the first failure. The
 report has no length or truth value: `bool(report)` raises `TypeError`. It runs one `stream_members()` pass over a
 selector that keeps the members with something left to prove:
 
@@ -394,7 +397,7 @@ Afterwards every listed member has `verified == verifiable`, except the ones in
 report = reader.verify_all()
 if not report.ok:                    # a member failed, or the listing stopped early
     report.raise_for_failure()
-findings = report.diagnostics        # archive-level findings from this call
+findings = report.diagnostics        # what the listing and this call found
 ```
 
 Archive-level damage, such as a missing end-of-archive marker

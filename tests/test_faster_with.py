@@ -111,7 +111,6 @@ def test_use_rapidgzip_off_drops_it_for_bzip2_too(
 _LZO_AND_SNAPPY = (
     OptionalLibrary.ARCHIVEY_SPEEDUPS,
     OptionalLibrary.COMPRESS_UTILS,
-    OptionalLibrary.CRAMJAM,
     OptionalLibrary.GOOGLE_CRC32C,
     OptionalLibrary.CRC32C,
 )
@@ -173,13 +172,13 @@ def test_speedups_too_old_for_snappy_are_reported(
     assert _names(moved_formats.SNAPPY) == ["archivey_speedups"]
 
 
-def test_either_snappy_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
-    """cramjam stands in for compress-utils, crc32c for google-crc32c."""
+def test_either_crc32c_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """crc32c stands in for google-crc32c."""
     _absent(monkeypatch, *_LZO_AND_SNAPPY[:2], OptionalLibrary.GOOGLE_CRC32C)
     monkeypatch.setitem(
         deps.snappy_libraries,
-        OptionalLibrary.CRAMJAM,
-        LazyOptional(OptionalLibrary.CRAMJAM, present=True),
+        OptionalLibrary.COMPRESS_UTILS,
+        LazyOptional(OptionalLibrary.COMPRESS_UTILS, present=True),
     )
     monkeypatch.setitem(
         deps.snappy_libraries,
@@ -219,25 +218,19 @@ def test_unreadable_formats_have_no_speedups(monkeypatch: pytest.MonkeyPatch) ->
 def test_snappy_reports_the_package_the_policy_leaves_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With compress-utils excluded and cramjam absent, installing cramjam is what
-    helps, so cramjam is reported, with its install hint and no reason."""
-    _absent(
-        monkeypatch,
-        OptionalLibrary.CRAMJAM,
-        OptionalLibrary.CRC32C,
-    )
+    """With google-crc32c excluded and crc32c absent, installing crc32c is what helps,
+    so crc32c is reported, with its install hint and no reason."""
+    _absent(monkeypatch, OptionalLibrary.CRC32C)
     for name in (OptionalLibrary.COMPRESS_UTILS, OptionalLibrary.GOOGLE_CRC32C):
         monkeypatch.setitem(
             deps.snappy_libraries, name, LazyOptional(name, present=True)
         )
     config = ArchiveyConfig(
-        formats=FormatPolicy(
-            exclude_libraries={"archivey_speedups", "compress_utils", "google_crc32c"}
-        )
+        formats=FormatPolicy(exclude_libraries={"archivey_speedups", "google_crc32c"})
     )
-    found = format_availability(moved_formats.SNAPPY, config=config).faster_with
-    assert [(str(m.name), m.reason) for m in found] == [("cramjam", ""), ("crc32c", "")]
-    assert found[0].install_hint == "pip install cramjam"
+    (found,) = format_availability(moved_formats.SNAPPY, config=config).faster_with
+    assert (str(found.name), found.reason) == ("crc32c", "")
+    assert found.install_hint == "pip install crc32c"
 
 
 @requires("archivey_compressors")

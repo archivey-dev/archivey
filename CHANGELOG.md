@@ -39,8 +39,11 @@ are under the name of the package, at the end.
   | `archivey-legacy-formats` | LHA, ARJ, `.Z`, and the old ZIP methods Shrink, Reduce, Implode and DCL Implode |
   | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, bzip3, Snappy |
 
-  Without archivey's extras, name the library of an LZ4, Brotli or bzip3 file too:
-  `pip install archivey-compressors lz4`. `archivey[bzip3]` installs both for bzip3.
+  `archivey-compressors` does not install the libraries that decode LZ4, Brotli and bzip3.
+  `archivey[recommended]` brings the ones for LZ4 and Brotli. If you install the package by
+  itself, add the one you need: `lz4`, `archivey-speedups` or `brotli` for Brotli, or
+  `bzip3`, as in `pip install archivey-compressors lz4`. bzip3 is not in `[recommended]`:
+  `archivey[bzip3]` installs `archivey-compressors` and `bzip3`.
 - An installed package can add formats and compression methods with no call in your
   program. `archivey --version -v` and `archivey.formats.list_providers()` show what was
   found. `ARCHIVEY_PLUGIN_AUTOLOAD=0` turns this off, and
@@ -127,6 +130,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 - **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`
   alone no longer refuses PPMd, nor `{"brotli"}` Brotli, because its Rust decoders read
   them. List `"archivey_speedups"` too.
+- **Breaking:** archivey no longer reads `.sz` files with `cramjam`, and
+  `OptionalLibrary.CRAMJAM` is gone. `archivey-speedups` or `compress-utils` decodes them
+  fast; without either, archivey decodes them in Python. A policy that names `cramjam` in
+  `exclude_libraries=` or `only_libraries=` now raises, so drop it there.
 - **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
   encrypted. For encrypted data, use
   `any(member.is_encrypted for member in archive.members())`. The line of `archivey info`

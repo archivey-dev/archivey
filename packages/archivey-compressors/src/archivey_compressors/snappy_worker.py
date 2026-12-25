@@ -1,5 +1,5 @@
 """Snappy's native packages, for the framing in ``snappy_framed``: a raw-block decoder
-(compress-utils, else cramjam) and a CRC-32C (google-crc32c, else crc32c).
+(compress-utils) and a CRC-32C (google-crc32c, else crc32c).
 
 :class:`SnappyNative` is what ``SnappyHandler.native`` names, built by
 ``call.native(optional=True)`` in this process or in a decoder child. It imports
@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 # The packages for each job, in archivey's order of preference.
-DECODERS = ("compress_utils", "cramjam")
+DECODERS = ("compress_utils",)
 CRCS = ("google_crc32c", "crc32c")
 
 
@@ -55,35 +55,24 @@ def _import(name: str, failed: dict[str, str]) -> Any:
         return None
 
 
-def _decoder(name: str, module: Any) -> Callable[[bytes, int], bytes | None] | None:
-    """``name``'s raw-block decoder, which returns ``None`` for a block the package
+def _decoder(module: Any) -> Callable[[bytes, int], bytes | None] | None:
+    """compress-utils' raw-block decoder, which returns ``None`` for a block it
     refuses, or ``None`` when ``module`` cannot decode Snappy."""
-    if name == "compress_utils":
-        if not compress_utils_has(module, "snappy"):
-            return None
-        decompress = module.decompress
-        algorithm = module.Algorithm.snappy
-        error = module.CompressError
+    if not compress_utils_has(module, "snappy"):
+        return None
+    decompress = module.decompress
+    algorithm = module.Algorithm.snappy
+    error = module.CompressError
 
-        def decode_compress_utils(block: bytes, size: int) -> bytes | None:
-            try:
-                # expected_size is an upper bound on the output, so this cannot
-                # allocate more than the varint the parent already checked.
-                return decompress(block, algorithm, expected_size=size)
-            except error:
-                return None
-
-        return decode_compress_utils
-    decompress_raw = module.snappy.decompress_raw
-    refused = module.DecompressionError
-
-    def decode_cramjam(block: bytes, size: int) -> bytes | None:
+    def decode(block: bytes, size: int) -> bytes | None:
         try:
-            return bytes(decompress_raw(block))
-        except refused:
+            # expected_size is an upper bound on the output, so this cannot
+            # allocate more than the varint the parent already checked.
+            return decompress(block, algorithm, expected_size=size)
+        except error:
             return None
 
-    return decode_cramjam
+    return decode
 
 
 def _crc32c(name: str, module: Any) -> Callable[[bytes], int] | None:
@@ -113,7 +102,7 @@ class SnappyNative:
         for name in libraries:
             if name in DECODERS and self._decode is None:
                 module = _import(name, failed)
-                decode = None if module is None else _decoder(name, module)
+                decode = None if module is None else _decoder(module)
                 if decode is not None:
                     self._decode = decode
                     used.append(name)
