@@ -22,7 +22,7 @@ from archivey import (
     open_stream,
 )
 from archivey.detection import DetectionConfidence
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import ArchiveyError, CorruptionError, PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -190,11 +190,10 @@ def test_a_bad_read_is_the_probes_bug(context_codec: ArchiveFormat) -> None:
     detect_format(io.BytesIO(_probed(_TEXT)), config=_PROBE_ALL)
     context = _Seen.context
     assert context is not None
-    from archivey import ArchiveyUsageError
 
-    with pytest.raises(ArchiveyUsageError):
+    with pytest.raises(PluginError):
         context.read_at(-1, 4)
-    with pytest.raises(ArchiveyUsageError):
+    with pytest.raises(PluginError):
         context.decodes(-1)
 
 

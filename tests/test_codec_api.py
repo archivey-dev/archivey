@@ -40,7 +40,7 @@ from archivey import (
 from archivey.config import DecoderLimits
 from archivey.core import list_supported_formats
 from archivey.detection import DetectionConfidence
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -548,7 +548,7 @@ def test_an_end_input_that_returns_output_is_refused() -> None:
             open_stream(
                 io.BytesIO(_endless(b"x")), format=StreamFormat("toyendless")
             ) as s,
-            pytest.raises(TypeError, match="returns no output"),
+            pytest.raises(PluginError, match="returned output"),
         ):
             s.read()
 
