@@ -1292,6 +1292,15 @@ class ArjExtra:
     FILE_TYPE: Final = ExtraKey[int]("arj.file_type")
 
 
+class ZooExtra:
+    """The ``extra`` keys of Zoo."""
+
+    METHOD: Final = ExtraKey[int]("zoo.method")
+    GENERATION: Final = ExtraKey[int]("zoo.generation")
+    DELETED: Final = ExtraKey[bool]("zoo.deleted")
+    DELETED_COUNT: Final = ExtraKey[int]("zoo.deleted_count")
+
+
 class DmgExtra:
     """The ``extra`` keys of DMG."""
 
@@ -1497,6 +1506,10 @@ class MemberExtra(_ExtraBag):
     * ``arj.method`` (``int``) — the ARJ method, 0 (stored) to 4.
     * ``arj.file_type`` (``int``) — the ARJ file type: 0 binary, 1 text, 3 directory,
       4 volume label, 5 chapter label, 6 Unix special file.
+    * ``zoo.method`` (``int``) — the Zoo method: 0 stored, 1 LZW, 2 LZH.
+    * ``zoo.generation`` (``int``) — the generation number of a Zoo member that has one.
+    * ``zoo.deleted`` (``bool``) — ``True`` on a member the Zoo archive marks deleted,
+      listed only with ``archivey_legacy_formats.ZooOptions(include_deleted=True)``.
     * ``dmg.xattrs`` (``dict[str, bytes | None]``) — DMG. The extended attributes of
       the HFS+ or APFS file, by name, with each value up to 1 KiB; a longer value, or
       one APFS stores apart from the record, is ``None``. Absent when the file has
@@ -1566,6 +1579,8 @@ class ArchiveInfoExtra(_ExtraBag):
       checked).
     * ``dmg.encryption`` (``str``) — ``"AES-128"``, ``"AES-192"`` or ``"AES-256"``
       for an encrypted image (``hdiutil`` writes 128 and 256); absent otherwise.
+    * ``zoo.deleted_count`` (``int``) — how many members a Zoo archive marks deleted,
+      once it has been listed.
     """
 
     __slots__ = ()
@@ -2966,4 +2981,5 @@ __all__ = [
     "UuExtra",
     "Verification",
     "ZipExtra",
+    "ZooExtra",
 ]

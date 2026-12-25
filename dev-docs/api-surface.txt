@@ -672,6 +672,11 @@ field archivey.types.ZipExtra.AES_VENDOR_VERSION: Final
 field archivey.types.ZipExtra.COMPRESS_TYPE: Final
 field archivey.types.ZipExtra.EXTRA_FIELDS: Final
 field archivey.types.ZipExtra.VOLUME_COUNT: Final
+class archivey.types.ZooExtra()
+field archivey.types.ZooExtra.DELETED: Final
+field archivey.types.ZooExtra.DELETED_COUNT: Final
+field archivey.types.ZooExtra.GENERATION: Final
+field archivey.types.ZooExtra.METHOD: Final
 module archivey.detection
 class archivey.detection.DetectionConfidence(Enum)
 enum archivey.detection.DetectionConfidence

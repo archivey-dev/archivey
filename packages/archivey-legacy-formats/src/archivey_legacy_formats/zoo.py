@@ -59,13 +59,15 @@ from archivey.formats import (
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
+    ArchiveInfoExtra,
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
     MemberType,
+    ZooExtra,
 )
-from archivey_legacy_formats import ZOO, ZooExtra, ZooOptions
+from archivey_legacy_formats import ZOO, ZooOptions
 from archivey_legacy_formats.lha import RunningCrc16, crc16
 from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
 from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
@@ -207,7 +209,7 @@ class ZooReader(IndexedReader[_Location]):
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
-        extra: dict[str, object] = {}
+        extra = ArchiveInfoExtra()
         if self._deleted is not None:
             extra[ZooExtra.DELETED_COUNT] = self._deleted
         return ReaderArchiveInfo(
