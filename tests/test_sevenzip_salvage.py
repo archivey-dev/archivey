@@ -1,4 +1,4 @@
-"""7z in salvage mode (``ArchiveyConfig(salvage=...)``, ``openspec/changes/salvage-7z``).
+"""7z in salvage mode (``ArchiveyConfig(salvage=...)``, ``dev-docs/formats/7z.md`` §2.6).
 
 When the start header fails its CRC, salvage repairs it by the rules R1 to R4 of
 decision 2 and reads the archive from the end header it finds. Every member it lists
@@ -38,6 +38,7 @@ from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanCo
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    FormatDetectionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -1560,6 +1561,156 @@ def test_an_unsupported_feature_in_a_crc_confirmed_header_is_raised() -> None:
         open_archive(io.BytesIO(damaged), config=SALVAGE)
 
 
+# Lost start ----------------------------------------------------------------------------
+
+_LIST_7Z = {"format": "7z"}
+
+
+def _after(archive: bytes, lost: int) -> dict[str, bytes | None]:
+    """The files of ``NONSOLID`` or ``PLAIN`` whose stream starts at or after
+    ``lost``."""
+    spans = packed_stream_spans(archive)
+    return {
+        name: data
+        for (name, data), (start, _) in zip(FILES.items(), spans, strict=True)
+        if start >= lost
+    }
+
+
+@pytest.mark.parametrize("archive", [NONSOLID, PLAIN], ids=["encoded", "plain"])
+@pytest.mark.parametrize("lost", [1, 10, 32, 4096, 20_000])
+def test_a_lost_start_lists_the_folders_after_it(archive: bytes, lost: int) -> None:
+    """The end header's own place says how many bytes are gone, and every stored
+    offset is corrected by that."""
+    damaged = archive[lost:]
+    listing = _salvage(damaged, **_LIST_7Z)
+    expected = _after(archive, lost)
+    assert 1 <= len(expected) <= len(FILES)
+    assert listing.contents == expected
+    encoded = archive is NONSOLID
+    for context in listing.found().values():
+        assert context.method == "header_search"
+        assert context.confirmed is encoded
+        assert context.unchecked == (() if encoded else ("position",))
+        assert context.offset == next_header_span(archive)[0] - lost
+    first = next(s for s, _ in packed_stream_spans(archive) if s >= lost)
+    skipped = [(0, first - lost)] if first > lost else []
+    assert [(r.offset, r.length) for r in listing.regions()] == skipped
+    left_out = len(FILES) - len(expected)
+    assert (f"it left out {left_out} file" in str(listing.error)) == bool(left_out)
+    assert isinstance(listing.error, CorruptionError)
+
+
+def test_a_lost_start_is_read_through_the_extension_only(tmp_path: Path) -> None:
+    named = tmp_path / "damaged.7z"
+    named.write_bytes(NONSOLID[4096:])
+    with pytest.raises(CorruptionError):
+        open_archive(named)
+    with open_archive(named, config=SALVAGE) as reader:
+        report = reader.members_report()
+        assert {m.name for m in report.members} == set(_after(NONSOLID, 4096))
+    unnamed = tmp_path / "damaged.bin"
+    unnamed.write_bytes(NONSOLID[4096:])
+    with pytest.raises(FormatDetectionError):
+        open_archive(unnamed, config=SALVAGE)
+
+
+def test_a_lost_start_of_a_solid_archive_lists_only_its_empty_files() -> None:
+    archive = write_7z(FILES, solid=True, empty=["empty.txt"])
+    listing = _salvage(archive[4096:], **_LIST_7Z)
+    assert listing.contents == {"empty.txt": b""}
+    assert f"it left out {len(FILES)} files" in str(listing.error)
+
+
+@pytest.mark.parametrize(
+    "archive", [NONSOLID, SOLID, PLAIN], ids=["nonsolid", "solid", "plain"]
+)
+def test_an_overwritten_start_loses_no_folder(archive: bytes) -> None:
+    """The first 32 bytes zeroed, or that with other bytes in front: nothing of the
+    packed streams is lost."""
+    zeroed = bytes(32) + archive[32:]
+    assert _salvage(zeroed, **_LIST_7Z).contents == FILES
+    assert _salvage(b"\x55" * 5000 + zeroed, **_LIST_7Z).contents == FILES
+
+
+@pytest.mark.parametrize("head", [bytes(6), bytes(8)], ids=["magic", "and version"])
+def test_a_damaged_signature_alone_reads_its_start_header(head: bytes) -> None:
+    """The start header passes its CRC, so it is used: bytes after the archive do not
+    hide the end header, as they do from a search."""
+    damaged = head + NONSOLID[len(head) :] + b"appended"
+    listing = _salvage(damaged, **_LIST_7Z)
+    assert listing.contents == FILES
+    assert {c.method for c in listing.found().values()} == {"header_repair"}
+    assert all(c.confirmed for c in listing.found().values())
+    assert listing.regions() == []
+
+
+def test_a_damaged_signature_and_a_cut_walks_the_packed_area() -> None:
+    cut = bytes(6) + NONSOLID[6 : len(NONSOLID) // 2]
+    listing = _salvage(cut, **_LIST_7Z)
+    intact_start = _salvage(NONSOLID[: len(NONSOLID) // 2])
+    assert listing.members == intact_start.members
+    assert listing.names
+
+
+def test_a_lost_start_and_a_lost_end_header_list_the_streams_between() -> None:
+    start, _ = next_header_span(NONSOLID)
+    listing = _salvage(NONSOLID[4096 : start - 4], **_LIST_7Z)
+    assert [content for _, _, content in listing.members] == list(
+        _after(NONSOLID, 4096).values()
+    )
+    assert not listing.found()
+    assert listing.regions()[0].offset == 0
+
+
+@pytest.mark.parametrize("into", [1, 5])
+def test_an_encoded_header_that_starts_in_the_lost_bytes_is_refused(into: int) -> None:
+    """The cut falls in the packed header stream, so its start is before the source."""
+    stream = packed_stream_spans(NONSOLID)[-1][1]
+    assert stream + into < next_header_span(NONSOLID)[0]
+    with pytest.raises(CorruptionError, match="no end header it could use"):
+        _salvage(NONSOLID[stream + into :], **_LIST_7Z)
+
+
+def test_a_lost_start_with_no_search_budget_names_the_limit() -> None:
+    with pytest.raises(CorruptionError, match="max_search_bytes"):
+        _salvage(NONSOLID[4096:], limit=0, **_LIST_7Z)
+
+
+@pytest.mark.parametrize("data", [b"", b"7", b"text " * 40, bytes(100)])
+def test_a_source_that_holds_no_7z_is_refused_as_without_salvage(data: bytes) -> None:
+    with pytest.raises(ArchiveyError) as info:
+        open_archive(io.BytesIO(data), format="7z")
+    with pytest.raises(type(info.value)):
+        _salvage(data, **_LIST_7Z)
+
+
+@requires_7zip
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "nonsolid",
+        "lzma1-nonsolid",
+        "bcj2",
+        pytest.param("aes", marks=requires("cryptography")),
+        "plain",
+    ],
+)
+@pytest.mark.parametrize("lost", [32, 4096])
+def test_a_lost_start_of_a_7zip_archive_reads_only_its_own_bytes(
+    kind: str, lost: int, sevenzip_builder: SevenZipBuilder
+) -> None:
+    archive = sevenzip_builder.build(kind)
+    listing = _salvage(archive[lost:], **_LIST_7Z)
+    files = source_files(12)
+    assert {n: c for n, c in listing.contents.items() if n in files}.items() <= (
+        files.items()
+    )
+    if lost == 32 or kind in ("nonsolid", "lzma1-nonsolid"):
+        # The other kinds are solid: one folder, whose start is in the first 4 KiB.
+        assert listing.names
+
+
 # What the parses of header candidates cost, and the listing limits on them ------------
 
 
@@ -1752,6 +1903,20 @@ def test_an_end_header_past_max_members_raises_before_it_is_built(
     parse = _CountedParse(monkeypatch)
     with pytest.raises(ResourceLimitError, match="max_members=4"):
         open_archive(io.BytesIO(damaged), config=_limited(4))
+    assert parse.built == 0
+
+
+def test_a_lost_start_holds_its_end_header_to_max_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search for the end header of a lost start, and the search for streams after
+    it, keep the same limit."""
+    damaged = PLAIN[1:]
+    with open_archive(io.BytesIO(damaged), format="7z", config=_limited(5)) as reader:
+        assert len(reader.members_report().members) == 5
+    parse = _CountedParse(monkeypatch)
+    with pytest.raises(ResourceLimitError, match="max_members=4"):
+        open_archive(io.BytesIO(damaged), format="7z", config=_limited(4))
     assert parse.built == 0
 
 

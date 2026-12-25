@@ -131,10 +131,10 @@ RARLAB unrar only").
 **Damage and the end of the archive**
 
 How a listing that ends in an error delivers its members is the same for every format
-and is not repeated here. The rows describe the default: salvage mode (§2.7) goes on
-past damage. With encrypted headers, each row holds once the header password is proven;
-before that, damage, or a cut past the first cipher block of a header, raises
-`EncryptionError` at open ([Cut rules](#cut-rules) 4 and 5).
+and is not repeated here. The rows describe the default, unless they name salvage mode,
+which goes on past damage. With encrypted headers, each row holds once the header
+password is proven; before that, damage, or a cut past the first cipher block of a
+header, raises `EncryptionError` at open ([Cut rules](#cut-rules) 4 and 5).
 
 | Guarantee | Why |
 | --- | --- |
@@ -145,6 +145,7 @@ before that, damage, or a cut past the first cipher block of a header, raises
 | A damaged header after the main header does not hide the members before it. When the headers after it confirm its sizes, a damaged file header lists too, each read of it reports `MEMBER_HEADER_DAMAGED`, and the members after it list. The pass ends in `CorruptionError`, or in `TruncatedError` when a volume it needs is missing ([Damaged header rules](#damaged-header-rules)) | One changed byte should not cost the rest of the archive (DR-2). `unrar` goes on in the same way, without the check |
 | A stored member that is not encrypted, and whose size differs from its packed size, raises `CorruptionError` when it is read. The members after it read whole | One of the two sizes is wrong, and nothing says which (DR-1) |
 | A damaged main header raises `CorruptionError` at open | Nothing comes before it, and what it says is needed to read everything after it |
+| In salvage mode, the members past the damage list too, each flagged, and the pass still ends in the error of the default ([Salvage rules](#salvage-rules)) | The caller asked for what is there (DR-2). The flags and the error keep it from passing for a whole archive (DR-1) |
 | A RAR5 member with a damaged optional record lists without the field that the record held, and reports `MEMBER_HEADER_RECORD_SKIPPED`. The field is absent, never wrong. `STRICT` refuses the archive ([Extra record rules](#extra-record-rules)) | A missing checksum or time is no reason to refuse the member (DR-2) |
 | A RAR5 member whose encryption record cannot be parsed, or may be in a part of the header that was not read, is never presented as a plain one ([Extra record rules](#extra-record-rules) 5 to 7) | Its bytes would be handed out as the file's content (DR-1) |
 
@@ -452,9 +453,9 @@ These rules are part of the guarantee about a damaged header: each numbered rule
 promise.
 
 1. A header is damaged when it fails its checksum, or gives a header size that cannot be
-   one, and rule 2 of the [End block rules](#end-block-rules) does not take it for the
-   end block. A header whose checksum matches and whose fields are still invalid raises
-   `CorruptionError` at open.
+   one (in RAR5, also a size field longer than 3 bytes), and rule 2 of the [End block
+   rules](#end-block-rules) does not take it for the end block. A header whose checksum
+   matches and whose fields are still invalid raises `CorruptionError` at open.
 2. After a size that cannot be one, there is no place to go on from: the listing ends
    there.
 3. Otherwise the next header is looked for where the damaged header's own sizes put it,
@@ -492,7 +493,8 @@ promise.
 #### How the damaged header rules are applied
 
 **A damaged header after MAIN is followed by its sizes** (salvage step 1, maintainer
-rulings 2026-11-07 and 2026-11-21; `openspec/changes/salvage-step-1`). `unrar` does not
+rulings 2026-11-07 and 2026-11-21;
+`openspec/changes/archive/2026-11-21-salvage-step-1`). `unrar` does not
 search past a damaged header, whatever the old text here said. `arcread.cpp`
 (`ReadHeader50`, `ReadHeader15`) reports "the file header is corrupt", parses the
 damaged header anyway and sets the next block's position from its own sizes. Measured
@@ -1626,8 +1628,11 @@ two signals:
 | exit 2 or 3, encrypted member, zero bytes out | `EncryptionError` | RAR4 reports a wrong password this way rather than as 11. A genuinely corrupt encrypted member that also emits nothing is mislabelled; the bias is deliberate, since a caller cannot make progress on either without the right password |
 | exit 2 or 3 | `CorruptionError` | **Only when archivey has no hash of its own.** A member with a CRC32 or BLAKE2sp is verified here, and that check is authoritative — `unrar`'s code is suppressed to avoid legacy-format false positives |
 | exit 10, named open | `CorruptionError` | "no files matched" — **also suppressed** when archivey has a hash, and the read then fails from the fused length check as `TruncatedError` instead, which is the observable difference |
+| exit 8 | `ResourceUnavailableError` | `unrar` could not allocate, most often the dictionary: no verdict on the data, so it holds with or without a hash, and on a close before end of file |
 | exit 0 or 1 | pass | |
-| negative | pass | archivey terminated the process on an early close |
+| 255 after end of file | `ReadError` | `unrar` caught SIGINT or SIGTERM: something outside archivey stopped it |
+| negative (a signal) before end of file | pass | archivey terminated the process on an early close |
+| negative (a signal) after end of file | `ResourceUnavailableError` for SIGKILL, else `ReadError` | Something outside ended `unrar`, or it crashed (`signal_exit_error`) |
 
 Mapping runs on the completing (empty) read as well as on close, so a fault surfaces from
 `read()` rather than only from `close()`. Independently of the exit code, every RAR member
@@ -1801,9 +1806,44 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 
 ### 2.7 Salvage mode
 
+#### Salvage rules
+
+These rules are part of the guarantee about salvage mode: each numbered rule is a
+promise. What salvage mode does in every format (the limits, when it applies, how the
+error is raised) is in
+[`archive-reading`](../../openspec/specs/archive-reading/spec.md).
+
+1. Where the default's listing stops on damage, the volume is searched for the next
+   header that passes its own checksum. The members found list after those of the
+   default, and the listing goes on from there. The error at the end names the same
+   first damage as the default's. An intact archive reads the same.
+2. In RAR 1.5-4, whose checksum is short, a found member is `confirmed` only when what
+   follows its data confirms it. One that is not still lists, with `confirmed=False`,
+   and the search goes on inside its data.
+3. The copies of headers that a quick-open record holds do not list as members.
+4. The work of the search depends on the bytes searched, not on the sizes that they
+   declare. Found members count against `ListingLimits`.
+5. When the start of the archive is lost or its main header is damaged, the first
+   confirmed header decides the RAR version, and the flags of the found members whether
+   the archive is solid.
+6. When a volume ends in damage, every later volume is still read. Its members report
+   `method="next_volume"`, `confirmed=True`, and nothing `unchecked`. A member is joined
+   to its part in the volume before only when nothing between the two is lost.
+7. With encrypted headers nothing is searched, and `SALVAGE_UNAVAILABLE` is reported
+   once.
+8. A found member whose solid stream runs through lost bytes raises `CorruptionError`
+   naming those bytes, before any program runs. A stored member still reads, and is
+   checked by its checksum.
+9. Any other found member reads from a small archive made for it, never by a pass over
+   the original. When `unar` is the program and the member needs one, the read raises
+   `UnsupportedFeatureError`, which names `unrar`.
+10. The `verifiable` of a found member is what it would be without the damage.
+
+#### How the salvage rules are applied
+
 `ArchiveyConfig(salvage=SalvageLimits())`
-(`openspec/changes/salvage-rar-search/design.md`). Where the walk stops on damage,
-`rar.search` searches forward through the shared driver
+(`openspec/changes/archive/2026-12-22-salvage-rar-search/design.md`). Where the walk
+stops on damage, `rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC
