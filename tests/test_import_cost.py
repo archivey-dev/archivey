@@ -382,3 +382,39 @@ def test_core_registers_only_in_the_shared_registry() -> None:
         timeout=60,
     ).stdout
     assert out.split() == ["refused", "True", "0"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_while_another_thread_registers_leaves_the_child_able_to() -> None:
+    """The child has no thread that would release a registration lock it copied held."""
+    script = (
+        "import os, signal, threading\n"
+        "from archivey.formats import disable_autoload\n"
+        "from archivey.internal import autoload\n"
+        "inside, release = threading.Event(), threading.Event()\n"
+        "def slow():\n"
+        "    inside.set()\n"
+        "    assert release.wait(30)\n"
+        "autoload.disable = slow\n"
+        "t = threading.Thread(target=disable_autoload)\n"
+        "t.start()\n"
+        "inside.wait()\n"
+        "threading.Timer(0.3, release.set).start()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    signal.alarm(10)\n"
+        "    autoload.disable = lambda: None\n"
+        "    disable_autoload()\n"
+        "    os._exit(0)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "t.join()\n"
+        "print(status)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert out.split() == ["0"]

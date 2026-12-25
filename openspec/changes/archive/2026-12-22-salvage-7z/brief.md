@@ -1,6 +1,6 @@
 # salvage-7z — repair a 7z start header, recover a cut 7z as unnamed content
 
-**Status:** Proposed 2026-11-22. Design only. Every question this step needs was ruled
+**Status:** Implemented; archived 2026-12-22. Every question this step needs was ruled
 by the maintainer on 2026-11-20 (salvage design §0: Q2, Q4, Q5, Q7, Q9, Q14, Q15, Q18).
 The open questions are in `design.md` §Open questions, each with a recommendation.
 Builds on `salvage-mode` (step 3). Target: 0.7.0. Effort: medium, three PRs.

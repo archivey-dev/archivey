@@ -7,7 +7,8 @@ stack on step 3's switch PR (`salvage-mode`).
 
 - [x] 0.1 Q15 measured against 7-Zip 26.05 and 23.01 (`design.md` §Measurements).
 - [x] 0.2 Raw-decode, header-copy, repair and search prototypes run and timed.
-- [ ] 0.3 Maintainer review of this change, the open questions included.
+- [x] 0.3 Maintainer review of this change, the open questions included: the merged PRs, the LZMA1
+      question answered by listing it, as recommended.
 
 ## 1. Default: zeroed start header (PR 1)
 
@@ -27,7 +28,7 @@ stack on step 3's switch PR (`salvage-mode`).
 - [x] 2.2 R1, R2, R3 (a, b, c), R4 in `sevenzip/parser.py`, pure on bytes; search bytes
       counted through the step 3 driver.
 - [x] 2.3 A next header that fails its CRC: parse anyway, accept under the folder CRC.
-- [ ] 2.4 Lost start (decision 11): R4 search, the lost-byte count, folders after it.
+- [x] 2.4 Lost start (decision 11): R4 search, the lost-byte count, folders after it.
 - [x] 2.5 Tests: every Q15 damage row; add-only (default raises, salvage lists all, the
       pass ends in the default's error); `max_search_bytes=0`; the R2 candidate count.
 
@@ -41,15 +42,15 @@ stack on step 3's switch PR (`salvage-mode`).
       the unpacked size; feed the decoder so a failing piece keeps the bytes before it.
 - [x] 3.4 `MEMBER_NAME_UNKNOWN`: code, `DiagnosticCodeStr`, catalogue row, API surface,
       docstring; `"content"` method; not an integrity code.
-- [ ] 3.5 CLI `list` mark `name unknown`.
-- [ ] 3.6 Tests: cuts at 25/50/75/95 % and 100 bytes short of solid, non-solid,
+- [x] 3.5 CLI `list` mark `name unknown`.
+- [x] 3.6 Tests: cuts at 25/50/75/95 % and 100 bytes short of solid, non-solid,
       multi-threaded, LZMA1, BCJ, BCJ2, Delta, AES archives; header copy; 4 KiB zeroed
       then cut; search false-positive test on random bytes (no candidate from
       uncompressed-only chains); `max_ratio` on a crafted chunk chain; names stable
-      across runs.
-- [ ] 3.7 `dev-docs/formats/7z.md`: salvage section (what is recovered, filters caveat,
-      LZMA1 end caveat); `docs/` salvage page row for 7z.
+      across runs. (`max_ratio` is held at the read, not at listing: see the notes.)
+- [x] 3.7 `dev-docs/formats/7z.md`: salvage section (what is recovered, filters caveat,
+      LZMA1 end caveat); the salvage section of `docs/cli.md`.
 
 ## 4. Close
 
-- [ ] 4.1 Sync specs, archive the change.
+- [x] 4.1 Sync specs, archive the change.
