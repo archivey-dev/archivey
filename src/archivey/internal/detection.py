@@ -131,6 +131,7 @@ from archivey.internal.detection_workspace import (
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
     CandidateView,
     PrefixWorkspace,
+    RefinementPeek,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
@@ -2317,8 +2318,11 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
     # on a pipe could hold detection, and a PKG cannot be opened from one anyway.
     refinements = detection.registry.magic_refinements().get(magic_fmt, ())
     if refinements:
-        peek = workspace.candidate_view(
-            0, limit=workspace.read_ceiling, arrived=workspace.forward_only
+        peek = RefinementPeek(
+            workspace.candidate_view(
+                0, limit=workspace.read_ceiling, arrived=workspace.forward_only
+            ),
+            workspace.isolation,
         )
         for refined, check in refinements:
             if check is None or not detection.formats._allows_provider(refined):

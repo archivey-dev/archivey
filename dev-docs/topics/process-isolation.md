@@ -36,7 +36,7 @@ describes how isolation works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | **The setting changes where a decoder runs, never what it returns.** Every value gives the same bytes and the same errors for the same data. Under `NONE`, `AUTO` decodes with the standard library, and that differs from rapidgzip only for the shapes in [`docs/security.md`](../../docs/security.md) | A caller picks a value for safety or speed, and must not get another file with it |
-| **`NATIVE_DECODERS` covers every decode of archive data archivey runs**: member reads, the trial decodes of detection, password checks, seek indexes and end checks. Five decodes break this rule today and run in the caller's process ([known issue](../known-issues.md#native_decoders-five-decodes-run-in-the-callers-process-open)). Checksums and AES are not decoders, and may stay in the caller's process | One decode left outside would be the one a crafted file uses |
+| **`NATIVE_DECODERS` covers every decode of archive data archivey runs**: member reads, the trial decodes of detection, password checks, seek indexes and end checks. Checksums and AES are not decoders, and may stay in the caller's process | One decode left outside would be the one a crafted file uses |
 | **A decoder that has to be isolated never runs in the caller's process instead.** When no child can start, the read raises `ResourceUnavailableError` naming `process_isolation`. The one fallback is rapidgzip chosen by `AUTO` under the default setting: the standard library decodes instead, with one warning | A caller who asked for isolation must hear that it is not there |
 | **`NONE` starts no child process to decode**. It never uses rapidgzip, so `use_rapidgzip=ON` with it is refused, and it accepts that damaged PPMd data, where pyppmd decodes it, can crash the caller's process | Some programs may not start processes. They have to know the price |
 | **How a child ended decides the error.** A crash is `CorruptionError`. Killed, as by the out-of-memory killer, is `ResourceUnavailableError`. Any other end is `ReadError`. The last two say nothing about the data. Every later read of that stream raises the same error | A caller may discard a damaged file. It must not discard a good one because the machine ran out of memory |
@@ -113,6 +113,20 @@ describes how isolation works today and may change.
 rapidgzip do not go through that choice. They decide for themselves: in a child unless the
 setting is `NONE`.
 
+A few decodes happen outside the codec layer, and follow the same setting:
+
+- A deflate block that a reader or a detection check decodes whole goes through
+  `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look
+  into it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
+- The ZIP shortcut that inflates a small member in one call is not used under
+  `NATIVE_DECODERS`. The member takes the normal path.
+- The trial decodes of the 7z salvage search take their decoders from
+  `natives_for_trials`, which keeps one child for the whole search (§2.2).
+
+A direct call to `zlib`, `bz2` or `lzma` on archive data breaks the promise of
+`NATIVE_DECODERS`. `refuse_decoders_in_this_process` (`tests/isolation_util.py`) makes a
+test fail on one.
+
 Whether rapidgzip is used at all is a separate decision, made by `AcceleratorMode` in
 `codecs/rapidgzip_select.py`. `AUTO` uses it only when all of these are true:
 
@@ -140,8 +154,14 @@ children are reused across archives.
 **Reuse, and the bounds on it** (constants at the top of `decoder_child.py`):
 
 - A closed decoder gives its child back when it ended cleanly. A decoder that reported an
-  error, died, or was interrupted ends its child instead.
-- The pool keeps at most `MAX_IDLE` idle children. More are ended.
+  error, died, or was interrupted ends its child instead. The exception is a search that
+  tries a decoder at many offsets of one archive (`natives_for_trials`, the 7z salvage
+  search): there the library's own error is the expected answer, so the child goes on to
+  the next offset. Hostile input would otherwise start a process or two for each
+  failure. Such a child serves that search alone and ends with it.
+- The pool keeps at most `MAX_IDLE` idle children. More are ended. The child of a 7z
+  salvage search is not counted: the pool keeps one for each search that is open, so
+  searches in several threads do not end each other's.
 - A child is ended after `MAX_DECODERS_PER_CHILD` decoders. A fault that corrupts memory
   without crashing at once could surface on a later decoder; the bound limits how long
   such a state can live. The decoders of one stream count as one

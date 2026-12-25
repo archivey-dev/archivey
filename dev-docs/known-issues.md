@@ -9,30 +9,6 @@ mitigation imposes lives on the format handbook page ([`formats/`](formats/)), a
 behaviour lives in the handbook's sharp-edges tables and, when users hit it, in
 the user docs ([`docs/formats.md`](../docs/formats.md) for format behaviour).
 
-## `NATIVE_DECODERS`: five decodes run in the caller's process (open)
-
-**Symptom.** With `ProcessIsolation.NATIVE_DECODERS`, these decodes of archive data
-still run in the caller's process, with the standard library's `zlib` or `lzma`:
-
-- a ZIP member stored with DEFLATE whose packed and unpacked sizes are both small, read
-  whole (`inflate_whole` in `backends/zip/methods.py`), from a file and from a pipe;
-- the table of contents of a XAR archive (`archivey_package_formats/xar.py`);
-- the look into that table which tells a macOS package from a plain XAR
-  (`archivey_package_formats/pkg.py`);
-- the MSZIP blocks of a cabinet (`archivey_package_formats/cab.py`);
-- the LZMA trial decodes of a 7z salvage search (`backends/sevenzip/salvage_walk.py`).
-
-**What archivey does.** Every other decode goes to a child: the codecs take their
-decoder from `natives_for` (`internal/streams/codecs/isolated.py`), and these five build
-one directly. Neither module has a known crash that archive data can cause, so what is
-lost is the extra protection the caller asked for.
-
-**What remains.** Each of the five has to take its decoder from the same place, or go
-through the normal path when isolation is on.
-
-**Evidence.** Found by reading every place in `src/` and `packages/` that builds one of
-these decoders. The ZIP case was also measured, by counting the calls during a read.
-
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
 **Symptom.** On a RAR5 solid archive, `unar` fails on a member with data that comes after
