@@ -59,6 +59,14 @@ DEFAULT_BUDGETS: dict[str, int] = {
     "seek_member": 10,
     "extract_diff": 15,
     "tiny_limits": 8,
+    # Salvage past damage in a compressed stream (salvage.py): each input is read four
+    # ways.
+    "salvage_bzip2": 10,
+    "salvage_xz": 10,
+    "salvage_gzip": 10,
+    "salvage_lzip": 10,
+    "salvage_zstd": 10,
+    "salvage_lz4": 10,
 }
 
 TARGET_NAMES: tuple[str, ...] = tuple(DEFAULT_BUDGETS)
