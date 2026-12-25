@@ -444,6 +444,28 @@ def lzo1x() -> CoreHandlerCodec:
     )
 
 
+def zip_legacy() -> tuple[CoreHandlerCodec, ...]:
+    """ZIP's DOS-era methods: Shrink, Implode, Reduce and DCL Implode. No package needed;
+    archivey-speedups' kernel, when installed, needs no hint of its own."""
+    return tuple(
+        core_handler_codec(
+            f"archivey.internal.streams.codecs.zip_legacy_codec:{handler}",
+            codec=codec,
+            stream_format=None,
+            magic=(),
+            concatenated=False,
+            restart_points=False,
+            holds_back_errors=True,
+        )
+        for codec, handler in (
+            (Codec.SHRINK, "ShrinkHandler"),
+            (Codec.IMPLODE, "ImplodeHandler"),
+            (Codec.REDUCE, "ReduceHandler"),
+            (Codec.DCL_IMPLODE, "DclImplodeHandler"),
+        )
+    )
+
+
 def lz4_block() -> CoreHandlerCodec:
     """A raw LZ4 block, a block call's ``LZ4`` (a SquashFS block), which needs lz4."""
     return core_handler_codec(

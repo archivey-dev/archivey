@@ -127,12 +127,6 @@ from archivey.internal.streams.codecs.registry import (
     stream_codecs,
 )
 from archivey.internal.streams.codecs.stored_codec import StoredCodec
-from archivey.internal.streams.codecs.zip_legacy_codec import (
-    DclImplodeCodec,
-    ImplodeCodec,
-    ReduceCodec,
-    ShrinkCodec,
-)
 from archivey.internal.streams.codecs.zlib_codec import (
     DeflateCodec,
     ZlibCodec,
@@ -148,11 +142,9 @@ __all__ = [
     "CodecId",
     "CodecParams",
     "CodecSource",
-    "DclImplodeCodec",
     "Deflate64Codec",
     "DeflateCodec",
     "GzipCodec",
-    "ImplodeCodec",
     "LzipCodec",
     "Lzma2Codec",
     "LzmaAloneCodec",
@@ -162,8 +154,6 @@ __all__ = [
     "PpmdCodec",
     "ProbeChargeDecode",
     "ProbeReadAt",
-    "ReduceCodec",
-    "ShrinkCodec",
     "StoredCodec",
     "StreamCodec",
     "XzCodec",

@@ -1,0 +1,66 @@
+# RPM packages for archivey, as a plugin package of archivey's own. The `archivey.plugins`
+# entry point is how archivey finds it; `archivey-manifest.toml` in the package says which
+# files it reads. It uses archivey's public names only
+# (tests/test_plugin_modules_use_public_api.py).
+#
+# Released with archivey, at the same version. `~=` on that version keeps it to one minor
+# of archivey: the plugin interface may still change between minors.
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "archivey-package-formats"
+version = "0.6.3.dev0"
+description = "Software package formats for archivey: RPM"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Davi Figueiredo", email = "archivey@davitf.com" }
+]
+keywords = ["archive", "rpm", "extract", "archivey"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: Implementation :: PyPy",
+    "Topic :: System :: Archiving",
+    "Typing :: Typed",
+]
+dependencies = [
+    "archivey~=0.6.3.dev0",
+]
+
+[project.urls]
+Homepage = "https://archivey-dev.github.io/archivey/"
+Documentation = "https://archivey-dev.github.io/archivey/formats/#rpm"
+Source = "https://github.com/archivey-dev/archivey"
+Changelog = "https://github.com/archivey-dev/archivey/blob/main/CHANGELOG.md"
+Issues = "https://github.com/archivey-dev/archivey/issues"
+
+[project.entry-points."archivey.plugins"]
+package-formats = "archivey_package_formats"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/archivey_package_formats"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "LICENSE", "README.md"]
+
+# The tests, run against an installed archivey (CI's `format-packages` job):
+#     pytest -c packages/archivey-package-formats/pyproject.toml packages/archivey-package-formats/tests
+# The helpers they share with archivey's own tests are in the repository's tests/. The
+# repository's root is on the path for them, and its src/ is not. From the repository's
+# root, a plain `pytest` runs these tests with the settings of the root pyproject.toml.
+[tool.pytest.ini_options]
+pythonpath = ["../..", "../../tests"]
+testpaths = ["tests"]
+addopts = "--timeout=60"
+timeout_method = "thread"
