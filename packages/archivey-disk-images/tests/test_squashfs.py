@@ -8,6 +8,7 @@ import importlib.util
 import io
 import random
 import struct
+import sys
 import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -1334,13 +1335,13 @@ def test_lz4_excluded_as_a_method_is_refused_at_open() -> None:
         open_archive(DATA / "lz4.sqfs", config=config)
 
 
-@pytest.mark.skipif(deps.lz4_block is None, reason="needs lz4.block")
+@pytest.mark.skipif(not deps.lz4.available(), reason="needs lz4")
 def test_lz4_without_its_frame_module_still_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # SquashFS decodes raw blocks, which need lz4.block only: no lz4.frame is no
     # refusal at open.
-    monkeypatch.setattr(deps, "lz4_frame", None)
+    monkeypatch.setitem(sys.modules, "lz4.frame", None)
     with open_archive(DATA / "lz4.sqfs") as archive:
         for _member, stream in archive.stream_members():
             if stream is not None:
@@ -1351,10 +1352,10 @@ def test_lz4_under_pypy_gives_the_reason_not_install_advice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reason = "archivey does not use lz4 under PyPy, for the test"
-    # What deps does under PyPy: no lz4.block, and the reason on the requirement.
+    # What deps does under PyPy: no lz4, and the reason on the requirement.
     # The open asks for the raw-block entry (``check_compression_allowed``), as the
     # blocks decode.
-    monkeypatch.setattr(deps, "lz4_block", None)
+    monkeypatch.setattr(deps, "lz4", deps.LazyOptional("lz4", present=False))
     entry = registry._BY_CODEC[Codec.LZ4_BLOCK]
     assert entry.requirement is not None
     requirement = dataclasses.replace(entry.requirement, reason=reason)

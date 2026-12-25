@@ -2651,7 +2651,9 @@ def test_map_files_to_folders_solid_and_nonsolid() -> None:
 
 def test_lz4_without_lz4_package_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = _reader_for_unit_tests()
-    monkeypatch.setattr(codecs.deps, "lz4_frame", None)
+    monkeypatch.setattr(
+        codecs.deps, "lz4", codecs.deps.LazyOptional("lz4", present=False)
+    )
 
     with pytest.raises(PackageNotInstalledError, match="lz4"):
         _open_pipeline(

@@ -1429,6 +1429,16 @@ class PackagedCodec(PluginCodec):
         return super()._backend_present()
 
     @override
+    def _library_loads(self, config: StreamConfig) -> bool:
+        if self.hint is None or self.hint.loads is None:
+            return True
+        isolated = config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+        excluded = config.excluded_libraries
+        if self._speedup_runs(excluded, isolated=isolated):
+            return True
+        return self.hint.loads(isolated)
+
+    @override
     def _has_module(self, name: str) -> bool:
         # Not imported, as for a format (``registry._missing_dependency``): it may be
         # the package's own. A module that is there and fails to import is reported when

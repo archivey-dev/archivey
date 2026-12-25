@@ -201,11 +201,13 @@ def test_availability_refusal_emits_no_argument_diagnostic(
     reader is being chosen, before ``password=`` is checked. Under the pedantic preset
     an emitted ``PASSWORD_ARGUMENT_UNUSED`` would raise ``DiagnosticRaisedError``
     instead, so the error type is the proof. ``lz4`` is hidden the way the codec tests
-    hide it (``codecs.deps.lz4_frame = None``), so the case runs with or without it.
+    hide it (an absent ``codecs.deps.lz4``), so the case runs with or without it.
     """
     from archivey.internal.streams import codecs as codecs_module
 
-    monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
+    monkeypatch.setattr(
+        codecs_module.deps, "lz4", codecs_module.deps.LazyOptional("lz4", present=False)
+    )
     assert format_availability(moved_formats.TAR_LZ4).support is FormatSupport.NONE
 
     with pytest.raises(PackageNotInstalledError):

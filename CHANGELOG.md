@@ -359,6 +359,11 @@ line. How to write the entry: see
   listed; before, a package archivey did not use was always left on.
   `exclude_libraries=` takes a plugin's packages too, and `allows_library()` answers for
   them.
+- archivey does not import a package that `exclude_libraries=` or `only_libraries=`
+  turns off. `lz4` and the zstd module, which `import archivey` used to import, are
+  imported when a stream needs them, like the others. So `format_availability()` no
+  longer sees that an installed `lz4` or `backports.zstd` fails to import;
+  `archivey --version -v` does.
 - **Breaking:** A misspelled package in `exclude_libraries=` or `only_libraries=` is
   refused by the call that uses the policy, not when the policy is built, still with
   `ArchiveyUsageError`. A string there is an import name: `"bzip3"`, `"backports_zstd"`
