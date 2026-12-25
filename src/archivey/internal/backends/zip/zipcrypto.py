@@ -25,6 +25,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.kernels import ZipCryptoDecryptor
 from archivey.internal.overrides import override
+from archivey.internal.streams.decompressor_stream import FEED_SLICE
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
     resolve_seek,
@@ -109,7 +110,11 @@ def parallel_plaintext_crc32(
 # How far apart ZipCryptoDecryptStream keeps the cipher's state at first, and how many
 # states it keeps: past that it drops every second one and doubles the distance. The
 # pure-Python cipher takes about 40 ms for 64 KiB.
-_STATE_SPACING = 64 * 1024
+#
+# The first distance is the decoder's feed size, because a Deflate restart point sits at
+# a multiple of it: a jump in a compressed member then starts at a kept state and
+# decrypts nothing the decoder does not need.
+_STATE_SPACING = FEED_SLICE
 _MAX_STATES = 4096
 
 

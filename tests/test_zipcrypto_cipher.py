@@ -183,3 +183,38 @@ def test_a_member_that_was_read_jumps_both_ways(
             stream.seek(at)
             assert stream.read(10) == payload[at : at + 10]
             assert decrypted[0] <= most
+
+
+def test_a_deflate_restart_point_is_a_kept_cipher_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A jump in a compressed member decrypts nothing before the decoder's own restart
+    point: both distances come from the decoder's feed size."""
+    landings: list[tuple[int, bool]] = []
+    seek = zip_backend.ZipCryptoDecryptStream.seek
+
+    def recorded(
+        self: zip_backend.ZipCryptoDecryptStream, offset: int, whence: int = 0, /
+    ) -> int:
+        at = seek(self, offset, whence)
+        landings.append((at, at in self._state_at))
+        return at
+
+    monkeypatch.setattr(zip_backend.ZipCryptoDecryptStream, "seek", recorded)
+    payload = random.Random(6).randbytes(4_000_000)
+    blob = build_zipcrypto_zip(
+        b"pw", b"a.bin", payload, compression=zipfile.ZIP_DEFLATED
+    )
+    with (
+        open_archive(io.BytesIO(blob), password=b"pw", seekable_members=True) as reader,
+        reader.open("a.bin") as stream,
+    ):
+        assert stream.read() == payload
+        landings.clear()
+        for at in (3_500_000, 1_200_000, 2_600_000):
+            stream.seek(at)
+            assert stream.read(10) == payload[at : at + 10]
+    assert landings
+    assert all(kept for _, kept in landings), landings
+    if not ZLIB_COPY_LEAKS:  # else (PyPy) zlib has no restart point but the start
+        assert any(at > 0 for at, _ in landings)
