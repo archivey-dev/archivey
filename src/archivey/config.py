@@ -954,7 +954,12 @@ class SalvageLimits:
     archive's own bytes and a decoded stream inside it). ``None``, the default, does
     not cap the search: it searches each byte at most once per layer in a walk. A
     TAR walk's second pass also checks, and counts here, the bytes of a found
-    member's data it passes to reach the block after it, once each.
+    member's data it passes to reach the block after it, once each. After damage in a
+    compressed stream, a walk may look ahead to check where the archive's sizes put
+    the next header: what it decodes for that counts too, and a look that would take
+    more than is left is not made. When the header is not there, or another comes
+    before it, the search then examines those bytes again and counts them again, so a
+    look that fails can use up to half of what is left.
 
     When the cap is reached, the search stops there, records one
     ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` and lists nothing after
