@@ -670,10 +670,10 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             kind, data = header.unix_special
             if kind == _UX_SYMLINK:
                 member_type = MemberType.SYMLINK
-                link_target = context.decode_name(data)
+                link_target, _ = context.decode_name_and_encoding(data)
             elif kind == _UX_HARDLINK:
                 member_type = MemberType.HARDLINK
-                link_target = context.decode_name(data)
+                link_target, _ = context.decode_name_and_encoding(data)
             else:
                 member_type = MemberType.OTHER
                 special = _UX_SPECIAL_NAMES.get(kind, "unknown")

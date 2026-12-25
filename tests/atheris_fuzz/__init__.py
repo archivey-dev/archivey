@@ -1,4 +1,4 @@
-"""Coverage-guided Atheris fuzz harness (threat-model O5 / testing-contract).
+"""Coverage-guided Atheris fuzz harness (threat-model O5 / topics/testing.md).
 
 Not collected by the default pytest matrix. Run via::
 

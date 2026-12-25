@@ -1310,11 +1310,17 @@ def decode_encoded_header(
     key_cache: SevenZipKeyCache,
     stream_config: StreamConfig | None = None,
     collector: DiagnosticCollector | None = None,
+    origin: int = 0,
 ) -> bytes:
-    """Materialize an ENCODED_HEADER's one packed folder to plaintext header bytes."""
+    """Materialize an ENCODED_HEADER's one packed folder to plaintext header bytes.
+
+    ``origin`` is where the signature header is in ``archive_fp``: negative for an
+    archive whose start is lost (salvage mode only)."""
     folder, absolute_offset, compressed_size, uncompressed_size = encoded_header_slice(
         encoded
     )
+    if origin + absolute_offset < 0:
+        raise TruncatedError("The encoded 7z header starts in the bytes lost")
     # Hostile archives can claim a multi-EiB folder unpack size. Cap it before
     # ``read_exact`` / codec buffers allocate (Atheris: raw MemoryError).
     if uncompressed_size > MAX_NEXT_HEADER_SIZE:
@@ -1323,7 +1329,7 @@ def decode_encoded_header(
             f"{MAX_NEXT_HEADER_SIZE}-byte parser limit"
         )
     return decode_folder_to_bytes(
-        SlicingStream(archive_fp, absolute_offset, compressed_size),
+        SlicingStream(archive_fp, origin + absolute_offset, compressed_size),
         folder,
         compressed_size=compressed_size,
         uncompressed_size=uncompressed_size,

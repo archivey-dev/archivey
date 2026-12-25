@@ -62,6 +62,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import re
 import sys
 import threading
 from collections.abc import Generator
@@ -173,6 +174,19 @@ def check_open_file(of: Any) -> None:
 _QUERY_DROPPED_SCHEMES = frozenset({"http", "https"})
 
 
+# A host name or a bracketed IPv6 address, with or without a port.
+_HOST_PORT = re.compile(r"(?:\[[^\]]*\]|[^:]*)(?::[0-9]*)?")
+
+
+def _split_authority(rest: str) -> tuple[str, str]:
+    """What follows ``://`` as the authority, without its ``user:password@``, and what
+    is after it."""
+    end = min(
+        (at for stop in "/?#" if (at := rest.find(stop)) != -1), default=len(rest)
+    )
+    return rest[:end].rpartition("@")[2], rest[end:]
+
+
 def display_url(url: str) -> str:
     """``url`` as archivey shows it in a message, a name or a diagnostic.
 
@@ -184,13 +198,18 @@ def display_url(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    end = len(rest)
-    for stop in "/?#":
-        at = rest.find(stop)
-        if at != -1:
-            end = min(end, at)
-    authority, tail = rest[:end], rest[end:]
-    authority = authority.rpartition("@")[2]
+    authority, tail = _split_authority(rest)
+    if "@" in tail and _HOST_PORT.fullmatch(authority) is None:
+        # Not "host:port", so a raw "?", "#" or "/" in the password ended it early: the
+        # user part runs to the last "@" before the path, or the last of all. A password
+        # of digits before such a character, or a user name alone, reads as "host:port",
+        # and is shown: nothing tells it from a host with an "@" in its path or query.
+        before_path, slash, path = rest.partition("/")
+        if "@" in before_path:
+            rest = before_path.rpartition("@")[2] + slash + path
+        else:
+            rest = rest.rpartition("@")[2]
+        authority, tail = _split_authority(rest)
     if scheme.lower() in _QUERY_DROPPED_SCHEMES:
         for stop in "?#":
             tail = tail.partition(stop)[0]
