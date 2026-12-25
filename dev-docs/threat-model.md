@@ -864,8 +864,8 @@ entries, so the default budget admits about 70 candidates on a fixture. ZIP AES'
 rounds, not derivations, because a derivation count would either refuse honest
 per-member salting or admit hostile archives depending on declared cost. A spent budget
 raises `ResourceLimitError`, which the RAR header walks let through so candidate
-iteration stops rather than reading it as a wrong password. A stricter preset (`2**24`)
-is recorded in [`IDEAS.md`](IDEAS.md).
+iteration stops rather than reading it as a wrong password. `ArchiveyConfig.UNTRUSTED`
+lowers the budget to `2**24`.
 
 **Tests.** `tests/test_key_derivation_budget.py`.
 
@@ -1856,8 +1856,8 @@ recursive processing does not exist yet.
 PAX xattrs survive only in `extra["tar.pax_headers"]`; ACLs, macOS resource forks and
 NTFS ADS are not read. Promoting them to first-class fields on read is additive.
 Applying them at extraction interacts with the policies. Full fidelity binds when
-writing lands (possibly after 1.0), and must be a day-one decision of the writing spec
-([`IDEAS.md`](IDEAS.md)).
+writing lands (possibly after 1.0), and must be a day-one decision of the writing design
+([`investigations/archive-writing-design.md`](investigations/archive-writing-design.md)).
 
 ## 6. Index of old register ids
 

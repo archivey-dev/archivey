@@ -42,7 +42,7 @@ The cued forward scan and the uncued scan that runs last are shipped today.
 | **Cued forward scan** | Leading bytes look like a prefix → search forward for each backend's declared needle. For a PE, ELF or Mach-O program whose layout parses (`sfx.executable_layout`), the candidate at its overlay start is judged first, and a `VALID` or `VALID_SHORT` hit there wins over every other needle; the RAR and 7z parsers' scans and the forward ZIP walk do the same, up to `SFX_MAX` whatever the budget: past the window, one seek reads the candidate's first 512 bytes (a longer header costs a read for each further peek), and a source that cannot seek gives up rather than answer from the image. | `min(size, SFX_MAX)`, `SFX_MAX` = 2 MiB | **Shipped** |
 | **Uncued scan, last** | Every other detection step declined, the leading bytes raise no cue and carry no known non-archive signature, and the name has no known extension → the same scan, every needle held to its validator. | Same window; on a forward-only source, only the bytes detection already holds | **Shipped** (2026-10-29) |
 | **Exhaustive scan** | Search the whole source, for a caller who knows they are holding a firmware image. | Caller's `max_scan_bytes` | Designed, not shipped |
-| **Prefix analysis** | Do not search at all: read the stub, which for some families states where the payload begins and what made it. | None — one seek to the stated offset | **Shipped for makeself**, as its own format read from byte 0 ([`formats/makeself.md`](../formats/makeself.md)); an idea for other families in [`IDEAS.md`](../IDEAS.md) |
+| **Prefix analysis** | Do not search at all: read the stub, which for some families states where the payload begins and what made it. | None — one seek to the stated offset | **Shipped for makeself**, as its own format read from byte 0 ([`formats/makeself.md`](../formats/makeself.md)); not planned for other families |
 
 **Prefix analysis is not a tier, which is why it is last.** A makeself `.run` is a shell
 script that exports `SKIP` (the header's line count) and `COMPRESS`, so the payload offset is
@@ -50,9 +50,8 @@ script that exports `SKIP` (the header's line count) and `COMPRESS`, so the payl
 false `1f 8b 08` picked up from the script's own text. It also names compressors archivey
 cannot read (`bzip3`, `lzo`) instead of reporting a needle miss. But it works only for stub
 families somebody taught it, so it can never replace the scan; it can only short-circuit it.
-The cost of promoting it is a corpus of current and old installers and a definition of "looks
-like makeself" that does not turn into a second shell parser ([`IDEAS.md`](../IDEAS.md)
-§Detection).
+The cost of another family is a corpus of its current and old installers and a
+definition of "looks like it" that does not turn into a second shell parser.
 
 The cued scan runs second in the detector's order — near magic → **SFX scan** → far
 magic → trailer → self-checking header → content probes → **leading-bytes scan** →

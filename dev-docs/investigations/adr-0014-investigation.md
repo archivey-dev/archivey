@@ -269,8 +269,7 @@ That is affordable there because the HMAC covers the ciphertext, which re-reads 
 decoding. A plaintext CRC could keep the same in-order prefix (a read that starts
 behind it hashes only the part past it), but it cannot close a gap without decoding
 again, so it would reach a verdict only when the reads happened to cover the member in
-order. That generalization is not built; see `dev-docs/IDEAS.md`, "Keep the checksum
-across seeks".
+order. That generalization is not built.
 
 This cuts **both** ways, and the second edge is the one that bites. Inners like
 `BytesIO` (and many file objects) allow past-EOF seek:
@@ -590,7 +589,7 @@ does neither.
   hash.
 - **Seek-state tracking.** Once a seek off the sequential frontier disables the checksum
   verdict, it stays disabled for that handle (the WinZip AES HMAC excepted, above; the
-  hashed-frontier generalization is in `dev-docs/IDEAS.md`). Length / over-run /
+  hashed-frontier generalization is not built). Length / over-run /
   truncation key off the **furthest position an actual read reached** (a read high-water
   mark), not seek-updated `tell` alone. When a seek jumps to/past the declared size
   without reading the gap, concluding reads that gap (bounded by the declared size)

@@ -229,8 +229,7 @@ scan cannot stop at the short hit's own end: a decoy inside the stub ends before
 payload starts, so that bound would open the decoy. A 7z SFX with data after the archive
 (an Authenticode signature, for example) therefore reads the whole window to detect, the
 same as a miss. The cost stays inside `max_scan_bytes` plus the validator allowance of
-§4.1. A tighter bound for PE stubs, the end of the stub's last section, is in
-[`IDEAS.md`](../IDEAS.md).
+§4.1.
 
 ### 2.3 Far magic
 
@@ -696,7 +695,7 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 | `confidence` grades evidence only; `format_unconfirmed` keys on corroboration | A grade chosen to steer an exception stops being a grade (§3.2) | Stamping on `GUESS` |
 | Extension-only read failures are stamped too | A filename is weaker evidence than a probe, so it gets at least the same warning | Stamping probe hits only |
 | `confidence` provisional, `detected_by` an open set | Lets a later release grade more finely or add a step without breaking callers | Freezing the grades and values in 0.2.0; renaming `sfx_scan` to `prefixed_scan` |
-| A short 7z hit keeps the scan going to the end of the window | The short hit's own end would stop before a real payload that follows a decoy | Stopping at the first hit; bounding at the PE overlay now (an idea in [`IDEAS.md`](../IDEAS.md)) |
+| A short 7z hit keeps the scan going to the end of the window | The short hit's own end would stop before a real payload that follows a decoy | Stopping at the first hit; a tighter bound for a stub whose layout does not parse, for which nobody has shown a need |
 | The reader keeps the `FormatInfo` its open detected (`reader.format_info`) | `archivey info` prints it instead of detecting a second time, and a second detection could differ from the first | Detecting again in the CLI |
 | Content probes run only for a name that claims the format, unless `always_probe_content` is set; `open_stream` always probes | On a nameless source a probe is the only evidence, and the backup scan found it wrong more often than right outside git objects (§2.6). Fixing one false-positive shape at a time (an OLE veto, the libmagic sweep) does not end the class | Probes on by default with more vetoes; probes off with no extension exception, which would lose the `.br`-holds-a-tar check |
 | Internal detections run under `probe_config(config)` | They spend what the caller allowed, but their diagnostics are not the caller's | Passing the caller's config through |
