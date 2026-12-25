@@ -174,6 +174,10 @@ class EndRecord:
     #: Position of a second usable end record, which this one was preferred to
     #: (``ClassicRecord.other_offset``); the reader reports it.
     other_offset: int | None = None
+    #: Where the ZIP64 end record's values differ from those the classic record
+    #: stores without deferring to it: ``(field, classic value, ZIP64 value)``. The
+    #: ZIP64 values are used; the reader reports them.
+    zip64_differs: tuple[tuple[str, int, int], ...] = ()
 
     @property
     def cd_start(self) -> int:
@@ -329,6 +333,7 @@ def read_end_record(
         comment_declared,
     ) = _EOCD.unpack(record)
     zip64_damage = None
+    zip64_differs: tuple[tuple[str, int, int], ...] = ()
     records_start = eocd_offset
     locator = _read_locator(read_at, eocd_offset)
     zip64 = None
@@ -350,6 +355,9 @@ def read_end_record(
                 raise
             zip64_damage, records_start = raw_message_of(exc), start
     if zip64 is not None:
+        zip64_differs = _undeferred_differences(
+            (this_disk, cd_start_disk, entries_total, cd_size, cd_offset), zip64[1:]
+        )
         # The ZIP64 record's disk fields replace the classic ones, as stdlib's do.
         records_start, this_disk, cd_start_disk, entries_total, cd_size, cd_offset = (
             zip64
@@ -383,6 +391,7 @@ def read_end_record(
         zip64_damage=zip64_damage,
         disk_starts=spanned,
         other_offset=other_offset,
+        zip64_differs=zip64_differs,
     )
     if end.cd_start < 0:
         raise CorruptionError("Bad offset for central directory")
@@ -1013,6 +1022,32 @@ def _read_zip64_records(
     return adjacent - extensible, this_disk, cd_disk, entries_total, cd_size, cd_offset
 
 
+def _undeferred_differences(
+    classic: tuple[int, int, int, int, int], zip64: tuple[int, int, int, int, int]
+) -> tuple[tuple[str, int, int], ...]:
+    """The fields of the ``classic`` end record that hold a value of their own, not
+    the ZIP64 sentinel, and another one than the ``zip64`` record's: ``(field, classic
+    value, ZIP64 value)``. Both hold the record's disk, the directory's disk, the
+    entry count, and the directory's size and offset, as stored.
+
+    A writer that adds ZIP64 records stores the same value in both, or the sentinel in
+    the classic one. A tool that reads the ZIP64 record only for a deferred field
+    takes the classic values, and lists another directory.
+    """
+    names = (
+        ("disk number", _ZIP64_DISK_SENTINEL),
+        ("directory disk number", _ZIP64_DISK_SENTINEL),
+        ("entry count", _ZIP64_DISK_SENTINEL),
+        ("directory size", _U32_MAX),
+        ("directory offset", _U32_MAX),
+    )
+    return tuple(
+        (name, stored, value)
+        for (name, sentinel), stored, value in zip(names, classic, zip64, strict=True)
+        if stored not in (sentinel, value)
+    )
+
+
 def _directory_end_before_zip64(
     read_at: ReadAt, locator: _Zip64Locator, cd_size: int
 ) -> int | None:
@@ -1157,7 +1192,19 @@ class DirectoryOffsetWrapped:
     corrected: int
 
 
-WalkFinding = EntryCountMismatch | CommentCutShort | DirectoryOffsetWrapped
+@dataclass(frozen=True, slots=True)
+class HeaderNoEntryStartsAt:
+    """No entry starts at the central header that the end record's stored offset
+    (``stored_header_at``) meets inside the directory: an entry's field holds it, or
+    the signature record after the last entry."""
+
+
+WalkFinding = (
+    EntryCountMismatch
+    | CommentCutShort
+    | DirectoryOffsetWrapped
+    | HeaderNoEntryStartsAt
+)
 
 #: The amount a 32-bit offset field wraps by.
 OFFSET_WRAP = 1 << 32
@@ -1286,8 +1333,13 @@ class CentralDirectoryWalk:
         *,
         local_name_at: Callable[[int], bytes | None] | None = None,
         local_data_start_at: Callable[[int], int | None] | None = None,
+        stored_header_at: int | None = None,
     ) -> None:
         self._read_at = read_at
+        # Where in the directory the end record's stored offset meets a header
+        # signature, when it is not the directory's start: a finding unless an entry
+        # starts there.
+        self._stored_header_at = stored_header_at
         self._end = end
         # The stored name of the local header an offset in the directory points at,
         # asked for wherever a length or offset field may be wrong: a corrected
@@ -1371,6 +1423,7 @@ class CentralDirectoryWalk:
         cd_size = end.cd_size
         base = end.base
         read_at = self._read_at
+        stored_header_at = self._stored_header_at
         data = b""  # directory bytes from data_start, never past cd_size
         data_start = 0  # directory-relative offset of data[0]
 
@@ -1414,6 +1467,8 @@ class CentralDirectoryWalk:
         ensure(0, CENTRAL_HEADER_SIZE)
         at_signature_record = _is_signature_record(data, 0, cd_size)
         while pos < cd_size and not at_signature_record:
+            if pos == stored_header_at:
+                stored_header_at = None
             ensure(pos, pos + CENTRAL_HEADER_SIZE)
             off = pos - data_start
             if len(data) - off < CENTRAL_HEADER_SIZE:
@@ -1520,6 +1575,8 @@ class CentralDirectoryWalk:
             pos = entry_end
 
         self.entries_read = index
+        if stored_header_at is not None:
+            self.findings.append(HeaderNoEntryStartsAt())
         if not _count_matches(end, index):
             self.findings.append(
                 EntryCountMismatch(end.entries_declared, index, end.zip64)

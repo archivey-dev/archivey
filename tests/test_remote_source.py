@@ -43,7 +43,12 @@ from archivey import (  # noqa: E402
     open_archive,
     open_stream,
 )
-from archivey.exceptions import DiagnosticRaisedError, ReadError, SourceChangedError  # noqa: E402
+from archivey.exceptions import (  # noqa: E402
+    DiagnosticRaisedError,
+    PluginError,
+    ReadError,
+    SourceChangedError,
+)
 from archivey.internal.remote import (  # noqa: E402
     PlannerConstants,
     RangeSource,
@@ -1371,7 +1376,7 @@ def test_ranges_that_are_not_offset_pairs_are_a_plugin_bug(
     monkeypatch.setattr(IsoReader, "open_member", bad)
     with open_archive(OpenFile(RecordingFS(data), "/a.iso", mode="rb")) as reader:
         member = reader.get("B.BIN")
-        with pytest.raises(TypeError, match=r"MemberData\.ranges"):
+        with pytest.raises(PluginError, match=r"MemberData\.ranges"):
             reader.read(member)
 
 

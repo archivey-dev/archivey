@@ -1203,11 +1203,11 @@ cursor, erase a line or otherwise author what the operator sees. A name like
 `README\x1b[2K\rSUCCESS.txt` renders escaped.
 
 **Mechanism.** Text is escaped where it becomes a message, not where it is displayed.
-`ArchiveyError`, `ArchiveyUsageError` and `Diagnostic` escape `message` at construction
-with `terminal.py` `escape_control_chars`. We escape there, not in a logging formatter,
-because the likeliest route to a terminal has no handler: an uncaught exception whose
-traceback ends in `str(exc)`, or `print(exc)` in embedding code. A formatter would also
-double-escape an already escaped message.
+`ArchiveyError`, `ArchiveyUsageError`, `PluginError` and `Diagnostic` escape `message`
+at construction with `terminal.py` `escape_control_chars`. We escape there, not in a
+logging formatter, because the likeliest route to a terminal has no handler: an uncaught
+exception whose traceback ends in `str(exc)`, or `print(exc)` in embedding code. A
+formatter would also double-escape an already escaped message.
 - `escape_control_chars` delegates to `repr`, whose escape set is exactly
   `not str.isprintable()`, escapes backslash itself, and renders a surrogateescaped byte
   as its octet. The promise is inertness, not unique recovery: `U+009B` and byte `0x9B`

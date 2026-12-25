@@ -60,7 +60,7 @@ from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, PluginError
 from archivey.terminal import display_path, quoted
 from archivey.types import AbortOn, OverwritePolicy
 
@@ -969,6 +969,10 @@ def _parse_and_dispatch(
         hint = probe_content_hint(exc)
         if hint is not None:
             print(hint, file=err)
+        return EXIT_FAIL
+    except PluginError as exc:
+        # No ArchiveyError, since the archive may be fine; the message names the plugin.
+        print(f"archivey: {format_error_detail(exc)}", file=err)
         return EXIT_FAIL
     except BrokenPipeError:
         # BrokenPipeError ⊂ OSError — must precede the OSError handler, which

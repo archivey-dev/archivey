@@ -42,7 +42,14 @@ import lzma
 import sys
 import threading
 import weakref
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import fields, replace
 from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, ParamSpec, TypeVar, cast
@@ -60,6 +67,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     PackageNotInstalledError,
+    PluginError,
     ResourceLimitError,
     ResourceUnavailableError,
     TruncatedError,
@@ -121,6 +129,7 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates, unverified_data_error
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.plugin_errors import name_plugin_error
 from archivey.internal.plugin_passwords import (
     PluginPasswordBug,
     SavedWinner,
@@ -541,22 +550,18 @@ class _PluginAdapter(BaseArchiveReader):
         different one for the same request."""
         owner = f"{type(self._reader if self._reader_open else self._plugin).__name__}"
         if not self._plugin.supports_password:
-            raise _plugin_bug(
-                ArchiveyUsageError(
-                    f"{owner}.{method} handed over a NeedsPassword, but "
-                    f"{type(self._plugin).__name__}.supports_password is False"
-                )
+            raise self._plugin_error(
+                f"{owner}.{method} handed over a NeedsPassword, but "
+                f"{type(self._plugin).__name__}.supports_password is False"
             )
         if (
             not isinstance(request.what, str)
             or not callable(request.check)
             or (request.full_check is not None and not callable(request.full_check))
         ):
-            raise _plugin_bug(
-                TypeError(
-                    f"{owner}.{method} handed over a NeedsPassword whose what is not "
-                    f"a str or whose check is not callable"
-                )
+            raise self._plugin_error(
+                f"{owner}.{method} handed over a NeedsPassword whose what is not "
+                f"a str or whose check is not callable"
             )
         saved = self._saved_winners.get(key)
         if winners is not None and not allow_provider:
@@ -575,7 +580,7 @@ class _PluginAdapter(BaseArchiveReader):
                 owner=owner,
             )
         except PluginPasswordBug as exc:
-            raise _plugin_bug(TypeError(str(exc))) from None
+            raise self._plugin_error(str(exc)) from None
         if winners is not None:
             winners[key] = resolution.winner
         if winners is None or allow_provider:
@@ -600,11 +605,9 @@ class _PluginAdapter(BaseArchiveReader):
             request = cast("NeedsPassword[Any, Any]", result)
             then = request.then
             if not callable(then):
-                raise _plugin_bug(
-                    TypeError(
-                        f"{method} returned a NeedsPassword with no then: a returned "
-                        f"request needs one"
-                    )
+                raise self._plugin_error(
+                    f"{method} returned a NeedsPassword with no then: a returned "
+                    f"request needs one"
                 )
             unlocked, verdict = self._resolve(
                 request,
@@ -636,12 +639,10 @@ class _PluginAdapter(BaseArchiveReader):
             self._failed_reads = frozenset()
 
     def _wrong_reader(self, reader: object, method: str, noun: str) -> NoReturn:
-        # Every interface check raises through ``_plugin_bug()``, wherever it runs.
-        raise _plugin_bug(
-            TypeError(
-                f"{type(self._plugin).__name__}.{method}() returned "
-                f"{type(reader).__name__}, not {noun}"
-            )
+        # Every interface check raises ``PluginError``, wherever it runs.
+        raise self._plugin_error(
+            f"{type(self._plugin).__name__}.{method}() returned "
+            f"{type(reader).__name__}, not {noun}"
         )
 
     def _refuse_codec_off_by_policy(self, method: object) -> None:
@@ -767,7 +768,7 @@ class _PluginAdapter(BaseArchiveReader):
         most ``size`` bytes (its ``max_size``)."""
         if method in (CompressionAlgorithm.LZMA, CompressionAlgorithm.LZMA2):
             # Raw LZMA needs properties the call cannot carry.
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 f"decompress_block() does not take {method.name}, whose data needs "
                 "properties; use decompress()"
             )
@@ -880,14 +881,14 @@ class _PluginAdapter(BaseArchiveReader):
         """``ReaderContext.report``: one diagnostic, with the archive and member filled
         in."""
         if code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE:
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 "report SYMLINK_TARGET_UNAVAILABLE with "
                 "ReaderContext.link_target_unavailable()"
             )
         try:
             validate_code_context(code, details)
         except ValueError as exc:
-            raise ArchiveyUsageError(f"ReaderContext.report(): {exc}") from None
+            raise self._plugin_error(f"ReaderContext.report(): {exc}") from None
         if self._walk_step == _REWALK and getattr(
             self._reader, "data_on_demand", False
         ):
@@ -994,12 +995,10 @@ class _PluginAdapter(BaseArchiveReader):
             # Listed already at another place: registering it again would move that
             # entry's identity and data to this one (DR-1). A walk started over
             # pulls the same object onto the same place, which is fine.
-            raise _plugin_bug(
-                ValueError(
-                    f"{type(self._reader).__name__} listed the same ArchiveMember "
-                    f"object twice ({member.name!r}, at {member._member_id} and "
-                    f"{index}); each member needs an object of its own"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__} listed the same ArchiveMember "
+                f"object twice ({quoted(member.name)}, at {member._member_id} and "
+                f"{index}); each member needs an object of its own"
             )
         presented = member.name
         member.name = normalize_member_name(
@@ -1085,19 +1084,15 @@ class _PluginAdapter(BaseArchiveReader):
             while isinstance(item, NeedsPassword):
                 request = cast("NeedsPassword[Any, Any]", item)
                 if request.then is not None:
-                    raise _plugin_bug(
-                        TypeError(
-                            "a walk yielded a NeedsPassword with then: a yielded "
-                            "request gets its winner back from the yield instead"
-                        )
+                    raise self._plugin_error(
+                        "a walk yielded a NeedsPassword with then: a yielded "
+                        "request gets its winner back from the yield instead"
                     )
                 send = getattr(steps, "send", None)
                 if send is None:
-                    raise _plugin_bug(
-                        TypeError(
-                            "a NeedsPassword was yielded by an iterator that is not a "
-                            "generator, so its winner cannot be sent back"
-                        )
+                    raise self._plugin_error(
+                        "a NeedsPassword was yielded by an iterator that is not a "
+                        "generator, so its winner cannot be sent back"
                     )
                 index = self._walk_requests.get(steps, 0)
                 self._walk_requests[steps] = index + 1
@@ -1132,25 +1127,23 @@ class _PluginAdapter(BaseArchiveReader):
         A walk started over to reach member data was listed already: no charge."""
         step = self._walk_step
         if step is None:
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 "ReaderContext.hold() counts a member only while walk() or "
                 "iter_members() is listing it"
             )
         if step == _REWALK:
             return
         if not isinstance(member, ArchiveMember):
-            raise _plugin_bug(
-                TypeError(
-                    f"ReaderContext.hold() takes an ArchiveMember, not "
-                    f"{type(member).__name__}"
-                )
+            raise self._plugin_error(
+                f"ReaderContext.hold() takes an ArchiveMember, not "
+                f"{type(member).__name__}"
             )
         try:
             self._listing_tracker.hold_member(
                 member, reason or "members held back by the reader"
             )
         except ValueError:
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 f"ReaderContext.hold(): {quoted(member.name)} is held already"
             ) from None
 
@@ -1159,14 +1152,14 @@ class _PluginAdapter(BaseArchiveReader):
         keeps. A walk started over to reach member data was charged already."""
         step = self._walk_step
         if step is None:
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 "ReaderContext.charge_metadata() counts bytes only while walk() or "
                 "iter_members() is listing"
             )
         if step == _REWALK:
             return
         if not isinstance(nbytes, int) or isinstance(nbytes, bool) or nbytes < 0:
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 "ReaderContext.charge_metadata() takes a size of 0 or more, got "
                 f"{nbytes!r}"
             )
@@ -1182,17 +1175,15 @@ class _PluginAdapter(BaseArchiveReader):
         ``data``, working for this reader."""
         reopen = self._reopening if self._walk_step is None else None
         if self._walk_step is None and reopen is None:
-            raise ArchiveyUsageError(
+            raise self._plugin_error(
                 "ReaderContext.open_nested() reads an inner archive only while walk() "
                 "or iter_members() is listing, or while open_member() opens a member "
                 "listed from an inner archive"
             )
         if not isinstance(fmt, ArchiveFormat):
-            raise _plugin_bug(
-                TypeError(
-                    f"ReaderContext.open_nested() takes an ArchiveFormat, not "
-                    f"{type(fmt).__name__}"
-                )
+            raise self._plugin_error(
+                f"ReaderContext.open_nested() takes an ArchiveFormat, not "
+                f"{type(fmt).__name__}"
             )
         registry = get_registry()
         policy = self._config.formats
@@ -1501,18 +1492,53 @@ class _PluginAdapter(BaseArchiveReader):
         if not self._hold_report(member, send):
             send(self._member_id(member))
 
+    def _plugin_error(self, message: str) -> PluginError:
+        """A :class:`PluginError` that names this reader's plugin. A helper that has no
+        adapter raises it unnamed, and :meth:`_translate_exception` names it."""
+        error = PluginError(message)
+        self._name_plugin(error)
+        return error
+
+    def _plugin_iter(self, items: object, method: str) -> Iterator[Any]:
+        """What the reader's ``method`` returned, as an iterator. Checked here: the
+        ``TypeError`` of ``iter()`` would go to the plugin's translator."""
+        if not isinstance(items, Iterable):
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.{method}() must return an iterable, not "
+                + type(items).__name__
+            )
+        return iter(items)
+
+    def _checked_verdict(self, value: object) -> PasswordConfirmVerdict | None:
+        """``value`` as a ``MemberData``/``MemberRecord``/``MemberSpan.unlocked``, or a
+        plugin bug."""
+        if value is None or (
+            isinstance(value, PasswordConfirmVerdict)
+            and value is not PasswordConfirmVerdict.REJECTED
+        ):
+            return value
+        raise self._plugin_error(
+            f"{type(self._reader).__name__} gave unlocked={value!r}, not CONFIRMED, "
+            "INCONCLUSIVE or None"
+        )
+
+    def _name_plugin(self, error: PluginError) -> None:
+        provider = get_registry().provider_of(self._plugin.format.container)
+        name_plugin_error(error, self._plugin, provider)
+
     @override
     def _translate_exception(self, exc: Exception) -> ArchiveyError | None:
         # A plugin that broke the interface is a plugin bug, not a fault in the
         # archive: not offered to the plugin's translator, which may map every
-        # ValueError to corruption. Every interface check raises through
-        # ``_plugin_bug()``, wherever it runs. An over-read is one too (a stream
+        # ValueError to corruption. Every interface check raises ``PluginError``,
+        # wherever it runs, and is named here. An over-read may be one too (a stream
         # returned more than ``read(n)`` asked for); the shared error boundaries
         # already raise it as itself (``OverReadError``), and this arm keeps it from
         # the plugin's translator on any other path.
-        if isinstance(exc, (ArchiveyUsageError, OverReadError)) or getattr(
-            exc, _PLUGIN_BUG, False
-        ):
+        if isinstance(exc, PluginError):
+            self._name_plugin(exc)
+            return None
+        if isinstance(exc, (ArchiveyUsageError, OverReadError)):
             return None
         translated = (
             self._reader.translate_exception(exc) if self._reader_open else None
@@ -1582,17 +1608,20 @@ class _PluginAdapter(BaseArchiveReader):
     def _refuse_digest(
         self, digest: MemberDigest, method: str, reason: str
     ) -> NoReturn:
-        raise _plugin_bug(
-            ValueError(
-                f"{type(self._reader).__name__}.{method}() returned a digest "
-                f"named {digest.name!r}, {reason}"
-            )
+        raise self._plugin_error(
+            f"{type(self._reader).__name__}.{method}() returned a digest "
+            f"named {quoted(digest.name)}, {reason}"
         )
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
         with self._translated_errors(), self._handle_guard():
             info = self._reader.archive_info()
+            if not isinstance(info, ReaderArchiveInfo):
+                raise self._plugin_error(
+                    f"{type(self._reader).__name__}.archive_info() must return a "
+                    f"ReaderArchiveInfo, not {type(info).__name__}"
+                )
         cost = self._cost(info)
         # A plugin's keys are its own, namespaced by its format (``"zoo.method"``), so
         # they are not in the inventory of built-in keys and are copied in as data. A
@@ -1766,18 +1795,14 @@ class IndexedReaderAdapter(_PluginAdapter):
         # would report the default, ``INDEXED``, and let a peek run its whole scan.
         # Looked up without the reader's own ``__getattr__``, which may answer any name.
         if inspect.getattr_static(reader, "member_list_upfront", None) is not None:
-            raise _plugin_bug(
-                TypeError(
-                    f"{name} sets member_list_upfront, which archivey no longer reads: "
-                    f"set listing_cost to a ListingCost instead"
-                )
+            raise self._plugin_error(
+                f"{name} sets member_list_upfront, which archivey no longer reads: "
+                "set listing_cost to a ListingCost instead"
             )
         cost: object = reader.listing_cost
         if not isinstance(cost, ListingCost):
-            raise _plugin_bug(
-                TypeError(
-                    f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
-                )
+            raise self._plugin_error(
+                f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
             )
         return cost
 
@@ -1840,7 +1865,9 @@ class IndexedReaderAdapter(_PluginAdapter):
             # A plain function (not a generator) lists, and may hold, in this call.
             self._walk_step = _LISTING
             try:
-                records = iter(self._indexed.iter_members())
+                records = self._plugin_iter(
+                    self._indexed.iter_members(), "iter_members"
+                )
             finally:
                 self._walk_step = None
         try:
@@ -1868,22 +1895,18 @@ class IndexedReaderAdapter(_PluginAdapter):
             if record is _END:
                 return
             if not isinstance(record, MemberRecord):
-                raise _plugin_bug(
-                    TypeError(
-                        f"{type(self._reader).__name__}.iter_members() yielded "
-                        f"{type(record).__name__}, not a MemberRecord"
-                    )
+                raise self._plugin_error(
+                    f"{type(self._reader).__name__}.iter_members() yielded "
+                    f"{type(record).__name__}, not a MemberRecord"
                 )
             member = record.member
             if not isinstance(member, ArchiveMember):
-                raise _plugin_bug(
-                    TypeError(
-                        f"{type(self._reader).__name__}.iter_members() yielded "
-                        f"{type(member).__name__}, not an ArchiveMember"
-                    )
+                raise self._plugin_error(
+                    f"{type(self._reader).__name__}.iter_members() yielded "
+                    f"{type(member).__name__}, not an ArchiveMember"
                 )
             if (
-                _checked_verdict(record.unlocked, f"{type(self._reader).__name__}")
+                self._checked_verdict(record.unlocked)
                 is PasswordConfirmVerdict.CONFIRMED
                 and member.is_encrypted
             ):
@@ -1941,11 +1964,9 @@ class IndexedReaderAdapter(_PluginAdapter):
                 winners=winners,
             )
         if not isinstance(data, MemberData):
-            raise _plugin_bug(
-                TypeError(
-                    f"{type(self._reader).__name__}.open_member() returned "
-                    f"{type(data).__name__}, not MemberData"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.open_member() returned "
+                f"{type(data).__name__}, not MemberData"
             )
         if data.ranges:
             self._hint_ranges(data)
@@ -1977,11 +1998,9 @@ class IndexedReaderAdapter(_PluginAdapter):
         ):
             with suppress(Exception):
                 data.stream.close()
-            raise _plugin_bug(
-                TypeError(
-                    f"{type(self._reader).__name__}.open_member() returned "
-                    f"MemberData.ranges={ranges!r}, not a tuple of (start, end) ints"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.open_member() returned "
+                f"MemberData.ranges={ranges!r}, not a tuple of (start, end) ints"
             )
         for start, end in ranges[:MAX_PENDING_HINTS]:
             self._will_read(start, end)
@@ -2008,12 +2027,10 @@ class IndexedReaderAdapter(_PluginAdapter):
             if before != after
         ]
         if changed:
-            raise _plugin_bug(
-                ValueError(
-                    f"{type(self._reader).__name__}.open_member() gave "
-                    f"{quoted(member.name)} different {', '.join(changed)} when opened "
-                    "again: each open of a member must describe its data the same way"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.open_member() gave "
+                f"{quoted(member.name)} different {', '.join(changed)} when opened "
+                "again: each open of a member must describe its data the same way"
             )
 
     @override
@@ -2030,7 +2047,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                 else (member.hashes, None)
             )
             # The stream's own verdict, which a respawn replaces with its new one.
-            verdict = [_checked_verdict(data.unlocked, type(self._reader).__name__)]
+            verdict = [self._checked_verdict(data.unlocked)]
             rewind: RewindWarning | None = None
             if self._seek_declared() and not is_seekable(stream):
                 # The caller asked for seekable members and the plugin's stream reads
@@ -2043,9 +2060,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                         member, allow_provider=False, winners=winners
                     )
                     try:
-                        verdict[0] = _checked_verdict(
-                            again.unlocked, type(self._reader).__name__
-                        )
+                        verdict[0] = self._checked_verdict(again.unlocked)
                         self._check_reopened(member, data, again)
                     except BaseException:
                         again_stream.close()
@@ -2232,7 +2247,7 @@ def read_nested(span: MemberSpan) -> tuple[bytes, MemberSpan]:
     if data is None:
         return b"", span._replace(data=_HeldInnerData(b""))
     if not isinstance(data, _NestedData):
-        raise ArchiveyUsageError(
+        raise PluginError(
             "ReaderContext.read_nested() takes a span with the data open_nested() "
             "gave it"
         )
@@ -3145,9 +3160,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             try:
                 # It may also yield NeedsPassword requests, which every step takes
                 # through ``_walk_next`` and resolves before a span is seen.
-                return cast(
-                    "Iterator[MemberSpan]", iter(self._sequential.walk(forward))
-                )
+                return self._plugin_iter(self._sequential.walk(forward), "walk")
             finally:
                 self._walk_step = None
 
@@ -3410,11 +3423,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         stream_codec = single_file_codec(stream_format)
         codec = stream_codec.codec if stream_codec is not None else None
         if codec is None:
-            raise _plugin_bug(
-                ValueError(
-                    f"ForwardStream.decompress() takes a compression stream format, "
-                    f"got {stream_format!r}"
-                )
+            raise self._plugin_error(
+                f"ForwardStream.decompress() takes a compression stream format, "
+                f"got {stream_format!r}"
             )
         self._refuse_codec_off_by_policy(stream_format)
         # The member decoder's config (same limits), except that the stream runs to
@@ -3778,42 +3789,32 @@ class SequentialReaderAdapter(_PluginAdapter):
         its member and record where its data is (``member._raw``)."""
         name = type(self._reader).__name__
         if not isinstance(span, MemberSpan):
-            raise _plugin_bug(
-                TypeError(
-                    f"{name}.walk() yielded {type(span).__name__}, not a MemberSpan"
-                )
+            raise self._plugin_error(
+                f"{name}.walk() yielded {type(span).__name__}, not a MemberSpan"
             )
         member = span.member
         if not isinstance(member, ArchiveMember):
-            raise _plugin_bug(
-                TypeError(
-                    f"{name}.walk() yielded {type(member).__name__}, not an ArchiveMember"
-                )
+            raise self._plugin_error(
+                f"{name}.walk() yielded {type(member).__name__}, not an ArchiveMember"
             )
         # A held member is counted as listed from here on, not twice.
         self._listing_tracker.release_member(member)
         length = span.data_length
         if not isinstance(length, int) or length < 0:
-            raise _plugin_bug(
-                ValueError(
-                    f"{name}.walk() yielded {member.name!r} with data_length {length!r}, "
-                    "not a whole number of bytes"
-                )
+            raise self._plugin_error(
+                f"{name}.walk() yielded {quoted(member.name)} with data_length {length!r}, "
+                "not a whole number of bytes"
             )
         data = span.data
         if data is not None and length:
-            raise _plugin_bug(
-                ValueError(
-                    f"{name}.walk() yielded {member.name!r} with both data and "
-                    f"data_length {length}: decoded data has no stored bytes to skip"
-                )
+            raise self._plugin_error(
+                f"{name}.walk() yielded {quoted(member.name)} with both data and "
+                f"data_length {length}: decoded data has no stored bytes to skip"
             )
         if data is None and span.checked:
-            raise _plugin_bug(
-                ValueError(
-                    f"{name}.walk() yielded {member.name!r} with checked=True and no "
-                    "data: stored bytes are checked against the span's digests"
-                )
+            raise self._plugin_error(
+                f"{name}.walk() yielded {quoted(member.name)} with checked=True and no "
+                "data: stored bytes are checked against the span's digests"
             )
         # A directory's data is its declared size too: it stays a DIRECTORY, a read
         # delivers the bytes and the listing reports them (_report_listed). Decoded
@@ -3827,18 +3828,16 @@ class SequentialReaderAdapter(_PluginAdapter):
             if member.size is None:
                 member.size = length
             elif member.size != length:
-                raise _plugin_bug(
-                    ValueError(
-                        f"{name}.walk() yielded {member.name!r} with size {member.size} "
-                        f"and data_length {length}: a member's data is stored as it is"
-                    )
+                raise self._plugin_error(
+                    f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
+                    f"and data_length {length}: a member's data is stored as it is"
                 )
         self._name_member(member, index)
         expected: dict[HashAlgorithm, bytes] | None = None
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
-        unlocked = _checked_verdict(span.unlocked, name)
+        unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
             stream = self._decoded_stream(data, index, layer)
@@ -4227,18 +4226,14 @@ class SequentialReaderAdapter(_PluginAdapter):
                     f"walking the archive again ended before {quoted(decoded.name)}"
                 )
             if not isinstance(span, MemberSpan):
-                raise _plugin_bug(
-                    TypeError(
-                        f"{type(self._reader).__name__}.walk() yielded "
-                        f"{type(span).__name__}, not a MemberSpan"
-                    )
+                raise self._plugin_error(
+                    f"{type(self._reader).__name__}.walk() yielded "
+                    f"{type(span).__name__}, not a MemberSpan"
                 )
             if not isinstance(span.member, ArchiveMember):
-                raise _plugin_bug(
-                    TypeError(
-                        f"{type(self._reader).__name__}.walk() yielded "
-                        f"{type(span.member).__name__}, not an ArchiveMember"
-                    )
+                raise self._plugin_error(
+                    f"{type(self._reader).__name__}.walk() yielded "
+                    f"{type(span.member).__name__}, not an ArchiveMember"
                 )
             data = span.data
             if index == decoded.index:
@@ -4261,7 +4256,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     index,
                     decoded.size,
                     decoded.name,
-                    _checked_verdict(span.unlocked, type(self._reader).__name__),
+                    self._checked_verdict(span.unlocked),
                     span.digests,
                     on_demand=_on_demand(data),
                 )
@@ -4298,7 +4293,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             return False
         try:
             self._check_rewalked(span, record.decoded)
-        except (ValueError, TypeError):
+        except PluginError:
             return False
         return True
 
@@ -4348,31 +4343,25 @@ class SequentialReaderAdapter(_PluginAdapter):
         stream was built from the listing walk's word."""
         found = _listed_name(span)
         if found != decoded.name:
-            raise _plugin_bug(
-                ValueError(
-                    f"{type(self._reader).__name__}.walk() yielded {found!r} as member "
-                    f"{decoded.index} when walked again, not {decoded.name!r}: a walk must "
-                    "yield the same members in the same order each time"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.walk() yielded {quoted(found)} as member "
+                f"{decoded.index} when walked again, not {quoted(decoded.name)}: a walk must "
+                "yield the same members in the same order each time"
             )
         if _digest_values(span.digests) != decoded.digests:
-            raise _plugin_bug(
-                ValueError(
-                    f"{type(self._reader).__name__}.walk() yielded {found!r} with "
-                    "different digests when walked again: a walk must describe each "
-                    "member's data the same way each time"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.walk() yielded {quoted(found)} with "
+                "different digests when walked again: a walk must describe each "
+                "member's data the same way each time"
             )
         if bool(span.checked) != decoded.checked:
             # The verifier over the caller's stream was built from the first walk's
             # word, and a replacement must deliver what it checks.
-            raise _plugin_bug(
-                ValueError(
-                    f"{type(self._reader).__name__}.walk() yielded {found!r} with "
-                    f"checked={span.checked!r} when walked again, not "
-                    f"{decoded.checked!r}: a walk must describe each member's data the "
-                    "same way each time"
-                )
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.walk() yielded {quoted(found)} with "
+                f"checked={span.checked!r} when walked again, not "
+                f"{decoded.checked!r}: a walk must describe each member's data the "
+                "same way each time"
             )
 
     def _plugin_locked(self, stream: BinaryIO) -> BinaryIO:
@@ -4625,11 +4614,6 @@ class SequentialReaderAdapter(_PluginAdapter):
                     self._release_streams()
 
 
-# Set on an error that reports a plugin breaking the interface, so the plugin's own
-# ``translate_exception`` is not offered it (``_PluginAdapter._translate_exception``).
-_PLUGIN_BUG = "_archivey_plugin_bug"
-
-
 def _digest_values(digests: object) -> tuple[tuple[object, object], ...]:
     """``digests`` (a ``MemberDigest`` tuple, unchecked yet) as ``(name, expected)``
     pairs, for comparing two opens: a digest's hasher factory may be a new callable
@@ -4637,21 +4621,6 @@ def _digest_values(digests: object) -> tuple[tuple[object, object], ...]:
     if not isinstance(digests, tuple):
         return (("", digests),)
     return tuple((getattr(d, "name", d), getattr(d, "expected", None)) for d in digests)
-
-
-def _checked_verdict(value: object, owner: str) -> PasswordConfirmVerdict | None:
-    """``value`` as a ``MemberData``/``MemberRecord``/``MemberSpan.unlocked``, or a
-    plugin bug."""
-    if value is None or (
-        isinstance(value, PasswordConfirmVerdict)
-        and value is not PasswordConfirmVerdict.REJECTED
-    ):
-        return value
-    raise _plugin_bug(
-        TypeError(
-            f"{owner} gave unlocked={value!r}, not CONFIRMED, INCONCLUSIVE or None"
-        )
-    )
 
 
 def _call(fn: Callable[[], _T]) -> _T:
@@ -4665,19 +4634,6 @@ _END = object()
 
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
-_ErrorT = TypeVar("_ErrorT", bound=Exception)
-
-
-def _plugin_bug(error: _ErrorT) -> _ErrorT:
-    """``error``, marked as a plugin breaking the interface (:data:`_PLUGIN_BUG`).
-
-    Every interface check raises through this, so a check that runs inside an error
-    boundary is not reported as a fault in the archive by a plugin's broad
-    ``translate_exception``, and one that runs outside a boundary today stays right if
-    a later change moves it inside one.
-    """
-    setattr(error, _PLUGIN_BUG, True)
-    return error
 
 
 # The ``MemberDigest`` names archivey computes itself, with its own hasher.

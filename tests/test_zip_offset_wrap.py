@@ -848,7 +848,11 @@ def test_a_pipe_descriptor_may_hold_the_full_size_of_a_marked_entry() -> None:
     # A pass that decoded a deflated member past 4 GiB carries the size it counted;
     # a marked entry stores it modulo 2³². Without the fingerprint it contradicts.
     from archivey.internal.backends.zip.forward_reader import _contradicts
+    from archivey.internal.backends.zip.local_walk import DataDescriptor
     from archivey.internal.backends.zip.parser import CentralEntry
+
+    def descriptor(size: int) -> DataDescriptor:
+        return DataDescriptor(7, 50, size, length=16, measured=50)
 
     def entry(extra: bytes) -> CentralEntry:
         return CentralEntry(
@@ -871,10 +875,10 @@ def test_a_pipe_descriptor_may_hold_the_full_size_of_a_marked_entry() -> None:
             comment=b"",
         )
 
-    counted = (7, 50, (1 << 32) + 100)
+    counted = descriptor((1 << 32) + 100)
     assert not _contradicts(counted, entry(_UX_CENTRAL))
     assert _contradicts(counted, entry(b""))
-    assert _contradicts((7, 50, (1 << 32) + 101), entry(_UX_CENTRAL))
+    assert _contradicts(descriptor((1 << 32) + 101), entry(_UX_CENTRAL))
 
 
 def _name_at(read_at: ReadAt, offset: int) -> bytes | None:
