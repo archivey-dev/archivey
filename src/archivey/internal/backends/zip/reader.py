@@ -176,8 +176,6 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_EMPTY_BODY_SIZES,
     _ZIP_MASK_COMPRESSED_PATCHED_DATA,
     _ZIP_MASK_ENCRYPTED,
-    _ZIP_MASK_IMPLODE_3_TREES,
-    _ZIP_MASK_IMPLODE_8K_WINDOW,
     _ZIP_MASK_LZMA_EOS_MARKER,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_MASK_UTF8,
@@ -3974,30 +3972,32 @@ class ZipReader(BaseArchiveReader):
         size: int | None,
         keyed: bool,
     ) -> CodecParams:
-        """Read the member's codec header, if its method has one, into :class:`CodecParams`.
+        """The member's :class:`CodecParams`: the method's own settings, some of them read
+        from a header in front of its data, with the ZIP method number and flags.
 
         ``keyed`` as in :meth:`_zip_lzma_params`.
         """
+        flags = loc.flags
+        known = size if size is not None and size >= 0 else None
         if method == 14:  # ZIP LZMA
             params = self._zip_lzma_params(body, keyed=keyed)
             # Without the EOS-marker flag the stream has no end marker (APPNOTE
             # 4.4.4): the declared size is where it ends, so the decoder stops
             # there. With the flag set it stays unbounded, and an over-long or
             # short stream is caught by the size check on the member stream.
-            if (
-                not loc.flags & _ZIP_MASK_LZMA_EOS_MARKER
-                and size is not None
-                and size >= 0
-            ):
-                params = replace(params, unpack_size=size)
-            return params
+            return replace(
+                params,
+                unpack_size=None if flags & _ZIP_MASK_LZMA_EOS_MARKER else known,
+                method_id=method,
+                method_flags=flags,
+            )
         if method == 98:  # ZIP PPMd8
             params = self._zip_ppmd_params(body, keyed=keyed)
             # Bound PPMd decode to the member size when known (defensive; PPMd8
             # usually has an end mark, but max_length still matches py7zr practice).
-            if size is not None and size >= 0:
-                params = replace(params, unpack_size=size)
-            return params
+            return replace(
+                params, unpack_size=known, method_id=method, method_flags=flags
+            )
         if method == 12:  # ZIP bzip2
             # A member is one bzip2 stream, as 7-Zip, Info-ZIP and stdlib zipfile
             # read it: a further stream after its end is input the member does not
@@ -4005,20 +4005,13 @@ class ZipReader(BaseArchiveReader):
             # accelerator on or off (dev-docs/formats/zip.md §2.3). A Zstd member
             # (93) reads every frame instead, as a .zst file and a 7z coder do: RFC
             # 8878 defines Zstd data as one or more frames.
-            return CodecParams(single_stream=True)
-        if 1 <= method <= 6:
-            # Shrink, Reduce, Implode: no end marker, so the size ends them.
-            known = size if size is not None and size >= 0 else None
-            if method == 1:
-                return CodecParams(unpack_size=known)
-            if method <= 5:
-                return CodecParams(unpack_size=known, reduce_factor=method - 1)
-            return CodecParams(
-                unpack_size=known,
-                implode_large_window=bool(loc.flags & _ZIP_MASK_IMPLODE_8K_WINDOW),
-                implode_literal_tree=bool(loc.flags & _ZIP_MASK_IMPLODE_3_TREES),
-            )
-        return CodecParams()
+            return CodecParams(single_stream=True, method_id=method, method_flags=flags)
+        # Shrink, Reduce and Implode have no end marker, so the size ends them.
+        return CodecParams(
+            unpack_size=known if 1 <= method <= 6 else None,
+            method_id=method,
+            method_flags=flags,
+        )
 
     def _verified_member_parts(
         self,

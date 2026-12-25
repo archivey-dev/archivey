@@ -137,7 +137,7 @@ def _refusal_cases() -> dict[str, Callable[[], object]]:
 
     from archivey import ArchiveFormat, open_archive
     from archivey.internal import filters
-    from archivey.internal.backends import ar_reader, cpio_reader, rpm_reader
+    from archivey.internal.backends import ar_reader, cpio_reader
 
     esc = "\x1b[2K"
     raw = esc.encode()
@@ -153,14 +153,11 @@ def _refusal_cases() -> dict[str, Callable[[], object]]:
         ),
         "ar": lambda: ar_reader._field(raw, 10, "size", 8),
         "cpio": lambda: cpio_reader._number(raw, 16, "filesize", 0),
-        "rpm": lambda: rpm_reader._hex(raw, "filesize", 0),
         "lzip": lambda: _list(open_archive(io.BytesIO(raw), format=ArchiveFormat.LZIP)),
     }
 
 
-@pytest.mark.parametrize(
-    "case", ["bidi", "reserved", "colon", "ar", "cpio", "rpm", "lzip"]
-)
+@pytest.mark.parametrize("case", ["bidi", "reserved", "colon", "ar", "cpio", "lzip"])
 def test_archive_text_in_a_refusal_is_escaped_once(case: str) -> None:
     """The archive's text in each of these messages is escaped once. The dots-only
     segment refusal is not here: its segment is only dots and spaces, so it has

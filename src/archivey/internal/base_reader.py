@@ -2102,7 +2102,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
-        method in ``member``'s compression chain.
+        method in ``member``'s compression chain, or bars the package that decodes it.
 
         Every path that hands out or reads a member's data calls it before the
         member's decoder runs: :meth:`_open_member_handle`, :meth:`_lazy_member_stream`,
@@ -2113,17 +2113,26 @@ class BaseArchiveReader(ArchiveReader):
         with that member as its ``link_target_member``) is checked by the member
         whose data is decoded.
         """
-        if not self._config.formats.exclude:
+        formats = self._config.formats
+        if not formats.exclude and formats.providers is None:
             return
         decoded = member
         if member.type is MemberType.FILE and member.link_target_member is not None:
             decoded = member.link_target_member
-        excluded = self._config.formats._excluded_methods(
-            member.compression + decoded.compression
-            if decoded is not member
-            else member.compression
-        )
+        chain = member.compression
+        if decoded is not member:
+            chain += decoded.compression
+        excluded = formats._excluded_methods(chain)
         if not excluded:
+            for method in chain:
+                barred = formats._codec_refusal(method.algo)
+                if barred is not None:
+                    raise UnsupportedFeatureError(
+                        f"{quoted(member.name)}: {barred}.",
+                        source_format=self._format,
+                        archive_name=self._archive_name,
+                        member_name=member.name,
+                    )
             return
         subject = (
             f"{quoted(member.name)} is"

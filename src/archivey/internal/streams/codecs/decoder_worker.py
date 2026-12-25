@@ -363,9 +363,14 @@ NATIVE_PREFIX = "native:"
 
 def _load_native(target: str) -> Callable[..., Any]:
     """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
-    a package codec's native decoder class, or a worker class of its package."""
+    a package codec's native decoder class, or a worker class of its package. With
+    ``|<file>`` after it, the module is run from that file: one of an installed
+    plugin's own, which the parent checked."""
+    target, _, path = target.partition("|")
     module_name, _, name = target.partition(":")
-    found: Any = _import_native_module(module_name)
+    found: Any = (
+        _run_file(module_name, path) if path else _import_native_module(module_name)
+    )
     for part in name.split("."):
         found = getattr(found, part)
     return found
@@ -380,19 +385,30 @@ def _import_native_module(module_name: str) -> Any:
     imports the module as usual."""
     if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
         return importlib.import_module(module_name)
-    found = sys.modules.get(module_name)
-    if found is not None:
-        return found
-    import importlib.util as importlib_util
     import os
 
     # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
     top = os.path.abspath(__file__)
     for _ in range(5):
         top = os.path.dirname(top)
-    path = os.path.join(top, *module_name.split(".")) + ".py"
-    spec = importlib_util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None or not os.path.isfile(path):
+    return _run_file(module_name, os.path.join(top, *module_name.split(".")) + ".py")
+
+
+def _run_file(module_name: str, path: str) -> Any:
+    """``module_name`` run from ``path``, without its package, which would import all of
+    archivey. Such a module imports only the libraries it needs. ``path`` may be in a
+    ZIP file on ``sys.path``, as ``<file>.zip/<entry>``."""
+    import importlib.util as importlib_util
+    import os
+
+    found = sys.modules.get(module_name)
+    if found is not None:
+        return found
+    if os.path.isfile(path):
+        spec = importlib_util.spec_from_file_location(module_name, path)
+    else:
+        spec = _spec_in_zip(module_name, path)
+    if spec is None or spec.loader is None:
         raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)
     module = importlib_util.module_from_spec(spec)
     sys.modules[module_name] = module
@@ -403,6 +419,22 @@ def _import_native_module(module_name: str) -> Any:
         sys.modules.pop(module_name, None)
         raise
     return module
+
+
+def _spec_in_zip(module_name: str, path: str) -> Any:
+    """The spec of ``module_name`` at ``path`` inside a ZIP file, or ``None`` when no
+    ZIP file has a module there, or has another file for it."""
+    import os
+    import zipimport
+
+    folder = os.path.dirname(path)
+    if os.path.basename(path) == "__init__.py":
+        folder = os.path.dirname(folder)
+    try:
+        spec = zipimport.zipimporter(folder).find_spec(module_name)
+    except zipimport.ZipImportError:
+        return None
+    return spec if spec is not None and spec.origin == path else None
 
 
 def _methods(decoder: object) -> list[str]:

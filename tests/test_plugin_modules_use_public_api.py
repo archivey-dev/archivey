@@ -22,16 +22,18 @@ import pytest
 from tests.public_names import assert_only_public_archivey, foreign_private_reads
 
 # The modules that use public names only. A ported module goes in here in the pull
-# request that ports it; none comes out again.
+# request that ports it, and comes out when it moves to a package under packages/, whose
+# modules are all held to the rule (``PACKAGE_MODULES``).
 PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.ar_reader",
     "archivey.internal.backends.cpio_reader",
-    "archivey.internal.backends.rpm_reader",
     "archivey.internal.backends.xar_reader",
     "archivey.internal.backends.pkg_reader",
     "archivey.internal.backends.deb_reader",
     "archivey.internal.streams.codecs.unix_compress_codec",
     "archivey.internal.streams.codecs.unix_compress_decoder",
+    "archivey.internal.streams.codecs.zip_legacy_codec",
+    "archivey.internal.streams.codecs.zip_legacy_decoder",
     "archivey.internal.backends.lha_reader",
     "archivey.internal.streams.codecs.lzh_decoder",
     "archivey.internal.streams.codecs.lharc_decoder",
@@ -114,10 +116,12 @@ SAME_PACKAGE = (
         "archivey.internal.backends.deb_reader",
     ),
     (
+        # archivey-legacy-formats: LHA, ARJ, the DOS-era ZIP methods and ``.Z``, whose
+        # table of LZW entries Shrink shares.
         "archivey.internal.streams.codecs.unix_compress_codec",
         "archivey.internal.streams.codecs.unix_compress_decoder",
-    ),
-    (
+        "archivey.internal.streams.codecs.zip_legacy_codec",
+        "archivey.internal.streams.codecs.zip_legacy_decoder",
         "archivey.internal.backends.lha_reader",
         "archivey.internal.streams.codecs.lzh_decoder",
         "archivey.internal.streams.codecs.lharc_decoder",
@@ -178,6 +182,24 @@ def test_the_module_imports_only_public_names(module_name: str) -> None:
 def test_the_module_reads_no_private_archivey_attribute(module_name: str) -> None:
     siblings = [_source(sibling) for sibling in _siblings(module_name)]
     assert foreign_private_reads(_source(module_name), siblings=siblings) == []
+
+
+# Every module of the format packages, each with the others of its package: what each
+# module may use beside archivey's public names.
+_PACKAGES = Path(__file__).parents[1] / "packages"
+PACKAGE_MODULES = {
+    str(path.relative_to(_PACKAGES)): (path, tuple(root.rglob("*.py")))
+    for root in sorted(_PACKAGES.glob("archivey-*/src/archivey_*"))
+    for path in sorted(root.rglob("*.py"))
+}
+
+
+def test_a_format_packages_modules_use_public_names_only() -> None:
+    assert PACKAGE_MODULES
+    for path, together in PACKAGE_MODULES.values():
+        assert_only_public_archivey(str(path), in_core=False)
+        siblings = [each for each in together if each != path]
+        assert foreign_private_reads(path, siblings=siblings) == []
 
 
 def test_the_list_holds_each_module_once() -> None:

@@ -40,7 +40,8 @@ src/archivey/
     ├── filters.py       path-safety checks and policy permission transforms
     ├── detection.py     detect_format() and FormatInfo
     ├── registry.py      ArchiveFormat → backend; format_availability()
-    ├── manifest.py      a plugin package's archivey-manifest.toml, as format entries
+    ├── manifest.py      a plugin package's archivey-manifest.toml, as format and codec
+    │                    entries
     ├── discovery.py     finds plugin packages without running them; loads their code
     │                    only from their own files
     ├── autoload.py      puts the installed packages' formats in the registry
@@ -133,6 +134,7 @@ Three things about this path are worth knowing before you debug it:
 | TAR internals | `tar/parser.py` (header parser and `TarWalker`, over the source or archivey's own decompressor; sparse maps and their checks) · `tar/reader.py` (members, member streams, the end-of-archive checks) · `streams/streamtools/sparse.py` (`SparseStream`, a sparse member's logical bytes) · `detection.py` `_probe_inner_tar` (a tar inside a compressor); handbook [`formats/tar.md`](formats/tar.md) |
 | ISO internals | `iso_reader.py` (namespace, record walk, raw-sector refusal); `iso9660.py` (ISO 9660, Joliet and Rock Ridge parser); `udf.py` (UDF parser); `cd_sectors.py` (raw `.bin` sectors stripped to user data), `cue_sheet.py` (`.cue` discs: tracks, sessions, absolute addresses); handbook [`formats/iso.md`](formats/iso.md) |
 | Directory pseudo-archive | `directory_reader.py` (the `scandir` walk, scan-race diagnostics, hardlink grouping, open-by-path); handbook [`formats/directory.md`](formats/directory.md) |
+| A format in a package of its own (RPM) | `packages/archivey-package-formats/` (the reader, `archivey-manifest.toml`, its tests) · `internal/format_table.py` `HINTED_FORMATS` (what core keeps of it) · `tests/test_format_packages.py` (versions, metadata, the hint) · `scripts/ci/check_format_packages.py` (installed from wheels) |
 | A codec, or adding one | `streams/codecs/`: one `<name>_codec.py` per codec (`registry.py` lists them), its engine beside it (`<name>_decoder.py`, framing and resume helpers, the PPMd and rapidgzip child processes and workers), and the rapidgzip modules for the accelerator; which decoders run in a child and why: handbook [`topics/process-isolation.md`](topics/process-isolation.md); handbook [`formats/single-file.md`](formats/single-file.md) and the codec's own page |
 | archivey-speedups (Rust kernels) and their Python twins | `internal/kernels/` (the switch, `python/` twins, `rust.py` wrappers, `child.py` for `NATIVE_DECODERS`) · `packages/archivey-speedups/`; handbook [`topics/codec-kernels.md`](topics/codec-kernels.md) |
 | Seeking inside a compressed stream | `streams/decompressor_stream.py`; [`topics/seeking.md`](topics/seeking.md) |

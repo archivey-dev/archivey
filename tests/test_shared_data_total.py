@@ -36,7 +36,7 @@ from archivey import (
 from archivey.config import DecoderLimits
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from tests.conftest import binary_refusal, requires
-from tests.test_rpm import _F, _build, _Package
+from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 from tests.xar_util import pack_xar
 
 _KIB = 1024
@@ -86,10 +86,10 @@ def _iso_sharing_one_extent(count: int) -> bytes:
 
 def _rpm_hard_link_set(count: int) -> bytes:
     """An RPM whose ``count`` files form one hard-link set over one payload copy."""
-    files = [_F(b"/opt/s", mode=0o040755)] + [
-        _F(f"/opt/s/h{i}".encode(), data=_DATA, inode=7) for i in range(count)
+    files = [RpmFile(b"/opt/s", mode=0o040755)] + [
+        RpmFile(f"/opt/s/h{i}".encode(), data=_DATA, inode=7) for i in range(count)
     ]
-    return _build(_Package(files))
+    return build_rpm(RpmPackage(files))
 
 
 def _tar_links(count: int, link_type: bytes) -> bytes:
@@ -119,7 +119,7 @@ _FORMATS = {
     "xar-stored": ArchiveFormat.XAR,
     "xar-gzip": ArchiveFormat.XAR,
     "iso": ArchiveFormat.ISO,
-    "rpm": ArchiveFormat.RPM,
+    "rpm": ArchiveFormat("rpm"),
     "tar-hardlinks": ArchiveFormat.TAR_GZ,
     "tar-symlinks": ArchiveFormat.TAR_GZ,
 }
@@ -127,7 +127,7 @@ _CASES = [
     pytest.param("xar-stored"),
     pytest.param("xar-gzip"),
     pytest.param("iso", marks=requires("pycdlib")),
-    pytest.param("rpm"),
+    pytest.param("rpm", marks=requires("archivey_package_formats")),
     pytest.param("tar-hardlinks"),
     pytest.param("tar-symlinks"),
 ]
