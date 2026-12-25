@@ -1063,7 +1063,7 @@ def test_a_link_target_refused_by_policy_is_reported_once(
 
 
 def test_unused_argument_context_carries_no_password_material() -> None:
-    """`diagnostics`: no diagnostic surface may contain passwords or candidate counts."""
+    """Diagnostics page: no diagnostic surface may contain passwords or candidate counts."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("a.txt", b"hello")
@@ -1233,8 +1233,8 @@ def test_strict_preset_does_not_raise_on_argument_hygiene(tmp_path: Path) -> Non
 
 
 def test_strict_preset_does_not_raise_on_empty_archive() -> None:
-    """An empty archive is legitimate; the diagnostics spec forbids treating zero
-    members as an error, so STRICT must not turn it into one."""
+    """An empty archive is legitimate; zero members are no error (ADR 0015), so
+    STRICT must not turn it into one."""
     import tarfile
 
     buf = io.BytesIO()

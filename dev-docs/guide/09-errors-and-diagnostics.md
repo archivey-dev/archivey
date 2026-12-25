@@ -107,7 +107,8 @@ stored with Windows separators, a timestamp out of range, a password passed for 
 with no encryption, a member listed twice. A library can raise (too strict: real archives
 fail), log (too weak: nobody can act on a log line), or record it as data. Archivey records
 it: a `Diagnostic` with a `DiagnosticCode`, a message, and a typed `context` dataclass with
-the details (`diagnostics.py`). There are about 40 codes.
+the details (`diagnostics.py`). There are about 40 codes. What callers may rely on, and
+when to add a code, is on the [diagnostics](../topics/diagnostics.md) topic page.
 
 A caller can:
 

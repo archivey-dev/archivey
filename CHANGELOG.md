@@ -293,7 +293,8 @@ line. How to write the entry: see
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
-  open, unless the server redirects.
+  open, unless the server redirects. The same holds for a file replaced on Amazon S3
+  (`s3fs`) or Google Cloud Storage (`gcsfs` 2026.7 or later).
 - **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
   encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
   whose members' data alone is encrypted it was `True` and is now `False`: use
