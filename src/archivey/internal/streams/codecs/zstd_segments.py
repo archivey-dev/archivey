@@ -7,11 +7,11 @@ The blocks of a frame share its window, so a decode can start only at a frame.
 ``zstd`` tool writes one, and such a file gains nothing. Skippable frames hold no data
 and are passed over.
 
-**The structure step** (design §3 of ``openspec/changes/salvage-stream-segments``): a
-seek table at the end of the file (:mod:`.zstd_seek_table`) says where the frame after
-the failed one starts. The table has no checksum of its own, so a decoded size it gives
-counts
-as known only where the lost frame's own header declares the same one (design §4)."""
+**The structure step** (design §3 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``): a seek table at the
+end of the file (:mod:`.zstd_seek_table`) says where the frame after the failed one
+starts. The table has no checksum of its own, so a decoded size it gives counts as known
+only where the lost frame's own header declares the same one (design §4)."""
 
 from __future__ import annotations
 
@@ -30,10 +30,12 @@ from archivey.internal.streams.codecs.segments import (
     Trial,
     layer_size,
 )
+from archivey.internal.streams.codecs.skippable_frames import skippable_frame_size
 from archivey.internal.streams.codecs.zstd_framing import (
     FRAME_MAGIC,
     MAX_FRAME_HEADER_SIZE,
     frame_content_size,
+    frame_header_size,
     frame_window_size,
 )
 from archivey.internal.streams.codecs.zstd_seek_table import (
@@ -48,6 +50,11 @@ if TYPE_CHECKING:
 __all__ = ["ZSTD_SEGMENTS"]
 
 _CHECKSUM_FLAG = 0x04
+_CHECKSUM_SIZE = 4
+# A block's header, and the block types whose size is not the bytes it takes.
+_BLOCK_HEADER = 3
+_RLE_BLOCK = 1
+_RESERVED_BLOCK = 3
 
 
 class _ZstdSegments(FrameSegments):
@@ -132,6 +139,57 @@ class _ZstdSegments(FrameSegments):
             at = frame.compressed_end
             decoded += frame.decompressed_size
         return decoded if at == found_start else None
+
+    @override
+    def decoded_hint(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int,
+        found_start: int,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """From the seek table alone, when it lists every lost frame; else from the
+        frames' own headers and block sizes."""
+        frames = _seek_table(read_at, memo)
+        at, decoded = failed_byte, failed_decoded
+        while at < found_start and at in frames:
+            decoded += frames[at].decompressed_size
+            at = frames[at].compressed_end
+        if at == found_start:
+            return decoded
+        return super().decoded_hint(
+            read_at, failed_byte, failed_decoded, found_start, memo
+        )
+
+    @override
+    def stored_sizes(
+        self, read_at: Callable[[int, int], bytes], start: int
+    ) -> tuple[int, int] | None:
+        """From the frame's content size, and its blocks followed by their sizes to the
+        last one."""
+        head = read_at(start, MAX_FRAME_HEADER_SIZE)
+        skipped = skippable_frame_size(head)
+        if skipped is not None:
+            return skipped, 0
+        content, header = frame_content_size(head), frame_header_size(head)
+        if content is None or header is None:
+            return None
+        at = start + header
+        last = False
+        while not last:
+            field = read_at(at, _BLOCK_HEADER)
+            if len(field) < _BLOCK_HEADER:
+                return None
+            block = int.from_bytes(field, "little")
+            last = bool(block & 1)
+            kind = block >> 1 & 3
+            if kind == _RESERVED_BLOCK:
+                return None
+            at += _BLOCK_HEADER + (1 if kind == _RLE_BLOCK else block >> 3)
+        if head[4] & _CHECKSUM_FLAG:
+            at += _CHECKSUM_SIZE
+        return at - start, content
 
     @override
     def segment_flags(

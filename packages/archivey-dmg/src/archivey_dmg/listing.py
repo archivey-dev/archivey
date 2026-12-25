@@ -350,7 +350,7 @@ class HfsWalk:
 
     def _file_member(self, entry: hfsplus.Entry, path: str) -> MemberRecord[Locator]:
         info = hfsplus.file_info(entry.record)
-        kind, special = hfsplus.file_kind(info)
+        kind, _special = hfsplus.file_kind(info)
         if kind == hfsplus.FILE_LINK:
             return self._link_member(entry, path, info)
         member = self._base(path, info)
@@ -366,6 +366,15 @@ class HfsWalk:
                     "read",
                 ),
             )
+        return self._typed_member(member, entry, info)
+
+    def _typed_member(
+        self, member: ArchiveMember, entry: hfsplus.Entry, info: hfsplus.FileInfo
+    ) -> MemberRecord[Locator]:
+        """``member`` as what ``entry`` (the file, or a hard link's inode) is: a
+        symlink, a special file, or a file with data."""
+        path = member.name
+        kind, special = hfsplus.file_kind(info)
         if hfsplus.finder_symlink_disagrees(info):
             self._context.report(
                 DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT,
@@ -394,8 +403,9 @@ class HfsWalk:
     def _link_member(
         self, entry: hfsplus.Entry, path: str, link_info: hfsplus.FileInfo
     ) -> MemberRecord[Locator]:
-        """A file hard link: the first path to its inode is the file, each later one
-        a ``HARDLINK`` to that path (links point backward only)."""
+        """A file hard link: the first path to its inode is the file (or the symlink
+        or special file that the inode is), each later one a ``HARDLINK`` to that path
+        (links point backward only)."""
         link_id = link_info.special
         inode = self._catalog.inodes.get(link_id)
         if inode is None:
@@ -411,20 +421,20 @@ class HfsWalk:
                     "volume's private folder does not hold",
                 ),
             )
-        member = self._base(path, hfsplus.file_info(inode.record))
+        info = hfsplus.file_info(inode.record)
+        member = self._base(path, info)
         first = self._linked.get(link_id)
         if first is not None:
             member.type = MemberType.HARDLINK
             member.link_target = first
             # The attributes are the inode's, which every path to it shares, and
             # so is what is hidden.
-            flags = hfsplus.file_info(inode.record).owner_flags
-            compressed = bool(flags & hfsplus.UF_COMPRESSED)
+            compressed = bool(info.owner_flags & hfsplus.UF_COMPRESSED)
             self._add_xattrs(member, inode.cnid, compressed=compressed)
             return MemberRecord(member, None)
         self._linked[link_id] = path
         self._charge(str_retained_bytes(path) + 32, "the HFS+ hard links")
-        return MemberRecord(member, self._file_data(member, inode))
+        return self._typed_member(member, inode, info)
 
     def _refused(
         self, entry: hfsplus.Entry, error: type[ArchiveyError], message: str

@@ -431,13 +431,13 @@ from archivey.types import OptionalLibrary as L
 NO_DEFLATE64 = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.INFLATE64, "lz4"}))
 ```
 
-archivey then reads as if those packages weren't there. A Deflate64 member raises
-`PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
-file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
-to the standard library. The error's `missing` names the package, and its `reason` says the policy
-turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary] constant or a
-package's import name, which can be one only a plugin uses. The call refuses a name that neither
-archivey nor a registered plugin declares, so a typo can't leave a package on.
+archivey then reads as if those packages weren't there, and doesn't import them. A Deflate64 member
+raises `PackageNotInstalledError` when you open it, while the other members can still be read; a
+`.lz4` file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO`
+falls back to the standard library. The error's `missing` names the package, and its `reason` says
+the policy turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary]
+constant or a package's import name, which can be one only a plugin uses. The call refuses a name
+that neither archivey nor a registered plugin declares, so a typo can't leave a package on.
 `archivey.core.list_known_libraries()` lists the names archivey and the registered plugins declare.
 The setting only affects calls made with that config: other calls in the same program, on any
 thread, still use the package. `format_availability(fmt, config=...)` and

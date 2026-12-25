@@ -22,10 +22,10 @@ RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 | Name encoding | UTF-8 text in the XML, or base64 of raw bytes (`enctype="base64"`), then UTF-8 first, `fallback_encoding`, escaped |
 | Checksums | The TOC's (SHA-1 by default, MD5, SHA-256, SHA-512, or a named algorithm), checked at open; each file's `extracted-checksum` as `member.hashes`, checked by the verifying stream. One whose style is not MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512, or that names no style, is not a hash: the file reads unchecked and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`, the style in `algorithm`) |
 | Refuses | Version other than 1; a DOCTYPE in the TOC; a pipe, with `StreamNotSeekableError` |
-| Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
 
 A macOS installer package or `.xip` is read as the format `"pkg"`, with its payloads
-expanded (§4); `format="xar"` keeps the XAR members as they are.
+expanded (§2.2); `format="xar"` keeps the XAR members as they are.
 
 Not here, though a reader might look for it: the `archived-checksum` over the encoded
 bytes is not checked, since the decoded bytes' checksum and the decoder's own check
@@ -42,7 +42,7 @@ today and may change. Rows also promised in the public docs (`docs/formats.md`, 
 macOS installer packages) change only together with that page. Behaviour every reader
 shares (the reader API, archive order, `format=` spellings, limits, extraction rules,
 when a failed check raises) is not repeated here, and neither is what the CPIO reader
-promises for a payload's own bytes. The tests in the files §3 names explore each row's
+promises for a payload's own bytes. The tests in the files §8 names explore each row's
 cases.
 
 **Reading a XAR**
@@ -121,7 +121,25 @@ Encodings: `application/octet-stream` (stored), `application/x-gzip` (a **zlib**
 not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
 `application/x-xz`.
 
-## 2. Reading
+## 2. The pipeline here
+
+### 2.1 Identify
+
+`xar!` at offset 0. Then the table of contents says whether the archive is an installer
+package:
+
+- **Detection.** XAR magic is refined to `PKG` (`ReadBackend.MAGIC_REFINEMENTS`) by the
+  rule in [Guarantees](#guarantees). On a source that can seek, detection reads up to
+  the first 64 KiB of the stored (compressed) table of contents for this, past the 4 KiB
+  near window when the table is longer, and decodes at most 256 KiB of it. A
+  forward-only source (a pipe) gives the check only what detection already holds, so a
+  signed package there is answered `XAR`: waiting on the pipe could hold detection, and
+  a package cannot be opened from a pipe in any case (`StreamNotSeekableError`). The
+  extra read happens on XAR magic only: a signed package or `.xip` puts its certificate
+  chain (`<signature>`, `<x-signature>`) before the first `<file>`, and base64
+  certificates hardly compress, so the names often lie past the near window.
+
+### 2.2 Open and list
 
 - **Open.** The header's TOC sizes, stored and decoded, are checked against `max_metadata_bytes` before any byte
   is decoded; the TOC is decoded with a cap of that size plus one and must end exactly
@@ -155,24 +173,8 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   link whose id is not listed yet waits and is yielded right after it: hard links name an
   earlier member. A link to an id nothing holds raises `CorruptionError` at the end of
   the listing.
-- **Data.** Stored data is a view of the heap and must be as long as its size; encoded
-  data goes through archivey's codecs (`ReaderContext.decompress(..., one_stream=True)`)
-  with the decoded size, so archivey's decoder limits and length checks apply. A
-  member's data is one stream: any byte after its end, a second zlib stream, junk or
-  zeros, raises `CorruptionError`, as in a ZIP member, where a `.zz` file only reports
-  it as trailing data. The official readers disagree (§3): on macOS, Apple's `xar`
-  writes the first stream and ignores the rest, and bsdtar hangs. On Linux, libarchive
-  failed on a 24 MiB member ("XAR decompressor made no progress"). Under `rapidgzip`,
-  which decodes every zlib stream as one, the Adler-32 at the end covers only the last
-  stream, and the second decode that mismatch starts finds the first stream's end and
-  raises; only a forged last trailer that matches every stream gets past (`gzip.md` §5).
-  A bzip2 or LZMA Alone member is one stream too, as Apple's `xar` writes it and
-  libarchive reads it (it ends its decoder at the first stream's end), so a further
-  stream is refused, where a `.bz2` or `.lzma` file reads it on. xz keeps its further
-  streams and stream padding, as in a ZIP xz member: the xz format defines its data as
-  one or more streams. The extracted checksum is `member.hashes`, and the verifying
-  stream checks it (`hashlib.new(..., usedforsecurity=False)`, so a FIPS OpenSSL still
-  computes MD5 and SHA-1).
+- **Unknown types.** A type the format does not define is a readable `FILE` when it has
+  data and `OTHER` otherwise, with `MEMBER_TYPE_UNKNOWN` (DR-25).
 - **Where the archive ends.** After the furthest range the TOC names in the heap: the
   TOC checksum, a `<signature>` or `<x-signature>`, a file's data or an extended
   attribute. Two things may follow. `xcrun stapler` appends a notarization ticket
@@ -187,53 +189,12 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   `<signature>` and `<x-signature>`. Reads use only a `<file>`'s `<data>` and the TOC's
   own `<checksum>`, and raise when one runs past the end of the file. Any other range
   that does is left out: it would hide what is appended, unnoticed.
-- **Shared heap data.** Several files may name one heap range: `xar --coalesce-heap`
-  stores identical files once. Each is read as its own member, and each counts in the
-  archive-wide ratio, so a TOC of many files over one range stops at `max_ratio` times
-  the archive's size, on extraction and on `open()` reads. ZIP and CAB refuse
-  overlapping members as damage; XAR cannot, since a writer makes them.
-- **Unknown types.** A type the format does not define is a readable `FILE` when it has
-  data and `OTHER` otherwise, with `MEMBER_TYPE_UNKNOWN` (DR-25).
 
-## 3. Tests
-
-The tests are the package's, in `packages/archivey-package-formats/tests/`.
-`test_xar.py` reads the five bsdtar archives in `tests/fixtures/external/xar_bsdtar`
-(one per compression) and archives `tests/xar_util.py` writes for every encoding, file
-checksum and TOC checksum, hard links in either order, base64 names, and each refusal.
-The fuzz target `xar` (`tests/atheris_fuzz/targets.py`) opens mutated bsdtar archives.
-7-Zip cannot list bsdtar's archives, so the test suite has no second reader to compare
-against. `test_pkg.py` reads packages `tests/xar_util.py` writes around CPIOs and pbzx
-streams from `tests/pbzx_util.py`; `test_pbzx.py` covers the codec. No real
-`pkgbuild` package is committed yet.
-
-Apple's `xar` and bsdtar are compared by hand:
-`scripts/investigations/xar_multistream_oracle.py` writes one-file archives whose member
-holds one stream, two streams, or a stream followed by junk or zeros, for each encoding,
-and extracts them with all three readers. The manual
-`xar-oracle` workflow runs it on macOS, which ships both tools. On 2026-11-11 (Apple `xar`
-1.8dev, bsdtar 3.5.3 with libarchive 3.7.4):
-
-- Apple `xar` decodes only the first gzip or bzip2 stream and ignores the rest without an
-  error, even when the declared checksum covers both streams. It cannot read xz (it writes
-  the raw bytes) or LZMA ("not compiled in").
-- bsdtar reads every xz stream and the stream padding, as archivey does, and ignores junk
-  after an xz stream. It hangs on any byte after a gzip stream and fails on any byte after
-  a bzip2 or LZMA stream.
-- archivey refuses every byte after a gzip, bzip2 or LZMA stream (§2), and junk after xz.
-
-## 4. Installer packages (`PKG`)
+#### Installer packages (`PKG`)
 
 `archivey_package_formats/pkg.py`: a `PkgHandler` and a `PkgReader` that subclasses
-`XarReader`. Maintainer ruling 2026-11-18: list a package's payloads like a `.deb`'s
-tars, as a new format, with `format=XAR` keeping the raw view (the deb-versus-ar
-choice).
+`XarReader`. §3 says how the packages are laid out.
 
-- **Layout.** A component package (`pkgbuild`) holds `Bom`, `PackageInfo`, `Payload` and
-  often `Scripts`; a product archive (`productbuild`) holds a `Distribution` and one
-  folder per component (`app.pkg/`) with those inside. A `.xip` holds `Content` and
-  `Metadata`. `Payload` and `Scripts` are odc CPIOs, gzip-compressed (older packages,
-  and `Scripts` today) or pbzx (`Payload` since about 10.10); `Content` is a pbzx CPIO.
 - **Listing.** Payloads are found from the table of contents, before anything is
   listed, and each is replaced by its CPIO's files, the layout `pkgutil --expand-full`
   writes. [Payload rules](#payload-rules) below has the exact conditions, and [Why the
@@ -243,33 +204,8 @@ choice).
   payload, and core holds the folder border for names, hard links and the payload's
   symlinks. The payload's XAR checksum is computed as the listing reads it, the rest of
   the payload drained after the CPIO ends.
-- **Opening a file.** `open_member` opens the payload again and calls `open_nested`,
-  which yields the one span asked for (`format-plugins`, "An indexed reader reads an
-  archive stored inside its archive"). The adapter mutes the inner reader's reports on
-  the way, since the listing delivered them, and parks the inner walk when the member's
-  stream closes, so `extract_all` and `stream_members()` read each payload once more,
-  not once per file.
-- **Detection.** XAR magic is refined to `PKG` (`ReadBackend.MAGIC_REFINEMENTS`) by the
-  rule in [Guarantees](#guarantees). On a source that can seek, detection reads up to
-  the first 64 KiB of the stored (compressed) table of contents for this, past the 4 KiB
-  near window when the table is longer, and decodes at most 256 KiB of it. A
-  forward-only source (a pipe) gives the check only what detection already holds, so a
-  signed package there is answered `XAR`: waiting on the pipe could hold detection, and
-  a package cannot be opened from a pipe in any case (`StreamNotSeekableError`). The
-  extra read happens on XAR magic only: a signed package or `.xip` puts its certificate
-  chain (`<signature>`, `<x-signature>`) before the first `<file>`, and base64
-  certificates hardly compress, so the names often lie past the near window.
-- **pbzx** (`archivey_package_formats/pbzx.py`, the stream format `"pbzx"`). `pbzx`, a
-  64-bit chunk size (Apple writes 16 MiB), then per chunk a 64-bit decoded size, a
-  64-bit stored length and the bytes: stored when the two sizes are equal, else one xz
-  stream. A chunk shorter than the chunk size is the last, as the `pbzx` tools read it;
-  a stream whose size is a multiple of the chunk size ends with the input. Each xz chunk
-  decodes under `max_decoder_memory` (`new_capped_decompressor`) and notes the
-  dictionary its first block declares to the usage record (`declared_memory.noting`), as
-  plain xz does, so an archive read inside pbzx output gets the cap less it. Nothing is
-  held whole.
 
-### Payload rules
+#### Payload rules
 
 Part of the guarantee: the [Guarantees](#guarantees) rows on installer packages link
 here. Each rule is stated once, here.
@@ -306,10 +242,10 @@ here. Each rule is stated once, here.
 10. Two payloads at one folder, or a payload inside another payload's folder, raise
     `CorruptionError` before any member is listed.
 
-### Why the payload rules are what they are
+#### Why the payload rules are what they are
 
 - **Where payloads are (1, 2).** These are the places `pkgbuild`, `productbuild` and
-  Xcode put them, as §4 Layout lists. Rule 2 keeps `open_nested(under=)` to a folder
+  Xcode put them, as §3 lists. Rule 2 keeps `open_nested(under=)` to a folder
   that is one: a name like `../Payload` stays a file, which the listing's name checks
   then refuse or rewrite.
 - **Listed as a file rather than refused (3).** A payload archivey cannot expand is
@@ -328,3 +264,148 @@ here. Each rule is stated once, here.
   contents before it lists anything, so it refuses any other member that could land in
   one (9). Another payload is such a member too, since each payload's symlinks are
   checked against its own files only (10).
+
+### 2.3 Member data
+
+- **Data.** Stored data is a view of the heap and must be as long as its size; encoded
+  data goes through archivey's codecs (`ReaderContext.decompress(..., one_stream=True)`)
+  with the decoded size, so archivey's decoder limits and length checks apply. A
+  member's data is one stream: any byte after its end, a second zlib stream, junk or
+  zeros, raises `CorruptionError`, as in a ZIP member, where a `.zz` file only reports
+  it as trailing data. The official readers disagree (§3): on macOS, Apple's `xar`
+  writes the first stream and ignores the rest, and bsdtar hangs. On Linux, libarchive
+  failed on a 24 MiB member ("XAR decompressor made no progress"). Under `rapidgzip`,
+  which decodes every zlib stream as one, the Adler-32 at the end covers only the last
+  stream, and the second decode that mismatch starts finds the first stream's end and
+  raises; only a forged last trailer that matches every stream gets past (`gzip.md` §5).
+  A bzip2 or LZMA Alone member is one stream too, as Apple's `xar` writes it and
+  libarchive reads it (it ends its decoder at the first stream's end), so a further
+  stream is refused, where a `.bz2` or `.lzma` file reads it on. xz keeps its further
+  streams and stream padding, as in a ZIP xz member: the xz format defines its data as
+  one or more streams. The extracted checksum is `member.hashes`, and the verifying
+  stream checks it (`hashlib.new(..., usedforsecurity=False)`, so a FIPS OpenSSL still
+  computes MD5 and SHA-1).
+- **Shared heap data.** Several files may name one heap range: `xar --coalesce-heap`
+  stores identical files once. Each is read as its own member, and each counts in the
+  archive-wide ratio, so a TOC of many files over one range stops at `max_ratio` times
+  the archive's size, on extraction and on `open()` reads. ZIP and CAB refuse
+  overlapping members as damage; XAR cannot, since a writer makes them.
+- **A file of an installer package.** `open_member` opens the payload again and calls
+  `open_nested`, which yields the one span asked for ([an archive inside the
+  archive](../topics/plugin-interface.md#2-an-archive-inside-the-archive)). The adapter
+  mutes the inner reader's reports on the way, since the listing delivered them, and
+  parks the inner walk when the member's stream closes, so `extract_all` and
+  `stream_members()` read each payload once more, not once per file.
+- **pbzx** (`archivey_package_formats/pbzx.py`, the stream format `"pbzx"`). `pbzx`, a
+  64-bit chunk size (Apple writes 16 MiB), then per chunk a 64-bit decoded size, a
+  64-bit stored length and the bytes: stored when the two sizes are equal, else one xz
+  stream. A chunk shorter than the chunk size is the last, as the `pbzx` tools read it;
+  a stream whose size is a multiple of the chunk size ends with the input. Each xz chunk
+  decodes under `max_decoder_memory` (`new_capped_decompressor`) and notes the
+  dictionary its first block declares to the usage record (`declared_memory.noting`), as
+  plain xz does, so an archive read inside pbzx output gets the cap less it. Nothing is
+  held whole.
+
+### 2.4 Extract
+
+Nothing here is format-specific. `OTHER` members (devices, FIFOs, sockets) are not
+created.
+
+### 2.5 Write
+
+Not shipped.
+
+## 3. In the wild
+
+- **Installer packages.** A component package (`pkgbuild`) holds `Bom`, `PackageInfo`,
+  `Payload` and often `Scripts`; a product archive (`productbuild`) holds a
+  `Distribution` and one folder per component (`app.pkg/`) with those inside. A `.xip`
+  holds `Content` and `Metadata`. `Payload` and `Scripts` are odc CPIOs, gzip-compressed
+  (older packages, and `Scripts` today) or pbzx (`Payload` since about 10.10); `Content`
+  is a pbzx CPIO.
+- **bsdtar** (libarchive) can write a hard link before its original, and copies some
+  bytes of the table of contents to the end of the file (§2.2). 7-Zip cannot list its
+  archives.
+- **Notarized packages** have a ticket after the archive (§2.2), and signed ones a
+  certificate chain ahead of the first file (§2.1).
+
+**What Apple's `xar` and bsdtar do with more than one stream.** They are compared by
+hand: `scripts/investigations/xar_multistream_oracle.py` writes one-file archives whose
+member holds one stream, two streams, or a stream followed by junk or zeros, for each
+encoding, and extracts them with all three readers. The manual `xar-oracle` workflow
+runs it on macOS, which ships both tools. On 2026-11-11 (Apple `xar` 1.8dev, bsdtar
+3.5.3 with libarchive 3.7.4):
+
+- Apple `xar` decodes only the first gzip or bzip2 stream and ignores the rest without
+  an error, even when the declared checksum covers both streams. It cannot read xz (it
+  writes the raw bytes) or LZMA ("not compiled in").
+- bsdtar reads every xz stream and the stream padding, as archivey does, and ignores
+  junk after an xz stream. It hangs on any byte after a gzip stream and fails on any
+  byte after a bzip2 or LZMA stream.
+- archivey refuses every byte after a gzip, bzip2 or LZMA stream (§2.3), and junk after
+  xz.
+
+## 4. Threat surface
+
+Names, sizes and counts are archive-controlled, as in any format, and go through the
+shared limits and extraction rules ([`threat-model.md`](../threat-model.md)). What is
+XAR's own is that its index is compressed XML:
+
+- **Memory.** The index's sizes are checked before a byte is decoded, and tags with very
+  many attributes are refused before expat builds them (§2.2).
+- **XML entities.** A document type is refused, so no entity is ever expanded, and none
+  is fetched.
+- **Two encodings of one text.** A UTF-16 index is refused, since the scan for long tags
+  could not see into it.
+- **One stored range, many files.** Each counts toward the archive's ratio (§2.3).
+- **A payload of a package that reaches into the rest of it** is refused
+  ([Payload rules](#payload-rules) 7 to 10).
+
+## 5. Sharp edges
+
+| What you see | Where | More |
+| --- | --- | --- |
+| A file reads with `DIGEST_UNVERIFIABLE` | **archivey** | Its checksum has a style archivey does not compute (At a glance, Checksums). When the checksum names no style, the cause is the file: no reader could check it |
+| Bytes after a gzip, bzip2 or LZMA stream make a member fail, and Apple's `xar` extracts it | **archivey** | Apple's tool drops them without a word (§3) |
+| A signed or stapled package opens with no word about the signature | **archivey** | It is not checked (At a glance) |
+| Listing a package takes as long as decompressing it | **format** | The files are in compressed CPIO payloads; `format="xar"` lists the payloads as they are (§2.2) |
+| A package read from a pipe can be named `XAR` | **archivey** | Detection does not wait for more of a pipe; neither can be opened from one (§2.1) |
+| Extended attributes and Finder information are missing | **archivey** | Not read (At a glance) |
+
+## 6. Decisions
+
+- **A format of its own for packages:** the payloads are listed as a `.deb`'s tars are,
+  and `format="xar"` keeps the view of the plain XAR.
+- **Refuse an index with a tag of more than 65 536 pieces.** The limit on the index's
+  size does not hold expat's memory.
+- **One stream for each member**, xz apart, whose format allows several (§2.3).
+  Apple's `xar` drops what follows without a word, and archivey says so.
+- **Files that share stored bytes are read**, where ZIP and CAB refuse them as damage: a
+  real writer makes them.
+- **An unreadable payload is listed as a file**, not refused
+  ([why](#why-the-payload-rules-are-what-they-are)).
+
+## 7. Open questions
+
+- **How a real `pkgbuild` package reads.** None is committed as a fixture. The tests
+  build theirs, and real installers were only checked by hand. One small package that
+  may be redistributed would answer it.
+
+## 8. Verify
+
+```bash
+./scripts/test.sh packages/archivey-package-formats/tests/test_{xar,pkg,pbzx}.py
+```
+
+`tests/fixtures/external/xar_bsdtar` holds five archives that bsdtar wrote, one for each
+compression. Everything else (each encoding and checksum, hard links in either order,
+base64 names, packages, pbzx streams) is built by `tests/xar_util.py` and
+`tests/pbzx_util.py`. The Atheris target `xar` opens mutated bsdtar archives. No second
+reader runs in the test suite, since 7-Zip cannot list bsdtar's archives; the comparison
+of §3 runs by hand, with the `xar-oracle` workflow.
+
+## 9. References
+
+- Apple's `xar` sources: `include/xar.h.in` and `lib/archive.c`.
+- libarchive's `archive_read_support_format_xar.c`.
+- apple-codesign's `stapling.rs`, for the notarization ticket.

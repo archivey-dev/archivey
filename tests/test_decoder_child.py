@@ -402,7 +402,7 @@ def test_a_file_of_many_units_starts_one_child(
     elif fmt == "xz":
         unit = lzma.compress(b"x")
     elif fmt == "zst":
-        zstd = deps.zstd
+        zstd = deps.zstd.load()
         if zstd is None:
             pytest.skip("needs zstd")
         unit = zstd.compress(b"x")

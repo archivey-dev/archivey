@@ -240,7 +240,9 @@ the same standing as the rules above. They hold with
    is the trailer. An unconfirmed member is listed with `confirmed=False` in its record,
    does not claim its data (the search goes on inside it), and changes nothing for the
    members after it: not the variant, not the alignment, and it does not become the
-   `FILE` of a hard-link group.
+   `FILE` of a hard-link group. An unconfirmed empty newc or crc link waits for its data
+   as rule 2 of the hard-link rules says; when its group ends with no `FILE` to link to,
+   it is listed as an empty `FILE` that no other name links to.
 4. A found `TRAILER!!!` ends its archive, as an intact one does, and the walk goes on
    into a further one ([Several archives](#several-archives)), in whose own variant and
    alignment it searches. Past the damage, its members are flagged too.

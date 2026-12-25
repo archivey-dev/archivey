@@ -171,10 +171,15 @@ def _search_at(step: int) -> HeaderSearch:
                 return candidate
             at = end + 1
 
+    def next_header(header: bytes) -> int:
+        size = int(header[48:58])
+        return HEADER_SIZE + size + (size & 1)
+
     return HeaderSearch(
         find_header,
         step,
         HEADER_SIZE,
+        next_header=next_header,
         unaligned=_search_at(1) if step > 1 else None,
     )
 

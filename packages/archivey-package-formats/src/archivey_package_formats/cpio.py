@@ -194,10 +194,25 @@ def _header_search(magics: frozenset[bytes], step: int) -> HeaderSearch:
                 return i
             at = i + 1
 
+    def next_header(header: bytes) -> int | None:
+        name_size = _name_size(header, 0, magics)
+        if name_size is None:
+            return None
+        fixed = _fixed_size(header[:6])
+        if header[:6] == _ODC:
+            return fixed + name_size + int(header[65:76], 8)
+        if header[:6] == _AFIO_LARGE:
+            # Its size fields are read only by the walk (``_read_header``).
+            return None
+        size = int(header[54:62], 16)
+        data = fixed + name_size + _pad(fixed + name_size, 4)
+        return data + size + _pad(size, 4)
+
     return HeaderSearch(
         find_header,
         step,
         _AFIO_HEADER_SIZE + MAX_NAME_BYTES,
+        next_header=next_header,
         unaligned=_header_search(magics, 1) if step > 1 else None,
     )
 
@@ -320,7 +335,7 @@ class _LinkGroup:
 
     name: str | None = None
     by_size: dict[int, str] = field(default_factory=dict)
-    held: list[tuple[ArchiveMember, _Scan | None]] = field(default_factory=list)
+    held: list[_Held] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -346,17 +361,39 @@ class _Scan:
         )
 
 
-def _listed_link(
-    salvage: WalkSalvage | None,
-    past_damage: bool,
-    link: ArchiveMember,
-    scan: _Scan | None,
-) -> MemberSpan:
-    """A held link, as it is listed: recorded as found when salvage lists it and
-    the default does not, which is when it is released past the damage."""
-    if scan is not None and (past_damage or not scan.held):
-        scan.report(salvage, link)
-    return MemberSpan(link, 0)
+@dataclass(frozen=True)
+class _Held:
+    """A newc or crc link that waits for its data, with the checksum its header has,
+    which counts when the data never comes and the link is listed as an empty file."""
+
+    link: ArchiveMember
+    scan: _Scan | None
+    digests: tuple[MemberDigest, ...]
+
+    @property
+    def may_be_file(self) -> bool:
+        """Not for a header that the salvage search found and nothing confirms."""
+        return self.scan is None or self.scan.confirmed or self.scan.held
+
+    def as_file(self, salvage: WalkSalvage | None, past_damage: bool) -> MemberSpan:
+        self.link.size = 0
+        self._report(salvage, past_damage)
+        return MemberSpan(self.link, 0, self.digests)
+
+    def as_link(
+        self, target: str, salvage: WalkSalvage | None, past_damage: bool
+    ) -> MemberSpan:
+        self.link.type = MemberType.HARDLINK
+        self.link.link_target = target
+        self.link.size = None
+        self._report(salvage, past_damage)
+        return MemberSpan(self.link, 0)
+
+    def _report(self, salvage: WalkSalvage | None, past_damage: bool) -> None:
+        """Record the link as found when salvage lists it and the default does not,
+        which is when it is released past the damage."""
+        if self.scan is not None and (past_damage or not self.scan.held):
+            self.scan.report(salvage, self.link)
 
 
 # What the held links are, in a limit error (ReaderContext.hold).
@@ -467,9 +504,11 @@ class CpioReader(SequentialReader):
                         # The header after the last link held before the damage
                         # is the damage: nothing confirms that link.
                         group, at = last_held
-                        link, link_scan = group.held[at]
-                        assert link_scan is not None
-                        group.held[at] = (link, replace(link_scan, confirmed=False))
+                        held = group.held[at]
+                        assert held.scan is not None
+                        group.held[at] = replace(
+                            held, scan=replace(held.scan, confirmed=False)
+                        )
                     damage = damage or err
                     search_from = offset
                     continue
@@ -581,7 +620,9 @@ class CpioReader(SequentialReader):
                         # gets past the damage before its data comes.
                         scan = _Scan(header.offset, True, False, held=True)
                         last_held = (group, len(group.held))
-                    group.held.append((member, scan))
+                    group.held.append(
+                        _Held(member, scan, self._digests(header, member))
+                    )
                     stream.skip(size + self._data_pad(header))
                     continue
                 elif unconfirmed:
@@ -601,11 +642,8 @@ class CpioReader(SequentialReader):
                 stream.skip(self._data_pad(header))
             if linked and member.type is MemberType.FILE:
                 group = groups[key]
-                for link, link_scan in group.held:
-                    link.type = MemberType.HARDLINK
-                    link.link_target = member.name
-                    link.size = None
-                    yield _listed_link(salvage, damage is not None, link, link_scan)
+                for held in group.held:
+                    yield held.as_link(member.name, salvage, damage is not None)
                 group.held.clear()
 
     def _read_entry(
@@ -701,18 +739,17 @@ class CpioReader(SequentialReader):
     ) -> Iterator[MemberSpan]:
         """At the end of the walk (a trailer, or the damage error past the damage):
         the links whose data never arrived, the first as an empty file and the rest
-        as links to it."""
+        as links to it. A link that may not be the group's file is an empty file of its
+        own when the group has no other."""
         for group in groups.values():
-            if not group.held:
-                continue
-            (first, first_scan), *rest = group.held
-            first.size = 0
-            yield _listed_link(salvage, past_damage, first, first_scan)
-            for link, link_scan in rest:
-                link.type = MemberType.HARDLINK
-                link.link_target = first.name
-                link.size = None
-                yield _listed_link(salvage, past_damage, link, link_scan)
+            file = next((held for held in group.held if held.may_be_file), None)
+            if file is not None:
+                yield file.as_file(salvage, past_damage)
+            for held in group.held:
+                if file is None:
+                    yield held.as_file(salvage, past_damage)
+                elif held is not file:
+                    yield held.as_link(file.link.name, salvage, past_damage)
 
     @staticmethod
     def _defers_link_data(header: Header) -> bool:

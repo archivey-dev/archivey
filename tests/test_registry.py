@@ -209,7 +209,11 @@ def test_zip_partial_when_optional_codecs_missing(
         "inflate64",
         codecs_module.deps.LazyOptional("inflate64", present=False),
     )
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
 
     avail = format_availability(ArchiveFormat.ZIP)
     assert avail.support is FormatSupport.PARTIAL
@@ -314,7 +318,11 @@ def test_codecs_of_one_missing_package_share_one_command(
 def test_zip_full_when_optional_codecs_present(monkeypatch: pytest.MonkeyPatch) -> None:
     # With the codec layer wired into ZIP member reads, ZIP reports FULL when every
     # optional member codec backend is installed (deflate64 / zstd / ppmd).
-    monkeypatch.setattr(codecs_module.deps, "zstd", object())
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=True),
+    )
     for name in ("inflate64", "pyppmd"):
         monkeypatch.setattr(
             codecs_module.deps,
@@ -332,7 +340,11 @@ def test_single_codec_format_none_when_codec_missing(
 ) -> None:
     # A bare single-file compressor whose sole codec backend is missing is NONE (not
     # PARTIAL): there is nothing to fall back to. ZST's codec is backports.zstd / stdlib zstd.
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     avail = format_availability(ArchiveFormat.ZST)
     assert avail.support is FormatSupport.NONE
     assert avail.missing[0].name == "backports.zstd"
@@ -343,7 +355,11 @@ def test_single_codec_format_none_when_codec_missing(
 def test_single_codec_format_full_when_codec_present(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(codecs_module.deps, "zstd", object())
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=True),
+    )
     assert format_availability(ArchiveFormat.ZST).support is FormatSupport.FULL
 
 
@@ -393,7 +409,11 @@ def test_partial_container_does_not_lower_for_unrelated_format(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Removing a ZIP-relevant codec must not affect a codec-less format like DIRECTORY.
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     assert format_availability(ArchiveFormat.DIRECTORY).support is FormatSupport.FULL
     assert ContainerFormat.DIRECTORY == ArchiveFormat.DIRECTORY.container
 
@@ -428,7 +448,11 @@ def test_compressed_tar_none_when_stream_codec_missing(
 
     # A compressed tar cannot even be listed without its outer codec, so per the
     # single-codec rule tar.zst is NONE with the codec's install hint — not FULL.
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     avail = format_availability(ArchiveFormat.TAR_ZST)
     assert avail.support is FormatSupport.NONE
     assert avail.missing[0].name == "backports.zstd"
@@ -444,7 +468,11 @@ def test_compressed_tar_none_when_stream_codec_missing(
 def test_compressed_tar_full_when_stream_codec_present(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(codecs_module.deps, "zstd", object())
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=True),
+    )
     assert format_availability(ArchiveFormat.TAR_ZST).support is FormatSupport.FULL
 
 
@@ -878,7 +906,9 @@ def test_a_container_is_partial_without_a_package_its_payload_needs(
 
 @requires("archivey_compressors")
 def test_7z_partial_without_lz4(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
+    monkeypatch.setattr(
+        codecs_module.deps, "lz4", codecs_module.deps.LazyOptional("lz4", present=False)
+    )
     avail = format_availability(ArchiveFormat.SEVEN_Z)
     assert avail.support is FormatSupport.PARTIAL
     assert "lz4" in {m.name for m in avail.missing}
