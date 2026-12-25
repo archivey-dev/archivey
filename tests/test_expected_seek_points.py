@@ -204,6 +204,21 @@ def test_tar_keeps_a_snapshot_at_each_large_members_header() -> None:
                 assert stream.read() == content
 
 
+@pytest.mark.parametrize("size", [8_000, 100_000, 150_000, 300_000])
+def test_tar_snapshots_sit_at_member_headers(size: int) -> None:
+    """A snapshot inside a member does not help opening it. Sizes that are not a
+    multiple of the walk's reads, so no feed starts at a header by chance."""
+    data, members = _tar_gz([size] * (6_000_000 // size))
+    headers = {header for header, _, _ in members}
+    # Where the last member's data ends, the walk expects one more header.
+    headers.add(members[-1][1] + -(-size // 512) * 512)
+    with archivey.open_archive(io.BytesIO(data), config=_OFF) as reader:
+        list(reader.members())
+        offsets = _snapshots(reader._stream)  # type: ignore[attr-defined]
+    assert len(offsets) >= 6_000_000 // (EXPECTED_SPACING + size) - 1
+    assert set(offsets) <= headers
+
+
 def test_tar_of_small_members_keeps_snapshots_closer_than_the_default() -> None:
     data, members = _tar_gz([20_000] * 300)
     with archivey.open_archive(io.BytesIO(data), config=_OFF) as reader:

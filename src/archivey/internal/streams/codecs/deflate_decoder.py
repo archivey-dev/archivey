@@ -41,12 +41,11 @@ from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
 # Output between two snapshot seek points one decode records (:class:`ZlibSnapshot`).
 # A seek decodes about half of it on average: about 2 ms on a 4-core machine.
 SNAPSHOT_SPACING = 1 << 20
-# The spacing while the stream's reader has said where it will seek
-# (``DecompressorStream.expect_seek_to``): a snapshot is taken at such an offset, or at
-# the next feed after one the decode had passed already, once the last one is this far
-# back. A TAR's members are those offsets, and opening one of 256 KiB or less out of
-# order takes about 1 ms with it and 2.5 to 4 ms without. It costs up to four times the
-# snapshots, under the same ``MAX_SNAPSHOT_BYTES``.
+# The spacing of the snapshots taken where the stream's reader has said it will seek
+# (``DecompressorStream.expect_seek_to``): one is taken at such an offset once the last
+# one is this far back. A TAR's member headers are those offsets, and opening a member
+# of 256 KiB or less out of order takes 1 to 2 ms with it and 2.5 to 4.5 ms without. It
+# costs up to four times the snapshots, under the same ``MAX_SNAPSHOT_BYTES``.
 EXPECTED_SPACING = 256 << 10
 # What one ``decompressobj.copy()`` holds: zlib's inflate state, about 7 KiB, and its
 # 32 KiB window (``tracemalloc`` counts 39 KiB on zlib 1.3).
@@ -111,18 +110,27 @@ class _PlacedSnapshots:
     """What the two zlib decoders share to take a snapshot where the stream's reader
     will seek (``DecompressorStream.expect_seek_to``).
 
-    The stream ends a decode step at such an offset and calls :meth:`expect_point`, so
-    the next feed starts there. The snapshot is taken at that feed when the last one is
-    :data:`EXPECTED_SPACING` back, and otherwise at the first feed that is: offsets
-    closer together than that share a snapshot. The stream also says which offset
-    comes next (:meth:`expect_point_at`), and a snapshot due by its spacing waits for
-    an offset less than ``EXPECTED_SPACING`` ahead, which would otherwise get none.
+    The stream ends a decode step at such an offset and names it
+    (:meth:`expect_point`), so the next feed starts there. A snapshot is taken at that
+    feed when the last one is :data:`EXPECTED_SPACING` back. When it is closer, the
+    offset gets none, and neither does any feed after it: a snapshot under that
+    spacing sits only at an offset the reader named, so offsets closer together than
+    the spacing share one. The stream also says which offset comes next
+    (:meth:`expect_point_at`), and a snapshot due by ``SNAPSHOT_SPACING`` waits for an
+    offset less than ``EXPECTED_SPACING`` ahead, which would otherwise get none.
+
+    An offset the decode had passed before the reader named it cannot get a snapshot.
+    It makes the next one come sooner instead (:meth:`expect_point` with ``None``):
+    at the first feed ``EXPECTED_SPACING`` after the last, wherever that feed starts.
     """
 
     _snapshots: bool
     _produced: int
     _last_snapshot: int
-    _point_expected = False
+    # The output offset of a feed that starts where the reader will seek.
+    _expected_here: int | None = None
+    # An offset behind the decode was named: the next snapshot comes sooner.
+    _point_overdue = False
     _next_expected: int | None = None
 
     @property
@@ -131,10 +139,13 @@ class _PlacedSnapshots:
         points, and a ``zlib`` whose ``copy()`` works)."""
         return self._snapshots
 
-    def expect_point(self) -> None:
-        """A snapshot is wanted at the next feed, or as soon after as the spacing
-        allows."""
-        self._point_expected = True
+    def expect_point(self, offset: int | None) -> None:
+        """The feed that starts at output ``offset`` starts where the reader will
+        seek. ``None``: such an offset is behind the decode already."""
+        if offset is None:
+            self._point_overdue = True
+        else:
+            self._expected_here = offset
 
     def expect_point_at(self, offset: int | None) -> None:
         """The next output offset a snapshot is wanted at, or ``None``."""
@@ -143,7 +154,9 @@ class _PlacedSnapshots:
     def _spacing_reached(self) -> int | None:
         """The spacing the next snapshot is due under, or ``None`` when none is due."""
         since = self._produced - self._last_snapshot
-        if self._point_expected and since >= EXPECTED_SPACING:
+        if since >= EXPECTED_SPACING and (
+            self._point_overdue or self._expected_here == self._produced
+        ):
             return EXPECTED_SPACING
         if since < SNAPSHOT_SPACING:
             return None
@@ -154,7 +167,7 @@ class _PlacedSnapshots:
 
     def _snapshot_taken(self) -> None:
         self._last_snapshot = self._produced
-        self._point_expected = False
+        self._point_overdue = False
 
 
 def _zlib_label(wbits: int) -> str:

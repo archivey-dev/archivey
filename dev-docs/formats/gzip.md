@@ -194,15 +194,16 @@ member start, or from the start of the stream.
 the stream (`expect_seek_to`), and the stream's decode ends a step at that offset, so
 the next feed, and a snapshot, starts exactly there. The TAR walk reports each member's
 header one member ahead ([`tar.md`](tar.md) §2.3). Such a snapshot is taken once the
-last one is 256 KiB back (`EXPECTED_SPACING`), so members smaller than that share
-snapshots, and a snapshot due by the 1 MiB spacing waits for an offset less than
-256 KiB ahead. An offset the decode has already passed, as a small member's usually is,
-only asks for the next snapshot sooner. Measured on tar.gz archives of text (Python
-3.11, 40 members opened in a random order after a listing): 2.5 to 4.5 ms a member
-becomes 1.2 to 1.7 ms for members of 8 to 256 KiB, for 3.5 to 4 times the snapshot
-memory, and 30 ms becomes 23 ms for 4 MiB members at the same memory. A snapshot there
-holds about 70 KiB, with its input tail. `MAX_SNAPSHOT_BYTES` caps all of it as before.
-The call changes where snapshots sit and nothing a read or seek returns
+last one is 256 KiB back (`EXPECTED_SPACING`), and only at such an offset, so members
+smaller than that share snapshots, each at some member's header. A snapshot due by the 1
+MiB spacing waits for an offset less than 256 KiB ahead. An offset the decode had passed
+before the reader named it gets none, and only makes the next snapshot come sooner; the
+TAR walk names every header ahead of the decode. Measured on tar.gz archives of text
+(Python 3.11, 40 members opened in a random order after a listing): 2.5 to 4.5 ms a
+member becomes 1.2 to 1.7 ms for members of 8 to 256 KiB, for 3.5 to 4 times the
+snapshot memory, and 30 ms becomes 23 ms for 4 MiB members at the same memory. A
+snapshot there holds about 70 KiB, with its input tail. `MAX_SNAPSHOT_BYTES` caps all of
+it as before. The call changes where snapshots sit and nothing a read or seek returns
 ([seeking](../topics/seeking.md) §4). `rapidgzip` keeps its own index and ignores it.
 
 **mgzip members.** When the first member carries an `MZ` subfield instead of `BC`, the walk

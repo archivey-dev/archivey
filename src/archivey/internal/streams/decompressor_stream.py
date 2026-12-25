@@ -821,9 +821,10 @@ class PlacesPoints(Protocol):
         """Whether it takes such points now: some keep none (no seek demand)."""
         ...
 
-    def expect_point(self) -> None:
-        """A point is wanted at the next feed, or as soon after as its spacing
-        allows."""
+    def expect_point(self, offset: int | None) -> None:
+        """The feed that starts at output ``offset`` starts where the reader will
+        seek: a point is wanted there, and at no later feed. ``None``: such an offset
+        is behind the decode already, and the next point may come sooner."""
         ...
 
     def expect_point_at(self, offset: int | None) -> None:
@@ -1382,10 +1383,10 @@ class DecompressorStream(ReadOnlyIOStream):
         zlib's, see ``deflate_decoder._PlacedSnapshots``) is stopped at ``offset`` by a
         decode that reaches it in bounded steps, and told to take its snapshot at the
         next feed, which starts there. For an offset the decoder is already past, and
-        for one a decode with no bound runs over, it is told at once: its next
-        snapshot comes sooner, and is not at the offset. Any other decoder keeps the
-        points it finds, and the call does nothing. So does a stream that keeps no
-        seek points.
+        for one a decode with no bound runs over, it is told only that its next snapshot
+        may come sooner: that one is not at the offset. Any other decoder keeps the
+        points it finds, and the call does nothing. So does a stream that keeps no seek
+        points.
 
         Only where snapshots are taken changes. The bytes and errors of every read and
         seek are the same with and without the call
@@ -1395,7 +1396,7 @@ class DecompressorStream(ReadOnlyIOStream):
         if placing is None:
             return
         if offset <= self._decoder_pos:
-            placing.expect_point()
+            placing.expect_point(None)
             return
         expected = self._expected
         if expected is None:
@@ -1422,8 +1423,11 @@ class DecompressorStream(ReadOnlyIOStream):
             return max_length
         reached = bisect.bisect_right(expected, position)
         if reached:
+            # A decode with no bound may have run over the offset.
+            placing.expect_point(
+                position if expected[reached - 1] == position else None
+            )
             del expected[:reached]
-            placing.expect_point()
         placing.expect_point_at(expected[0] if expected else None)
         if expected and max_length >= 0:
             return min(max_length, expected[0] - position)
