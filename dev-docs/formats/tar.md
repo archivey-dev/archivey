@@ -1210,7 +1210,7 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
 - Python [`tarfile`](https://docs.python.org/3/library/tarfile.html), the fixture writer
   and the differential test's second reader
 - Specs: [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
-  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
+  [`member-streams.md`](../topics/member-streams.md)
 - Registers: [`threat-model.md`](../threat-model.md) O1, O15 ·
   [ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)
 - Code: `internal/backends/tar/parser.py` (header parser and walker) ·

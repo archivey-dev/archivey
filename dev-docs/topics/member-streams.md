@@ -1,0 +1,179 @@
+# Reading a stream
+
+**In one minute.** `reader.open()`, `stream_members()` and `open_stream()` all return an
+`ArchiveStream`, a read-only binary file. One rule shapes it: **the read that reaches
+the end tells you if the data is wrong**. `close()` never does, and a shorter read than
+you asked for always means the end or an error on the next read. A loop that reads in
+chunks gets the good bytes before the damage first, then the error, and the error stays
+until a seek. The guide's [streams and codecs](../guide/06-streams-and-codecs.md) page
+shows the layers, and users read
+[`docs/errors-and-diagnostics.md`](../../docs/errors-and-diagnostics.md#damaged-archives).
+
+Neighbouring pages: [`verification.md`](verification.md) has the levels a stream reports
+and `verify()`, [`process-isolation.md`](process-isolation.md) where a decoder runs, and
+[`seeking.md`](seeking.md) where a seek resumes and what it costs. Which streams may
+seek, and how many may be open, is in the
+[`archive-reading`](../../openspec/specs/archive-reading/spec.md) spec until that moves.
+
+## Guarantees
+
+What callers may rely on, with why each rule is worth keeping. The rest of this page
+describes how it is done today and may change.
+
+### Reads and errors
+
+| Guarantee | Why |
+| --- | --- |
+| **`read(n)` returns `n` bytes, unless the data ends or an error comes next.** `read(0)` returns `b""`, reads nothing and raises no data error | Python allows short reads anywhere, and code that parses a header with one `read(n)` breaks on them. Here a short read always means something |
+| **A read that reaches the end runs the checks**: the declared length, and every digest the archive stores for the member that archivey can compute. The read that delivers the last declared byte counts, so `read(member.size)` is checked | The caller has to be told by a call that can still act on it, without making an extra one |
+| **When a check fails, that read raises `CorruptionError` and returns none of its bytes.** Only `recover_partial_data=ALL` returns them, on a member stream from `open()` or `stream_members()`, and then the next read raises. For a stream whose length was not known, all bytes may have been returned already, and the next read raises | The last chunk is the last chance to stop. With no length, nothing says which chunk is the last |
+| **A `read()` to the end returns all of the data or raises.** The exception is again `recover_partial_data=ALL` on a member stream from `open()` or `stream_members()`: `stream.read()` returns what it has, and only the next read raises, so keep reading until `b""` or an error. `reader.read()`, and a stream from `open_stream()`, raise at every level | `data = stream.read()` is how most code reads a member, and it looks at nothing else |
+| **Data that ends early is delivered, then reported.** A sized read returns what there is, and the next read raises `TruncatedError` | The start of a cut file is worth having. Code that makes one sized read and stops has to compare the length |
+| **Reading in chunks gives the bytes before damaged compressed data first, the same ones for every chunk size**, on a source that can seek and with no seek by an index before it. (A failed check is the row above: it withholds the last chunk, whatever its size.) On a pipe the decoder step that fails can lose up to 64 KiB of output. A damaged bzip2 block gives none of its own bytes, on a pipe or in a file; the blocks before it are delivered. `recover_partial_data=OFF` gives up this work, and never changes the error | How much of a damaged file can be saved must not depend on a buffer size. A pipe cannot be read twice |
+| **The error stays.** After one of these errors every read that asks for bytes raises it again. A seek allows reading again, and the read that reaches the end raises again | A retry, or a seek back after a caught error, must not make a damaged member look complete |
+| **`close()` never raises an error about the data.** It can raise one about closing, such as an `OSError`. A caller who stops early gets no verdict and no error | `close()` runs in `finally` and `with`, where an error would hide the one that matters |
+| After a read that raised, `tell()` is the number of bytes the caller has received | A caller can note how far it got and go on from there |
+| **After any call that raised, the next read returns the bytes at `tell()` or raises.** That covers an error from the caller's own source, a seek that failed and an interrupt such as Ctrl-C. It never returns bytes from another place, and never calls good data damaged. When it can go on, and when it refuses, is [below](#3-after-an-error-or-an-interrupt) | A program tries a network read again, or runs a notebook cell again. Going on past a gap without a word is the one answer it cannot use |
+| **Damage and missing pieces raise archivey's own errors**, with the decoder's as `__cause__`: `CorruptionError`, `TruncatedError`, `UnsupportedFeatureError` for a valid feature archivey cannot decode, `ResourceLimitError` for a decoder over the memory limit, `PackageNotInstalledError` naming the package. An empty file opened as a compression format is `TruncatedError`, not an empty result (uuencode and Base64 are encodings, and an empty Base64 file is empty data) | One `except` serves every codec. "Damaged", "not supported" and "too big for my limits" lead to different actions |
+
+### Data that does not fit its declaration
+
+| Guarantee | Why |
+| --- | --- |
+| **A member never gives more bytes than its declared size.** One that decodes further raises `CorruptionError` | The declared size is what the caller, and the limits, planned for |
+| **Bytes left over inside a member's compressed data are an error**, `CorruptionError` from the read that reaches the end. Where the format itself allows several pieces, such as Zstandard or LZ4 frames and xz streams, they count as one. The exception, for DEFLATE under rapidgzip, is in [`docs/security.md`](../../docs/security.md) | Hidden bytes can be a second payload that another tool shows. 7-Zip fails such a member too |
+| Bytes after a compressed file's data are reported as `ARCHIVE_TRAILING_DATA`, and the data is returned | Nothing was misread, and real files are padded or appended to. `STRICT` raises on it |
+| A stored digest that archivey cannot compute is reported as `DIGEST_UNVERIFIABLE`, and the data is returned unchecked | A check that silently did not run looks like one that passed |
+
+### Seeks and the checks
+
+| Guarantee | Why |
+| --- | --- |
+| **A seek inside the data decodes nothing. The next read does the work**, and raises what it meets on the way. `seek(0, SEEK_END)` has to find the size, so it may decode, and may raise | Libraries seek several times before they read. Paying for each seek would decode the same data again and again |
+| **`seek(member.size)` and then `read(1)` tells whether a member is complete and correct**: `b""` when it is, the error when it is not | It is a common way to test a file, and must not pass a cut one |
+| **The checksum survives seeks that skip nothing**: a seek back, a seek forward through data that has to be decoded anyway, and a seek to the end. A jump that skips bytes pauses it, and the length is still checked. A read from position 0 to the end always runs every check | Code that moves around in a member still learns that it is damaged. After a jump the skipped bytes were not looked at, and `verified` says so |
+| The checksum covers the first pass over each byte. Bytes read again after a seek back are not checked again | Checking every pass would mean starting over from 0 |
+
+### `open_stream()`
+
+| Guarantee | Why |
+| --- | --- |
+| It returns a forward-only stream unless `seekable=True` | Seeking has a cost that most callers would pay for nothing |
+| **A compressed TAR gives the TAR bytes**, detected or named with `format=` | It is what `gzip.open` does, and `open_archive` reads the result |
+| Any other container raises `FormatDetectionError`, or `ArchiveyUsageError` when it was named with `format=` | There is no compression to remove, and returning the archive's own bytes would look like success |
+| `stream.diagnostics` holds what the stream reported, with no reader | A caller with one compressed file still wants to know about trailing data |
+
+## 1. The layers that make this true
+
+- **`DecompressorStream`** is the one decode engine. A codec plugs in a `Decoder`, which
+  never decides that a stream was cut: it arms the error at the end of its input
+  (`pending_error`), and the stream raises it once the bytes before it are gone.
+- **The member verifier** (`streams/verify.py`) sits above the decoder. It hashes from
+  position 0 up to a frontier, the furthest point reads have reached without a gap. A
+  read past a jump leaves the frontier where it was, and a seek back to it lets the hash
+  go on. It asks the layer below where a seek would resume (`nearest_resume_offset`), to
+  tell a gap that must be decoded from one that is jumped. A read past the end after a
+  jump reads the gap and one byte beyond the declared size, so an over-long member is
+  caught there too.
+- **`ArchiveStreamImpl`** translates errors, keeps the first verdict and raises a fresh
+  copy of it each time (`streams/kept_errors.py`). Keeping the raised instance would
+  keep its traceback, and with it the stream and a decoder process, until a garbage
+  collection.
+- **One short read from below is the end.** Nothing at this level asks again, because
+  that would pull a cut stream's error into the call that still has good bytes. The
+  `ArchiveSource` supplies full reads from any caller's object ([the full-count
+  rule](../guide/06-streams-and-codecs.md#the-full-count-rule)). [ADR
+  0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md) has the reasons
+  and what was rejected.
+- **A `read()` to the end of a member with a declared size loops in capped steps**, and
+  does not pass `-1` down. The cap is what stops an over-long member from filling
+  memory.
+
+One internal stream opts out of repeating its verdict: the codec stream under a
+random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's
+own views seek before each read, and repeating would drop the start of a cut member.
+
+## 2. How the bytes before damage are found
+
+A decoder call that fails gives no output, although it may have decoded most of its
+input.
+
+- **On a source that can seek**, the stream decodes again from the last seek point, down
+  to one output byte per call at the failing place. So calls can be large (up to 1 MiB
+  of output) and a clean read pays nothing.
+- **On a pipe**, each call gets input up to the next 64 KiB boundary and asks for at
+  most 64 KiB, which is the most that can be lost. gzip, zlib and DEFLATE lose nothing:
+  the decoder keeps a copy of its state from a little earlier and replays from it. That
+  needs `decompressobj.copy()`, so it is not done in a decoder process, nor on PyPy,
+  where the copy leaks.
+- **Decoders written here, and bzip3 and bzip2**, return what they decoded and raise
+  from the next call. The bzip2 decoder feeds `bz2` one block at a time and hands a
+  block out only after its CRC matched, because a damaged block comes out scrambled as a
+  whole. The held block counts against `max_decoder_memory`.
+- **`recover_partial_data`** turns the extra work off (`OFF`), or extends it to bytes
+  that failed a check (`ALL`). A compressed TAR's own stream always recovers, so members
+  before the damage read whole at every level. A resource limit, a raised diagnostic and
+  an error from the caller's callback are raised at once at every level.
+
+## 3. After an error or an interrupt
+
+**On a source that can seek**, the next read goes on. After an error of the source, the
+next feed first seeks to the first byte that the decoder was not given. A decoder that
+an interrupt stopped is never called again, because nobody knows what it had done: the
+next read decodes from the last seek point.
+
+**On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
+for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
+or the same error again when it was archivey's own, such as a nested archive that ends
+early. Two cases go on: a pipe that had nothing ready (its `read` returned `None`, which
+the caller sees as `BlockingIOError`), and a pipe that is archivey's own stream. A
+`BlockingIOError` that the source itself raises is not the first case, since a buffer
+over a pipe drops what it had gathered.
+
+**Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
+after an interrupt until the member is opened again, or a seek back restarts them.
+
+**rapidgzip's position can be lost.** Its decoder runs in a child process and moves back
+to where a failed read started. When it cannot, or when the caller's own source raised
+during a read or a seek, its position no longer matches what the caller received. That
+call raises its own error, and from then on `read`, `seek` and `tell()` raise
+`ReadError` naming the cause. `close()` works, and opening the member again gives a
+fresh stream. The alternative is to read on past a gap without saying so.
+
+rapidgzip also cannot say whether a stream that gave no output was empty or broken, so
+the first empty read of a bzip2 stream is decoded again by the standard library. Its
+other checks are on [`gzip.md`](../formats/gzip.md) §2.3 and
+[`bzip2.md`](../formats/bzip2.md) §2.3.
+
+## 4. Decisions
+
+- **Withhold the last chunk when the length is known, deliver it when it is not.**
+  Holding every chunk back by one would cost every reader a copy to protect the few that
+  have no length.
+- **No option checks a member before handing out its bytes.** It would have to hold the
+  whole member. A caller who needs that reads to memory or a temporary file first.
+- **Codec libraries are called only from the codec layer**, never from a format parser,
+  so these rules hold for every format. AES in core goes through one wrapper for the
+  same reason. A reader built on the public interface asks for `cryptography` with
+  `ReaderContext.require_library` and imports it itself.
+
+## 5. Verify
+
+```bash
+./scripts/test.sh tests/test_codecs.py tests/test_decode_prefix.py tests/test_bzip2_blocks.py \
+    tests/test_accelerator_corruption.py tests/test_invariants_reader_property.py
+```
+
+[`invariants.md`](../invariants.md) lists the rules that property tests hold (INV-4 to
+INV-8).
+
+## 6. References
+
+- Code: `internal/streams/decompressor_stream.py` · `internal/streams/verify.py` ·
+  `internal/streams/archive_stream.py` · `internal/streams/kept_errors.py` ·
+  `internal/streams/codecs/`
+- Rules:
+  [DR-3](../design-rules.md#dr-3-hidden-bytes-are-errors-inside-a-member-warnings-outside-it),
+  [DR-4](../design-rules.md#dr-4-unsupported-is-not-corrupt),
+  [DR-4a](../design-rules.md#dr-4a-the-integrity-guarantee-is-for-a-start-to-end-read),
+  [DR-5](../design-rules.md#dr-5-same-input-same-outcome)
