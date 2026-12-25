@@ -511,6 +511,42 @@ def test_an_extra_field_is_read_past() -> None:
         assert stream.read() == b"GOODEVIL"
 
 
+@pytest.mark.parametrize("size", [0, 4, 600, 100_000])
+def test_an_extra_field_hides_no_stored_metadata(size: int) -> None:
+    # The name, time and mode come before the field, and have a checksum of their own.
+    data = make_lzop(b"payload", name=b"orig.txt", mtime=1700000000, extra=bytes(size))
+    with open_archive(io.BytesIO(data)) as reader:
+        (member,) = reader.members()
+        assert reader.read(member) == b"payload"
+    assert member.raw_name == b"orig.txt"
+    assert member.extra["lzop.original_filename"] == "orig.txt"
+    assert member.modified == datetime.datetime.fromtimestamp(
+        1700000000, tz=datetime.UTC
+    )
+    assert member.mode == 0o644
+
+
+@pytest.mark.parametrize("size", [4, 600])
+def test_a_damaged_extra_field_hides_no_stored_metadata(size: int) -> None:
+    """Whether the field fits in the head that the listing peeks at changes nothing."""
+    # Longer than what the open peeks at, or the open would read it and raise.
+    payload = bytes(200_000)
+    data = bytearray(
+        make_lzop(payload, name=b"orig.txt", mtime=1700000000, extra=bytes(size))
+    )
+    # The field's first byte: after the header and the field's length.
+    data[len(make_lzop(b"", name=b"orig.txt"))] ^= 0xFF
+    source = io.BytesIO(bytes(data))
+    with open_archive(source, format="lzo", pipe=True) as reader:
+        for member, stream in reader.stream_members():
+            assert member.raw_name == b"orig.txt"
+            assert member.modified is not None
+            assert member.mode == 0o644
+            assert stream is not None
+            with pytest.raises(CorruptionError, match="extra field checksum"):
+                stream.read()
+
+
 @pytest.mark.parametrize("damage", ["length", "checksum"])
 def test_an_extra_field_with_a_bad_checksum_is_refused(damage: str) -> None:
     # A length that grows over the first block would otherwise swallow it: the next

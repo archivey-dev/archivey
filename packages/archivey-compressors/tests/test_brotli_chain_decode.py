@@ -17,6 +17,7 @@ import io
 import random
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 
 import archivey_compressors
 import pytest
@@ -27,7 +28,12 @@ from archivey_compressors.brotli_framing import (
     walk_chain,
 )
 
-from archivey import ArchiveyConfig, FormatDetectionError, detect_format
+from archivey import (
+    ArchiveyConfig,
+    FormatDetectionError,
+    FormatPolicy,
+    detect_format,
+)
 from archivey.config import ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.detection_cost import (
@@ -40,9 +46,9 @@ from archivey.internal.detection_workspace import (
     DETECTION_LIMIT,
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
 )
-from archivey.internal.streams.codecs import stream_codec_for_format
+from archivey.internal.streams.codecs import deps, stream_codec_for_format
 from archivey.internal.streams.codecs.base import ForwardProbeSample
-from archivey.types import StreamFormat
+from archivey.types import OptionalLibrary, StreamFormat
 from tests.conftest import requires
 from tests.detection_cost_util import within_budget
 from tests.streams_util import (
@@ -396,3 +402,32 @@ def test_a_finished_probe_does_not_fetch_optional_bytes() -> None:
     with ForwardProbeSample(available, 5000) as sample:
         sample.finished = lambda: True
         assert sample.read(1) == b""
+
+
+class _NeverLoaded(deps.LazyOptional):
+    """An installed package that the call's policy turns off."""
+
+    def load(self) -> ModuleType | None:
+        raise AssertionError("loaded a package the policy turns off")
+
+
+@pytest.mark.parametrize(
+    "data", [b"x", b"\x0b\x02\x80hello\x03"], ids=["text", "brotli"]
+)
+@pytest.mark.parametrize(
+    "library", [pytest.param(True, marks=requires("brotli")), False]
+)
+def test_the_probe_loads_no_library_the_policy_turns_off(
+    monkeypatch: pytest.MonkeyPatch, data: bytes, library: bool
+) -> None:
+    speedups = _NeverLoaded(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=True)
+    monkeypatch.setattr(deps, "archivey_speedups", speedups)
+    if not library:
+        monkeypatch.setattr(deps.brotli, "_present", False)
+    off = FormatPolicy(exclude_libraries={OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    source = io.BytesIO(data)
+    source.name = "plain.br"
+    found = detect_format(source, config=ArchiveyConfig(formats=off))
+    assert found.format.stream == StreamFormat("br")
+    probed = library and len(data) > 1
+    assert found.detected_by == ("content_probe" if probed else "extension")

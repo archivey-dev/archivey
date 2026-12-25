@@ -4,7 +4,9 @@ their own (``CodecEntry.package``)."""
 
 from __future__ import annotations
 
+import builtins
 import bz2
+import importlib
 import io
 import json
 import os
@@ -340,6 +342,56 @@ def is_toz(prefix):
         detect_format(io.BytesIO(toz(TEXT)), config=barred)
 
 
+PROBE = """
+import toz_condition
+from archivey.formats import DetectionConfidence
+
+
+def is_toz(prefix):
+    return DetectionConfidence.PROBABLE
+"""
+PROBE_MANIFEST = MANIFEST.replace(
+    'signatures = [{ offset = 0, hex = "544f5a0001" }]',
+    'probe = "toz_plugin.probe:is_toz"',
+)
+
+
+def _named(name: str) -> io.BytesIO:
+    source = io.BytesIO(toz(TEXT))
+    source.name = name
+    return source
+
+
+def test_a_probe_that_did_not_import_is_tried_again(
+    site: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _install(site, _package(PROBE_MANIFEST, more={"toz_plugin/probe.py": PROBE}))
+    for error in ("RuntimeError", "OSError"):
+        (site / "toz_condition.py").write_text(f"raise {error}('not now')")
+        importlib.invalidate_caches()
+        assert detect_format(_named("x.tzz")).detected_by == "extension"
+    levels = [r.levelname for r in caplog.records if "toz_plugin.probe" in r.message]
+    assert levels.count("WARNING") == 1
+    # Another size, so that no compiled file of the first is taken for it.
+    (site / "toz_condition.py").write_text("")
+    importlib.invalidate_caches()
+    assert detect_format(_named("x.tzz")).detected_by == "content_probe"
+
+
+def test_a_probe_does_not_run_without_a_library_the_codec_needs(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(builtins, RAN, ran, raising=False)
+    manifest = PROBE_MANIFEST + 'requires = ["toz_condition"]\n'
+    _install(site, _package(manifest, more={"toz_plugin/probe.py": PROBE}))
+    found = detect_format(_named("x.tzz"))
+    assert (found.format, found.detected_by) == (TOZ, "extension")
+    with pytest.raises(PackageNotInstalledError, match="toz_condition"):
+        open_archive(_named("x.tzz"))
+    assert ran == []
+
+
 NATIVE = """
 import bz2
 import os
@@ -670,6 +722,17 @@ def test_the_package_s_method_decodes_the_members(site: Path) -> None:
         pytest.raises(UnsupportedFeatureError, match="providers= does not list"),
     ):
         archive.read("a.txt")
+
+
+def test_providers_changes_no_availability(site: Path) -> None:
+    # What an install can read, and whose code a call may run, are two questions. The
+    # formats include the containers whose members a package's codec may decode.
+    _install(site, _package())
+    assert TOZ in list_supported_formats()
+    barred = _policy(providers={"archivey"})
+    for fmt in list_known_formats():
+        assert format_availability(fmt, config=barred) == format_availability(fmt)
+    assert list_supported_formats(config=barred) == list_supported_formats()
 
 
 @requires("archivey_legacy_formats")

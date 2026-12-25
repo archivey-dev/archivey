@@ -408,6 +408,7 @@ def _one_owner(
         found.version,
         "refused",
         f"{', '.join(others)} has a package {name!r} too",
+        manifest=found.manifest,
     )
 
 
@@ -524,7 +525,8 @@ def _exposes(dist: metadata.Distribution, package: str) -> bool:
     line = rf'^"?{re.escape(package)}(?:/|{module})'
     if re.search(line, record, re.MULTILINE | re.ASCII):
         return True
-    return ".pth," in record and _exposes_by_pth(dist, package)
+    # Without the comma after it: a file name with a comma in it is in quotes.
+    return ".pth" in record and _exposes_by_pth(dist, package)
 
 
 def _exposes_by_pth(dist: metadata.Distribution, package: str) -> bool:

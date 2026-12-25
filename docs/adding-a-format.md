@@ -1511,7 +1511,8 @@ raises. The open then raises the exception unchanged.
 
 `extension_aliases` adds other file extensions, and `probe` recognises a format that
 has no exact signature, as a format reader's `probe` does. A missing module in
-`requires` makes each format the codec is part of report `FormatSupport.NONE`.
+`requires` makes each format the codec is part of report `FormatSupport.NONE`, and the
+`probe` of an installed package's codec does not run.
 Registration refuses a `stream_format` that is not a `StreamFormat`, a name that a
 built-in format or another plugin uses (another case, or `-` for `_`, does not make it free), and
 an extension that is already claimed, `.tar.<value>` included.
