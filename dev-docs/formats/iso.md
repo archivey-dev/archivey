@@ -829,7 +829,7 @@ only as nested `.Z` streams, not as ISO.
 - [`pycdlib`](https://github.com/clalancette/pycdlib), the reader until 0.6.0 and the
   suite's image writer
 - Specs: [`format-iso`](../../openspec/specs/format-iso/spec.md) ·
-  [`format-detection`](../../openspec/specs/format-detection/spec.md)
+  [`topics/detection.md`](../topics/detection.md)
 - Code: `internal/backends/iso_reader.py` (reader, raw-sector refusal) ·
   `internal/backends/iso9660.py` (the ISO 9660, Joliet and Rock Ridge parser) ·
   `internal/backends/udf.py` (the UDF parser) ·

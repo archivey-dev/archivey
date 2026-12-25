@@ -315,12 +315,12 @@ refuses raises `ResourceLimitError`, which detection reads as "can't tell", not 
 this format": it records `content_probe` as `CAPABILITY_UNAVAILABLE` and reports
 `DETECTION_DECODER_LIMITED`. The shared machinery around the probes (the sample size,
 the whole-source re-check, the decode allowance, and the `format_unconfirmed` stamp on a
-probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.4 and §4.1.
+probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.6 and §4.1.
 
 Every match is then offered to the **inner-TAR probe** (`_probe_inner_tar`; its bounds are
 on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound is sized for
 bzip2, which emits no output until a whole block of up to 900 kB has been read. A pre-POSIX
-tar has no `ustar`, so a v7 tar inside gzip is reported as `GZ` even when named `.tar.gz`
+tar has no `ustar`, and its first header is recognised by its checksum instead
 ([`tar.md`](tar.md) §2.1).
 
 The extension is the last resort (`GUESS`): `.gz`, `.zz`, `.bz2`, `.xz`, `.lz`, `.lzma`,
@@ -766,7 +766,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 - Pages and specs:
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
   [`seeking.md`](../topics/seeking.md) ·
-  [`format-detection`](../../openspec/specs/format-detection/spec.md)
+  [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
   (codec descriptors, accelerators, probes) · `internal/streams/decompressor_stream.py`
   (the engine and seek table) · `internal/streams/archive_stream.py` (translation, rewind

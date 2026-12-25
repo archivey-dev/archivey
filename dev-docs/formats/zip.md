@@ -1669,7 +1669,7 @@ fixture would skip on every machine that matters and prove nothing about the ref
   encryption · §8 splitting and spanning · Appendix D CP437
 - Specs: [`format-zip`](../../openspec/specs/format-zip/spec.md) ·
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
-  [`format-detection`](../../openspec/specs/format-detection/spec.md)
+  [`topics/detection.md`](../topics/detection.md)
 - Code: `internal/backends/zip/reader.py` · `internal/backends/zip/forward_reader.py`
   and `internal/backends/zip/local_walk.py` (the forward pass) ·
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
