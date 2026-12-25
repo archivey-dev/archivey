@@ -27,6 +27,7 @@ from archivey.internal.streams.codecs import deps
 from archivey.internal.writing import zip as zip_writer
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, CompressionAlgorithm
 from archivey.writing import ArchiveWriter, create_archive
+from tests.conftest import run_7z
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,9 +77,7 @@ def _check_with_tools(path: Path, method: str) -> None:
         subprocess.run(["unzip", "-tq", path], check=True, capture_output=True)
     seven = shutil.which("7zz") or shutil.which("7z")
     if seven and method != "zstd":
-        run = subprocess.run(
-            [seven, "t", path], check=True, capture_output=True, text=True
-        )
+        run = run_7z(["t", str(path)], check=True, text=True, program=seven)
         assert "Warning" not in run.stdout
 
 

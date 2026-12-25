@@ -196,23 +196,23 @@ def coerce_overwrite(value: object, *, call: str) -> bool:
     return policy is OverwritePolicy.REPLACE
 
 
-def destination_path(dest: object, *, call: str) -> str | None:
-    """``dest`` as a path, or ``None`` for a stream. Anything else is refused."""
-    if isinstance(dest, (str, os.PathLike)):
-        check_path_not_empty(dest, call=call)
-        path = os.fspath(dest)
+def destination_path(value: object, *, call: str) -> str | None:
+    """``value`` as a path, or ``None`` for a stream. Anything else is refused."""
+    if isinstance(value, (str, os.PathLike)):
+        check_path_not_empty(value, call=call)
+        path = os.fspath(value)
         if isinstance(path, str):
             return path
-    elif isinstance(dest, io.TextIOBase):
+    elif isinstance(value, io.TextIOBase):
         raise _UsageTypeError(
             f"{call} needs a binary stream, but got a text one. Open the file with "
             f'"wb", or pass sys.stdout.buffer instead of sys.stdout.'
         )
-    elif not isinstance(dest, type) and callable(getattr(dest, "write", None)):
+    elif not isinstance(value, type) and callable(getattr(value, "write", None)):
         return None
     raise _UsageTypeError(
         f"{call} writes to a path or a writable binary stream, but got "
-        f"{describe_value(dest)}."
+        f"{describe_value(value)}."
     )
 
 

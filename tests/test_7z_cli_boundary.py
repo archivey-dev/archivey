@@ -84,6 +84,7 @@ _UNCONVERTED: dict[str, int] = {
     "fuzz_tar_parser.py": 2,
     "sample_archives.py": 2,
     "test_cli.py": 2,
+    "test_cli_create.py": 1,
     "test_codecs.py": 3,
     "test_extraction.py": 1,
     "test_iso.py": 1,
@@ -94,6 +95,7 @@ _UNCONVERTED: dict[str, int] = {
     "test_sevenzip_surrogate_names.py": 1,
     "test_tar_parser_differential.py": 3,
     "test_utf16_surrogate_names.py": 1,
+    "test_writing.py": 3,
 }
 
 

@@ -249,6 +249,9 @@ _REFUSALS_TESTED_ABOVE = {
     "archivey.internal.backends.zip.aes.WinZipAesDecryptStream",
 }
 _CLOSE_STATE_FIRST = {
+    "archivey.writing._CompressedStream": (
+        "assigns every field close() reads before it reads the output's name"
+    ),
     "archivey.internal.backends.arj_reader._Degarbled": (
         "__init__ only assigns _view and _key, so it cannot raise before close() reads them"
     ),

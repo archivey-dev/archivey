@@ -13,6 +13,7 @@ from archivey.cli.common import open_for_cli, reject_empty_path
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.filters import MemberSelection
+from archivey.cli.format import escape_member_name
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig
@@ -245,5 +246,8 @@ def run_convert(
 
         code = _write(output, options, sink, config, fill)
     for pattern in selection.unmatched_includes():
-        print(f"WARNING: pattern matched no member: {quoted(pattern)}", file=err)
+        print(
+            f"WARNING: pattern matched no member: {escape_member_name(pattern)}",
+            file=err,
+        )
     return code

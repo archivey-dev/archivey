@@ -27,6 +27,7 @@ from archivey.config import ExtractionLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.internal.writing import disk
 from archivey.writing import ArchiveWriter, create_archive
+from tests.conftest import run_7z
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -343,9 +344,7 @@ def test_tar_to_tar_and_zip(source_tar: Path) -> None:
 def test_7z_symlinks_keep_their_targets(tree: Path, tmp_path: Path) -> None:
     (tree / "link").symlink_to("a.txt")
     seven = shutil.which("7zz") or shutil.which("7z") or ""
-    subprocess.run(
-        [seven, "a", "-snl", tmp_path / "x.7z", tree], check=True, capture_output=True
-    )
+    run_7z(["a", "-snl", str(tmp_path / "x.7z"), str(tree)], check=True, program=seven)
     for fmt in FORMATS:
         data, _ = _convert(tmp_path / "x.7z", fmt)
         assert _read(data)["proj/link"] == (MemberType.SYMLINK, "a.txt")

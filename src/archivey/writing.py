@@ -22,16 +22,20 @@ import functools
 import io
 import os
 import warnings
+from collections.abc import Iterator, Mapping
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from os import PathLike
+from types import TracebackType
+from typing import Any, BinaryIO, Final, Literal, Self, TypeVar, cast
 
-from archivey.config import ArchiveyConfig
+from archivey.config import ArchiveyConfig, ExtractionLimits
 from archivey.cost import ListingCost
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
     MemberMetadataDroppedContext,
     MemberNotWrittenContext,
+    OnDiagnostic,
 )
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -49,13 +53,14 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.backends.zip.forward_reader import ZipForwardReader
 from archivey.internal.base_reader import BaseArchiveReader
-from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.diagnostics_collector import DiagnosticCollector, DiagnosticScope
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
 )
 from archivey.internal.overrides import override
+from archivey.internal.writing.backend import WriteBackend
 from archivey.internal.writing.destination import (
     coerce_overwrite,
     destination_path,
@@ -69,6 +74,7 @@ from archivey.internal.writing.disk import (
 )
 from archivey.internal.writing.encoders import (
     EncodedOutput,
+    Encoder,
     StoredEncoder,
     resolve_level,
     stream_encoder,
@@ -78,31 +84,18 @@ from archivey.internal.writing.tar import TarWriteBackend
 from archivey.internal.writing.transfer import Transfer
 from archivey.internal.writing.writer import MemberWriter, bytes_chunks, stream_chunks
 from archivey.internal.writing.zip import METHODS, ZipWriteBackend
-from archivey.reader import ForwardArchiveReader
+from archivey.reader import ArchiveStream, ForwardArchiveReader, MemberSelector
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
     ContainerFormat,
+    MemberFilter,
     MemberType,
     OnProblem,
     StreamFormat,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
-    from os import PathLike
-    from types import TracebackType
-    from typing import BinaryIO, Final, Self
-
-    from archivey.config import ExtractionLimits
-    from archivey.diagnostics import OnDiagnostic
-    from archivey.internal.diagnostics_collector import DiagnosticScope
-    from archivey.internal.writing.backend import WriteBackend
-    from archivey.internal.writing.encoders import Encoder
-    from archivey.reader import ArchiveStream, MemberSelector
-    from archivey.types import MemberFilter
 
 __all__ = ["ArchiveWriter", "create_archive", "create_stream"]
 
@@ -841,10 +834,10 @@ class _CompressedStream(io.BufferedIOBase):
     """What :func:`create_stream` returns."""
 
     def __init__(self, output: EncodedOutput) -> None:
-        self._output = output
         self._ended = False
         self._failure: BaseException | None = None
         self._size = 0
+        self._output = output
         self.name = output.destination.name
 
     @override
