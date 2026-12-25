@@ -119,8 +119,9 @@ class _PlacedSnapshots:
     (:meth:`expect_point_at`), and a snapshot due by ``SNAPSHOT_SPACING`` waits for an
     offset less than ``EXPECTED_SPACING`` ahead, which would otherwise get none.
 
-    An offset the decode had passed before the reader named it cannot get a snapshot.
-    It makes the next one come sooner instead (:meth:`expect_point` with ``None``):
+    An offset the decode had passed before the reader named it cannot get a snapshot
+    (:meth:`expect_point` with ``None``). While a named offset is still ahead, that
+    one gets the snapshot. With none ahead, the next snapshot comes sooner instead:
     at the first feed ``EXPECTED_SPACING`` after the last, wherever that feed starts.
     """
 
@@ -129,7 +130,8 @@ class _PlacedSnapshots:
     _last_snapshot: int
     # The output offset of a feed that starts where the reader will seek.
     _expected_here: int | None = None
-    # An offset behind the decode was named: the next snapshot comes sooner.
+    # An offset behind the decode was named: with no named offset ahead, the next
+    # snapshot comes sooner.
     _point_overdue = False
     _next_expected: int | None = None
 
@@ -155,7 +157,8 @@ class _PlacedSnapshots:
         """The spacing the next snapshot is due under, or ``None`` when none is due."""
         since = self._produced - self._last_snapshot
         if since >= EXPECTED_SPACING and (
-            self._point_overdue or self._expected_here == self._produced
+            (self._point_overdue and self._next_expected is None)
+            or self._expected_here == self._produced
         ):
             return EXPECTED_SPACING
         if since < SNAPSHOT_SPACING:

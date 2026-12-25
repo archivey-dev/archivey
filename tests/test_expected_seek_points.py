@@ -204,18 +204,34 @@ def test_tar_keeps_a_snapshot_at_each_large_members_header() -> None:
                 assert stream.read() == content
 
 
-@pytest.mark.parametrize("size", [8_000, 100_000, 150_000, 300_000])
-def test_tar_snapshots_sit_at_member_headers(size: int) -> None:
+def _mixed_sizes() -> list[int]:
+    rng = random.Random(7)
+    return [rng.choice([1_000, 200_000]) for _ in range(200)]
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        *([size] * (6_000_000 // size) for size in (8_000, 100_000, 150_000, 300_000)),
+        # One read of the walk covers several of these, so most headers are named
+        # after the decode passed them.
+        [1_000] * 6_000,
+        _mixed_sizes(),
+    ],
+    ids=["8000", "100000", "150000", "300000", "1000", "mixed"],
+)
+def test_tar_snapshots_sit_at_member_headers(sizes: list[int]) -> None:
     """A snapshot inside a member does not help opening it. Sizes that are not a
     multiple of the walk's reads, so no feed starts at a header by chance."""
-    data, members = _tar_gz([size] * (6_000_000 // size))
+    data, members = _tar_gz(sizes)
     headers = {header for header, _, _ in members}
     # Where the last member's data ends, the walk expects one more header.
-    headers.add(members[-1][1] + -(-size // 512) * 512)
+    end = members[-1][1] + -(-sizes[-1] // 512) * 512
+    headers.add(end)
     with archivey.open_archive(io.BytesIO(data), config=_OFF) as reader:
         list(reader.members())
         offsets = _snapshots(reader._stream)  # type: ignore[attr-defined]
-    assert len(offsets) >= 6_000_000 // (EXPECTED_SPACING + size) - 1
+    assert len(offsets) >= end // (EXPECTED_SPACING + max(sizes)) - 1
     assert set(offsets) <= headers
 
 
