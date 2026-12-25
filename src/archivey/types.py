@@ -480,7 +480,8 @@ class OptionalLibrary(OpenName):
     INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
     BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
-    """Brotli streams and 7z members."""
+    """Brotli streams and 7z members. archivey-speedups decodes them too, and is used
+    first when installed: turn off both to refuse Brotli."""
     LZ4: ClassVar[OptionalLibrary] = core_name("lz4")
     """LZ4 streams and 7z members."""
     BACKPORTS_ZSTD: ClassVar[OptionalLibrary] = core_name("backports.zstd")
@@ -508,10 +509,11 @@ class OptionalLibrary(OpenName):
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
     """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
-    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
-    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
-    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
-    and the LZFSE and LZVN of DMG images. The results are the same either way."""
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
+    (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
+    CRC-16 of LHA archives, and the LZFSE and LZVN of DMG images. The results are
+    the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]
@@ -887,8 +889,10 @@ class CreateSystem(Enum):
     The values are ZIP's "version made by" host numbers. Other formats map their own
     host field onto them:
 
-    - ZIP: any of these values, and ``UNKNOWN`` for a number not listed here. A pass
-      over a pipe leaves it ``None`` until it reaches the central directory.
+    - ZIP: any of these values except ``MVS``, and ``UNKNOWN`` for a number not listed
+      here. Info-ZIP on Windows writes MVS's number, 11, for NTFS, so it is reported as
+      ``WINDOWS_NTFS``. A pass over a pipe leaves it ``None`` until it reaches the
+      central directory.
     - RAR 1.5 to 4: ``FAT`` (MS-DOS), ``OS2_HPFS``, ``WINDOWS_NTFS``, ``UNIX``,
       ``MACINTOSH`` or ``BEOS``; ``UNKNOWN`` for any other host byte.
     - RAR5: ``WINDOWS_NTFS`` or ``UNIX``.

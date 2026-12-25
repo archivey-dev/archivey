@@ -15,16 +15,23 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
-- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
-  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
-  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
-  as the format its name gives (`.tar.bz2`).
+- Salvage mode reads a damaged `.bz2`, `.lz4`, multi-block `.xz`, multi-member `.gz` or
+  `.lz` (joined `.gz` files, BGZF, mgzip, `plzip`) or multi-frame `.zst` file past the
+  damage: each part that decodes again is listed as its own member
+  (`data.txt.segment-0002`), flagged `MEMBER_NAME_UNKNOWN`. A file whose first block is
+  damaged or lost opens too, as the format its name gives (`.tar.bz2`). A damaged
+  `.tar.gz`, `.tar.lz`, `.tar.zst` or `.tar.lz4` of several members, frames or blocks
+  lists the files after the damage, and one of a single member or frame is searched at
+  every byte, so damage that shifts the data no longer hides what follows.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -311,6 +318,12 @@ line. How to write the entry: see
   pyppmd. `backends_used` then names `archivey_speedups`, and
   `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
   that.
+- With archivey-speedups installed, Brotli decodes with its Rust decoder, at about the
+  speed of the `brotli` package, which is no longer needed then. It finds where the
+  Brotli data ends, so a `.br` file with other bytes after it reads from a pipe too, and
+  those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
+  `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
+  plugin asks for the decoder as `speedup("brotli")`.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does
