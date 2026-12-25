@@ -420,7 +420,7 @@ line. How to write the entry: see
 
 - Files of a `.deb` or makeself archive opened out of order no longer decode everything
   before them each time: 20 files of a 100 MB package in a random order went from 4 s to
-  0.1 s. A `--base64` or encrypted makeself payload reads as before.
+  0.1 s.
 - `import archivey` no longer imports any format's reader: they load on the first call
   that needs the format list (an open, `detect_format`, `format_availability`). The
   import loads about 90 fewer modules and takes about a third less time. A format

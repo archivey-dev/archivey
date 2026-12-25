@@ -155,8 +155,6 @@ def _forward(data: bytes) -> ForwardStream:
 
 
 def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
-    from archivey.formats import _view_of_taken
-
     data = bytes(range(256)) * 40
     rng = random.Random(6)
     for _ in range(200):
@@ -169,14 +167,12 @@ def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
         seen: list[bytes] = []
         watched = take_watched(forward, size, seen.append, unread=unread)
         assert watched is not None
-        taken, finish = watched
-        view = _view_of_taken(taken) if rng.random() < 0.7 else taken
+        view, finish = watched
         for _ in range(rng.randrange(6)):
-            if view is not taken and rng.random() < 0.5:
+            if rng.random() < 0.5:
                 view.seek(rng.randrange(size + 1))
             view.read(rng.randrange(size + 1))
-        if view is not taken:
-            view.close()
+        view.close()
         finish()
         assert b"".join(seen) == data[start : start + size]
         assert forward.read(5) == data[start + size : start + size + 5]

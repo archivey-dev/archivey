@@ -40,13 +40,16 @@ makeself refuses to run then. Handbook page: ``dev-docs/formats/makeself.md``.
 from __future__ import annotations
 
 import binascii
+import functools
 import hashlib
 import io
 import re
 import typing
+from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol
+from operator import itemgetter
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol, cast
 
 from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
 from archivey.exceptions import (
@@ -68,7 +71,7 @@ from archivey.formats import (
     SequentialReader,
     SpanningCheck,
 )
-from archivey.internal.watched_take import take_watched
+from archivey.internal.watched_take import over_taken, take_watched
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
@@ -87,6 +90,8 @@ else:
 MAGIC = b"#!/bin/sh\n# This script was generated using Makeself "
 _CHUNK = 16 * 1024
 _READ_SIZE = 64 * 1024
+# How far apart, in decoded bytes, the places a seek in base64 text can start from are.
+_NOTE_SPACING = 256 * 1024
 
 # A function definition at the start of a line ends the variable block.
 _FUNCTION = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*\(\)[ \t]*")
@@ -284,56 +289,70 @@ class MakeselfReader(SequentialReader):
                 if digests.hashers
                 else None
             )
-            if header.encoding is None:
-                # On a seekable source the TAR reader reads the file's own bytes,
-                # with random access, so a member opened out of order is reached
-                # through the compression's restart points (``open_nested``).
-                watched = take_watched(
-                    stream, size, digests.update, unread=len(pending.data)
-                )
-                if watched is not None:
-                    pending.data = b""
-                    taken, finish = watched
-                    for span in self._context.open_nested(taken, inner):
-                        if check is not None:
-                            check.cover(span.member)
-                        yield span
-                    if check is not None:
-                        finish()
-                        self._conclude(check, header, index, digests)
-                    continue
-            payload = _Payload(pending, stream, size, digests.hashers, index)
-            data: BinaryIO = io.BufferedReader(payload, _READ_SIZE)
-            if header.encoding == "base64" or (
-                header.cipher is not None and header.cipher.armored
-            ):
-                data = io.BufferedReader(_Base64Reader(data, index), _READ_SIZE)
-            unlocked: PasswordConfirmVerdict | None = None
-            if header.cipher is not None:
-                decrypted, unlocked = yield from self._decrypt(
-                    data, header.cipher, header.compressor, index
-                )
-                data = io.BufferedReader(decrypted, _READ_SIZE)
-            for span in self._context.open_nested(data, inner):
-                if check is not None:
-                    # The digests cover the stored bytes: with them intact, the
-                    # decrypted files are right only under the right key, which a
-                    # CONFIRMED unlock alone proves.
-                    check.cover(
-                        span.member,
-                        proves_data=unlocked
-                        in (None, PasswordConfirmVerdict.CONFIRMED),
+            # On a seekable source the TAR reader reads the file's own bytes, through
+            # the layers below if any, with random access: a member opened out of order
+            # is reached through the compression's restart points (``open_nested``).
+            watched = take_watched(
+                stream, size, digests.update, unread=len(pending.data)
+            )
+            payload: _Payload | None = None
+            data: BinaryIO
+            if watched is not None:
+                pending.data = b""
+                data = stored = watched[0]
+            else:
+                payload = _Payload(pending, stream, size, digests.hashers, index)
+                data = stored = io.BufferedReader(payload, _READ_SIZE)
+            # The layer nearest the TAR, when there is one.
+            top: _DecodeLayer | None = None
+            try:
+                if header.encoding == "base64" or (
+                    header.cipher is not None and header.cipher.armored
+                ):
+                    top = _Base64Reader(data, index)
+                    data = io.BufferedReader(top, _READ_SIZE)
+                unlocked: PasswordConfirmVerdict | None = None
+                if header.cipher is not None:
+                    top, unlocked = yield from self._decrypt(
+                        data, header.cipher, header.compressor, index
                     )
-                if unlocked is not None:
-                    span.member.is_encrypted = True
-                    span = span._replace(unlocked=unlocked)
-                yield span
-            # To the end of every layer, so a base64 or openssl end is checked
-            # whatever the TAR reader above read.
-            while data.read(_READ_SIZE):
-                pass
-            payload.drain()
+                    data = io.BufferedReader(top, _READ_SIZE)
+                if watched is not None and top is not None:
+                    data = top.under_tar(stored)
+                for span in self._context.open_nested(data, inner):
+                    if check is not None:
+                        # The digests cover the stored bytes: with them intact, the
+                        # decrypted files are right only under the right key, which a
+                        # CONFIRMED unlock alone proves.
+                        check.cover(
+                            span.member,
+                            proves_data=unlocked
+                            in (None, PasswordConfirmVerdict.CONFIRMED),
+                        )
+                    if unlocked is not None:
+                        span.member.is_encrypted = True
+                        span = span._replace(unlocked=unlocked)
+                    yield span
+                # To the end of every layer, so a base64 or openssl end is checked
+                # whatever the TAR reader above read.
+                if watched is None:
+                    while data.read(_READ_SIZE):
+                        pass
+                elif top is not None:
+                    top.check_to_end()
+            except CorruptionError as e:
+                # Where a layer's damage ended the TAR, that is the error.
+                if top is None or top.damage is None or top.damage is e:
+                    raise
+                raise top.damage from e
+            finally:
+                if watched is not None:
+                    stored.close()
+            if payload is not None:
+                payload.drain()
             if check is not None:
+                if watched is not None:
+                    watched[1]()
                 self._conclude(check, header, index, digests)
         self._check_end(pending, stream)
 
@@ -394,7 +413,7 @@ class MakeselfReader(SequentialReader):
             return None, PasswordConfirmVerdict.REJECTED
 
         key, verdict = yield NeedsPassword(f"makeself payload {index + 1}", check)
-        return _OpenSSLReader(data, _decryptor(key), probe, index), verdict
+        return _OpenSSLReader(data, key, len(head), probe, index), verdict
 
     # The header ---------------------------------------------------------------------
 
@@ -1277,116 +1296,254 @@ def _read_up_to(data: BinaryIO, size: int) -> bytes:
 
 
 class _DecodeLayer(io.RawIOBase):
-    """A layer under a payload's TAR whose damage is raised again on every later
-    read: a reader above may take the first raise as a diagnostic (gzip past the TAR's
-    end-of-archive marker), and the walk's drain must still see it."""
+    """A layer under a payload's TAR, which seeks where the stream under it does.
 
-    _damage: CorruptionError | None = None
+    ``damage`` is what decoding met last. It is raised again on every later read: a
+    reader above may take the first raise as a diagnostic (gzip past the TAR's
+    end-of-archive marker), and the walk's own read to the end must still see it.
+
+    Under a TAR reader with random access (``under_tar``) the data ends there instead,
+    until ``check_to_end``."""
+
+    _ends_at_damage = False
+
+    def __init__(self, raw: BinaryIO, at: int) -> None:
+        self._raw = raw
+        # The offset in ``raw`` this decodes on from. Kept here, so that a read of
+        # ``raw`` that raised leaves nothing to undo.
+        self._raw_at = at
+        self._seeks = raw.seekable()
+        self._pos = 0
+        # Decoded bytes from ``_pos`` on: a view, so that dropping some copies none.
+        self._out = memoryview(b"")
+        self._ended = False
+        self.damage: CorruptionError | None = None
 
     @override
     def readable(self) -> bool:
         return True
 
     @override
-    def readinto(self, buffer: Any) -> int:
-        if self._damage is not None:
-            raise self._damage
-        try:
-            return self._fill(buffer)
-        except CorruptionError as e:
-            self._damage = e
-            raise
+    def seekable(self) -> bool:
+        return self._seeks
 
-    def _fill(self, buffer: Any) -> int:
+    @override
+    def tell(self) -> int:
+        return self._pos
+
+    @override
+    def readinto(self, buffer: Any) -> int:
+        self._fill()
+        data = self._out[: len(buffer)]
+        self._drop(len(data))
+        buffer[: len(data)] = data
+        return len(data)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if not self._seeks:
+            raise io.UnsupportedOperation("seek")
+        if whence == io.SEEK_END:
+            self._move(self._go_near_end)
+            while self._fill():
+                self._drop(len(self._out))
+            offset += self._pos
+        elif whence == io.SEEK_CUR:
+            offset += self._pos
+        if offset < 0:
+            raise ValueError(f"negative seek position {offset}")
+        if not self._pos <= offset <= self._pos + len(self._out):
+            self._move(functools.partial(self._go_near, offset))
+        while self._pos < offset and self._fill():
+            self._drop(min(offset - self._pos, len(self._out)))
+        # Past the end when that came first: reads there give nothing.
+        self._pos = offset
+        return offset
+
+    def under_tar(self, stored: BinaryIO) -> BinaryIO:
+        """This over ``stored``, for ``open_nested`` to read with random access."""
+        self._ends_at_damage = True
+        return over_taken(stored, cast("BinaryIO", self), lambda: self.damage)
+
+    def check_to_end(self) -> None:
+        """Decode all that no read or seek decoded yet, and raise the damage in it."""
+        self._ends_at_damage = False
+        self.seek(0, io.SEEK_END)
+
+    def _move(self, go: Callable[[], None]) -> None:
+        try:
+            go()
+        except CorruptionError as e:
+            # In a layer below.
+            self._out = memoryview(b"")
+            self.damage = e
+        else:
+            self.damage = None
+
+    def _fill(self) -> bool:
+        """Decode on until there is output; ``False`` at the end."""
+        if self.damage is None:
+            try:
+                while not self._out and not self._ended:
+                    self._out = memoryview(self._decode_on())
+            except CorruptionError as e:
+                self.damage = e
+        if self.damage is not None:
+            if self._ends_at_damage:
+                return False
+            raise self.damage
+        return bool(self._out)
+
+    def _drop(self, n: int) -> None:
+        self._out = self._out[n:]
+        self._pos += n
+
+    def _read_raw(self) -> bytes:
+        if self._seeks:
+            self._raw.seek(self._raw_at)
+        data = self._raw.read(_READ_SIZE)
+        self._raw_at += len(data)
+        return data
+
+    def _decode_on(self) -> bytes:
+        """The output of the next of ``raw``, maybe none; sets ``_ended``."""
+        raise NotImplementedError
+
+    def _go_near(self, target: int) -> None:
+        """Move to a place at or before ``target`` that decoding can start at, or to
+        the end if that is before ``target``. After ``damage`` it is a place before
+        the damage."""
+        raise NotImplementedError
+
+    def _go_near_end(self) -> None:
+        """Move on so that decoding to the end checks all that was not decoded yet."""
         raise NotImplementedError
 
 
 class _OpenSSLReader(_DecodeLayer):
     """A payload's ``openssl enc`` output decrypted: AES-256-CBC, then the PKCS#7
-    padding taken off the last block."""
+    padding taken off the last block. ``first`` is the ciphertext already read of
+    ``raw``, from offset ``start``.
+
+    CBC decrypts from any block, with the encrypted block before it as the IV."""
 
     def __init__(
-        self, raw: BinaryIO, decryptor: _Decryptor, first: bytes, index: int
+        self, raw: BinaryIO, key: _Key, start: int, first: bytes, index: int
     ) -> None:
-        self._raw = raw
-        self._decryptor = decryptor
+        super().__init__(raw, start + len(first))
+        self._key = key
+        self._start = start
         self._index = index
-        self._first: bytes | None = first
+        self._decryptor = _decryptor(key)
         # The last decrypted block, held back until the end shows it is the last.
-        self._held = b""
-        self._out = b""
-        self._ended = False
+        self._held = self._decryptor.update(first)
 
     @override
-    def _fill(self, buffer: Any) -> int:
-        while not self._out and not self._ended:
-            if self._first is not None:
-                chunk, self._first = self._first, None
-            else:
-                chunk = self._raw.read(_READ_SIZE)
-            if chunk:
-                plain = self._held + self._decryptor.update(chunk)
-                cut = max(0, len(plain) - _AES_BLOCK)
-                self._out, self._held = plain[:cut], plain[cut:]
-                continue
-            self._ended = True
-            try:
-                last = self._held + self._decryptor.finalize()
-            except ValueError as e:
-                raise TruncatedError(
-                    f"makeself payload {self._index + 1}: its openssl data ends "
-                    "part-way through a block"
-                ) from e
-            pad = last[-1] if last else 0
-            if not 1 <= pad <= _AES_BLOCK or last[-pad:] != bytes([pad]) * pad:
-                raise CorruptionError(
-                    f"makeself payload {self._index + 1}: its openssl padding is "
-                    "damaged"
-                )
-            self._out = last[:-pad]
-        data = self._out[: len(buffer)]
-        self._out = self._out[len(data) :]
-        buffer[: len(data)] = data
-        return len(data)
+    def _decode_on(self) -> bytes:
+        chunk = self._read_raw()
+        if chunk:
+            plain = self._held + self._decryptor.update(chunk)
+            cut = max(0, len(plain) - _AES_BLOCK)
+            self._held = plain[cut:]
+            return plain[:cut]
+        try:
+            last = self._held + self._decryptor.finalize()
+        except ValueError as e:
+            raise self._cut() from e
+        pad = last[-1] if last else 0
+        if not 1 <= pad <= _AES_BLOCK or last[-pad:] != bytes([pad]) * pad:
+            raise CorruptionError(
+                f"makeself payload {self._index + 1}: its openssl padding is damaged"
+            )
+        self._ended = True
+        return last[:-pad]
+
+    def _cut(self) -> TruncatedError:
+        return TruncatedError(
+            f"makeself payload {self._index + 1}: its openssl data ends part-way "
+            "through a block"
+        )
+
+    @override
+    def _go_near(self, target: int) -> None:
+        block = target // _AES_BLOCK
+        at = self._start + block * _AES_BLOCK
+        iv = self._key.iv
+        if block:
+            self._raw.seek(at - _AES_BLOCK)
+            # With a byte of the block to decrypt: there is none past the last.
+            iv = _read_up_to(self._raw, _AES_BLOCK + 1)
+        self._ended = 0 < block and len(iv) <= _AES_BLOCK
+        if not self._ended:
+            self._decryptor = _decryptor(self._key._replace(iv=iv[:_AES_BLOCK]))
+        self._raw_at = at
+        self._pos = block * _AES_BLOCK
+        self._held = b""
+        self._out = memoryview(b"")
+
+    @override
+    def _go_near_end(self) -> None:
+        size = self._raw.seek(0, io.SEEK_END) - self._start
+        if size % _AES_BLOCK:
+            raise self._cut()
+        self._go_near(size - _AES_BLOCK)
 
 
 class _Base64Reader(_DecodeLayer):
     """A base64 payload decoded as ``base64 -d -i`` decodes it: bytes outside the
     alphabet (line breaks) are skipped, and text after a padded group of four is
-    decoded on, as the start of more base64."""
+    decoded on, as the start of more base64.
+
+    Since anything may be skipped, no offset tells where the text of another is. The
+    reader notes both about every ``_NOTE_SPACING`` as it decodes, and a seek goes on
+    from the last note before its target, so all text before the last note was decoded.
+    """
 
     def __init__(self, raw: BinaryIO, index: int) -> None:
-        self._raw = raw
+        super().__init__(raw, 0)
         self._index = index
         self._carry = b""
-        self._out = b""
+        # The offset here, the offset in ``raw``, and ``_carry`` there.
+        self._notes = [(0, 0, b"")]
+
+    @override
+    def _decode_on(self) -> bytes:
+        chunk = self._read_raw()
+        if not chunk:
+            if self._carry:
+                raise CorruptionError(
+                    f"makeself payload {self._index + 1}: its base64 text ends "
+                    "part-way through a group of four characters"
+                )
+            self._ended = True
+            return b""
+        text = self._carry + chunk.translate(None, _NOT_BASE64)
+        whole = len(text) - len(text) % 4
+        try:
+            out = _decode_base64(text[:whole])
+        except binascii.Error as e:
+            raise CorruptionError(
+                f"makeself payload {self._index + 1} is not valid base64"
+            ) from e
+        self._carry = text[whole:]
+        end = self._pos + len(out)
+        if self._seeks and end - self._notes[-1][0] >= _NOTE_SPACING:
+            self._notes.append((end, self._raw_at, self._carry))
+        return out
+
+    @override
+    def _go_near(self, target: int) -> None:
+        note = self._notes[bisect_right(self._notes, target, key=itemgetter(0)) - 1]
+        if self.damage is None and note[0] <= self._pos <= target:
+            # Decoding on is no further.
+            return
+        self._pos, self._raw_at, self._carry = note
+        self._out = memoryview(b"")
         self._ended = False
 
     @override
-    def _fill(self, buffer: Any) -> int:
-        while not self._out and not self._ended:
-            chunk = self._raw.read(_READ_SIZE)
-            if not chunk:
-                self._ended = True
-                if self._carry:
-                    raise CorruptionError(
-                        f"makeself payload {self._index + 1}: its base64 text ends "
-                        "part-way through a group of four characters"
-                    )
-                break
-            text = self._carry + chunk.translate(None, _NOT_BASE64)
-            whole = len(text) - len(text) % 4
-            self._carry = text[whole:]
-            try:
-                self._out = _decode_base64(text[:whole])
-            except binascii.Error as e:
-                raise CorruptionError(
-                    f"makeself payload {self._index + 1} is not valid base64"
-                ) from e
-        data = self._out[: len(buffer)]
-        self._out = self._out[len(data) :]
-        buffer[: len(data)] = data
-        return len(data)
+    def _go_near_end(self) -> None:
+        self._go_near(self._notes[-1][0])
 
 
 def _decode_base64(text: bytes) -> bytes:
