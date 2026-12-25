@@ -216,11 +216,16 @@ class Natives:
     """Builds native decoder objects in this process, or in child processes when
     ``isolated``. A shared instance per mode: :data:`IN_PROCESS`, :data:`ISOLATED`.
     ``stream`` stands for the one stream an isolated instance decodes
-    (``DecoderChild``'s ``stream``), ``None`` for the shared ones."""
+    (``DecoderChild``'s ``stream``), ``None`` for the shared ones.
+    ``trial`` says that it builds the decoders of a search (``DecoderChild``'s
+    ``trial``)."""
 
-    def __init__(self, *, isolated: bool, stream: object | None = None) -> None:
+    def __init__(
+        self, *, isolated: bool, stream: object | None = None, trial: bool = False
+    ) -> None:
         self.isolated = isolated
         self._stream = stream
+        self._trial = trial
 
     @override
     def __repr__(self) -> str:
@@ -244,7 +249,13 @@ class Natives:
             raise isolation_error(reason)
         try:
             return DecoderChild(
-                codec, args, kwargs, known=known, reuse=reuse, stream=self._stream
+                codec,
+                args,
+                kwargs,
+                known=known,
+                reuse=reuse,
+                stream=self._stream,
+                trial=self._trial,
             )
         except DecoderChildStartError as exc:
             raise isolation_error(str(exc)) from exc
@@ -330,9 +341,17 @@ ISOLATED = Natives(isolated=True)
 
 def natives_for(isolation: ProcessIsolation, stream: object | None = None) -> Natives:
     """The :class:`Natives` for a ``process_isolation`` setting, and for the one stream
-    ``stream`` stands for when that is set (``StreamConfig.child_stream``). An idle child
-    keeps ``stream`` after its decoder is released, so pass a bare ``object()``: anything
-    that leads to a source would keep a closed archive's source alive."""
+    ``stream`` stands for when that is set (``StreamConfig.child_stream``). An idle
+    child keeps ``stream`` after its decoder is released, so pass a bare ``object()``:
+    anything that leads to a source would keep a closed archive's source alive."""
     if isolation is not ProcessIsolation.NATIVE_DECODERS:
         return IN_PROCESS
     return ISOLATED if stream is None else Natives(isolated=True, stream=stream)
+
+
+def natives_for_trials(isolation: ProcessIsolation) -> Natives:
+    """The :class:`Natives` for one search that decodes at many candidate offsets of
+    one archive, most of which fail (``DecoderChild``'s ``trial``)."""
+    if isolation is not ProcessIsolation.NATIVE_DECODERS:
+        return IN_PROCESS
+    return Natives(isolated=True, stream=object(), trial=True)

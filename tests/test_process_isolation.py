@@ -9,8 +9,10 @@ cannot write (Deflate64, PPMd, BCJ filters).
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
+import lzma
 import random
 import warnings
 import zipfile
@@ -45,7 +47,7 @@ from tests.isolation_util import (
 )
 from tests.salvage_util import with_salvage
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
-from tests.sevenzip_salvage_util import next_header_span, write_7z
+from tests.sevenzip_salvage_util import fix_start_crc, next_header_span, write_7z
 from tests.streams_util import (
     NonSeekableBytesIO,
     make_multi_member_lzip,
@@ -362,6 +364,44 @@ def test_a_zip_member_of_any_size_decodes_in_a_child(
     with open_archive(source, pipe=piped, config=ISOLATED_CONFIG) as archive:
         read = {m.name: s.read() for m, s in archive.stream_members() if s is not None}
     assert read == {"a.bin": content, "b.bin": content}
+
+
+def test_a_7z_salvage_search_of_failing_candidates_starts_one_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each candidate here passes the header checks and fails to decode, as a file can
+    be crafted to do: the search must not start a process for each."""
+    rng = random.Random(3)
+    head = bytearray(write_7z({"a": b"a" * 50})[:32])
+    head[12:20] = (1 << 30).to_bytes(8, "little")  # the end header is past the end
+    filters = [{"id": lzma.FILTER_LZMA2, "dict_size": 4096}]
+    candidates: list[bytes] = []
+    while len(candidates) < 40:
+        chunk = b"\xe0\x00\x0f\x00\x1f\x5d\x00" + rng.randbytes(31)
+        with contextlib.suppress(lzma.LZMAError):
+            lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=filters).decompress(chunk)
+            continue
+        candidates.append(chunk)
+    # The junk byte first: the search, not the walk, meets the candidates.
+    data = fix_start_crc(bytes(head)) + b"\x07" + b"".join(candidates)
+    decoder_child.POOL.close_idle()
+    started: list[object] = []
+    init = decoder_child._Process.__init__
+
+    def count(self: decoder_child._Process) -> None:
+        started.append(self)
+        init(self)
+
+    monkeypatch.setattr(decoder_child._Process, "__init__", count)
+    made = _keep_every_child(monkeypatch)
+    config = with_salvage(ISOLATED_CONFIG)
+    with (
+        open_archive(io.BytesIO(data), config=config) as archive,
+        pytest.raises(ArchiveyError),
+    ):
+        list(archive)
+    assert len(made) >= len(candidates)
+    assert len(started) == 1
 
 
 def test_the_7z_salvage_search_decodes_in_a_child(

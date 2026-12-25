@@ -261,8 +261,9 @@ tiny member declaring a large model does not write all of it (`ARCHIVEY.md` ther
 
 Brotli's codec is a handler on the public interface, so it asks with
 `call.speedup("brotli")` and decodes with the `brotli` package when the answer is
-`None`. Core's hint for it (`codec_hints.py`, `speedup_runs`) asks `kernels.brotli` too: either
-package is enough to read the format, and `backends_used` names the one that decoded.
+`None`. Core's hint for it (`codec_hints.py`, `speedup_runs`) asks `kernels.brotli` too:
+either package is enough to read the format, and `backends_used` names the one that
+decoded.
 
 The kernel is `brotli-decompressor`, unpatched, from crates.io. It runs at about the
 package's speed. It is here because it says where a stream ends, which the package

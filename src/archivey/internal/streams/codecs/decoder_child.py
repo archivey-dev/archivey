@@ -132,6 +132,10 @@ class _Process:
         inherits the pipes, and must not write to them or reap the child."""
         return self.pid == os.getpid()
 
+    def served_only(self, stream: object | None) -> bool:
+        """Whether every decoder this child served belonged to ``stream``."""
+        return stream is not None and self.stream is stream and self.served == 1
+
     def alive(self) -> bool:
         return self.owned() and self.proc.poll() is None
 
@@ -367,6 +371,11 @@ class DecoderChild:
     for the error raised when a fresh child is needed part-way and none can start.
     ``stream`` stands for the stream this decoder decodes a part of: decoders built one
     after another with the same object count as one toward ``MAX_DECODERS_PER_CHILD``.
+    ``trial`` is for a search that builds a decoder per candidate of one ``stream`` and
+    expects most to fail: an error in ``known`` is the library's answer about the data,
+    so the child goes on to the next candidate, and in a child that served nothing but
+    this stream it is taken without the re-run below. Otherwise every failed candidate
+    would cost a new process or two, and hostile input chooses how many fail.
 
     A child that served earlier decoders may carry damage one of them left without
     crashing, so its crash or error is not blamed on this decoder at once: the decoder
@@ -403,9 +412,11 @@ class DecoderChild:
         setting: str = "NATIVE_DECODERS",
         native_errors: frozenset[str] = frozenset(),
         stream: object | None = None,
+        trial: bool = False,
     ) -> None:
         self._codec = codec
         self._stream = stream
+        self._trial = trial
         self._setting = setting
         message: tuple[Any, ...] = (codec, args, kwargs or {})
         self._open_message = marshal.dumps(message)
@@ -433,7 +444,7 @@ class DecoderChild:
         self._holder = [_Lease(process, reuse, stream)]
         self._finalizer = weakref.finalize(self, _release, self._holder)
         try:
-            if process.served:
+            if process.served and not (trial and process.served_only(stream)):
                 self._log = []
             try:
                 self._open()
@@ -587,8 +598,10 @@ class DecoderChild:
         if reply != OK:
             if self._log is not None:
                 return self._rerun_fresh(tag, arg, parts)
-            self._lease.reusable = False
-            raise rebuild_error(output, self._known, native=self._native_errors)
+            exc = rebuild_error(output, self._known, native=self._native_errors)
+            if not (self._trial and isinstance(exc, tuple(self._known.values()))):
+                self._lease.reusable = False
+            raise exc
         self._state = state
         if self._log is not None:
             self._log.append((tag, arg, parts, zlib.crc32(output)))

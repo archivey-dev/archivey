@@ -172,7 +172,7 @@ from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
 )
-from archivey.internal.streams.codecs.isolated import natives_for
+from archivey.internal.streams.codecs.isolated import natives_for_trials
 from archivey.internal.streams.crypto import _AesCbcTruncatedError, note_crypto_use
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
 from archivey.internal.streams.kept_errors import without_frames
@@ -1438,9 +1438,7 @@ class SevenZipReader(BaseArchiveReader):
         cap = DecoderCap(
             self._config.decoder_limits,
             self._usage,
-            # One object for the search's many trial decoders, so that a child counts
-            # them as one (``StreamConfig.child_stream``).
-            natives_for(self._config.process_isolation, stream=object()),
+            natives_for_trials(self._config.process_isolation),
         )
         max_members = self._config.listing_limits.max_members
         walk = walk_packed_area(

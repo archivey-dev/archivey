@@ -1409,8 +1409,12 @@ Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block i
 standard library engine (the feed up to the block marker, which returns the block, and
 one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
 (671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
-of the block magic inside block data costs the same feed and drain. All of these are
-linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
+of the block magic inside block data costs the same feed and drain. A 7z salvage search
+tries a decoder at each offset that could start a stream or a header, in one child for the
+whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
+against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
+0.16 ms an offset, so a file crafted for that costs at most about 140 s against 7 s. All
+of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
 demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
 Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
 walks a BGZF file's members. Both scans are linear but run one Python step per table

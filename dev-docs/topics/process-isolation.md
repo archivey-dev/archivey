@@ -99,11 +99,12 @@ setting is `NONE`.
 A few decodes happen outside the codec layer, and follow the same setting:
 
 - A deflate block that a reader or a detection check decodes whole goes through
-  `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look into
-  it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
+  `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look
+  into it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
 - The ZIP shortcut that inflates a small member in one call is not used under
   `NATIVE_DECODERS`. The member takes the normal path.
-- The trial decodes of the 7z salvage search take their decoders from the same `Natives`.
+- The trial decodes of the 7z salvage search take their decoders from
+  `natives_for_trials`, which keeps one child for the whole search (§2.2).
 
 A direct call to `zlib`, `bz2` or `lzma` on archive data breaks the promise of
 `NATIVE_DECODERS`. `refuse_decoders_in_this_process` (`tests/isolation_util.py`) makes a
@@ -136,7 +137,11 @@ children are reused across archives.
 **Reuse, and the bounds on it** (constants at the top of `decoder_child.py`):
 
 - A closed decoder gives its child back when it ended cleanly. A decoder that reported an
-  error, died, or was interrupted ends its child instead.
+  error, died, or was interrupted ends its child instead. The exception is a search that
+  tries a decoder at many offsets of one archive (`natives_for_trials`, the 7z salvage
+  search): there the library's own error is the expected answer, so the child goes on to
+  the next offset. Hostile input would otherwise start a process or two for each
+  failure.
 - The pool keeps at most `MAX_IDLE` idle children. More are ended.
 - A child is ended after `MAX_DECODERS_PER_CHILD` decoders. A fault that corrupts memory
   without crashing at once could surface on a later decoder; the bound limits how long
