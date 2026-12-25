@@ -7,12 +7,15 @@ from __future__ import annotations
 import bz2
 import io
 import json
+import ntpath
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import zipimport
 from collections.abc import Iterator, Mapping
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 
 import pytest
@@ -51,7 +54,7 @@ from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.registry import get_registry
-from archivey.internal.streams.codecs import registry as codec_registry
+from archivey.internal.streams.codecs import decoder_worker, registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
 from tests.conftest import requires
@@ -404,6 +407,34 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
     made = [line.split() for line in pids.read_text().splitlines()]
     assert {name for _, name in made} == {"toz_plugin.native"}
     assert {int(pid) != os.getpid() for pid, _ in made} == {child}
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own-file", "another-file"])
+def test_a_worker_module_in_a_zip_is_found_with_mixed_separators(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """On Windows, Python 3.11 gives the file as ``bundle.zip/toz_plugin\\native.py``."""
+    name = "native" if own else "other"
+    spec = ModuleSpec("toz_plugin.native", None)
+    spec.origin = rf"C:\bundle.zip\toz_plugin\{name}.py"
+    folders: list[str] = []
+
+    class Importer:
+        def __init__(self, folder: str) -> None:
+            folders.append(folder)
+
+        def find_spec(self, module_name: str) -> ModuleSpec:
+            assert module_name == spec.name
+            return spec
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "path", ntpath)
+        patch.setattr(zipimport, "zipimporter", Importer)
+        found = decoder_worker._spec_in_zip(
+            spec.name, r"C:\bundle.zip/toz_plugin\native.py"
+        )
+    assert folders == [r"C:\bundle.zip/toz_plugin"]
+    assert found is (spec if own else None)
 
 
 def test_a_worker_module_the_package_does_not_list_is_refused(site: Path) -> None:
