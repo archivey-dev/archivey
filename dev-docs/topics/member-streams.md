@@ -12,8 +12,8 @@ shows the layers, and users read
 Neighbouring pages: [`verification.md`](verification.md) has the levels a stream reports
 and `verify()`, [`process-isolation.md`](process-isolation.md) where a decoder runs, and
 [`seeking.md`](seeking.md) where a seek resumes and what it costs. Which streams may
-seek, and how many may be open, is in the
-[`archive-reading`](../../openspec/specs/archive-reading/spec.md) spec until that moves.
+seek, and how many may be open, is in
+[`reading-members.md`](reading-members.md).
 
 ## Guarantees
 
