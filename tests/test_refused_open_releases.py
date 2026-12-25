@@ -1,10 +1,11 @@
 """An ``open_archive()`` that raises leaves nothing open.
 
-The caller gets no reader, so nobody else can close what the open had taken by then: file
-handles, temporary files, child processes. One sample of each format is opened with its
-file failing at each read or seek in turn, and with the file cut short at several
-places. The exception is kept while the test looks, because its traceback keeps the
-frames alive: a handle that only garbage collection would close counts as left open.
+The caller gets no reader, so nobody else can close what the open had taken by then:
+file handles, temporary files, child processes. One sample of each format listed below
+is opened with its file failing at one read or seek after another (the first and last
+eight), and with the file cut short at several places. The exception is kept while the
+test looks, because its traceback keeps the frames alive: a handle that only garbage
+collection would close counts as left open.
 """
 
 from __future__ import annotations
@@ -50,8 +51,8 @@ _SAMPLES = {
 }
 _BUILT = ("zip", "tar", "tar.gz", "tar.xz")
 _CUTS = (0.05, 0.3, 0.6, 0.8, 0.95)
-# Failing every call of a long open says nothing new: the first ones are detection's, and
-# the last ones the reader's own.
+# Failing every call of a long open says nothing new: the first ones are detection's,
+# and the last ones the reader's own.
 _FAULTS_EACH_SIDE = 8
 
 
