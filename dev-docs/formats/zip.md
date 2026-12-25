@@ -442,7 +442,13 @@ that points at no local header bounds nothing, and one over a real header the wa
 stepped over (inside another member's stated data) still bounds its neighbours, so two
 entries over it stay an overlap. When the archive also lost or gained bytes, an entry
 whose local header is at its stored offset counts there, for the bound and for what the
-walk has already listed, so no member is listed twice.
+walk has already listed, so no member is listed twice. A bit-3 member with no descriptor
+that fits its data gets rule 3's `CorruptionError` too. A pipe reports
+`UnsupportedFeatureError` there, as a file could be read by its directory; here no
+directory the reader can use gives the size either. The last member the walk added may
+end where the walk saw the members end, past the start the end record gives a directory
+that lost its first bytes. An entry of the directory never may, as it can point inside
+another member's data.
 
 Stdlib cuts a damaged field at the directory's end and lists it: one member named
 `a.txtPK\x01\x02…`, the swallowed members gone, and only the entry-count warning.
@@ -621,7 +627,7 @@ took nothing from in `extra["zip.extra_fields"]`.
 | `is_encrypted` | general-purpose bit 0, or method 99: a WinZip AES member is encrypted even when a writer left bit 0 clear, and opening it asks for a password either way, so listing and opening share one predicate | — |
 | `hashes["crc32"]` | CDH CRC (the local header's or data descriptor's on a listing from local headers; `_crc_is_digest` says which members carry one), as four big-endian bytes — present for AE-1 (and verified on read); omitted for AE-2, where the format zeroes the field and the HMAC is the integrity signal | WinZip AE-2 members |
 | `comment` | CDH member comment. APPNOTE puts it under the name's bit 11, so it decodes as the name would: UTF-8 when flagged over a valid UTF-8 name; unflagged, or flagged over a name that is not UTF-8, the same sniff as an unflagged name (UTF-8 if valid, else `fallback_encoding`, else cp437), with no diagnostic; a byte the codec leaves undefined survives as a lone surrogate. Before the sniff, an Info-ZIP Unicode Comment field (`0x6375`) gives the comment by the Unicode Path field's rules (above): version 1 with the CRC-32 of the stored comment, read as 7-Zip reads it (Info-ZIP `unzip` 6.00 prints the header bytes instead); a malformed one is dropped with `MEMBER_HEADER_RECORD_SKIPPED` (`record="unicode_comment"`). The field is read only when bit 11 is clear, as for a name, so a flag the name refutes leaves it unread, as in 7-Zip 23.01. When the field gives the comment, the header's comment bytes are not kept: unlike a name, a comment is never looked up, so there is no `alternate_raw_name` counterpart, and 7-Zip shows only the field's text too. `ArchiveInfo.comment` (the end record's, which has no flag) decodes as an unflagged one | The entry stores none, which is the common case |
-| `create_system` | CDH "version made by", high byte | Never — an unrecognised value maps to `CreateSystem.UNKNOWN` rather than to nothing |
+| `create_system` | CDH "version made by", high byte. 11 is `WINDOWS_NTFS`, as `10` is: APPNOTE gives 11 to MVS, but Info-ZIP's `zip` on Windows stamps it for NTFS and `unzip` reads it so | Never — an unrecognised value maps to `CreateSystem.UNKNOWN` rather than to nothing |
 | `extra` | `zip.compress_type`, plus `zip.aes_vendor_version` / `zip.aes_strength` / `zip.aes_actual_method` on AE members, plus `is_reparse_point` from the attribute bit and `is_junction` when a stored reparse buffer says so (§2.2.1) | — |
 | `extra["zip.extra_fields"]` | The CDH extra fields archivey took no value from, as `{tag: data}`: unknown tags (a vendor's field, the `jar` tool's empty `0xcafe`) and known ones that gave nothing (malformed, a Unicode Path field about another name, a `0x5855` under a `0x5455`). The first of several fields with one tag; a tag any copy of which gave a value is left out, and so are the structural ZIP64, WinZip AES and Strong Encryption fields. Charged to `max_metadata_bytes` at 72 bytes per field plus its data (an empty field retains about 70 bytes). A pipe pass sets it when it reaches the directory | Every field gave a value, or there are none: the usual case |
 
@@ -1201,23 +1207,31 @@ one flag set is held until its input ends and decoded by the early rule. Unless 
 rule alone ends exactly at the declared size with all the input used, the ordinary
 decoder gets it (`EarlyImplodeDecompressor`). Of
 about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
-flag set, all by the APPNOTE rule, so few members pay for it. One of those archives,
-from a Unix ZIP writer of 1991, has one or two bytes left after the end of 11 of its 17
-members: refused here and by 7-Zip, where `unzip` warns. The test-only encoders in
-`tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
-Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
-makes no output, so no limit sees it: the decoder keeps a child count per slot and the
-set of leaves, and a clear costs the slots it frees, not a walk over the table.
-Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to 256
-bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not a
-walk up its parents; only a slot added under a free parent (an orphan) and the slots
-below it walk, since that parent slot can be taken over. That and an inline bit loop
-made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on text, about
-half the unix-compress decoder's speed). The caps bound the memory: a full 13-bit table
-of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked), where flat
-strings would hold about 32 MiB. `unshrink_reference` in `tests/zip_legacy_build.py`
-walks every code and scans the table at each clear; the tests check the decoder against
-it on mutated streams with long links, clears and orphans.
+flag set, all by the APPNOTE rule, so few members pay for it.
+
+One of those archives, `DSKUTL11.ZIP` (`PC/UNIX` on the garbo CD, at
+`http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991
+whose entries say Unix, version 0.7. It coded one more literal, a zero, after the last
+byte of all 17 members. In 11 of them that takes one or two whole bytes more, which
+`unzip` warns of and 7-Zip refuses. They are read as the member's end when they hold
+that zero literal and nothing after it, since nothing can hide in them. Any other byte
+left over is refused as in every method (DR-3). The CRC-32 of all 17 matches.
+
+The test-only encoders in `tests/zip_legacy_build.py` make the fixtures, checked with
+`unzip` and 7-Zip 26.05; Commons Compress's five PKZIP archives match it in the corpus
+test. A partial clear makes no output, so no limit sees it: the decoder keeps a child
+count per slot and the set of leaves, and a clear costs the slots it frees, not a walk
+over the table. Shrink stores each slot's string as unix-compress's LZW decoder does
+(flat up to 256 bytes, then links with 128-byte tails, its `_expand`), so a code is one
+lookup, not a walk up its parents; only a slot added under a free parent (an orphan) and
+the slots below it walk, since that parent slot can be taken over. That and an inline
+bit loop made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on
+text, about half the unix-compress decoder's speed). The caps bound the memory: a full
+13-bit table of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked),
+where flat strings would hold about 32 MiB. `unshrink_reference` in
+`tests/zip_legacy_build.py` walks every code and scans the table at each clear; the
+tests check the decoder against it on mutated streams with long links, clears and
+orphans.
 
 Reduce (methods 2 to 5, PKZIP 0.9x) has no end marker either, so it is ended and
 refused from a pipe the same way. Its decoder follows APPNOTE 5.2 and Info-ZIP
@@ -1830,6 +1844,7 @@ not move.
 | `max_members` refused at open from the declared count, charged by the walk when the count lies |
 | The parser against stdlib on every fixture, ZIP64, stubs, disk fields |
 | A member's input ends with its stream: LZMA without an end marker and PPMd with junk or a declared size short of their data, DEFLATE and bzip2 with junk or a second stream, accelerators off and on, are `CorruptionError`; one zero byte after marker-less LZMA reads; a Zstd member reads every frame |
+| Bytes after an Implode member's data are refused, except one more zero literal, wherever the input is split |
 | AE-1/AE-2, wrong password, tampered ciphertext |
 | Bytes after the codec's end inside a member (zero, zeros, junk) raise for DEFLATE, Deflate64, BZip2, PPMd (in process and in a child) and Zstd, also under the accelerators (for DEFLATE on a seek to the end too); `7z t` fails on the same members |
 | A Zstd member's second frame reads as content and a skippable frame as nothing, and a seekable-format table gives its seek points; the shared framed decoder refuses a second stream where the codec is one stream |

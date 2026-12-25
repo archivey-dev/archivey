@@ -156,11 +156,11 @@ Each idea carries a status:
   by its own sizes when the next header confirms them, and its member is listed with
   `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
   `ArchiveyConfig(salvage=SalvageLimits())` searches for the next valid header in TAR,
-  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In bzip2 and xz streams
-  it also restarts the decoder past a damaged block: a TAR, CPIO or ar walk goes on in
-  the segments after it, and a single-file stream lists each as a member
-  (`data.txt.segment-0002`). Not built yet: segments for other compressed streams, and
-  the later steps.
+  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In gzip, lzip, bzip2
+  and xz streams it also restarts the decoder past a damaged member or block: a TAR,
+  CPIO or ar walk goes on in the segments after it, and a single-file stream lists each
+  as a member (`data.txt.segment-0002`). Not built yet: segments for other compressed
+  streams, and the later steps.
 
 ## Performance
 

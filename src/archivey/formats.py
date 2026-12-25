@@ -59,7 +59,6 @@ import functools
 import io
 import re
 import struct
-import threading
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -123,6 +122,7 @@ from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
+    BrotliFactory,
     Crc16,
     LzhFactory,
     LzwFactory,
@@ -1660,6 +1660,8 @@ class ReaderContext:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -2310,8 +2312,8 @@ class SequentialReader(FormatReader):
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
-    walking, up to 4096 bytes, drops NULs at its end, and decodes it as UTF-8, with
-    ``surrogateescape`` for other bytes. A longer one, or one that does not match the
+    walking, up to 4096 bytes, drops NULs at its end, and decodes it as
+    :meth:`ReaderContext.decode_name` does. A longer one, or one that does not match the
     span's digests, is reported and left unset."""
 
     data_on_demand: ClassVar[bool] = False
@@ -2479,9 +2481,6 @@ class SequentialFormatHandler(FormatHandler):
         takes when it opens the archive."""
 
 
-_register_lock = threading.Lock()
-
-
 def register_format(
     handler: type[IndexedFormatHandler | SequentialFormatHandler],
     *,
@@ -2511,8 +2510,9 @@ def register_format(
     # neighbours, so a module-level import would be circular for a caller that imports
     # archivey.formats first.
     from archivey.internal.format_adapter import register_plugin
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         register_plugin(handler, provider=provider)
 
 
@@ -2581,8 +2581,9 @@ def disable_autoload() -> None:
     package in one call only, use ``FormatPolicy(providers=)``.
     """
     from archivey.internal import autoload
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         autoload.disable()
 
 
@@ -2597,10 +2598,10 @@ def load_provider(name: str) -> None:
     cannot use it, and ``ArchiveyUsageError`` when ``name`` is not a distribution name.
     """
     from archivey.internal import autoload
-    from archivey.internal.registry import get_registry
+    from archivey.internal.registry import get_registry, registration_lock
 
     registry = get_registry()
-    with _register_lock:
+    with registration_lock():
         autoload.load_one(registry, name)
 
 
@@ -2768,6 +2769,8 @@ class CodecCall:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -2878,9 +2881,9 @@ class CodecCall:
 
     def reopen_input(self) -> BinaryIO | None:
         """The decompressor's input opened again, for a decoder that must decode part
-        of it a second time: ``brotli`` fails the same way on damaged data and on
-        bytes after the end of a stream, and Brotli's handler tells the two apart by
-        decoding again up to the failure.
+        of it a second time: the ``brotli`` package fails the same way on damaged data
+        and on bytes after the end of a stream, and Brotli's handler tells the two apart
+        by decoding again up to the failure.
 
         - Each call gives a new, independent reader, which can seek.
         - Its offset 0 is the first byte fed to this decompressor, also for one built
@@ -3233,8 +3236,9 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     """
     # Imported here for the reason given in register_format.
     from archivey.internal.codec_adapter import register_plugin_codec
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         register_plugin_codec(handler, provider=provider)
 
 

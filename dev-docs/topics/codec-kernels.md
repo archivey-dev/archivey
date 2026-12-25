@@ -8,10 +8,10 @@ package has Rust versions of the same ten kernels. Each Python decoder has a *tw
 the package's exact API, and a switch picks the Rust kernel or the twin: one switch per
 package module, so the two branch filters share one. A call site builds its decoder
 through the switch and does not know which one it got: both give the same bytes and
-raise the same errors, so the package changes speed only. PPMd is the exception: it has
-no Python twin, and pyppmd decodes it where the kernel cannot run (§2.6). This page
-covers the switch, the two sides, what happens under `NATIVE_DECODERS`, and the rules
-for changing a kernel. The guide's [streams and
+raise the same errors, so the package changes speed only. PPMd and Brotli are the
+exceptions: they have no Python twin, and pyppmd or `brotli` decodes them where the
+kernel cannot run (§2.6, §2.7). This page covers the switch, the two sides, what happens
+under `NATIVE_DECODERS`, and the rules for changing a kernel. The guide's [streams and
 codecs](../guide/06-streams-and-codecs.md) page sets the codec layer in context.
 
 The code is in `src/archivey/internal/kernels/` (archivey's side) and
@@ -34,14 +34,15 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Fourteen kernels, thirteen switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Fifteen kernels, fourteen switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.ppmd`, `kernels.bcj2`,
-  `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded
-  libraries (and, for a decoding kernel, whether the call is isolated). Most return a
-  namespace with the package module's names: `kernels.lzx(...).Decompressor`, and so on.
-  `kernels.crc16_arc`, `kernels.lzw` and `kernels.ppmd` return the package's function or
-  class, or `None` (§2.1).
+  `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.ppmd`, `kernels.brotli`,
+  `kernels.bcj2`, `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each takes the
+  call's excluded libraries (and, for a decoding kernel, whether the call is isolated).
+  Most return a namespace with the package module's names:
+  `kernels.lzx(...).Decompressor`, and so on. `kernels.crc16_arc`, `kernels.lzw` and
+  `kernels.ppmd` return the package's function or class, or `None` (§2.1), and
+  `kernels.brotli` only says whether the kernel can run (§2.7).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -66,7 +67,8 @@ page links them rather than repeating them:
     and no LZX `unused_data` or `total_in`. The package's stubs
     (`python/archivey_speedups/`) have the whole API.
   - A way to tell, from outside, which side decoded a member. Nothing in the result
-    changes. LZO and PPMd are the kernels whose backend a reader records (§2.1, §2.6).
+    changes. LZO, PPMd and Brotli are the kernels whose backend a reader records (§2.1,
+    §2.6, §2.7).
   - Rust parsers. The package holds decoding kernels only; archive parsing stays in
     Python.
 
@@ -127,6 +129,8 @@ The call sites:
 | `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
 | `lzh` | `backends/lha_reader.py`, `backends/arj_reader.py` (through `ReaderContext.speedup`, driven by `lzh_decoder.LzhReads`) |
 | `zip_legacy` | `streams/codecs/zip_legacy_codec.py` (Shrink, Reduce, Implode and DCL Implode members) |
+| `ppmd` | `streams/codecs/ppmd_codec.py` (§2.6) |
+| `brotli` | `streams/codecs/brotli_codec.py` (through `CodecCall.speedup`), and `core_handler.py` for whether it can run (§2.7) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `adc`, `lzfse`, `lzvn` | `backends/udif.py` (DMG runs) and `backends/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
 
@@ -256,6 +260,20 @@ not: the error advises `KNOWN_CRASHES`, under which the kernel decodes in this p
 `packages/archivey-speedups/vendor/ppmd-rust` holds the crate with one patch, so that a
 tiny member declaring a large model does not write all of it (`ARCHIVEY.md` there).
 `tests/test_kernels.py` compares the kernel with pyppmd.
+
+### 2.7 Brotli: no twin, the `brotli` package instead (`streams/codecs/brotli_codec.py`)
+
+Brotli's codec is a handler on the public interface, so it asks with
+`call.speedup("brotli")` and decodes with the `brotli` package when the answer is
+`None`. Core's entry for it (`core_handler.brotli`) asks `kernels.brotli` too: either
+package is enough to read the format, and `backends_used` names the one that decoded.
+
+The kernel is `brotli-decompressor`, unpatched, from crates.io. It runs at about the
+package's speed. It is here because it says where a stream ends, which the package
+cannot. So this is the one kernel that changes a result: bytes after a Brotli stream on
+a pipe are reported as trailing data, where the package's error cannot be told from
+damage ([`../formats/brotli.md`](../formats/brotli.md) §2.3).
+`tests/test_kernels.py` compares the two.
 
 ## 3. Changing a kernel
 

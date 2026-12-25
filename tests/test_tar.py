@@ -1486,7 +1486,7 @@ def test_padded_tar_eof_no_false_positive(caplog: pytest.LogCaptureFixture) -> N
 
 
 # ---------------------------------------------------------------------------
-# Corrupt / truncated input (per-format slice of testing-contract).
+# Corrupt / truncated input (per-format slice of topics/testing.md).
 # ---------------------------------------------------------------------------
 
 
@@ -4783,7 +4783,8 @@ def test_a_rewind_in_a_compressed_tar_logs_at_info(
     """Opening an earlier member of a ``.tar.gz`` decodes the stream again from the
     start. ``STREAM_REWIND_REDECOMPRESSES`` reports it as a diagnostic, and its log
     record is INFO, not WARNING: it describes the caller's access pattern, not the
-    archive (``logging`` spec). The record carries the code and the occurrence id."""
+    archive (``dev-docs/topics/logging.md``). The record carries the code and the
+    occurrence id."""
     rng = random.Random(0)
     size = REWIND_REDECODE_WARN_BYTES + 1024
     path = tmp_path / "a.tar.gz"
