@@ -47,8 +47,10 @@ from archivey import (
     open_stream,
 )
 from archivey.types import ContainerFormat, StreamFormat
-from tests.conftest import requires, requires_zstd, zstd_backend
+from tests import moved_formats
+from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.streams_util import (
+    DOT_Z,
     brotli_declared_metablock_header,
     make_lzip_member,
     make_unix_compress,
@@ -108,7 +110,7 @@ _CODECS = [
         _zstd, ArchiveFormat.ZST, ArchiveFormat.TAR_ZST, id="zst", marks=requires_zstd()
     ),
     pytest.param(
-        _lz4, ArchiveFormat.LZ4, ArchiveFormat.TAR_LZ4, id="lz4", marks=requires("lz4")
+        _lz4, moved_formats.LZ4, moved_formats.TAR_LZ4, id="lz4", marks=requires("lz4")
     ),
     pytest.param(bz2.compress, ArchiveFormat.BZ2, ArchiveFormat.TAR_BZ2, id="bz2"),
     pytest.param(lzma.compress, ArchiveFormat.XZ, ArchiveFormat.TAR_XZ, id="xz"),
@@ -134,10 +136,8 @@ _ALL_CODECS = [
         id="lzma",
     ),
     pytest.param(zlib.compress, ArchiveFormat.ZLIB, id="zz"),
-    pytest.param(_brotli, ArchiveFormat.BROTLI, id="br", marks=requires("brotli")),
-    pytest.param(
-        make_unix_compress, ArchiveFormat.Z, id="Z", marks=requires("ncompress")
-    ),
+    pytest.param(_brotli, moved_formats.BROTLI, id="br", marks=requires("brotli")),
+    pytest.param(make_unix_compress, DOT_Z, id="Z", marks=requires("ncompress")),
 ]
 
 
@@ -247,7 +247,7 @@ def test_brotli_probe_does_not_wait_for_a_distant_header(
     with _held_open_pipe(payload, buffered=buffered) as (stream, closed):
         info = detect_format(stream, config=config)
         assert not closed.is_set(), "the Brotli probe waited for a distant header"
-        assert info.format == ArchiveFormat.BROTLI
+        assert info.format == moved_formats.BROTLI
 
 
 @requires("brotli")
@@ -267,15 +267,14 @@ def test_complete_brotli_detection_does_not_wait_for_pipe_eof(
         assert not closed.is_set(), (
             "detection waited for optional bytes after Brotli's end"
         )
-        assert info.format == ArchiveFormat.BROTLI
+        assert info.format == moved_formats.BROTLI
 
 
 @requires("brotli")
 @pytest.mark.parametrize("buffered", [False, True])
 def test_pipe_chain_decode_stops_at_a_complete_compressed_block(buffered: bool) -> None:
     import brotli
-
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         CHAIN_DECODE_MARGIN,
         walk_chain,
     )
@@ -292,7 +291,7 @@ def test_pipe_chain_decode_stops_at_a_complete_compressed_block(buffered: bool) 
     assert len(payload) < walk.compressed_at + CHAIN_DECODE_MARGIN
     config = ArchiveyConfig(always_probe_content=True, detection_budget="thorough")
     with _held_open_pipe(payload, buffered=buffered) as (stream, closed):
-        assert detect_format(stream, config=config).format == ArchiveFormat.BROTLI
+        assert detect_format(stream, config=config).format == moved_formats.BROTLI
         assert not closed.is_set(), "the finished trial decoder waited for pipe closure"
 
 
@@ -418,6 +417,7 @@ def _reads_to_the_last_byte_before_the_close(
     assert head + rest == data
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 @pytest.mark.parametrize(("compress", "bare"), _ALL_CODECS)
 def test_a_compressed_file_reads_to_its_last_byte_before_the_writer_closes(
@@ -433,6 +433,7 @@ def test_a_compressed_file_reads_to_its_last_byte_before_the_writer_closes(
     )
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize(("compress", "bare"), _ALL_CODECS)
 def test_open_stream_reads_to_the_last_byte_before_the_writer_closes(
     compress: Callable[[bytes], bytes],
@@ -594,8 +595,8 @@ def test_a_short_udif_image_read_forward_only_is_the_image(
     """
     image = _short_udif(compress(b"first block"))
     assert len(image) < 4096
-    assert detect_format(io.BytesIO(image)).format == ArchiveFormat.DMG
-    assert detect_format(_Trickle(image, 4096)).format == ArchiveFormat.DMG  # type: ignore[arg-type]  # RawIOBase double
+    assert detect_format(io.BytesIO(image)).format == ArchiveFormat("dmg")
+    assert detect_format(_Trickle(image, 4096)).format == ArchiveFormat("dmg")  # type: ignore[arg-type]  # RawIOBase double
 
 
 class _SignalsFirstRead(io.RawIOBase):
@@ -729,6 +730,7 @@ def test_a_detected_compressed_tar_yields_its_first_member_at_once(
     _first_member_reads_before_the_close(payload, None)
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 @pytest.mark.parametrize(("compress", "bare"), _ALL_CODECS)
 def test_a_short_compressed_tar_yields_its_first_member_at_once(
@@ -904,6 +906,7 @@ def _deb() -> tuple[bytes, list[str]]:
     return out[: -len(data) + 30_000], ["DEBIAN/a.bin", "a.bin"]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize(
     "build",
     [
@@ -919,7 +922,7 @@ def test_a_nested_archive_lists_what_has_arrived(
 ) -> None:
     """The archive inside is decoded from what has arrived, as one on its own is."""
     payload, names = build()
-    fmt = ArchiveFormat.DEB if build is _deb else ArchiveFormat.CPIO
+    fmt = "deb" if build is _deb else "cpio"
     with (
         _held_open_pipe(payload, buffered=buffered) as (stream, closed),
         open_archive(stream, format=fmt, streaming=True, pipe=True) as reader,

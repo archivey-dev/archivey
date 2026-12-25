@@ -541,8 +541,8 @@ here still opens through a `.lzma` name.
 
 #### Scenario: A refinement the policy leaves out is refused by its own name
 
-- **WHEN** a caller opens a macOS `.pkg` with `FormatPolicy(only={ContainerFormat.XAR})`
-- **THEN** the open raises `UnsupportedFeatureError` that names `ContainerFormat.PKG`,
+- **WHEN** a caller opens a macOS `.pkg` with `FormatPolicy(only={"xar"})`
+- **THEN** the open raises `UnsupportedFeatureError` that names the `pkg` format,
   and the file is not read as a XAR
 
 ### Requirement: Compressed streams are probed for an inner TAR
@@ -1460,17 +1460,19 @@ at byte 0: the TAR backend declares no SFX magic, so no forced-format locator ru
 
 ### Requirement: Detect a DMG disk image
 
-The system SHALL report a UDIF image as `ArchiveFormat.DMG` / `CERTAIN` / `magic` when
-the `koly` block is at offset 0, or at the start of the last 512 bytes and no earlier
-step matched, and an encrypted image the same way when it starts with `encrcdsa` or ends
-with `cdsaencr`. `open_archive` SHALL read it with the `format-dmg` reader. Far magic
-runs first, so an uncompressed image whose disk is an ISO 9660 filesystem (`CD001` at
-32 769) SHALL be reported as `ISO` and read as one; the trailer is not consulted. The
+The system SHALL report a UDIF image as `ArchiveFormat("dmg")` / `CERTAIN` / `magic`
+when the `koly` block is at offset 0, or at the start of the last 512 bytes and no
+earlier step matched, and an encrypted image the same way when it starts with `encrcdsa`
+or ends with `cdsaencr`. `open_archive` SHALL read it with the `format-dmg` reader. Far
+magic runs first, so an uncompressed image whose disk is an ISO 9660 filesystem (`CD001`
+at 32 769) SHALL be reported as `ISO` and read as one; the trailer is not consulted. The
 `.dmg` suffix SHALL NOT select the format: a file named `.dmg` with none of these
 signatures (a raw `hdiutil` UDRW disk, a renamed ZIP) is detected by its own bytes, as
-today. `format_availability(DMG)` SHALL be `FULL` with no optional package, with or
-without `cryptography`, as for encrypted members of other formats; opening an encrypted
-image without it SHALL raise `PackageNotInstalledError`.
+today. `format_availability(DMG)` SHALL be `FULL` once `archivey-dmg` is installed, with
+or without `cryptography`, as for encrypted members of other formats; opening an
+encrypted image without `cryptography` SHALL raise `PackageNotInstalledError`. Without
+`archivey-dmg` it SHALL be `NONE`, and the image is still detected: opening it raises
+`PackageNotInstalledError` naming `archivey-dmg`.
 
 #### Scenario: DMG detection matrix
 

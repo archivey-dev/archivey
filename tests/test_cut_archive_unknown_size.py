@@ -24,6 +24,7 @@ import pytest
 from archivey import ArchiveyError, open_archive
 from archivey.internal.streams.streamtools.shared import SharedSource
 from tests.atheris_fuzz import seeds
+from tests.conftest import requires
 from tests.streams_util import ShortReadBytesIO
 from tests.xar_util import XarFile, write_xar
 
@@ -58,7 +59,11 @@ def _cuts(data: bytes) -> list[int]:
 
 @pytest.mark.parametrize(
     "make",
-    [seeds.cab_seeds, seeds.xar_seeds, seeds.squashfs_seeds],
+    [
+        pytest.param(seeds.cab_seeds, marks=requires("archivey_package_formats")),
+        pytest.param(seeds.xar_seeds, marks=requires("archivey_package_formats")),
+        seeds.squashfs_seeds,
+    ],
     ids=["cab", "xar", "squashfs"],
 )
 def test_cut_archive_reads_the_same_with_and_without_a_known_size(
@@ -81,6 +86,7 @@ def test_cut_archive_reads_the_same_with_and_without_a_known_size(
     assert checked > 50
 
 
+@requires("archivey_disk_images")
 @pytest.mark.parametrize("extra", [1, 256, 2**63 - 1])
 def test_a_squashfs_image_claiming_more_bytes_reads_the_same(extra: int) -> None:
     # The superblock's bytes_used names more bytes than the file holds, while every
@@ -101,6 +107,7 @@ def test_a_squashfs_image_claiming_more_bytes_reads_the_same(extra: int) -> None
     assert checked > 5
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("encoding", ["none", "gzip"])
 def test_an_empty_xar_member_after_the_cut_reads_the_same(encoding: str) -> None:
     data = write_xar(

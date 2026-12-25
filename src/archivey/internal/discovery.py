@@ -34,6 +34,7 @@ from importlib.machinery import ModuleSpec
 from types import ModuleType
 from typing import Any, Literal
 
+from archivey.internal.caller_stop import add_plugin_package
 from archivey.internal.manifest import (
     API_VERSION,
     MAX_MANIFEST_BYTES,
@@ -166,6 +167,7 @@ class PluginPackage:
                     "installed files has no such module"
                 )
         self.check_owner()
+        add_plugin_package(os.path.join(self.root, self.name))
         loaded: ModuleType | None = None
         with _own_files_only(self, modules) as checked:
             # One part at a time: a part that the program imported from elsewhere is

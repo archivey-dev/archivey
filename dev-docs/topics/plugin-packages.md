@@ -39,8 +39,8 @@ leaves nothing behind, so the next one starts again. Threads that ask at the sam
 all see the whole table.
 
 A probe whose module does not import counts as "no", with a warning in the log. A
-refinement check or a stub check that does not import raises, because without it a file
-could be taken for another format.
+refinement check or a stub check of core's own that does not import raises, because
+without it a file could be taken for another format.
 
 Detection asks core's signatures first, and then those of each package in turn. A longer
 signature goes first only among those of the same owner.
@@ -54,6 +54,16 @@ use. Detection uses the signatures and extensions in both under every policy, wh
 not the package is there. So a file does not change its format with what is installed,
 also inside a compression stream: such a TAR-like format in gzip is never reported as a
 plain `.gz`.
+
+The table may say that a format refines another of the same package, as a macOS `.pkg`
+refines XAR. The check is the package's code. Where it cannot run, a name with the
+narrower format's extension decides, and any other file is the wider format. Both opens
+name the same package.
+
+A format whose signature is too weak keeps a probe of core's own
+(`internal/hint_checks.py`), today for the header of a binary CPIO. It runs where any
+probe runs and under every policy, installed package or not, and the package names no
+probe itself. It is arithmetic on the bytes detection already holds.
 
 At the open the policy is checked first, then the package. The error tells these apart:
 not installed, wrong version, refused, not loaded (it names `load_provider()` and no
@@ -93,6 +103,12 @@ names the library.
 | Refused | Two packages have the same top-level name; the metadata does not say which files are the package's (an editable install through an import hook); the package has the name of archivey or of a standard library module; or it has more than one entry point, or one that names no top-level package |
 | Unreadable | No manifest, not TOML, over 1 MiB, a value of the wrong kind |
 | Incompatible | It asks for another version. Both versions are reported |
+
+A format may refine only an earlier one of the same manifest (`refines`). A check that
+raises counts as "no", with a warning in the log, and the file stays the wider format.
+`salvage`, which says that the reader searches past damage, is accepted only for a
+format of the hint table: the search has no public names, so another package cannot do
+it, and its format is refused.
 
 The manifest may say more than the handler and never less. A handler with an attribute
 that its manifest leaves out is refused at the open, because the policy was applied to

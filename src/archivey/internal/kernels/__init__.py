@@ -27,7 +27,7 @@ import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Protocol, get_args
 
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels._select import (
@@ -47,11 +47,7 @@ from archivey.speedups import (
     LzhFactory,
     LzwDecompressor,
     LzwFactory,
-    LzxDecompressor,
-    LzxFactory,
     SpeedupName,
-    ZipLegacyDecompressor,
-    ZipLegacyFactory,
 )
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 
@@ -62,7 +58,6 @@ if TYPE_CHECKING:
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
-    "AppleLz",
     "Bcj2",
     "Bcj2Decompressor",
     "Bcj2Factory",
@@ -73,24 +68,15 @@ __all__ = [
     "Crc32c",
     "Filters",
     "KernelLease",
-    "Lzh",
     "LzhDecompressor",
     "LzhFactory",
-    "Lzo1x",
     "LzwDecompressor",
     "LzwFactory",
-    "Lzx",
-    "LzxDecompressor",
-    "LzxFactory",
     "PpmdFactory",
     "Readable",
     "ZipCrypto",
     "ZipCryptoDecryptor",
     "ZipCryptoFactory",
-    "ZipLegacy",
-    "ZipLegacyDecompressor",
-    "ZipLegacyFactory",
-    "adc",
     "bcj2",
     "brotli",
     "caused_by_panic",
@@ -99,15 +85,9 @@ __all__ = [
     "filters",
     "for_plugin",
     "is_panic",
-    "lzfse",
-    "lzh",
-    "lzo1x",
-    "lzvn",
     "lzw",
-    "lzx",
     "panic_of",
     "ppmd",
-    "zip_legacy",
     "zipcrypto",
 ]
 
@@ -232,48 +212,6 @@ class Filters:
 
 
 @dataclass(frozen=True, slots=True)
-class Lzo1x:
-    """``archivey_speedups.lzo1x``."""
-
-    decompress: BlockDecompress
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class AppleLz:
-    """``archivey_speedups.adc``, ``archivey_speedups.lzfse`` or
-    ``archivey_speedups.lzvn``: a one-shot ``decompress`` with ``lzo1x.decompress``'s
-    shape."""
-
-    decompress: BlockDecompress
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class Lzh:
-    """``archivey_speedups.lzh``."""
-
-    Decompressor: LzhFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class ZipLegacy:
-    """``archivey_speedups.zip_legacy``."""
-
-    Decompressor: ZipLegacyFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class Lzx:
-    """``archivey_speedups.lzx``."""
-
-    Decompressor: LzxFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -293,9 +231,8 @@ def _bind(cls: Callable[..., Any], module: object) -> Any:
 
 def crc16_arc(excluded: LibrariesOff) -> Crc16 | None:
     """``crc16_arc``: the package's when it is installed and ``excluded`` leaves it
-    on, else ``None``. Its Python twin lives with the LHA reader, which leaves core
-    (:func:`archivey.internal.backends.lha_reader.crc16_arc`), so core never loads
-    it: the reader calls its own when this is ``None``."""
+    on, else ``None``. Its Python twin lives with the LHA reader, in the package
+    ``archivey-legacy-formats``: the reader calls its own when this is ``None``."""
     module = kernels("crc16_arc", excluded)
     if module is None:
         return None
@@ -347,45 +284,16 @@ def filters(excluded: LibrariesOff, *, isolated: bool) -> Filters:
     )
 
 
-def lzo1x(excluded: LibrariesOff, *, isolated: bool) -> Lzo1x:
-    """``lzo1x``. Under ``isolated`` each block decodes in a decoder child. LZO's call
-    site takes only the package from here: compress-utils comes between it and the
-    Python decoder (design question 11), which the call site calls directly."""
-    module = decoding_kernels("lzo1x", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzo1x as twin
-
-        return Lzo1x(decompress=twin.decompress, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzo1x(decompress=rust.lzo1x_decompress(module), library=_CODECS)
-
-
 def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     """``lzw.Decompressor`` (Unix ``compress``), or ``None`` when the package's cannot
-    run. Its Python twin lives with the ``.Z`` codec, which leaves core
-    (:mod:`archivey.internal.streams.codecs.unix_compress_decoder`), so core never
-    loads it: the codec calls its own when this is ``None``."""
+    run. Its Python twin lives with the ``.Z`` codec, in the package
+    ``archivey-legacy-formats``: the codec calls its own when this is ``None``."""
     module = decoding_kernels("lzw", excluded, isolated=isolated)
     if module is None:
         return None
     from archivey.internal.kernels import rust
 
     return _bind(rust.LzwDecompressor, module)
-
-
-def zip_legacy(excluded: LibrariesOff, *, isolated: bool) -> ZipLegacy:
-    """``zip_legacy`` (ZIP's Shrink, Reduce, Implode and DCL Implode)."""
-    module = decoding_kernels("zip_legacy", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import zip_legacy as twin
-
-        return ZipLegacy(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return ZipLegacy(
-        Decompressor=_bind(rust.ZipLegacyDecompressor, module), library=_CODECS
-    )
 
 
 def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
@@ -407,30 +315,6 @@ def brotli(excluded: LibrariesOff, *, isolated: bool) -> bool:
     return decoding_kernels("brotli", excluded, isolated=isolated) is not None
 
 
-def lzh(excluded: LibrariesOff, *, isolated: bool) -> Lzh:
-    """``lzh`` (every LHA and ARJ method archivey decodes)."""
-    module = decoding_kernels("lzh", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzh as twin
-
-        return Lzh(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzh(Decompressor=_bind(rust.LzhDecompressor, module), library=_CODECS)
-
-
-def lzx(excluded: LibrariesOff, *, isolated: bool) -> Lzx:
-    """``lzx`` (CAB's LZX)."""
-    module = decoding_kernels("lzx", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzx as twin
-
-        return Lzx(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzx(Decompressor=_bind(rust.LzxDecompressor, module), library=_CODECS)
-
-
 def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
     """``bcj2`` (7-Zip's four-stream x86 filter). Under ``isolated`` the twin
     decodes, until the decoder child can carry BCJ2's four inputs."""
@@ -442,48 +326,6 @@ def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
     from archivey.internal.kernels import rust
 
     return Bcj2(Decompressor=_bind(rust.Bcj2Decompressor, module), library=_CODECS)
-
-
-def adc(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
-    """``adc`` (Apple Data Compression, in old DMG runs). Under ``isolated`` each run
-    decodes in a decoder child."""
-    return _apple_lz("adc", excluded, isolated=isolated)
-
-
-def lzfse(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
-    """``lzfse`` (Apple's LZFSE, in DMG runs). Under ``isolated`` each stream decodes
-    in a decoder child."""
-    return _apple_lz("lzfse", excluded, isolated=isolated)
-
-
-def lzvn(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
-    """``lzvn`` (raw LZVN, in HFS+ compressed files). Under ``isolated`` each chunk
-    decodes in a decoder child."""
-    return _apple_lz("lzvn", excluded, isolated=isolated)
-
-
-AppleLzName = Literal["adc", "lzfse", "lzvn"]
-
-
-def _apple_lz(
-    kernel: AppleLzName,
-    excluded: LibrariesOff,
-    *,
-    isolated: bool,
-) -> AppleLz:
-    module = decoding_kernels(kernel, excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import (
-            adc as adc_twin,
-            lzfse as lzfse_twin,
-            lzvn as lzvn_twin,
-        )
-
-        twin = {"adc": adc_twin, "lzfse": lzfse_twin, "lzvn": lzvn_twin}[kernel]
-        return AppleLz(decompress=twin.decompress, library=None)
-    from archivey.internal.kernels import rust
-
-    return AppleLz(decompress=rust.block_decompress(module, kernel), library=_CODECS)
 
 
 # ── The plugin helper ─────────────────────────────────────────────────────────────────

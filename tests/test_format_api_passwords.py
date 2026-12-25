@@ -835,6 +835,8 @@ class ToyWHandler(SequentialFormatHandler):
 
 @pytest.fixture
 def toyw() -> Iterator[None]:
+    # A test with a subclass of its own leaves its walks counted.
+    ToyWReader.walks = 0
     with registration_scope():
         register_format(ToyWHandler)
         yield

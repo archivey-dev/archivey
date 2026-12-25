@@ -29,6 +29,7 @@ from archivey.types import (
     OptionalLibrary,
     StreamFormat,
 )
+from tests.conftest import requires
 from tests.test_format_api import ToyHandler, ToyReader, _compressed_archive
 from tests.test_format_api_limits import _context
 
@@ -144,6 +145,7 @@ def test_raw_lzma_needs_properties_so_the_block_call_refuses_it(
         _read(tmp_path, method, b"\0" * 16, 100)
 
 
+@requires("archivey_compressors")
 def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
     block = pytest.importorskip("lz4.block")
     stored = block.compress(_PLAIN, store_size=False)
@@ -153,6 +155,7 @@ def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
         _read(tmp_path, CompressionAlgorithm.LZ4, stored, 100)
 
 
+@requires("archivey_compressors")
 def test_a_raw_lz4_block_under_a_cap_past_a_c_int_decodes(tmp_path: Path) -> None:
     """``lz4.block`` takes its buffer size as a C ``int``: a cap of 2 GiB, which the
     default ``max_decoder_memory`` allows, still decodes a small block, and the

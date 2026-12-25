@@ -3,8 +3,12 @@
 Current maintainer truth for the ISO backend. An ISO image is not an archive of members;
 it is a filesystem laid out in 2048-byte sectors, with one data area and up to three
 directory trees pointing into it. Most of what is peculiar here follows from that.
-archivey parses every tree itself: `internal/backends/iso9660.py` the ISO 9660, Joliet
-and Rock Ridge trees (§2.2), `internal/backends/udf.py` the UDF tree (§2.6). Until 0.6.0
+The reader ships in
+[`archivey-disk-images`](../../packages/archivey-disk-images/README.md) with SquashFS's,
+a package of archivey's own that `[recommended]` installs. Without it archivey still
+recognises an image and refuses it with `pip install archivey-disk-images`. The package
+parses every tree itself: `archivey_disk_images/iso9660.py` the ISO 9660, Joliet and
+Rock Ridge trees (§2.2), `archivey_disk_images/udf.py` the UDF tree (§2.6). Until 0.6.0
 the first three went through `pycdlib`, a library written to *author* images, behind
 about 1,500 lines of hooks and a second parse of the raw bytes; §6 records why that
 ended. Registers keep the status — this page states the behaviour and links the row.
@@ -19,8 +23,8 @@ ended. Registers keep the status — this page states the behaviour and links th
 | Listing cost | `INDEXED`. Every tree the image has is parsed inside `open_archive()`; listing after that reads nothing, except the records a Rock Ridge link target that is not UTF-8 is followed through, which were parsed at open too (§2.2) |
 | Access cost | `DIRECT` — every file is one extent (or one run of extents) at an absolute sector |
 | Stream capability | `SEEKABLE` |
+| Dependencies | None beside archivey: the package reads every tree |
 | Contract | [Guarantees](#guarantees) below. ISO has no OpenSpec spec of its own |
-| Core dependencies | None: the core install reads every tree |
 | Refuses | Non-seekable sources (`StreamNotSeekableError`) · raw CD sector images (`.bin`) other than Mode 1 / Mode 2 Form 1, by name, before the tree is parsed (the two data layouts are read through `cd_sectors.cooked_source`) · damaged directory records and descriptors (`CorruptionError`, §4) · a multi-extent file, or a UDF file, whose extents overlap each other (`CorruptionError`) · a UDF tree in a sparable or virtual partition, when the image has no ISO 9660 tree to list instead (`UnsupportedFeatureError`) · reading a zisofs2 member · reading a file stored interleaved, in units with gaps between them (`UnsupportedFeatureError`, §2.3) · writing |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 | `fallback_encoding` | Applied to a Rock Ridge or plain name, or a Rock Ridge link target, whose bytes are not valid UTF-8; without it, such a Rock Ridge name takes its Joliet name when the two line up (§2.2) |
@@ -54,7 +58,7 @@ extraction writes a lone surrogate, concurrent member streams) is not repeated h
 | --- | --- |
 | The source must be able to seek. Any other is refused at open, and archivey does not copy it to make it so | The descriptors and records sit at absolute offsets. A silent copy of a disc image could fill a disk |
 | Listing costs `INDEXED` and reading a member `DIRECT` | Every directory tree is read at open, and each file is at a known place. A caller plans its reads by the cost |
-| ISO 9660, Joliet, Rock Ridge and UDF need no optional package | Reading a disc image must not depend on what else is installed |
+| ISO 9660, Joliet, Rock Ridge and UDF need only the package `archivey-disk-images` | It is one install, in `[recommended]`, and brings no library of anyone else's |
 | A raw CD sector image (the `.bin` of a `.bin`/`.cue` pair) reads as the ISO it holds, and lists the newest session of the disc ([Raw sector rules](#raw-sector-rules)) | It is how CDs are dumped, and the drive that mounts the disc shows that session |
 | A `.cue` sheet reads as the disc it describes, and so does a `.bin` opened by its path when a sheet with the same stem beside it lists it ([Cue sheet rules](#cue-sheet-rules)) | The sheet holds what the `.bin` lost: which tracks are data and where the sessions start |
 
@@ -753,10 +757,10 @@ They are bounds on the structure, and no limit setting changes them.
 
 #### How UDF is read
 
-`internal/backends/udf.py` is a read-only parser of ECMA-167 and OSTA UDF 1.02 to 2.60,
-in pure Python. It came first (0.5.0), because `pycdlib` could not open an image without
-a primary volume descriptor, read only the first partition, and could not follow a
-metadata partition (UDF 2.50 and later, which Blu-ray discs use).
+`archivey_disk_images/udf.py` is a read-only parser of ECMA-167 and OSTA UDF 1.02 to
+2.60, in pure Python. It came first (0.5.0), because `pycdlib` could not open an image
+without a primary volume descriptor, read only the first partition, and could not follow
+a metadata partition (UDF 2.50 and later, which Blu-ray discs use).
 
 **What it reads.** The Volume Recognition Sequence (`BEA01`, then `NSR02` or `NSR03`,
 after any `CD001` descriptors), one descriptor every 2048 bytes, or every 4096 on a
@@ -823,11 +827,12 @@ sequence, and an anchor at the image's last block or 256 before it.
 ## 3. In the wild
 
 **Most of the corpus is `pycdlib`'s output.** Most ISOs in `tests/` are written by
-`pycdlib` (`sample_archives._iso_build` and the builders in `tests/test_iso.py`);
-`tests/test_iso9660_parser.py` also builds images with genisoimage and xorriso, and
-compares the parser's tree with `pycdlib`'s on every image both open. Real producers
-differ. Measured on genisoimage 1.1.11 and xorriso 1.5.6, and on the ISO images in
-libarchive's test directory:
+`pycdlib` (`sample_archives._iso_build` and the builders in
+`packages/archivey-disk-images/tests/test_iso.py`);
+`packages/archivey-disk-images/tests/test_iso9660_parser.py` also builds images with
+genisoimage and xorriso, and compares the parser's tree with `pycdlib`'s on every image
+both open. Real producers differ. Measured on genisoimage 1.1.11 and xorriso 1.5.6, and
+on the ISO images in libarchive's test directory:
 
 | Image | archivey |
 | --- | --- |
@@ -960,7 +965,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 | Choice | Why | Rejected |
 | --- | --- | --- |
-| Read ISO 9660, Joliet and Rock Ridge with archivey's own parser (0.6.0) | `pycdlib` was written to author images. Reading damaged ones safely took about 1,500 lines of hooks on its private methods, a second parse of the raw directories, and a version floor for its loop check, and it still refused images Linux and 7-Zip open (a directory and a file with one name, damaged path tables or padding, an odd System Use entry). A parser shaped like `udf.py` parses each tree once under the budget, keeps each record's image offset for salvage, and moves ISO into the zero-dependency core. Its tree matches `pycdlib`'s on every image both open (differential tests, real images by URL). davi, 2026-11-19 and 2026-11-20; tracked internally for 0.6.0 | Keeping `pycdlib` behind its hooks; `libarchive` bindings, which are native code outside the defended surface |
+| Read ISO 9660, Joliet and Rock Ridge with archivey's own parser (0.6.0) | `pycdlib` was written to author images. Reading damaged ones safely took about 1,500 lines of hooks on its private methods, a second parse of the raw directories, and a version floor for its loop check, and it still refused images Linux and 7-Zip open (a directory and a file with one name, damaged path tables or padding, an odd System Use entry). A parser shaped like `udf.py` parses each tree once under the budget, keeps each record's image offset for salvage, and needs no library. Its tree matches `pycdlib`'s on every image both open (differential tests, real images by URL). davi, 2026-11-19 and 2026-11-20; tracked internally for 0.6.0 | Keeping `pycdlib` behind its hooks; `libarchive` bindings, which are native code outside the defended surface |
 | Pick one namespace per image, Rock Ridge then UDF then Joliet then plain | Rock Ridge carries the most: long names, POSIX metadata, links. UDF next: long Unicode names, permissions and owners, and on a Windows install image the only tree with the files. Ruled by davi, 2026-11-18 (decision card, thread "Add UDF reading to ISO images"). Reporting the choice lets a caller reason about fidelity | Merging the trees, which have different file sets; UDF or Joliet first, as Windows and 7-Zip do, which loses modes and links on a `genisoimage -R -udf` image |
 | Read UDF with archivey's own parser | `pycdlib` could not open a UDF-only image, read one partition, and had no metadata partition; one parser, weighed by the budget as it reads (2026-11-18) | `pycdlib`'s UDF tree, which left Blu-ray discs out; a separate UDF format, which would split one disc image across two formats and two detections |
 | Walk records, not names | A name that does not round-trip through a path lookup cost the whole listing, and a duplicated directory name re-walked its subtree | `pycdlib`'s `walk()` plus `get_record()` per name |
@@ -999,16 +1004,16 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_iso9660_parser.py tests/test_iso.py \
-    tests/test_iso_metadata_bounds.py tests/test_iso_raw_sectors.py tests/test_iso_udf.py \
-    tests/test_iso_other_trees.py tests/test_corpus_sweep.py -k "iso or ISO or udf"
+./scripts/test.sh packages/archivey-disk-images/tests/test_iso9660_parser.py packages/archivey-disk-images/tests/test_iso.py \
+    packages/archivey-disk-images/tests/test_iso_metadata_bounds.py packages/archivey-disk-images/tests/test_iso_raw_sectors.py packages/archivey-disk-images/tests/test_iso_udf.py \
+    packages/archivey-disk-images/tests/test_iso_other_trees.py tests/test_corpus_sweep.py -k "iso or ISO or udf"
 ```
 
 | Claim |
 | --- |
 | Detection by far magic; a bootable image is not taken by a probe; a short source falls through |
 | Raw sector images refused by name, before the tree is parsed |
-| A `.bin` of two or three data sessions lists its last session by path (with or without its `.cue`) and from a file object; sectors between sessions and a pregap in the file are skipped; one session costs two reads (`tests/test_iso_sessions.py`) |
+| A `.bin` of two or three data sessions lists its last session by path (with or without its `.cue`) and from a file object; sectors between sessions and a pregap in the file are skipped; one session costs two reads (`packages/archivey-disk-images/tests/test_iso_sessions.py`) |
 | A `.bin` whose later volume the addresses do not place lists its first track and reports `ARCHIVE_UNREAD_SESSION`; so does a sheet with no `REM SESSION` over a disc whose addresses jump |
 | Bytes after the volume space reported, zeros silent, strict refuses, 1 MiB bound; MBR and GPT partitions after the volume space (hand-built, and `xorriso` hybrids; `xorriso` is installed by `setup-dev-env.sh` and on the Linux `all` CI legs) are part of the image; a GPT with a bad CRC or out-of-range fields, a protective MBR entry, or an MBR without its signature widens nothing; a valid GPT partition reaching past the file (entry sizes 128, 1024, 4096) still counts, the test that fails if such a partition is dropped |
 | Cost, seekable-only, write refused, password unused |
@@ -1027,8 +1032,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | UDF-only images detected by `BEA01` and read: File Entries and Extended File Entries, long allocation descriptors, a metadata partition, inline data, continued allocation extents, unrecorded extents, indirect entries, symlinks, a FIFO, permissions, owners, times; genisoimage bridge images and mkudffs file systems; a virtual partition refused |
 | A UDF file only the ISO 9660 tree holds is reported when UDF is listed |
 | Damaged UDF descriptors, extents shorter than the length, overlapping extents, cut UDF images |
-| A path table past the image is not read, and one that fills `max_members` does not refuse an image; a `CE` area past its block is not read, for the record's own `CE` and a chained one, and one ending at the block end is read; a `CE` in the Joliet tree is not followed (`tests/test_iso_metadata_bounds.py`) |
-| Directories that together claim more than the image refused before they are read; a large directory read a chunk at a time; small directories weighed by their records (`tests/test_iso9660_parser.py`); handles released on failure |
+| A path table past the image is not read, and one that fills `max_members` does not refuse an image; a `CE` area past its block is not read, for the record's own `CE` and a chained one, and one ending at the block end is read; a `CE` in the Joliet tree is not followed (`packages/archivey-disk-images/tests/test_iso_metadata_bounds.py`) |
+| Directories that together claim more than the image refused before they are read; a large directory read a chunk at a time; small directories weighed by their records (`packages/archivey-disk-images/tests/test_iso9660_parser.py`); handles released on failure |
 | Corrupt input is `CorruptionError`, and a 300-image bit-flip campaign raises nothing else; a source `OSError` is not translated |
 | An image cut inside its descriptors, path tables, directories, System Use areas or the UDF structures read at open is `TruncatedError` at open; a UDF image cut after them opens |
 | A cut image whose failing read started past its volume space is `CorruptionError`; a full-length image whose volume space size is damaged upwards reads as cut |
@@ -1067,12 +1072,12 @@ only as nested `.Z` streams, not as ISO.
 - [`pycdlib`](https://github.com/clalancette/pycdlib), the reader until 0.6.0 and the
   suite's image writer
 - Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md)
-- Code: `internal/backends/iso_reader.py` (reader, raw-sector refusal) ·
-  `internal/backends/iso9660.py` (the ISO 9660, Joliet and Rock Ridge parser) ·
-  `internal/backends/udf.py` (the UDF parser) ·
-  `internal/backends/cd_sectors.py` (raw sectors) · `internal/backends/cd_sessions.py`
-  (sessions from sector addresses) · `internal/backends/cue_sheet.py` (`.cue` sheets) ·
-  `internal/detection.py` (far magic)
+- Code: `archivey_disk_images/iso.py` (reader, raw-sector refusal) ·
+  `archivey_disk_images/iso9660.py` (the ISO 9660, Joliet and Rock Ridge parser) ·
+  `archivey_disk_images/udf.py` (the UDF parser) · `archivey_disk_images/cd_sectors.py`
+  (raw sectors) · `archivey_disk_images/cd_sessions.py` (sessions from sector addresses)
+  · `archivey_disk_images/cue_sheet.py` (`.cue` sheets) · `internal/detection.py` (far
+  magic)
 - ECMA-130 §14: the sector header and its address in BCD minutes, seconds and frames
 - Registers: [`threat-model.md`](../threat-model.md) O16 and the cycle finding
 - Handbook: [`zip.md`](zip.md) · [`7z.md`](7z.md) · [`rar.md`](rar.md) (the file-history

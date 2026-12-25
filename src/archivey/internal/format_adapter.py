@@ -39,12 +39,20 @@ import inspect
 import io
 import logging
 import lzma
+import sys
 import threading
 import weakref
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import fields, replace
-from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, TypeVar, cast
+from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, ParamSpec, TypeVar, cast
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
@@ -139,6 +147,13 @@ from archivey.internal.salvage import (
     requesting_salvage,
 )
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
+from archivey.internal.sfx import (
+    HitValidator,
+    ScanNeedle,
+    rebased_source,
+    scan_miss_error,
+    scan_reader_source,
+)
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
@@ -1686,14 +1701,18 @@ class IndexedReaderAdapter(_PluginAdapter):
     # a built-in format that ships behind a self-extracting stub (``SFX_MAGIC``), from
     # detection's ``payload_offset`` and ``payload_end`` (``ReadBackend.open_read``).
     # The reader sees the region as its whole source.
+    # ``stub_scan``, for a format that may sit behind a stub, is its signatures and the
+    # check of a hit: a region that starts with none of them is scanned at the open.
     def __init__(
         self,
         *args: Any,
         region: tuple[int, int | None] = (0, None),
         program: ProgramResources | None = None,
+        stub_scan: tuple[Sequence[ScanNeedle], HitValidator] | None = None,
         **kwargs: Any,
     ) -> None:
         self._origin, self._region_end = region
+        self._stub_scan = stub_scan
         self._program = program
         super().__init__(*args, **kwargs)
 
@@ -1734,7 +1753,13 @@ class IndexedReaderAdapter(_PluginAdapter):
             # What the open decodes (an index) is part of the first listing, as the
             # first step of a sequential walk is.
             with self._translated_errors(), self._handle_guard(), self._listing_work():
-                reader = plugin.open(plugin_source, context)
+                plugin_source, scan_miss = self._past_a_stub(plugin_source)
+                try:
+                    reader = plugin.open(plugin_source, context)
+                except CorruptionError as exc:
+                    if scan_miss is None:
+                        raise
+                    raise scan_miss from exc
                 reader = self._resolve_returned(
                     reader,
                     key=("open",),
@@ -1778,6 +1803,31 @@ class IndexedReaderAdapter(_PluginAdapter):
                 f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
             )
         return cost
+
+    def _past_a_stub(
+        self, source: ReaderSource
+    ) -> tuple[ReaderSource, CorruptionError | None]:
+        """``source`` from its archive on, for a format that may sit behind a
+        self-extracting stub, found with the signatures, the check and the window
+        detection uses, so a forced ``format=`` reads the archive detection would.
+
+        Where nothing is found the reader still gets the source, since an empty archive
+        may have no signature (an LHA one is a zero byte), with the error that
+        explains the miss if the reader refuses it. So the reader of such a format must
+        refuse bytes that do not start with its header."""
+        if self._stub_scan is None:
+            return source, None
+        needles, validator = self._stub_scan
+        reach = max(n.offset + len(n.magic) for n in needles)
+        head = source.read_at(0, reach)
+        if len(head) < reach or any(
+            head.startswith(n.magic, n.offset) for n in needles
+        ):
+            return source, None
+        scan = scan_reader_source(source, needles, validator)
+        if scan.hit is None:
+            return source, scan_miss_error(self._format.display_name, scan)
+        return rebased_source(source, scan.hit.candidate_origin), None
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
         """``ReaderSource.view``: a view of the shared source, marked with its span
@@ -4580,6 +4630,7 @@ def _call(fn: Callable[[], _T]) -> _T:
 # ``None`` the plugin yields: that one reaches the type checks and is reported.
 _END = object()
 
+_P = ParamSpec("_P")
 _T = TypeVar("_T")
 
 
@@ -4597,8 +4648,8 @@ _ONE_STREAM_FORMATS = frozenset(
         StreamFormat.XZ,
         StreamFormat.LZMA_ALONE,
         StreamFormat.ZSTD,
-        StreamFormat.LZ4,
-        StreamFormat.BROTLI,
+        StreamFormat("lz4"),
+        StreamFormat("br"),
     }
 )
 
@@ -4667,6 +4718,14 @@ class _PluginBackend(ReadBackend):
                 archive_name=archive_name,
             ) from exc
 
+    @classmethod
+    def _stub_scan(cls) -> tuple[tuple[ScanNeedle, ...], HitValidator] | None:
+        """What an open scans for past a stub: ``None`` for a format with none."""
+        if not cls.SFX_PARSER_SCANS or cls.SFX_HIT_VALIDATOR is None:
+            return None
+        needles = tuple(ScanNeedle(sig.magic, sig.offset) for sig in cls.SFX_MAGIC)
+        return needles, cls.SFX_HIT_VALIDATOR
+
     @override
     def open_read(
         self,
@@ -4717,6 +4776,7 @@ class _PluginBackend(ReadBackend):
                 *common,
                 region=(start_offset, end_offset),
                 program=program_resources,
+                stub_scan=self._stub_scan(),
                 **options,
             )
         # The packages the handler reads with: a plugin's ``requires``.
@@ -4724,6 +4784,51 @@ class _PluginBackend(ReadBackend):
             if library is not None:
                 reader._usage.note_backend("library", str(library), format.display_name)
         return reader
+
+
+class _SourceRaised(BaseException):
+    """Carries ``error``, which the source raised in a read that a plugin's check made,
+    past the ``except`` clauses that take a failing check for no match, the check's own
+    among them."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
+def source_read(read: Callable[_P, _T]) -> Callable[_P, _T]:
+    """``read`` for a plugin's check to call: what the source raises (a stop of the
+    caller's, a closed file) is no failure of the check, and ends the detection as in
+    any other read (:func:`source_errors_out`). A call that ``read`` does not take, or
+    an argument that is no offset or length, is the check's own mistake, refused before
+    the read."""
+    takes = inspect.signature(read)
+
+    def carried(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        takes.bind(*args, **kwargs)  # its ``TypeError`` is the check's
+        for value in (*args, *kwargs.values()):
+            if not isinstance(value, int) or not 0 <= value <= sys.maxsize:
+                raise ArchiveyUsageError(
+                    "a detection read takes offsets and lengths of 0 or more, "
+                    f"got {value!r}"
+                )
+        try:
+            return read(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - carried to source_errors_out()
+            raise _SourceRaised(exc) from None
+
+    return carried
+
+
+@contextmanager
+def source_errors_out() -> Generator[None]:
+    """Raise what a :func:`source_read` in the block carries as itself."""
+    try:
+        yield
+        return
+    except _SourceRaised as carrier:
+        error = carrier.error
+    raise error
 
 
 def prefix_probe(probe: object) -> ContentProbe:
@@ -4984,6 +5089,13 @@ def register_found(
                 f"{who}: its signature 0x{data.hex()} at offset {offset} is "
                 f"{owner.display_name}'s"
             )
+    if entry.salvage:
+        # After the checks of its name and signatures, which no change to this key
+        # would pass. The search has no public name yet, so the claim would be false.
+        raise ArchiveyUsageError(
+            f"{who}: 'salvage' is for archivey's own packages, since the search it "
+            f"promises is not public"
+        )
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
         # ``.zoo``, or a pair made from it (``.zoo.gz``).
@@ -4992,7 +5104,14 @@ def register_found(
     entry = replace(
         entry, extensions=tuple(e for e in entry.extensions if e not in left_out)
     )
-    register_entry(registry, entry, provider=provider, load=load)
+    # A format takes files from another only within one package: the manifest names
+    # formats of its own alone, and one of those may have been refused.
+    ours = [
+        b for b in entry.refines if registry.provider_of(b[0].container) == provider
+    ]
+    register_entry(
+        registry, replace(entry, refines=tuple(ours)), provider=provider, load=load
+    )
     return [
         f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
         for ext, owner in left_out.items()
@@ -5008,6 +5127,8 @@ def register_hint(registry: BackendRegistry, entry: HandlerEntry) -> None:
     assert entry.handler == provider_name(entry.handler, call="", param="")
     backend = _backend_class(entry, provider=entry.handler)
     backend.READS_FOR = entry.handler
+    # A probe here is archivey's own (``hint_checks``), as the table has no other code.
+    backend.CORE_PROBES = entry.probe is not None
     registry.register_hinted(backend)
     registry.set_provider(entry.format.container, entry.handler)
     for each in _spelled(entry):
@@ -5038,6 +5159,7 @@ def _register_hinted(
         )
     magic = tuple((sig.offset, sig.magic) for sig in kept.MAGIC)
     extensions = tuple(kept.EXTENSIONS)
+    known_bases = [base for base, _ in kept.MAGIC_REFINEMENTS]
     unknown = [
         *(
             f"signature 0x{d.hex()} at offset {o}"
@@ -5045,6 +5167,11 @@ def _register_hinted(
             if (o, d) not in magic
         ),
         *(f"extension {ext!r}" for ext in entry.extensions if ext not in extensions),
+        *(
+            f"refinement of {base.container.value!r}"
+            for base, _ in entry.refines
+            if base not in known_bases
+        ),
     ]
     # Every signal that is data stays the table's.
     entry = replace(
@@ -5052,10 +5179,18 @@ def _register_hinted(
         magic=magic,
         extensions=extensions,
         trailers=kept.TRAILER,
+        refines=tuple(each for each in entry.refines if each[0] in known_bases),
         behind_stub=bool(kept.SFX_MAGIC),
         stub_parser_scans=kept.SFX_PARSER_SCANS,
     )
-    registry.register_hinted(_backend_class(entry, provider=provider, load=load))
+    backend = _backend_class(entry, provider=provider, load=load)
+    # archivey's own check of a hit, not the package's: the same file is found.
+    if kept.SFX_HIT_VALIDATOR is not None:
+        backend.SFX_HIT_VALIDATOR = staticmethod(kept.SFX_HIT_VALIDATOR)
+    if kept.CORE_PROBES:
+        backend.CONTENT_PROBES = kept.CONTENT_PROBES
+        backend.CORE_PROBES = True
+    registry.register_hinted(backend)
     return [
         f"{who}: this archivey does not know its {each}, so it is not used"
         for each in unknown
@@ -5194,7 +5329,8 @@ def _backend_class(
         "REQUIRED_MODULES": entry.requires,
         "TRAILER": entry.trailers,
         "MAGIC_REFINEMENTS": tuple(
-            (base, _lazy(check, load)) for base, check in entry.refines
+            (base, _refinement_check(check, load, provider))
+            for base, check in entry.refines
         ),
         "SUPPORTS_SALVAGE": entry.salvage,
     }
@@ -5233,6 +5369,34 @@ def _lazy(
 
     call.__name__ = call.__qualname__ = f"lazy {path}"
     return call
+
+
+def _refinement_check(
+    path: str, load: Callable[[str], object], provider: str | None
+) -> Callable[..., bool] | None:
+    """The check a refinement names, or ``None`` when the entry has none: the place
+    kept for a package (``HandlerEntry.refines``)."""
+    if not path:
+        return None
+    check = _lazy(path, load)
+    if provider in (None, CORE_PROVIDER):
+        return check
+
+    def quiet(peek: Callable[[int], bytes], name: str | None) -> bool:
+        """An installed package's: one that fails says no, and the file stays the wider
+        format, which the same package reads. What the source raises in ``peek`` is no
+        failure of the check: it ends the detection. So an ``OSError`` that arrives here
+        is the check's own (a data file its package lacks)."""
+        with source_errors_out():
+            try:
+                return bool(check(source_read(peek), name))
+            except MemoryError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - as for a probe
+                detection_logger.warning("refinement check %r failed: %r", path, exc)
+                return False
+
+    return quiet
 
 
 def entry_of(handler: type[FormatHandler]) -> HandlerEntry:

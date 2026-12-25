@@ -499,7 +499,7 @@ one that differs only in case or in `-` for `_`, or is a constant's name (`seven
 | Case | Expected |
 | --- | --- |
 | Plugin container named `"zip"`, `"Zip"`, `"xz"`, `"raw-stream"` or `"seven_z"` | `ArchiveyUsageError` |
-| Plugin codec named `"zip"` or `"z"` (`"Z"` is a built-in stream) | `ArchiveyUsageError` |
+| Plugin codec named `"zip"` or `"z"` (archivey keeps `"Z"` for `archivey-legacy-formats`) | `ArchiveyUsageError` |
 | Plugin extension `".tar"` | `ArchiveyUsageError` |
 | Same plugin registered twice | `ArchiveyUsageError` |
 
@@ -519,7 +519,7 @@ raises it.
 | Case | Expected |
 | --- | --- |
 | A plugin declares magic `PK\x03\x04`; a ZIP is detected | `ArchiveFormat.ZIP` |
-| A plugin declares magic `55 AA` at 510; an isohybrid ISO is detected | `ArchiveFormat.ISO` (far magic is a built-in signal) |
+| A plugin declares magic `55 AA` at 510; an isohybrid ISO is detected | `ArchiveFormat("iso")` (far magic is a signal archivey keeps for the format) |
 | A plugin declares magic `MZ` at 0; a ZIP behind a PE stub is detected | `ArchiveFormat.ZIP` (the SFX scan is a built-in signal) |
 
 ### Requirement: Plugin member data is checked like built-in member data

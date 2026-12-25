@@ -47,6 +47,7 @@ from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.tar.parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import ContainerFormat
+from tests.conftest import requires
 from tests.salvage_util import SALVAGE, salvage_kwargs
 from tests.tar_build import END, block as _block, data as tar_data, pax as _pax
 
@@ -467,10 +468,11 @@ def test_an_intact_stream_lists_the_same_in_salvage_mode() -> None:
     assert error is None
 
 
+@requires("archivey_package_formats")
 def test_a_deb_data_tar_bz2_on_a_file_runs_segments() -> None:
     """A deb on a seekable source reads its ``data.tar.bz2`` through a seekable view
     of the member, so segments run there too (design §7, nested readers)."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     deb = _ar(
         (b"debian-binary", b"2.0\n"),

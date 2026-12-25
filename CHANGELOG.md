@@ -146,13 +146,55 @@ line. How to write the entry: see
   file now read as one, including a compressed archive after a plain one, which is how
   Linux distributions build these images. Before, archivey listed the first archive,
   often only the CPU microcode, and reported the rest as trailing data.
-- **Breaking:** RPM packages are read by a package of archivey's own,
-  `archivey-package-formats`, which `[recommended]`, `[all]`, `[free-threaded]` and
-  `archivey-cli` install. After a plain `pip install archivey`, an RPM is recognised and
-  opening it raises `PackageNotInstalledError`: run
-  `pip install archivey-package-formats`. There is nothing to import or register.
-  `ArchiveFormat.RPM` and `ContainerFormat.RPM` work for this minor release with a
-  `DeprecationWarning`; use `archivey_package_formats.RPM`, or `"rpm"`.
+- **Breaking:** RPM packages, Debian packages, CPIO and ar archives, XAR archives, macOS
+  installer packages (`.pkg`, `.xip`) with their pbzx streams, CAB files and makeself
+  `.run` installers are read by a package of archivey's own, `archivey-package-formats`,
+  which `[recommended]`, `[all]`, `[free-threaded]` and `archivey-cli` install. After a
+  plain `pip install archivey`, such a file is recognised and opening it raises
+  `PackageNotInstalledError`: run `pip install archivey-package-formats`. There is
+  nothing to import or register. The constants `RPM`, `DEB`, `CPIO`, `AR`, `XAR`, `PKG`,
+  `CAB` and `MAKESELF` of `ArchiveFormat` and `ContainerFormat`, `ArchiveFormat.PBZX`
+  and `StreamFormat.PBZX` work for this minor release with a `DeprecationWarning`; use
+  the constant of the same name in `archivey_package_formats`, or the name as a string,
+  such as `"cab"`.
+- **Breaking:** LHA and ARJ archives, `.Z` files, and ZIP members compressed with
+  Shrink, Reduce, Implode or DCL Implode, are read by a second package,
+  `archivey-legacy-formats`, which the same extras and `archivey-cli` install. After a
+  plain `pip install archivey`, each of them is recognised, and reading one raises
+  `PackageNotInstalledError`: run `pip install archivey-legacy-formats`.
+  `format_availability("zip")` counts these methods, so it says `PARTIAL` without the
+  package. `ArchiveFormat.Z` and `StreamFormat.UNIX_COMPRESS`, and the constants `LHA`
+  and `ARJ`, work for this minor release with a `DeprecationWarning`; use
+  `archivey_legacy_formats.Z`, `.LHA` or `.ARJ`, or the names `"Z"`, `"lha"` and
+  `"arj"`. The `display_name` of a `.tar.Z` is now `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
+- **Breaking:** ISO images (ISO 9660, UDF and CD images as `.bin` or `.cue`) and
+  SquashFS images are read by a third package, `archivey-disk-images`, which the same
+  extras and `archivey-cli` install. After a plain `pip install archivey`, which read
+  them until 0.6, such an image is recognised and opening it raises
+  `PackageNotInstalledError`: run `pip install archivey-disk-images`. The constants
+  `ISO` and `SQUASHFS` work for this minor release with a `DeprecationWarning`; use
+  `archivey_disk_images.ISO` or `.SQUASHFS`, or the names `"iso"` and `"squashfs"`.
+- **Breaking:** Apple disk images (`.dmg`) are read by a fourth package, `archivey-dmg`,
+  which the same extras and `archivey-cli` install. After a plain
+  `pip install archivey`, such an image is recognised and opening it raises
+  `PackageNotInstalledError`: run `pip install archivey-dmg`. The constant `DMG` works
+  for this minor release with a `DeprecationWarning`; use `archivey_dmg.DMG` or the name
+  `"dmg"`.
+- **Breaking:** LZ4, mozlz4, Brotli, lzop (`.lzo`), bzip3 and Snappy (`.sz`) files, the
+  LZ4 and Brotli methods of 7z, and LZ4 and LZO in SquashFS images are decoded by a
+  fifth package, `archivey-compressors`, which the same extras, `[bzip3]` and
+  `archivey-cli` install. After a plain `pip install archivey`, which decoded `.lzo` and
+  `.sz` files until 0.6, reading one raises `PackageNotInstalledError`: run
+  `pip install archivey-compressors`. The LZ4, Brotli and bzip3 libraries are not its
+  dependencies, so an install without archivey's extras names both:
+  `pip install archivey-compressors lz4`. The constants `LZ4`, `TAR_LZ4`, `MOZLZ4`,
+  `BROTLI`, `LZOP`, `BZIP3` and `SNAPPY` of `ArchiveFormat` and `StreamFormat` work for
+  this minor release with a `DeprecationWarning`; use `archivey_compressors.LZ4` and so
+  on, or the names `"lz4"`, `"mozlz4"`, `"br"`, `"lzo"`, `"bz3"` and `"sz"`, and
+  `ArchiveFormat(ContainerFormat.TAR, "lz4")` for `TAR_LZ4`. The constants' names work
+  as `format=` strings (`"BROTLI"`) for as long; `"tar.lz4"` and `"br"` stay. A policy
+  that adds one of them to `FormatPolicy.COMMON` must also add `"archivey-compressors"`
+  to `providers=`.
 - Bytes after the end of a cabinet, a XAR or a macOS `.pkg` are reported as
   `ARCHIVE_TRAILING_DATA`, so `DiagnosticPolicy.STRICT` refuses such a file. The
   signature of a signed cabinet and the ticket stapled to a notarized package are not

@@ -43,7 +43,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ROOT_PYPROJECT = ROOT / "pyproject.toml"
-FORMATS_PYPROJECT = ROOT / "packages" / "archivey-package-formats" / "pyproject.toml"
+FORMATS_PYPROJECTS = tuple(
+    ROOT / "packages" / name / "pyproject.toml"
+    for name in (
+        "archivey-compressors",
+        "archivey-disk-images",
+        "archivey-dmg",
+        "archivey-legacy-formats",
+        "archivey-package-formats",
+    )
+)
 CLI_PYPROJECT = ROOT / "packages" / "archivey-cli" / "pyproject.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 REPO_URL = "https://github.com/archivey-dev/archivey"
@@ -60,7 +69,7 @@ _PROJECT_VERSION_RE = re.compile(r'^(version = ")([^"]+)(")$', re.MULTILINE)
 #: The requirements between the packages released together: the CLI's on archivey, and
 #: archivey's extras and the format packages on each other.
 _PIN_RE = re.compile(
-    r'("archivey(?:\[recommended\]==|(?:-package-formats)?~=))([^"]+)(")'
+    r'("archivey(?:\[recommended\]==|(?:-(?:compressors|disk-images|dmg|(?:legacy|package)-formats))?~=))([^"]+)(")'
 )
 _UNRELEASED_RE = re.compile(r"^## \[Unreleased\][^\n]*\n", re.MULTILINE)
 _HEADING_RE = re.compile(r"^## \[", re.MULTILINE)
@@ -387,7 +396,7 @@ def _require_clean_main() -> None:
 
 def _pyprojects() -> tuple[Path, ...]:
     """The pyproject.toml of each package a release publishes."""
-    return (ROOT_PYPROJECT, FORMATS_PYPROJECT, CLI_PYPROJECT)
+    return (ROOT_PYPROJECT, *FORMATS_PYPROJECTS, CLI_PYPROJECT)
 
 
 def _names(paths: tuple[Path, ...]) -> list[str]:

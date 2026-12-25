@@ -160,7 +160,7 @@ The system SHALL decompress supported codecs through these default backends:
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
 | lz4 | `lz4` | optional `[recommended]` |
 | Brotli | `archivey-speedups` when it can run, else `brotli` | optional (`brotli`: `[recommended]`) |
-| unix-compress `.Z` | native LZW `DecompressorStream` | core |
+| unix-compress `.Z` | native LZW `DecompressorStream` | `archivey-legacy-formats`, in `[recommended]` |
 | PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |
 | AES-256 decrypt stage | wrapped crypto backend | optional `[recommended]` |
@@ -179,7 +179,7 @@ raw LZMA1/LZMA2 remain container-only.
 | Standalone `.lzma` / Alone stream | `lzma` in `FORMAT_ALONE` mode |
 | 7z folder LZMA2 raw stream | `lzma` in `FORMAT_RAW` mode |
 | Default unix-compress `.Z` stream | native LZW stream; no `uncompresspy` import |
-| Core-only install opens `.Z` | Succeeds without optional extras |
+| Core-only install opens `.Z` | `PackageNotInstalledError` with `pip install archivey-legacy-formats` |
 
 ### Requirement: AES decryption is one wrapped pipeline stage
 
@@ -1250,7 +1250,7 @@ chunks.
 
 ### Requirement: LZO is a built-in codec
 
-archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat.LZOP`) as a
+archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat("lzo")`) as a
 single compressed file and around a TAR (`.tar.lzo`, `.tzo`), and SHALL decode raw
 LZO1X (`CompressionAlgorithm.LZO`) through `ReaderContext.decompress` with `size` as the
 most it may decode to. LZO1X SHALL decode with `compress-utils` when it is installed and
@@ -1267,7 +1267,7 @@ filter, SHALL raise `UnsupportedFeatureError`.
 | --- | --- |
 | A file `lzop` 1.04 wrote, with or without `compress-utils` | The input bytes; name, mtime and mode from the header |
 | Two files `lzop -c a b` wrote | Their contents, one after the other |
-| A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat.LZOP)` by the inner probe |
+| A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat("lzo"))` by the inner probe |
 | The file cut short | `TruncatedError` |
 | A changed byte under the header checksum | `CorruptionError` |
 | `ReaderContext.decompress(data, CompressionAlgorithm.LZO)` with no `size` | `UnsupportedFeatureError` |

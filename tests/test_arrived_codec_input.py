@@ -40,8 +40,10 @@ from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError
 from archivey.types import ContainerFormat
+from tests import moved_formats
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import (
+    DOT_Z,
     NonSeekableBytesIO,
     ShortReadNonSeekable,
     make_lzip_member,
@@ -90,9 +92,9 @@ _CODECS: dict[str, tuple[Callable[[bytes], bytes], ArchiveFormat, bool, tuple]] 
     "lzma": (_lzma_alone, ArchiveFormat.LZMA_ALONE, True, ()),
     "zz": (zlib.compress, ArchiveFormat.ZLIB, False, ()),
     "zst": (_zstd, ArchiveFormat.ZST, True, (requires_zstd(),)),
-    "lz4": (_lz4, ArchiveFormat.LZ4, True, (requires("lz4"),)),
-    "br": (_brotli, ArchiveFormat.BROTLI, False, (requires("brotli"),)),
-    "Z": (make_unix_compress, ArchiveFormat.Z, False, (requires("ncompress"),)),
+    "lz4": (_lz4, moved_formats.LZ4, True, (requires("lz4"),)),
+    "br": (_brotli, moved_formats.BROTLI, False, (requires("brotli"),)),
+    "Z": (make_unix_compress, DOT_Z, False, (requires("ncompress"),)),
 }
 
 
@@ -389,7 +391,7 @@ def test_a_brotli_tar_with_bytes_after_its_end_gives_right_bytes_or_brotli_error
     can fail, wherever the call that meets the end falls. Every byte delivered is
     the TAR's, and the only error is brotli's."""
     data = _brotli(_tar(_PAYLOAD)) + after
-    fmt = ArchiveFormat(ContainerFormat.TAR, ArchiveFormat.BROTLI.stream)
+    fmt = ArchiveFormat(ContainerFormat.TAR, moved_formats.BROTLI.stream)
     # Seekable: the decoder replays the failed call and finds the end.
     whole = dict(_outcome(io.BytesIO(data), fmt, 4096)[0])  # type: ignore[arg-type]
     failed = ("CorruptionError", "Error reading brotli stream: brotli: decoder failed")
@@ -417,8 +419,7 @@ def test_the_brotli_probe_stream_is_complete_and_empty() -> None:
     the end
     only while ``_EMPTY_STREAM`` is itself a whole stream that decodes cleanly."""
     import brotli
-
-    from archivey.internal.streams.codecs.brotli_codec import _EMPTY_STREAM
+    from archivey_compressors.brotli_codec import _EMPTY_STREAM
 
     assert brotli.compress(b"") == _EMPTY_STREAM
     decoder = brotli.Decompressor()

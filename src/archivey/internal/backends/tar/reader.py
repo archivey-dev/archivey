@@ -230,7 +230,7 @@ _STREAMS_WITH_CHECKSUM = frozenset(
         StreamFormat.BZIP2,
         StreamFormat.XZ,
         StreamFormat.ZSTD,
-        StreamFormat.LZ4,
+        StreamFormat("lz4"),
         StreamFormat.LZIP,
         StreamFormat.ZLIB,
     )

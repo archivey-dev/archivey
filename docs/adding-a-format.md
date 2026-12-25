@@ -3,7 +3,7 @@
 `archivey.formats` is a small set of shared structures for reading a format. A format
 describes itself and hands archivey its members and their bytes, and archivey does the
 heavy lifting: name checks, limits, links, digests, extraction, and decoding the
-compression around or inside the archive. The built-in ISO 9660, SquashFS, CPIO and ar
+compression around or inside the archive. archivey's own ISO 9660, SquashFS, CPIO and ar
 readers are written this way, and TAR is planned on it. The same
 structures are public, so a program or a separate package (a *plugin*) can add a format
 of its own. A format added this way works with `open_archive`, `detect_format`,
@@ -61,16 +61,12 @@ same way it does for a built-in format: it normalizes member names, checks them,
 the listing limits, resolves links, checks each member's size and checksum as it is read,
 and extracts safely.
 
-Two complete readers in the repository, the built-in CPIO reader
-([`cpio_reader.py`](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/cpio_reader.py))
-and the built-in ar reader
-([`ar_reader.py`](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/ar_reader.py)),
-each read an archive in one pass. Each imports only `archivey.formats` and archivey's
-public names, apart from the call that registers it as a built-in format, so they read
-as a plugin would.
-[`squashfs_reader.py`](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/squashfs_reader.py)
-shows a format with an index through the same API, but it also uses archivey's internal
-lz4 handling, which a plugin cannot import.
+Two complete readers to look at are in `archivey-package-formats`, a plugin package of archivey's
+own. The RPM reader
+([`rpm.py`](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-package-formats/src/archivey_package_formats/rpm.py))
+reads an archive in one pass, and the CAB reader
+([`cab.py`](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-package-formats/src/archivey_package_formats/cab.py))
+reads a format with an index. Both import only archivey's public names, as your package would.
 
 ## A complete example
 
@@ -1356,16 +1352,18 @@ with open_archive("a.zip", config=MY_ZIP) as reader:
 The replacement is an indexed plugin whose `format` is the built-in one, here
 `ArchiveFormat.ZIP`, and it declares no `extensions`, `magic` or `probe`: the file is
 found by the built-in detection, which does not change. `reader.format` is the built-in
-format and `format_info.provider` is `"archivey"`. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ
-and DMG can be replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does
-not fit fails there, before any open.
+format and `format_info.provider` is `"archivey"`, or the package that reads the format:
+`"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS,
+`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
+RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be replaced. `FormatPolicy` checks the plugin
+when it is built, so a plugin that does not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
 start of the archive. archivey refuses, before `open()` runs, a multi-volume set and an
 archive behind a prefix (a self-extracting stub or other leading bytes) with
 `UnsupportedFeatureError`, a source that
 cannot seek with `StreamNotSeekableError`, and a raw CD sector image detected as ISO,
-since its bytes are not an ISO 9660 image (the built-in reader strips the sectors as it
+since its bytes are not an ISO 9660 image (archivey's own reader strips the sectors as it
 reads). The format's own config options, such as `RarOptions.decompressor`, reach the
 plugin through `ReaderContext.options(RarOptions)`; honouring them is the plugin's job.
 `password=` reaches a replacement that sets `supports_password` and asks for passwords
@@ -1921,6 +1919,15 @@ The other keys of a format are optional:
 | `requires` | list of strings | `requires` |
 | `install_hint` | string | `install_hint` |
 | `non_seekable_reason` | string | `non_seekable_reason` |
+| `refines` | list of `{ format, check }` | No attribute |
+| `salvage` | boolean | No attribute. For archivey's own packages only: the reader searches past damage |
+
+`refines` is for a narrower format, whose files another format of your package would also match: a
+`.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
+has to come before it in the same manifest, and `check` is the path of a function
+`(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
+short or can't seek, and `name` is the file's name or `None`. It runs every time the wider format's
+signature matches, so keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the other attributes
 at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the

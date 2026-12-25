@@ -77,15 +77,24 @@ What is read without a program, and with which options, is in
 
 **Formats in packages of archivey's own**
 
-[`plugin-packages.md`](plugin-packages.md) has how archivey finds them. Today there is
-one, `archivey-package-formats`, for RPM.
+[`plugin-packages.md`](plugin-packages.md) has how archivey finds them. There are five:
+
+| Package | What it reads |
+| --- | --- |
+| `archivey-package-formats` | RPM, Debian packages, ar, CPIO, XAR, macOS installer packages, pbzx, CAB, makeself |
+| `archivey-disk-images` | ISO 9660, UDF and raw CD images, SquashFS |
+| `archivey-dmg` | Apple disk images |
+| `archivey-legacy-formats` | LHA, ARJ, `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode methods |
+| `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, LZO, bzip3, Snappy |
 
 | Guarantee | Why |
 | --- | --- |
-| A format that such a package reads needs only the package installed: nothing to import or register. Without it, opening a file of the format raises `PackageNotInstalledError` with the command that installs it | archivey still recognises the file, so it can say what is missing |
+| A format that such a package reads needs only the package installed: nothing to import or register. Without it, opening a file of the format raises `PackageNotInstalledError` with the command that installs it. So does a 7z or ZIP member or a SquashFS block whose method a missing package decodes | archivey still recognises the file, so it can say what is missing |
+| When the format needs a library too, one command installs both: `pip install archivey-compressors lz4` | The library is in archivey's extras and is no dependency of the package, so `pip install archivey-compressors` alone would not be enough |
 | Such a package has archivey's version and is published with it. It needs that minor of archivey (`~=`) and no other package | A user never has to find out which versions go together |
 | `[recommended]` and `[free-threaded]` bring it, and so do `[all]` and `archivey-cli`. No extra is named after a package | It is installed alone by its own name |
-| The constants that a moved format had (`ArchiveFormat.RPM`) work for one minor release after the move, with a `DeprecationWarning` that names the package | [DR-12a](../design-rules.md) |
+| `[bzip3]` brings `archivey-compressors` with the library | An extra has to make its format open |
+| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) work for one minor release after the move, with a `DeprecationWarning` that names the package | [DR-12a](../design-rules.md) |
 
 **What can be imported**
 
@@ -147,7 +156,11 @@ error for `"bzip3"` says so.
 - A format package under `packages/` uses only archivey's public names, as any plugin
   has to, so the plugin interface is tried by real formats. archivey keeps the format's
   name, extensions and signatures, equal to the package's manifest, and names the format
-  nowhere else, except in its old constants.
+  nowhere else, except in its old constants. In 0.7 the packages of archivey's own may
+  also use three private modules (`archivey.internal.salvage`, `archivey.internal.sfx`
+  and `archivey.internal.watched_take`), only the names that `tests/public_names.py`
+  lists. archivey keeps those working for the oldest 0.7 release of each package, and a
+  test runs that release. In 0.8 they use public names only.
 - A public class is defined in a public module. A function may live under `internal/`,
   and then its `__module__` is set to the module that exports it.
 - The root exports what most callers need. Everything else is only in its submodule,

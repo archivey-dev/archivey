@@ -34,11 +34,11 @@ Each idea carries a status:
   not in the file's tail (which lists a ZIP cut before its directory). See
   [`formats/zip.md`](formats/zip.md) §5.
 - **Verify raw CD sectors' EDC/ECC.** *Open idea.* Raw `.bin` images and `.cue` discs
-  are read (`backends/cd_sectors.py`, `backends/cue_sheet.py`) checking each sector's
-  sync and mode only. The EDC is a CRC-32 with another polynomial (not `zlib.crc32`), so
-  checking it in Python costs about as much as reading; an accelerator or opt-in flag
-  would be the shape. Other dump formats (`.ccd`/`.img`/`.sub`, `.mds`/`.mdf`, `.toc`)
-  could map onto the same `DiscSource`.
+  are read (`archivey_disk_images/cd_sectors.py`, `archivey_disk_images/cue_sheet.py`)
+  checking each sector's sync and mode only. The EDC is a CRC-32 with another polynomial
+  (not `zlib.crc32`), so checking it in Python costs about as much as reading; an
+  accelerator or opt-in flag would be the shape. Other dump formats
+  (`.ccd`/`.img`/`.sub`, `.mds`/`.mdf`, `.toc`) could map onto the same `DiscSource`.
 - **`unar` for formats archivey does not decode.** *Open idea.* `unar` reads StuffIt,
   ACE, old Mac archives and codecs that have no Python library. (CAB is read natively,
   and native LHA and ARJ readers are in progress.) The process

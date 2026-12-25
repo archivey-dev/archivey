@@ -4,15 +4,16 @@ Current maintainer truth for makeself archives, the `.run` installers. A makesel
 archive is a shell script that states where its payloads start, followed by those
 payloads: one or more compressed TARs. archivey parses the script and never runs it,
 then reads each TAR in one forward pass, from a pipe too, or with random access on a
-file. The reader is written against `archivey.formats` and registered as a built-in the
-way RPM is; it uses one internal hook, for the payload digests over bytes read with
-random access (§3).
+file. The reader is written against `archivey.formats` and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal hook,
+for the payload digests over bytes read with random access (§3).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/makeself_reader.py`, a `MakeselfHandler` (`SequentialFormatHandler`) and a `MakeselfReader` (`SequentialReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/makeself.py`, a `MakeselfHandler` (`SequentialFormatHandler`) and a `MakeselfReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Versions | makeself 2.2.0 and later (fixtures from 2.2.0, 2.4.0, 2.4.5 and 2.7.1) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
 | Listing cost | `REQUIRES_DECOMPRESSION`: each payload is a compressed TAR |
@@ -43,14 +44,14 @@ is not repeated here. The tests §6 names explore each row's cases.
 
 | Guarantee | Why |
 | --- | --- |
-| A file is `ArchiveFormat.MAKESELF` when its first two lines are makeself's (`#!/bin/sh`, then `# This script was generated using Makeself`), whatever it is called. It is detected by magic, with `payload_offset` 0 and `prefixed` false. The format claims no extension | Every makeself since 2.2.0 writes those lines, and other installers use `.run` too. The script is the archive's header, not a stub before some other format, so nothing is skipped to reach it (§5) |
+| A file has the format `"makeself"` when its first two lines are makeself's (`#!/bin/sh`, then `# This script was generated using Makeself`), whatever it is called. It is detected by magic, with `payload_offset` 0 and `prefixed` false. The format claims no extension | Every makeself since 2.2.0 writes those lines, and other installers use `.run` too. The script is the archive's header, not a stub before some other format, so nothing is skipped to reach it (§5) |
 | Archives from makeself 2.2.0 and later are read, with payloads in gzip, bzip2, xz, Zstandard, LZ4, lzop, bzip3 or Unix compress, or not compressed, and base64 over any of them | 2.2.0 is the first release with this header (§5), and these are the compressors its options offer |
 | The script is never run. What is read comes from the header as [Header rules](#header-rules) parse it. A header that breaks those rules is refused, never guessed at | Opening an archive must not run its code. A script may still unpack something else than the listing shows, which the public docs say; the rules close the ways a careless edit makes the two differ |
 | The listing is every payload's TAR members, in payload order, and `extra["makeself.payloads"]` is how many payloads there are | makeself 2.2.0 to 2.4.0 add a payload at each `--append` and unpack them all, in this order. Listing only the first would hide files |
 | Every archive can be read forward-only, from a file, a seekable stream or a pipe. The archive is solid: `REQUIRES_DECOMPRESSION` listing and `SOLID` access | The sizes come first and the payloads follow in order, so nothing needs a seek. Callers choose between one pass and lookups by the costs (DR-10) |
 | `format_version` is the version the header states. `extra` holds `makeself.label`, `makeself.script` and `makeself.target_dir` when they are not empty, `makeself.compression`, `makeself.encryption` when there is one (`"base64"` or `"openssl"`), and `makeself.signed` | They tell a caller what the installer is and what it would run, without running it. `makeself.signed` says a gpg signature is there, not that it holds: archivey does not check it |
 | Opening members out of order costs what it does in the same compressed TAR, once a first open has reached its member. This needs a source that can seek, and a payload that is neither base64 nor encrypted | An installer can hold thousands of files, and decoding everything before each one again would make lookups useless. Base64 and encrypted payloads are decoded front to back, so there each such open starts over |
-| With another `format=` than `MAKESELF`, an open that raises `CorruptionError` on a makeself file says in its message that the file is a makeself archive and how to open it. This needs a source that can seek | Someone who knows the payload is a `.tar.gz` may name that format. Reading it that way would list only what one payload holds and check no digest, so the error names the format that reads it all |
+| With another `format=` than `"makeself"`, an open that raises `CorruptionError` on a makeself file says in its message that the file is a makeself archive and how to open it. This needs a source that can seek | Someone who knows the payload is a `.tar.gz` may name that format. Reading it that way would list only what one payload holds and check no digest, so the error names the format that reads it all |
 
 **Checksums and damage**
 
@@ -246,7 +247,8 @@ digest checked; makeself 2.2.0 and later.
 
 ## 6. Tests and fixtures
 
-- `tests/test_makeself.py`: `tests/fixtures/makeself` (`.run` files from makeself 2.2.0,
+- `packages/archivey-package-formats/tests/test_makeself.py`:
+  `tests/fixtures/makeself` (`.run` files from makeself 2.2.0,
   2.4.0, 2.4.5 and 2.7.1: compressors, base64, `--append`, openssl), edited headers, and
   payloads built in the test.
 - `tests/test_nested_random_access.py`: members of a makeself archive opened out of

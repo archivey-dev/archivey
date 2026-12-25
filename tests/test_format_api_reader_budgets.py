@@ -3,7 +3,7 @@ its own code (DMG's runs, APFS's trees, the partition checksums):
 ``charge_retained_metadata``, ``charge_listing_decoded``,
 ``check_compression_allowed``, ``check_archive_ratio``, ``register_spanning_pass`` and
 ``is_callback_error``, each on a context built by hand.
-``tests/test_dmg.py`` runs them through the DMG reader (the ratio,
+``packages/archivey-dmg/tests/test_dmg.py`` runs them through the DMG reader (the ratio,
 ``max_metadata_bytes`` and close-during-pass tests)."""
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import ArchiveMember, CompressionAlgorithm, MemberType
+from tests.conftest import requires
 from tests.test_format_api import ToyHandler, ToyReader, build_toya
 from tests.test_format_api_sequential import ToysHandler, build_toys
 
@@ -268,14 +269,16 @@ def test_register_spanning_pass_says_whether_archivey_will_run_the_pass() -> Non
     assert context.register_spanning_pass(_unused) is True
 
 
+@requires("archivey_dmg")
 def test_a_dmg_reader_lists_a_checked_image_on_a_hand_built_context() -> None:
     """Its partition checks are made only when archivey runs the pass: a context built
     by hand runs no ``verify_all()``, and ``spanning_check`` refuses there."""
     import io
     from pathlib import Path
 
+    from archivey_dmg.dmg import DmgHandler, DmgReader
+
     from archivey.formats import ReaderSource
-    from archivey.internal.backends.dmg_reader import DmgHandler, DmgReader
 
     path = Path(__file__).parent / "fixtures/external/dmg_hdiutil/apfs-UDRO.dmg"
     data = path.read_bytes()

@@ -1051,31 +1051,26 @@ def test_a_registered_handler_with_speedups_reads_and_notes_them(
         assert _FastHandler.used_python == 0
 
 
-def test_a_core_entry_reports_its_missing_speedups() -> None:
-    """``core_handler_codec(missing_speedups=)`` reaches the registry's
-    ``codec_missing_speedups`` with the caller's excluded libraries."""
-    from archivey.internal.streams.codecs import Codec
-    from archivey.internal.streams.codecs.core_handler import (
+def test_a_codec_hint_reports_its_missing_speedups() -> None:
+    """``CodecHint.missing_speedups`` reaches the registry's ``codec_missing_speedups``
+    with the caller's excluded libraries."""
+    from archivey.internal.codec_adapter import packaged_codec
+    from archivey.internal.streams.codecs.codec_hints import (
         LZ4_REQUIREMENT,
-        core_handler_codec,
+        CodecHint,
     )
     from archivey.types import OptionalLibrary, StreamFormat
 
-    seen: list[frozenset[OptionalLibrary]] = []
+    seen: list[frozenset[str]] = []
 
-    def missing(excluded: frozenset[OptionalLibrary]) -> tuple[Any, ...]:
+    def missing(excluded: frozenset[str]) -> tuple[Any, ...]:
         seen.append(excluded)
         return (LZ4_REQUIREMENT,)
 
-    entry = core_handler_codec(
-        f"{__name__}:_FastHandler",
-        codec=Codec.LZ4,
-        stream_format=StreamFormat.LZ4,
-        magic=(b"\x04\x22\x4d\x18",),
-        concatenated=False,
-        restart_points=False,
-        holds_back_errors=False,
-        missing_speedups=missing,
+    entry = packaged_codec(
+        StreamFormat("toyfast"),
+        "archivey-toy",
+        hint=CodecHint(missing_speedups=missing),
     )
     excluded = frozenset({OptionalLibrary.LZ4})
     assert entry.missing_speedups(excluded, ArchiveyConfig()) == (LZ4_REQUIREMENT,)

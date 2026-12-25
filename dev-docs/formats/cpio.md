@@ -4,18 +4,21 @@ Current maintainer truth for CPIO archives: initramfs images, RPM payloads, and 
 `cpio` and `bsdcpio` write. The format is one header after another up to a member named
 `TRAILER!!!`, with no index, so archivey reads it in one forward pass, from a pipe and
 inside a compression stream too. The reader is written against `archivey.formats`, the API
-a format added from outside uses, and is registered as a built-in the way ISO and ar are.
+a format added from outside uses, and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). Its salvage search is
+archivey's, which has no public name yet (`archivey.internal.salvage`).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/cpio_reader.py`, a `CpioHandler` (`SequentialFormatHandler`) and a `CpioReader` (`SequentialReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/cpio.py`, a `CpioHandler` (`SequentialFormatHandler`) and a `CpioReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.cpio.gz`, `.cpio.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is, and for a file with a compressed later archive ([Cost of several archives](#cost-of-several-archives)) |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
-| Core dependencies | None |
+| Dependencies | archivey |
 | Encryption | None |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | crc only: the header's 32-bit sum of a regular file's data bytes, checked as the data is read (GNU cpio stores none for a symlink) |
@@ -115,7 +118,9 @@ explore each row's cases.
 
 The ASCII variants are found by their 6-byte magic at offset 0. The binary variant's
 2-byte magic is too weak alone, so it has a content probe instead: the header must also
-hold a name of the size it declares, ending in a NUL. Like every container's probe, it
+hold a name of the size it declares, ending in a NUL. archivey itself keeps this probe
+(`internal/hint_checks.py`) and runs it with the package or without, so a file is the
+same format on every install. Like every container's probe, it
 runs only when the extension names CPIO (`.cpio`) or the config sets
 `always_probe_content`.
 
@@ -312,9 +317,8 @@ header can ask for:
 
 ## 6. Decisions
 
-- **Built in, not a separate package.** The maintainer's call (2026-10-28), as for ar.
-  The reader still imports only public names (core's format table
-  registers its handler).
+- **In a package of archivey's own, not in core,** as ar is, and with the same use of
+  the private salvage search for 0.7 ([ar's decision](ar.md#6-decisions)).
 - **The variant goes in `extra["cpio.variant"]`, not `format_version`.** A header
   variant is not a version; TAR and ar report `format_version=None` for the same reason.
 - **In newc and crc, the link with the data is listed first, as the `FILE`**
@@ -344,8 +348,8 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_cpio.py tests/test_salvage_cpio_ar.py \
-  tests/test_salvage_cpio_ar_segments.py
+./scripts/test.sh \
+  packages/archivey-package-formats/tests/test_{cpio,salvage_cpio_ar,salvage_cpio_ar_segments}.py
 ```
 
 The fixtures in `tests/fixtures/cpio/` were written by GNU cpio 2.15 and bsdcpio 3.7.2;

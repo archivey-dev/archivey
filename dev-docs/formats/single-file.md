@@ -31,7 +31,8 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Listing cost | `INDEXED`. The one member is built at open without decoding; the few fields that need the source come from its header or its end (§2.2) |
 | Access cost | `DIRECT` — one member, nothing solid in front of it |
 | Stream capability | `SEEKABLE` on a seekable source, `FORWARD_ONLY` on a pipe. What a backward seek costs depends on the codec (§2.3) |
-| Core dependencies | The standard library reads gzip, zlib, bzip2, xz, lzip, LZMA Alone and `.Z`. zstd uses `compression.zstd` on Python 3.14+ and `backports.zstd` from `[recommended]` below it. LZ4 (`lz4`) and Brotli (`brotli`; archivey-speedups first when installed) are `[recommended]` |
+| Core dependencies | The standard library reads gzip, zlib, bzip2, xz, lzip, LZMA Alone. zstd uses `compression.zstd` on Python 3.14+ and `backports.zstd` from `[recommended]` below it. LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed) and `.Z` are `[recommended]`, and need the package below |
+| Packages | Core recognises every file on this page, and names the package to install when it is missing. LZ4, mozlz4, Brotli, lzop, bzip3 and Snappy are read by `archivey-compressors`, `.Z` by `archivey-legacy-formats` and pbzx by `archivey-package-formats`, all in `[recommended]` ([`plugin-packages.md`](../topics/plugin-packages.md)) |
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
 | Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). Members found after damage in salvage mode: the open change [`salvage-stream-segments`](../../openspec/changes/salvage-stream-segments/specs/format-single-file-compressors/spec.md) |

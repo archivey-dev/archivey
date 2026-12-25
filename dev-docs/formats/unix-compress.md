@@ -2,10 +2,14 @@
 
 Current maintainer truth for the `compress` format (`.Z`, LZW) as a single-file format and
 inside `.tar.Z`. archivey decodes it with its own LZW decoder, adapted from `uncompresspy`,
-with no dependency. The format has no end marker, no size and no checksum, so the main
-thing to know is what archivey can and cannot say about a damaged or cut file. What `.Z`
-shares with the other codecs, the one-member reader, the seek table and the truncation
-contract, is on [`single-file.md`](single-file.md). Registers keep the status; this page
+with no dependency. The decoder ships in
+[`archivey-legacy-formats`](../../packages/archivey-legacy-formats/README.md), a package
+of archivey's own that `[recommended]` installs; without it archivey recognises a `.Z`
+file and refuses it with `pip install archivey-legacy-formats`. The format has no end
+marker, no size and no checksum, so the main thing to know is what archivey can and
+cannot say about a damaged or cut file. What `.Z` shares with the other codecs, the
+one-member reader, the seek table and the truncation contract, is on
+[`single-file.md`](single-file.md). Registers keep the status; this page
 states the behaviour and links the row.
 
 ## At a glance
@@ -14,7 +18,7 @@ states the behaviour and links the row.
 | --- | --- |
 | Read | `.Z` as a one-member archive and inside `.tar.Z` |
 | Write | **Not shipped** |
-| Backends | Native: `UnixCompressHandler` (`internal/streams/codecs/unix_compress_codec.py`), a public `CodecHandler`; archivey-speedups' `lzw` kernel when it can run, else the Python decoder (`unix_compress_decoder.py`), always available |
+| Backends | Native: `UnixCompressHandler` (`archivey_legacy_formats/unix_compress.py`), a public `CodecHandler`; archivey-speedups' `lzw` kernel when it can run, else the Python decoder (`unix_compress_decoder.py`) |
 | Seeking | From the nearest CLEAR code kept as a seek point, when the source is seekable (a 9-bit file's CLEARs before its table first fills are not). With none before the target, it re-decodes from the start |
 | Size | `None`. The format has no size field |
 | Digests | None. The format has no checksum |
@@ -78,10 +82,10 @@ is empty ([`single-file.md`](single-file.md) §2.2).
 
 ### 2.3 Member data
 
-The codec is written on the public codec interface, as a plugin's would be (plugin plan
-step 0): `UnixCompressHandler` is a `CodecHandler` with `restart_points` and
-`holds_back_errors`, and core's codec table names it and loads it on the first decode
-(`codecs/core_handler.py`), keeping the built-in `StreamFormat.UNIX_COMPRESS`. Its
+The codec is written on the public codec interface, as a plugin's would be:
+`UnixCompressHandler` is a `CodecHandler` with `restart_points` and `holds_back_errors`,
+and the package's `archivey-manifest.toml` names it. archivey loads it on the first
+decode; its own codec table keeps the name `"Z"`, the signature and the extension. Its
 decompressor drives archivey-speedups' `lzw` kernel (`CodecCall.speedup("lzw")`) or the
 Python decoder (`LzwState`), and ends the input with `end_input()`, since the format has
 no end marker. The header is checked first: reserved flag bits (`0x60`) are
@@ -262,7 +266,8 @@ The truncation gap is the format's, not an open question;
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_codecs.py tests/test_single_file.py tests/test_detection.py \
+./scripts/test.sh packages/archivey-legacy-formats/tests/test_unix_compress{,_handler}.py
+./scripts/test.sh tests/test_single_file.py tests/test_detection.py \
     tests/test_audit_tar_streams.py -k "unix_compress or _z_"
 ```
 
@@ -297,8 +302,9 @@ The truncation gap is the format's, not an open question;
 - [`uncompresspy`](https://github.com/kYwzor/uncompresspy), BSD 3-Clause, the origin of the
   LZW kernel (notice at the end of `unix_compress_decoder.py`)
 - Decisions: [`library-analysis.md`](../library-analysis.md) §unix-compress
-- Code: `internal/streams/codecs/` (`unix_compress_codec.py`: `UnixCompressHandler`,
-  `UnixCompressDecompressor`; `unix_compress_decoder.py`: `LzwState` and the Python
-  `Decompressor`, archivey-speedups' twin; `core_handler.py`: the table entry). Both
-  modules use public names only (`tests/test_plugin_modules_use_public_api.py`)
+- Code: `packages/archivey-legacy-formats/src/archivey_legacy_formats/`
+  (`unix_compress.py`: `UnixCompressHandler`, `UnixCompressDecompressor`;
+  `unix_compress_decoder.py`: `LzwState` and the Python `Decompressor`,
+  archivey-speedups' twin). Both modules use public names only
+  (`tests/test_plugin_modules_use_public_api.py`)
 - Handbook: [`single-file.md`](single-file.md) · [`tar.md`](tar.md)
