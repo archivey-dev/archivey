@@ -1250,8 +1250,8 @@ same results either way. A reader asks for one by name with `context.speedup()`,
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
-`"crc16_arc"` is a checksum, and checksums run in this process under every isolation
-setting, so that one is not affected. Keep a Python decoder with the same interface for
+`"crc16_arc"` and `"crc32c"` are checksums, and checksums run in this process under every
+isolation setting, so those two are not affected. Keep a Python decoder with the same interface for
 the `None` case:
 
 ```python
@@ -1259,17 +1259,17 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"adc"`, `"brotli"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`,
-`"lzx"` and `"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives
-the same bytes and raises the same errors as a correct Python decoder of the same interface, so the
-choice changes speed only. `"brotli"` also reports where a stream ends, which the `brotli` package
-can't. When a speedup runs in a decoder child, archivey gives the child back when the reader closes
-(for `context.speedup()`) or when the member stream closes (for `call.speedup()`). It does so too
-when the reader's `open` or the handler's `decompressor()` raises. A reader that makes an `"lzw"` or
-`"lzx"` decompressor for each member calls its `close()` when the member is done, so it does
-not hold a decoder child per member until the reader closes. Closing twice is harmless,
-so archivey's own close at the end does no harm. The Python decoder you keep for the
-`None` case needs a `close()` too, one that does nothing.
+The names are `"adc"`, `"brotli"`, `"crc16_arc"`, `"crc32c"`, `"lzfse"`, `"lzh"`, `"lzo1x"`,
+`"lzvn"`, `"lzw"`, `"lzx"`, `"snappy"` and `"zip_legacy"`; `archivey.speedups` has the interface
+each one returns. A speedup gives the same bytes and raises the same errors as a correct Python
+decoder of the same interface, so the choice changes speed only. `"brotli"` also reports where a
+stream ends, which the `brotli` package can't. When a speedup runs in a decoder child, archivey
+gives the child back when the reader closes (for `context.speedup()`) or when the member stream
+closes (for `call.speedup()`). It does so too when the reader's `open` or the handler's
+`decompressor()` raises. A reader that makes an `"lzw"` or `"lzx"` decompressor for each member
+calls its `close()` when the member is done, so it does not hold a decoder child per member until
+the reader closes. Closing twice is harmless, so archivey's own close at the end does no harm. The
+Python decoder you keep for the `None` case needs a `close()` too, one that does nothing.
 
 Under `NATIVE_DECODERS`, the first `speedup()` call in a process may start a decoder
 child, to learn what the package can run. Making a decoder or decoding a block then
