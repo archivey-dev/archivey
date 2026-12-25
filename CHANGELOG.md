@@ -328,6 +328,17 @@ line. How to write the entry: see
 - `archivey.core.list_known_libraries()` lists the packages archivey and the registered
   plugins may decode with, and `ArchiveFormat.outer_stream` is the compression around a
   whole file (`GZIP` for a `.tar.gz`), or `None`.
+- **Breaking:** The names 0.6.0 deprecated are gone: the names that had left the package
+  root (import them from their submodule, such as `archivey.config.DecoderLimits`);
+  `extract_all(on_error=, on_blocked=, abort_on=)` with `OnError`, `OnBlocked`,
+  `AbortOn`, `NameCollisionError` and `NameRewrittenError`, and
+  `archivey extract --abort-on` (use `on_problem=` and `--stop-on-error`); `encoding=`
+  of `open_archive` and `ArchiveyFileSystem`, with `ENCODING_ARGUMENT_UNUSED`, and
+  `ArchiveyConfig(zip_unflagged_fallback_encoding=)` (use `fallback_encoding`);
+  `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)` (use
+  `format_options=[RarOptions(...)]`); `ArchiveyConfig(use_indexed_bzip2=)` (use
+  `use_rapidgzip`); `ArchiveyConfig(on_diagnostic=)` (pass `on_diagnostic=` to the
+  call); and the old names of the merged diagnostic codes.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.

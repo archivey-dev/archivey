@@ -1062,26 +1062,6 @@ def test_a_link_target_refused_by_policy_is_reported_once(
         assert [d.code for d in report.members[0].diagnostics] == [code]
 
 
-@pytest.mark.parametrize("kind", ["directory", "gzip"])
-def test_auto_detected_open_without_encoding_is_not_reported_unused(
-    kind: str, tmp_path: Path
-) -> None:
-    """Only the *caller's* explicit encoding counts; an ordinary open passes none.
-
-    Both backends ignore ``encoding=``, so the guard's ``encoding is not None`` clause
-    is the only thing keeping this open silent.
-    """
-    if kind == "directory":
-        (tmp_path / "a.txt").write_bytes(b"hello")
-        source: Path | io.BytesIO = tmp_path
-    else:
-        source = io.BytesIO(gzip.compress(b"hello"))
-
-    with open_archive(source) as reader:
-        reader.members()
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in reader.diagnostics.counts
-
-
 def test_unused_argument_context_carries_no_password_material() -> None:
     """`diagnostics`: no diagnostic surface may contain passwords or candidate counts."""
     buf = io.BytesIO()
@@ -1280,7 +1260,6 @@ def test_archive_integrity_codes_are_all_real_codes() -> None:
     assert excluded == {
         DiagnosticCode.EMPTY_ARCHIVE,
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY,
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
         DiagnosticCode.PASSWORD_ARGUMENT_UNUSED,
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
         # The caller's access pattern, like the rewind code above.

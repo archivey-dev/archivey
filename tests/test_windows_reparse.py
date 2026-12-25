@@ -476,7 +476,7 @@ def test_a_targetless_link_is_skipped_and_the_rest_extracts(
 ) -> None:
     """Nothing can be written for it, and nothing here went wrong, so it is not a failure.
 
-    The library default is `OnError.STOP`, so treating it as a per-member failure aborted
+    The library default is `OnProblem.STOP`, so treating it as a per-member failure aborted
     the whole archive on the first such member — and 7-Zip writes one for every directory
     symlink and every junction.
 

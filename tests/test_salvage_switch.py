@@ -480,7 +480,6 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
     from tests.deb_samples import deb as _deb
 
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
 
     def unavailable(reader: BaseArchiveReader) -> list[str]:
         return [
@@ -489,7 +488,11 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
             if isinstance(d.context, SalvageUnavailableContext)
         ]
 
-    with open_archive(io.BytesIO(_deb()), config=with_salvage(config)) as reader:
+    with open_archive(
+        io.BytesIO(_deb()),
+        config=with_salvage(ArchiveyConfig()),
+        on_diagnostic=lambda d: seen.append(d.code),
+    ) as reader:
         members = reader.members()
         assert unavailable(reader) == []
         files = [m for m in members if m.is_file]
@@ -535,13 +538,14 @@ def test_a_reader_built_again_opens_its_own_inner_readers_as_repeats() -> None:
     )
 
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
     _KINDS[b"B"] = BoxesHandler.format
     try:
         with registration_scope():
             register_format(BoxesHandler)
             with open_archive(
-                io.BytesIO(_nest(2)), config=with_salvage(config)
+                io.BytesIO(_nest(2)),
+                config=with_salvage(ArchiveyConfig()),
+                on_diagnostic=lambda d: seen.append(d.code),
             ) as reader:
                 [member] = reader.members()
                 assert member.name == "0/0/a"

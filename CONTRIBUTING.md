@@ -474,7 +474,7 @@ maintainer.
     learn about it and can map it deliberately.
   - Genuine `OSError` / `KeyboardInterrupt` / `MemoryError` propagate unchanged, except
     where a spec says otherwise (e.g. safe-extraction catches a per-member filesystem
-    `OSError` under `OnError.CONTINUE` — see `openspec/specs/safe-extraction/spec.md`).
+    `OSError` under `OnProblem.CONTINUE` — see `openspec/specs/safe-extraction/spec.md`).
 
 ## Testing standards
 

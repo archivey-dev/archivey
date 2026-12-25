@@ -1106,22 +1106,6 @@ def test_decode_name_fallbacks(toya: ArchiveFormat, tmp_path: Path) -> None:
         assert member.raw_name == b"caf\xe9.txt"
 
 
-def test_encoding_unused_when_the_plugin_takes_none(
-    clean_registry: None, tmp_path: Path
-) -> None:
-    _plugin_with("noenc", uses_encoding=False)
-    path = _write(tmp_path, build_toya(_ENTRIES), "t.noenc")
-    # The diagnostic names the deprecated argument alone: a config field applies to
-    # every format, so a format that ignores it is no mistake.
-    with (
-        pytest.warns(DeprecationWarning),
-        open_archive(path, encoding="latin-1") as reader,
-    ):
-        assert reader.diagnostics.counts.get(
-            archivey.DiagnosticCode.ENCODING_ARGUMENT_UNUSED
-        )
-
-
 def test_plugin_source_path_and_size(clean_registry: None, tmp_path: Path) -> None:
     seen: list[tuple[Path | None, int]] = []
 

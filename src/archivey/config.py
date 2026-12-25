@@ -19,7 +19,6 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
-import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
@@ -36,13 +35,11 @@ from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.format_policy import FormatPolicy
 from archivey.internal.arg_checks import (
     check_bool,
-    check_callable,
     check_encoding,
     check_instance,
     check_limit,
     check_limit_fields,
 )
-from archivey.internal.config_copy import CallbackFromCall, copying_config
 from archivey.internal.enum_args import coerce_enum
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember, OptionalLibrary
@@ -111,12 +108,11 @@ class AcceleratorMode(Enum):
 
 
 # The string spellings of ``AcceleratorMode``, which ``ArchiveyConfig`` takes for
-# ``use_rapidgzip`` (and the deprecated ``use_indexed_bzip2``), so a type checker flags
-# a bad one at the call. Deliberately narrower than what ``internal.enum_args``
-# accepts: coercion also takes the member *name* and ignores case, and a literal can
-# express neither. Keep it beside the enum: ``tests/test_enum_arguments.py`` fails if
-# the two drift. The same holds for ``ProcessIsolationStr`` and ``RarDecompressorStr``
-# below.
+# ``use_rapidgzip``, so a type checker flags a bad one at the call. Deliberately
+# narrower than what ``internal.enum_args`` accepts: coercion also takes the member
+# *name* and ignores case, and a literal can express neither. Keep it
+# beside the enum: ``tests/test_enum_arguments.py`` fails if the two drift. The same
+# holds for ``ProcessIsolationStr`` and ``RarDecompressorStr`` below.
 AcceleratorModeStr = Literal["auto", "on", "off"]
 
 
@@ -1044,14 +1040,6 @@ class RarOptions:
             )
 
 
-# The deprecated ``ArchiveyConfig`` fields, each with the options class and field that
-# replace it.
-_MOVED_TO_OPTIONS: dict[str, tuple[type, str]] = {
-    "rar_decompressor": (RarOptions, "decompressor"),
-    "unrar_path": (RarOptions, "unrar_path"),
-    "unar_path": (RarOptions, "unar_path"),
-}
-
 # Archivey's own options classes: the only ``archivey`` classes ``format_options`` takes,
 # and none of them may be subclassed there, since a reader looks its class up exactly.
 _OPTIONS_CLASSES: tuple[type, ...] = (RarOptions,)
@@ -1112,30 +1100,12 @@ class ArchiveyConfig:
     ``OFF`` never starts a child.
     """
 
-    use_indexed_bzip2: AcceleratorMode | None = None
-    """Deprecated since 0.6.0: :attr:`use_rapidgzip` decides bzip2 too. Setting it warns,
-    and archivey 0.7.0 removes it.
-
-    While it is set, it decides bzip2 alone, as in 0.5. ``None``, the default, means
-    bzip2 follows :attr:`use_rapidgzip`.
-    """
-
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
     """Which native decoders run in a child process. See :class:`ProcessIsolation`.
 
     Accepts the member or its name (``"known_crashes"``, ``"native_decoders"``,
     ``"none"``).
     """
-
-    zip_unflagged_fallback_encoding: str | None = None
-    """Deprecated since 0.6.0: pass :attr:`fallback_encoding`, which applies to every
-    format. Setting it warns and moves the value into :attr:`fallback_encoding`, so the
-    field always reads back as ``None``; archivey 0.7.0 removes it."""
-
-    rar_decompressor: RarDecompressor | None = None
-    """Deprecated since 0.6.0: pass ``format_options=[RarOptions(decompressor=...)]``.
-    Setting it warns and moves the value into :attr:`format_options`, so the field
-    always reads back as ``None``; archivey 0.7.0 removes it."""
 
     read_link_targets: bool = True
     """Whether the reader reads a symlink's target when the format stores it as member
@@ -1226,12 +1196,6 @@ class ArchiveyConfig:
     full diagnostics only for the member being typed. That record takes no slot.
     """
 
-    on_diagnostic: OnDiagnostic | None = None
-    """Deprecated since 0.6.0: pass ``on_diagnostic=`` to :func:`~archivey.open_archive`,
-    :func:`~archivey.open_stream`, :func:`~archivey.detect_format` or
-    :class:`~archivey.fsspec.ArchiveyFileSystem`. Setting it warns; the call's keyword
-    wins over it. archivey 0.7.0 removes it."""
-
     formats: FormatPolicy = field(default_factory=FormatPolicy)
     """Which formats this call may open. See :class:`~archivey.FormatPolicy`.
 
@@ -1250,16 +1214,6 @@ class ArchiveyConfig:
     the break-even of one request against its bytes on a typical object store (about
     30 ms at 50 MB/s). ``0`` fetches only the bytes a read needs.
     """
-
-    unrar_path: str | os.PathLike[str] | None = None
-    """Deprecated since 0.6.0: pass ``format_options=[RarOptions(unrar_path=...)]``.
-    Setting it warns and moves the value into :attr:`format_options`, so the field
-    always reads back as ``None``; archivey 0.7.0 removes it."""
-
-    unar_path: str | os.PathLike[str] | None = None
-    """Deprecated since 0.6.0: pass ``format_options=[RarOptions(unar_path=...)]``.
-    Setting it warns and moves the value into :attr:`format_options`, so the field
-    always reads back as ``None``; archivey 0.7.0 removes it."""
 
     recover_partial_data: PartialDataRecovery = PartialDataRecovery.BEFORE_DAMAGE
     """Which bytes a read that meets damage hands back before it raises: a
@@ -1330,6 +1284,11 @@ class ArchiveyConfig:
     single-file sources decode names another way and do not read it.
     """
 
+    _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
+    # The callback of the call this config was copied for
+    # (``internal.config_copy.config_with_callbacks``). It is a constructor argument so
+    # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it.
+
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and
         # ``detection_budget``: ``__post_init__`` converts a string spelling (or a
@@ -1344,10 +1303,7 @@ class ArchiveyConfig:
         def __init__(
             self,
             use_rapidgzip: AcceleratorMode | AcceleratorModeStr = ...,
-            use_indexed_bzip2: AcceleratorMode | None | AcceleratorModeStr = ...,
             process_isolation: ProcessIsolation | ProcessIsolationStr = ...,
-            zip_unflagged_fallback_encoding: str | None = ...,
-            rar_decompressor: RarDecompressor | None | RarDecompressorStr = ...,
             read_link_targets: bool = ...,
             extraction_limits: ExtractionLimits = ...,
             listing_limits: ListingLimits = ...,
@@ -1360,11 +1316,8 @@ class ArchiveyConfig:
             discover_volumes: bool = ...,
             diagnostic_policy: DiagnosticPolicy = ...,
             max_retained_diagnostic_references: int = ...,
-            on_diagnostic: OnDiagnostic | None = ...,
             formats: FormatPolicy = ...,
             max_read_through: int = ...,
-            unrar_path: str | os.PathLike[str] | None = ...,
-            unar_path: str | os.PathLike[str] | None = ...,
             recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = ...,
             salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
@@ -1389,46 +1342,10 @@ class ArchiveyConfig:
         _check_policy_fields(self)
         _convert_detection_budget(self)
         _check_guard_switches(self)
-        # Archivey's own copies of a caller's config (``copy_config_quietly``) pass
-        # the field on as if it were set again; only the caller's construction warns.
-        # The warning stays in this method so that ``stacklevel=3`` names the caller's
-        # line: one level is this method, the next is the dataclass ``__init__``.
-        if self.use_indexed_bzip2 is not None and not copying_config():
-            warnings.warn(
-                "ArchiveyConfig.use_indexed_bzip2 is deprecated: use_rapidgzip decides "
-                "bzip2 too. archivey 0.7.0 removes it.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        # A callback a call passed as a keyword travels in archivey's copies of the
-        # config wrapped, so a later copy of those does not warn either.
-        if (
-            self.on_diagnostic is not None
-            and not isinstance(self.on_diagnostic, CallbackFromCall)
-            and not copying_config()
-        ):
-            warnings.warn(
-                "ArchiveyConfig(on_diagnostic=) is deprecated: pass the callback to "
-                "open_archive(), open_stream() or detect_format(), which a nested "
-                "open_archive(parent=) inherits. archivey 0.7.0 removes the field.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        _fold_zip_fallback_encoding(self)
-        moved = [name for name in _MOVED_TO_OPTIONS if getattr(self, name) is not None]
-        if moved and not copying_config():
-            spelled = ", ".join(
-                f"{name}= -> {_MOVED_TO_OPTIONS[name][0].__name__}"
-                f"({_MOVED_TO_OPTIONS[name][1]}=)"
-                for name in moved
-            )
-            warnings.warn(
-                f"ArchiveyConfig({spelled}) is deprecated: pass the options object in "
-                "format_options=[...]. archivey 0.7.0 removes the old fields.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        _convert_format_options(self, moved)
+        check_encoding(
+            self.fallback_encoding, call="ArchiveyConfig(fallback_encoding=…)"
+        )
+        _convert_format_options(self)
         _check_scalar_fields(self)
         _convert_enum_fields(self)
         _refuse_unusable_forced_accelerator(self)
@@ -1503,8 +1420,7 @@ def _check_guard_switches(config: ArchiveyConfig) -> None:
 
 
 def _check_scalar_fields(config: ArchiveyConfig) -> None:
-    """Check the callback, the ZIP fallback encoding and the two integer limits."""
-    check_callable(config.on_diagnostic, call="ArchiveyConfig(on_diagnostic=…)")
+    """Check the two integer limits."""
     check_limit(
         config.max_read_through,
         cls="ArchiveyConfig",
@@ -1540,19 +1456,16 @@ def _convert_enum_fields(config: ArchiveyConfig) -> None:
     """
     # Each call names its enum class directly: ``tests/test_enum_arguments.py`` reads
     # the coerced classes from the second argument of every ``coerce_enum`` call.
-    for field_name in ("use_rapidgzip", "use_indexed_bzip2"):
-        if getattr(config, field_name) is None and field_name == "use_indexed_bzip2":
-            continue
-        object.__setattr__(
-            config,
-            field_name,
-            coerce_enum(
-                getattr(config, field_name),
-                AcceleratorMode,
-                call="ArchiveyConfig()",
-                param=f"{field_name}=",
-            ),
-        )
+    object.__setattr__(
+        config,
+        "use_rapidgzip",
+        coerce_enum(
+            config.use_rapidgzip,
+            AcceleratorMode,
+            call="ArchiveyConfig()",
+            param="use_rapidgzip=",
+        ),
+    )
     object.__setattr__(
         config,
         "process_isolation",
@@ -1592,39 +1505,25 @@ def _refuse_unusable_forced_accelerator(config: ArchiveyConfig) -> None:
     asks for the accelerator by name, so the conflict is refused when the config is
     built rather than when a stream opens.
     """
-    forced = next(
-        (
-            field_name
-            for field_name in ("use_rapidgzip", "use_indexed_bzip2")
-            if getattr(config, field_name) is AcceleratorMode.ON
-        ),
-        None,
-    )
-    if forced is None:
+    if config.use_rapidgzip is not AcceleratorMode.ON:
         return
     if config.process_isolation is ProcessIsolation.NONE:
         raise _UsageValueError(
-            f"ArchiveyConfig({forced}=ON) cannot be combined with "
+            "ArchiveyConfig(use_rapidgzip=ON) cannot be combined with "
             "process_isolation=NONE: rapidgzip runs only in a child "
             "process. Use AUTO or OFF, or another process_isolation."
         )
     if OptionalLibrary.RAPIDGZIP in config.formats._libraries_off:
         raise _UsageValueError(
-            f"ArchiveyConfig({forced}=ON) cannot be combined with "
+            "ArchiveyConfig(use_rapidgzip=ON) cannot be combined with "
             "a formats=FormatPolicy that turns rapidgzip off "
             "(exclude_libraries= or only_libraries=), which turns that "
             "accelerator off. Use AUTO or OFF, or let rapidgzip run."
         )
 
 
-def _convert_format_options(config: ArchiveyConfig, moved: list[str]) -> None:
-    """Store ``format_options`` as a tuple of options objects, at most one per class,
-    with the deprecated fields named in ``moved`` folded in as their options objects.
-
-    The folded fields are cleared, so they always read back as ``None`` and a
-    ``dataclasses.replace`` copy never passes them again: only the construction that
-    names them decides with them. Beside them, an equal object is the same setting and
-    a different one is refused."""
+def _convert_format_options(config: ArchiveyConfig) -> None:
+    """Store ``format_options`` as a tuple of options objects, at most one per class."""
     value = config.format_options
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise _UsageTypeError(
@@ -1658,32 +1557,6 @@ def _convert_format_options(config: ArchiveyConfig, moved: list[str]) -> None:
             )
         _check_plain_fields(item)
         by_class[type(item)] = item
-    folded: dict[type, dict[str, object]] = {}
-    for name in moved:
-        cls, field_name = _MOVED_TO_OPTIONS[name]
-        value = getattr(config, name)
-        try:
-            cls(**{field_name: value})
-        except (_UsageTypeError, _UsageValueError) as exc:
-            # Name the field the caller wrote, not only the options class it moved to.
-            raise type(exc)(
-                f"ArchiveyConfig({name}=) (now {cls.__name__}({field_name}=)): {exc}"
-            ) from exc
-        folded.setdefault(cls, {})[field_name] = value
-    for cls, fields in folded.items():
-        made = cls(**fields)
-        given = by_class.get(cls)
-        if given is None:
-            by_class[cls] = made
-        elif any(getattr(given, f) != getattr(made, f) for f in fields):
-            # Only the fields the caller wrote: the object's others are its own.
-            old = ", ".join(n for n in moved if _MOVED_TO_OPTIONS[n][0] is cls)
-            raise _UsageValueError(
-                f"ArchiveyConfig() got {old}= beside a {cls.__name__} in "
-                f"format_options=; pass the {cls.__name__} alone."
-            )
-    for name in moved:
-        object.__setattr__(config, name, None)
     object.__setattr__(config, "format_options", tuple(by_class.values()))
 
 
@@ -1705,34 +1578,6 @@ def _check_plain_fields(item: object) -> None:
                 f"{f.name} is a {type(value).__name__}; an options field holds text, "
                 "a number, a boolean, a named choice or a path."
             )
-
-
-def _fold_zip_fallback_encoding(config: ArchiveyConfig) -> None:
-    """Check ``fallback_encoding``, and move a deprecated
-    ``zip_unflagged_fallback_encoding`` into it, warning at the caller's line."""
-    old = config.zip_unflagged_fallback_encoding
-    if old is not None:
-        if not copying_config():
-            warnings.warn(
-                "ArchiveyConfig(zip_unflagged_fallback_encoding=) is deprecated: pass "
-                "fallback_encoding=, which applies to every format. archivey 0.7.0 "
-                "removes it.",
-                DeprecationWarning,
-                stacklevel=4,
-            )
-        check_encoding(
-            old,
-            call="ArchiveyConfig(zip_unflagged_fallback_encoding=…)",
-            allow_none=False,
-        )
-        if config.fallback_encoding is not None and config.fallback_encoding != old:
-            raise _UsageValueError(
-                "ArchiveyConfig() got zip_unflagged_fallback_encoding= beside a "
-                "different fallback_encoding=; pass fallback_encoding= alone."
-            )
-        object.__setattr__(config, "fallback_encoding", old)
-        object.__setattr__(config, "zip_unflagged_fallback_encoding", None)
-    check_encoding(config.fallback_encoding, call="ArchiveyConfig(fallback_encoding=…)")
 
 
 def _frozen_dataclass(item: object) -> bool:

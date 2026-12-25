@@ -42,7 +42,7 @@ and salvage mode, whose contract is the
 public docs (`docs/formats.md`, TAR; the `DiagnosticCode` reference) change only
 together with them. Anything else on this page describes how the reader behaves today
 and may change. Behaviour every reader shares (how a listing that ends in an error
-delivers its members, listing limits, path safety, `OnError`, which member a hard link
+delivers its members, listing limits, path safety, `OnProblem`, which member a hard link
 names and how it is extracted, concurrent reads) is not repeated here. "Both modes"
 means random access and a streaming pass, from a file or a pipe. The rows describe the
 default listing: salvage mode goes on past damage that ends it.

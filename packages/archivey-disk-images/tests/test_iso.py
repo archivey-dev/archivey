@@ -2702,7 +2702,6 @@ def _latin1_name_image() -> bytes:
 def test_a_latin1_rock_ridge_name_decodes_with_encoding() -> None:
     """UTF-8 first, then ``encoding=`` for bytes that are not UTF-8, as TAR does;
     ``raw_name`` is the stored bytes either way."""
-    from archivey import DiagnosticCode
 
     data = _latin1_name_image()
     with open_archive(io.BytesIO(data)) as ar:
@@ -2717,7 +2716,6 @@ def test_a_latin1_rock_ridge_name_decodes_with_encoding() -> None:
         assert member.raw_name == b"caf\xe9\xe9.txt"
         assert by_name["lnk"].link_target == "caféé.txt"
         assert ar.read("caféé.txt") == b"x"
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in ar.diagnostics.counts
 
 
 def test_a_latin1_rock_ridge_name_takes_its_joliet_name() -> None:

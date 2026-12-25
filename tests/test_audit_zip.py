@@ -210,7 +210,7 @@ def test_idna_encoding_on_a_legacy_name_keeps_the_fallback() -> None:
 
 
 def test_idna_unflagged_fallback_keeps_the_cp437_name() -> None:
-    # A non-UTF-8 unflagged name goes to zip_unflagged_fallback_encoding, decoded
+    # A non-UTF-8 unflagged name goes to fallback_encoding, decoded
     # with surrogateescape; idna refuses that handler, so the cp437 name is kept.
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:

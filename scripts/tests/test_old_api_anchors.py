@@ -54,14 +54,12 @@ def test_an_id_already_on_the_page_is_not_added_again() -> None:
 
 
 def test_the_hook_covers_every_name_that_left_the_root() -> None:
-    """The hook's table is the root shim's, which is every name ``archivey.__all__``
-    listed in 0.5 and no longer lists (bar the removed plugin enums), and the API page
-    documents each one under the module the table gives, where the hook looks; the
-    names deprecated in 0.6.0 too, so their old links land while they still work."""
+    """Each name in the hook's table is off the root, and the API page documents it
+    under the module the table gives, where the hook looks."""
     import archivey
 
-    covered = vars(archivey)["_MOVED_IN_0_6"]
-    assert len(covered) == 65
+    covered = hook.MOVED
+    assert len(covered) == 60
     assert not set(covered) & set(archivey.__all__)
     page = (ROOT / "docs" / "api.md").read_text(encoding="utf-8").splitlines()
     for name, module in covered.items():

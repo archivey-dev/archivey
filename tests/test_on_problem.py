@@ -1,9 +1,8 @@
 """``extract_all(on_problem=…)``: one setting for what a failed or refused member does.
 
 A problem is a member that failed (damaged data, a write error, an existing entry
-under ``overwrite="error"``) or that a safety check refused. The maintainer chose on
-2026-11-27 that ``on_problem`` replaces ``on_error``, ``on_blocked`` and ``abort_on``,
-with ``"finish"`` as the default: every member is tried, then the call raises the first
+under ``overwrite="error"``) or that a safety check refused. The default is
+``"finish"``: every member is tried, then the call raises the first
 problem's error, carrying the whole report.
 """
 
@@ -17,7 +16,6 @@ import tarfile
 import threading
 import zipfile
 from collections.abc import Callable
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -174,32 +172,6 @@ def test_a_bad_value_is_a_usage_error(tmp_path: Path) -> None:
         reader.extract_all(tmp_path / "out", on_problem="halt")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    ("old", "value"),
-    [
-        ("on_error", "continue"),
-        ("on_blocked", "skip"),
-        ("abort_on", ["blocked_member"]),
-    ],
-)
-def test_an_old_keyword_warns_and_keeps_its_behaviour(
-    tmp_path: Path, old: str, value: object, streaming: bool
-) -> None:
-    src = _zip(tmp_path / "a.zip", damaged=True)
-    # The old default on_error="stop" raises at the damaged member.
-    stopped = pytest.raises(CorruptionError) if old != "on_error" else nullcontext()
-    with (
-        open_archive(src, streaming=streaming) as reader,
-        stopped,
-        pytest.warns(DeprecationWarning, match="on_problem") as caught,
-    ):
-        reader.extract_all(tmp_path / "out", **{old: value})
-    assert caught[0].filename == __file__
-    if old != "on_error":
-        # Under the old rules the failure stopped the run: last.txt is not written.
-        assert not (tmp_path / "out" / "last.txt").exists()
-
-
 def _failure_then_refusal() -> bytes:
     """``bad.bin`` (a failed CRC), then ``../evil.txt`` (refused), then ``last.txt``."""
     buf = io.BytesIO()
@@ -239,22 +211,6 @@ def test_finish_raises_a_failure_that_comes_before_a_refusal(
         "last.txt": ExtractionStatus.EXTRACTED,
     }
     assert (dest / "last.txt").read_bytes() == b"last"
-
-
-def test_the_old_abort_on_blocked_member_stops_at_a_refusal(
-    tmp_path: Path, streaming: bool
-) -> None:
-    # The old on_blocked default skips a refusal; abort_on=["blocked_member"] stops
-    # there instead, so the member after it is not written.
-    src = _zip(tmp_path / "a.zip", unsafe=True)
-    with (
-        open_archive(src, streaming=streaming) as reader,
-        pytest.raises(FilterRejectionError),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        reader.extract_all(tmp_path / "out", abort_on=["blocked_member"])
-    assert (tmp_path / "out" / "first.txt").exists()
-    assert not (tmp_path / "out" / "last.txt").exists()
 
 
 @pytest.mark.parametrize(
@@ -350,17 +306,6 @@ def test_a_report_and_its_members_survive_pickle_and_copy(
         assert again == member
         assert reader.read(again) == b"hello"
         assert reader.read(member) == b"hello"
-
-
-def test_an_old_keyword_beside_on_problem_is_a_usage_error(tmp_path: Path) -> None:
-    src = _zip(tmp_path / "a.zip")
-    with (
-        open_archive(src) as reader,
-        pytest.raises(ArchiveyUsageError, match="on_problem") as caught,
-    ):
-        reader.extract_all(tmp_path / "out", on_problem="continue", on_blocked="skip")
-    # A refused combination of usable values is a ValueError (DR-15).
-    assert isinstance(caught.value, ValueError)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")

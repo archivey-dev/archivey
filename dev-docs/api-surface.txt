@@ -111,7 +111,7 @@ property archivey.ArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ArchiveReader.close(self) -> None
 property archivey.ArchiveReader.cost: CostReceipt
 property archivey.ArchiveReader.diagnostics: DiagnosticSummary
-method archivey.ArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False, on_error: OnError | OnErrorStr | None = None, on_blocked: OnBlocked | OnBlockedStr | None = None, abort_on: Collection[AbortOn | AbortOnStr] | None = None) -> ExtractionReport
+method archivey.ArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False) -> ExtractionReport
 property archivey.ArchiveReader.format: ArchiveFormat
 property archivey.ArchiveReader.format_info: FormatInfo | None
 method archivey.ArchiveReader.get(self, name: str, default: ArchiveMember | None = None) -> ArchiveMember | None
@@ -145,7 +145,7 @@ method archivey.ArchiveStream.verify(self, *, password_only: bool = False) -> Ve
 method archivey.ArchiveStream.writable(self) -> bool
 method archivey.ArchiveStream.write(self, b: object, /) -> int
 class archivey.ArchiveyConfig()
-init archivey.ArchiveyConfig(use_rapidgzip: AcceleratorMode | AcceleratorModeStr = AcceleratorMode.AUTO, use_indexed_bzip2: AcceleratorMode | None | AcceleratorModeStr = None, process_isolation: ProcessIsolation | ProcessIsolationStr = ProcessIsolation.KNOWN_CRASHES, zip_unflagged_fallback_encoding: str | None = None, rar_decompressor: RarDecompressor | None | RarDecompressorStr = None, read_link_targets: bool = True, extraction_limits: ExtractionLimits = ExtractionLimits(...), listing_limits: ListingLimits = ListingLimits(...), decoder_limits: DecoderLimits = DecoderLimits(...), spool_limits: SpoolLimits = SpoolLimits(...), detection_budget: DetectionBudget | DetectionBudgetPreset | DetectionBudgetPresetStr = DetectionBudget(...), always_probe_content: bool = False, discover_volumes: bool = True, diagnostic_policy: DiagnosticPolicy = <factory>, max_retained_diagnostic_references: int = 256, on_diagnostic: OnDiagnostic | None = None, formats: FormatPolicy = <factory>, max_read_through: int = 1048576, unrar_path: str | os.PathLike[str] | None = None, unar_path: str | os.PathLike[str] | None = None, recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = PartialDataRecovery.BEFORE_DAMAGE, salvage: SalvageLimits | None = None, format_options: Sequence[object] = (), fallback_encoding: str | None = None) -> None
+init archivey.ArchiveyConfig(use_rapidgzip: AcceleratorMode | AcceleratorModeStr = AcceleratorMode.AUTO, process_isolation: ProcessIsolation | ProcessIsolationStr = ProcessIsolation.KNOWN_CRASHES, read_link_targets: bool = True, extraction_limits: ExtractionLimits = ExtractionLimits(...), listing_limits: ListingLimits = ListingLimits(...), decoder_limits: DecoderLimits = DecoderLimits(...), spool_limits: SpoolLimits = SpoolLimits(...), detection_budget: DetectionBudget | DetectionBudgetPreset | DetectionBudgetPresetStr = DetectionBudget(...), always_probe_content: bool = False, discover_volumes: bool = True, diagnostic_policy: DiagnosticPolicy = <factory>, max_retained_diagnostic_references: int = 256, formats: FormatPolicy = <factory>, max_read_through: int = 1048576, recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = PartialDataRecovery.BEFORE_DAMAGE, salvage: SalvageLimits | None = None, format_options: Sequence[object] = (), fallback_encoding: str | None = None) -> None
 field archivey.ArchiveyConfig.always_probe_content: bool = False
 field archivey.ArchiveyConfig.decoder_limits: DecoderLimits = DecoderLimits(...)
 field archivey.ArchiveyConfig.detection_budget: DetectionBudget = DetectionBudget(...)
@@ -158,18 +158,12 @@ field archivey.ArchiveyConfig.formats: FormatPolicy = <factory>
 field archivey.ArchiveyConfig.listing_limits: ListingLimits = ListingLimits(...)
 field archivey.ArchiveyConfig.max_read_through: int = 1048576
 field archivey.ArchiveyConfig.max_retained_diagnostic_references: int = 256
-field archivey.ArchiveyConfig.on_diagnostic: OnDiagnostic | None = None
 field archivey.ArchiveyConfig.process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
-field archivey.ArchiveyConfig.rar_decompressor: RarDecompressor | None = None
 field archivey.ArchiveyConfig.read_link_targets: bool = True
 field archivey.ArchiveyConfig.recover_partial_data: PartialDataRecovery = PartialDataRecovery.BEFORE_DAMAGE
 field archivey.ArchiveyConfig.salvage: SalvageLimits | None = None
 field archivey.ArchiveyConfig.spool_limits: SpoolLimits = SpoolLimits(...)
-field archivey.ArchiveyConfig.unar_path: str | os.PathLike[str] | None = None
-field archivey.ArchiveyConfig.unrar_path: str | os.PathLike[str] | None = None
-field archivey.ArchiveyConfig.use_indexed_bzip2: AcceleratorMode | None = None
 field archivey.ArchiveyConfig.use_rapidgzip: AcceleratorMode = AcceleratorMode.AUTO
-field archivey.ArchiveyConfig.zip_unflagged_fallback_encoding: str | None = None
 attribute archivey.ArchiveyConfig.UNTRUSTED = ArchiveyConfig(...)
 class archivey.ArchiveyError(Exception)
 init archivey.ArchiveyError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
@@ -224,7 +218,6 @@ value archivey.DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED = 'extension_format_u
 value archivey.DiagnosticCode.PROBE_FORMAT_UNCONFIRMED = 'probe_format_unconfirmed'
 value archivey.DiagnosticCode.DETECTION_DECODER_LIMITED = 'detection_decoder_limited'
 value archivey.DiagnosticCode.EMPTY_ARCHIVE = 'empty_archive'
-value archivey.DiagnosticCode.ENCODING_ARGUMENT_UNUSED = 'encoding_argument_unused'
 value archivey.DiagnosticCode.PASSWORD_ARGUMENT_UNUSED = 'password_argument_unused'
 value archivey.DiagnosticCode.SCAN_ENTRY_VANISHED = 'scan_entry_vanished'
 value archivey.DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING = 'archive_eof_marker_missing'
@@ -303,7 +296,7 @@ property archivey.ForwardArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ForwardArchiveReader.close(self) -> None
 property archivey.ForwardArchiveReader.cost: CostReceipt
 property archivey.ForwardArchiveReader.diagnostics: DiagnosticSummary
-method archivey.ForwardArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False, on_error: OnError | OnErrorStr | None = None, on_blocked: OnBlocked | OnBlockedStr | None = None, abort_on: Collection[AbortOn | AbortOnStr] | None = None) -> ExtractionReport
+method archivey.ForwardArchiveReader.extract_all(self, dest: str | Path, *, members: MemberSelector = None, filter: MemberFilter | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, overwrite: OverwritePolicy | OverwritePolicyStr = OverwritePolicy.ERROR, on_problem: OnProblem | OnProblemStr | None = None, on_progress: Callable[[ExtractionProgress], None] | None = None, limits: ExtractionLimits | None = None, dry_run: bool = False) -> ExtractionReport
 property archivey.ForwardArchiveReader.format: ArchiveFormat
 property archivey.ForwardArchiveReader.format_info: FormatInfo | None
 property archivey.ForwardArchiveReader.info: ArchiveInfo
@@ -362,7 +355,7 @@ init archivey.UnsupportedFeatureError(message: str, *, source_format: ArchiveFor
 field archivey.UnsupportedFeatureError.report: ExtractionReport | None
 function archivey.detect_format(source: SourceItem, *, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, follow_stub_volumes: bool = True) -> FormatInfo
 function archivey.format_availability(fmt: ArchiveFormat | str, *, check_programs: bool = True, config: ArchiveyConfig | None = None) -> FormatAvailability
-function archivey.open_archive(source: OpenSourceInput, *, format: ArchiveFormat | str | None = None, streaming: bool = False, pipe: bool = False, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, encoding: str | None = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None) -> ForwardArchiveReader
+function archivey.open_archive(source: OpenSourceInput, *, format: ArchiveFormat | str | None = None, streaming: bool = False, pipe: bool = False, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None, parent: ForwardArchiveReader | None = None) -> ForwardArchiveReader
 function archivey.open_stream(source: SourceItem, *, format: StreamFormat | ArchiveFormat | str | None = None, seekable: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ArchiveStream
 module archivey.core
 reexport archivey.core.detect_format = archivey.detect_format
@@ -380,11 +373,6 @@ class archivey.reader.MemberPass(Iterator)
 method archivey.reader.MemberPass.close(self) -> None
 alias archivey.reader.MemberSelector = Iterable[str | ArchiveMember] | Callable[[ArchiveMember], bool] | None
 module archivey.types
-class archivey.types.AbortOn(StrEnum)
-enum archivey.types.AbortOn
-value archivey.types.AbortOn.BLOCKED_MEMBER = 'blocked_member'
-value archivey.types.AbortOn.NAME_COLLISION = 'name_collision'
-value archivey.types.AbortOn.NAME_SANITIZED = 'name_sanitized'
 class archivey.types.ArExtra()
 field archivey.types.ArExtra.DIALECT: Final
 field archivey.types.ArExtra.SYMBOL_TABLE: Final
@@ -583,15 +571,6 @@ class archivey.types.NameRewrite(StrEnum)
 enum archivey.types.NameRewrite
 value archivey.types.NameRewrite.REROOTED = 'rerooted'
 value archivey.types.NameRewrite.PORTABLE_NAME = 'portable_name'
-class archivey.types.OnBlocked(StrEnum)
-enum archivey.types.OnBlocked
-value archivey.types.OnBlocked.RAISE = 'raise'
-value archivey.types.OnBlocked.SKIP = 'skip'
-class archivey.types.OnError(Enum)
-enum archivey.types.OnError
-value archivey.types.OnError.STOP = 'stop'
-value archivey.types.OnError.CONTINUE = 'continue'
-value archivey.types.OnError.KEEP_PARTIAL = 'keep_partial'
 reexport archivey.types.OnProblem = archivey.OnProblem
 alias archivey.types.OnSourceRead = Callable[[SourceProgress], None]
 class archivey.types.OptionalLibrary(OpenName)
@@ -805,12 +784,6 @@ enum archivey.exceptions.LinkTargetNotFoundReason
 value archivey.exceptions.LinkTargetNotFoundReason.NOT_RECORDED = 'not_recorded'
 value archivey.exceptions.LinkTargetNotFoundReason.UNREADABLE = 'unreadable'
 value archivey.exceptions.LinkTargetNotFoundReason.UNRESOLVED = 'unresolved'
-class archivey.exceptions.NameCollisionError(ExtractionError)
-init archivey.exceptions.NameCollisionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
-field archivey.exceptions.NameCollisionError.report: ExtractionReport | None
-class archivey.exceptions.NameRewrittenError(ExtractionError)
-init archivey.exceptions.NameRewrittenError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
-field archivey.exceptions.NameRewrittenError.report: ExtractionReport | None
 class archivey.exceptions.OpenError(ArchiveyError)
 init archivey.exceptions.OpenError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.exceptions.OpenError.report: ExtractionReport | None
@@ -943,8 +916,6 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'probe_format_unconfirmed'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'probe-format-unconfirmed'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'empty_archive'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'empty-archive'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'encoding_argument_unused'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'encoding-argument-unused'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'password_argument_unused'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'password-argument-unused'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'scan_entry_vanished'
@@ -1019,18 +990,6 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_hidden'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-hidden'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'scan_directory_vanished'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'scan-directory-vanished'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_name_differs'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-local-name-differs'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_method_differs'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-local-method-differs'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_offset_shifted'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-local-offset-shifted'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_directory_data_ignored'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-directory-data-ignored'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member_link_data_ignored'
-code-literal archivey.diagnostics.DiagnosticCodeStr 'member-link-data-ignored'
 alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | SeekTableThinnedContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
 class archivey.diagnostics.DiagnosticGroup(StrEnum)
 enum archivey.diagnostics.DiagnosticGroup
@@ -1396,9 +1355,9 @@ field archivey.diagnostics.UnreadSessionContext.kind: Literal['unread_session'] 
 field archivey.diagnostics.UnreadSessionContext.sector: int = 0
 method archivey.diagnostics.UnreadSessionContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.UnusedArgumentContext(_JsonSafeContext)
-init archivey.diagnostics.UnusedArgumentContext(kind: Literal['unused_argument'] = 'unused_argument', archive_name: str | None = None, argument: Literal['encoding', 'password'] = 'encoding', format: str = '', reason: str = '') -> None
+init archivey.diagnostics.UnusedArgumentContext(kind: Literal['unused_argument'] = 'unused_argument', archive_name: str | None = None, argument: Literal['password'] = 'password', format: str = '', reason: str = '') -> None
 field archivey.diagnostics.UnusedArgumentContext.archive_name: str | None = None
-field archivey.diagnostics.UnusedArgumentContext.argument: Literal['encoding', 'password'] = 'encoding'
+field archivey.diagnostics.UnusedArgumentContext.argument: Literal['password'] = 'password'
 field archivey.diagnostics.UnusedArgumentContext.format: str = ''
 field archivey.diagnostics.UnusedArgumentContext.kind: Literal['unused_argument'] = 'unused_argument'
 field archivey.diagnostics.UnusedArgumentContext.reason: str = ''
@@ -1770,7 +1729,7 @@ function archivey.terminal.escape_control_chars(text: str) -> str
 function archivey.terminal.quoted(text: str) -> str
 module archivey.fsspec
 class archivey.fsspec.ArchiveyFileSystem(AbstractArchiveFileSystem)
-init archivey.fsspec.ArchiveyFileSystem(fo: str | os.PathLike[str] | OpenFile | BinaryIO = '', *, target_protocol: str | None = None, target_options: dict[str, Any] | None = None, format: ArchiveFormat | str | None = None, password: PasswordInput = None, encoding: str | None = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, **kwargs: Any) -> None
+init archivey.fsspec.ArchiveyFileSystem(fo: str | os.PathLike[str] | OpenFile | BinaryIO = '', *, target_protocol: str | None = None, target_options: dict[str, Any] | None = None, format: ArchiveFormat | str | None = None, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT, **kwargs: Any) -> None
 attribute archivey.fsspec.ArchiveyFileSystem.cachable = False
 method archivey.fsspec.ArchiveyFileSystem.close(self) -> None
 method archivey.fsspec.ArchiveyFileSystem.cp_file(self, *args: Any, **kwargs: Any) -> Any
@@ -1857,7 +1816,6 @@ cli-option extract --dest, -d [action=Store]
 cli-option extract --policy [action=Store type=fold choices={standard, strict, trusted} default='strict']
 cli-option extract --overwrite [action=Store type=fold choices={error, rename, replace, skip} default='rename']
 cli-option extract --stop-on-error [action=StoreTrue nargs=0 default=False]
-cli-option extract --abort-on [action=Append type=fold choices={blocked-member, name-collision, name-sanitized}]
 cli-option extract --dry-run [action=StoreTrue nargs=0 default=False]
 cli-option extract --outer [action=StoreTrue nargs=0 default=False]
 cli-arg extract patterns [action=Store nargs='*']
@@ -1954,7 +1912,6 @@ cli-option x --dest, -d [action=Store]
 cli-option x --policy [action=Store type=fold choices={standard, strict, trusted} default='strict']
 cli-option x --overwrite [action=Store type=fold choices={error, rename, replace, skip} default='rename']
 cli-option x --stop-on-error [action=StoreTrue nargs=0 default=False]
-cli-option x --abort-on [action=Append type=fold choices={blocked-member, name-collision, name-sanitized}]
 cli-option x --dry-run [action=StoreTrue nargs=0 default=False]
 cli-option x --outer [action=StoreTrue nargs=0 default=False]
 cli-arg x patterns [action=Store nargs='*']

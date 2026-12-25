@@ -918,7 +918,6 @@ def test_reader_reentry_from_diagnostic_callback_raises_not_deadlocks(
     wait on the materialization condition for a notify only its own thread can send.
     It must be rejected loudly instead (the pre-fix behavior was a permanent
     single-thread hang; pytest-timeout would trip on a regression)."""
-    from archivey import ArchiveyConfig
 
     path = _zip_with_bad_dos_date(tmp_path)
     reader = None
@@ -927,8 +926,9 @@ def test_reader_reentry_from_diagnostic_callback_raises_not_deadlocks(
         assert reader is not None
         reader.members()  # re-enter the reader that is mid-materialization
 
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    with open_archive(path, concurrent_operations=True, config=config) as opened:
+    with open_archive(
+        path, concurrent_operations=True, on_diagnostic=on_diagnostic
+    ) as opened:
         reader = opened
         with pytest.raises(ArchiveyUsageError, match="re-entered"):
             reader.members()
@@ -941,7 +941,6 @@ def test_close_from_diagnostic_callback_cancels_the_call(tmp_path: Path) -> None
     """close() from inside one of the reader's own worker calls (via a callback)
     returns at once; the call raises the closed error after the callback, and the
     reader tears down on its way out."""
-    from archivey import ArchiveyConfig
 
     path = _zip_with_bad_dos_date(tmp_path)
     reader = None
@@ -952,8 +951,9 @@ def test_close_from_diagnostic_callback_cancels_the_call(tmp_path: Path) -> None
         reader.close()
         closes.append(1)
 
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    reader_cm = open_archive(path, concurrent_operations=True, config=config)
+    reader_cm = open_archive(
+        path, concurrent_operations=True, on_diagnostic=on_diagnostic
+    )
     assert isinstance(reader_cm, BaseArchiveReader)
     try:
         reader = reader_cm

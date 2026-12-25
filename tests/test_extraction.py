@@ -40,8 +40,6 @@ from archivey.exceptions import (
     ExtractionError,
     FilterRejectionError,
     LinkTargetNotFoundError,
-    NameCollisionError,
-    NameRewrittenError,
     ResourceLimitError,
     TruncatedError,
 )
@@ -68,14 +66,12 @@ from archivey.internal.filters import (
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.types import (
-    AbortOn,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
     ExtractionResult,
     ExtractionStatus,
     MemberType,
-    OnError,
     OverwritePolicy,
 )
 from tests.conftest import binary_refusal, case_sensitive
@@ -87,13 +83,6 @@ from tests.streams_util import NonSeekableBytesIO, SizedNonSeekable, open_mode
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------
-
-
-# abort_on= is deprecated (0.6.0); its name events, which on_problem= has no value
-# for, keep working until 0.7.0. These tests pin them until then.
-_ABORT_ON_DEPRECATED = (
-    r"ignore:extract_all\((on_error|on_blocked|abort_on)=:DeprecationWarning"
-)
 
 
 def _member(
@@ -1086,7 +1075,7 @@ def test_directory_metadata_is_applied_where_inodes_are_zero(
 
 @_posix_perms
 def test_directory_metadata_is_applied_when_the_run_stops(tmp_path: Path) -> None:
-    """A refused member stops the run (``AbortOn.BLOCKED_MEMBER``), and the
+    """A refused member stops the run (``OnProblem.STOP``), and the
     directories written before it still end with their stored mode and mtime."""
     archive = _tar_with_dir_modes(
         [("d/", 0o555, _DIR_MTIME), ("d/f", 0o644, 0), ("../x", 0o644, 0)]
@@ -1669,7 +1658,7 @@ def test_no_temp_files_after_success(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# OnError policy (failures-only; blocks always continue)
+# OnProblem policy
 # ---------------------------------------------------------------------------
 
 
@@ -1686,28 +1675,6 @@ def test_on_error_continue_records_rejected(tmp_path: Path) -> None:
     assert (dest / "good.txt").read_bytes() == b"good"
 
 
-def test_on_error_stop_continues_on_policy_block(tmp_path: Path) -> None:
-    # STOP governs failures only: a path-safety block is recorded and extraction
-    # continues to later members; the old on_blocked default then raises at the end.
-    src = tmp_path / "a.zip"
-    with zipfile.ZipFile(src, "w") as z:
-        z.writestr("../evil.txt", b"bad")
-        z.writestr("good.txt", b"good")
-    dest = tmp_path / "out"
-    with (
-        pytest.raises(FilterRejectionError) as caught,
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        open_and_extract(src, dest, on_error="stop")
-    report = caught.value.report
-    assert report is not None
-    statuses = {r.member.name: r.status for r in report.results}
-    assert ExtractionStatus.BLOCKED in statuses.values()
-    assert statuses["good.txt"] is ExtractionStatus.EXTRACTED
-    assert (dest / "good.txt").read_bytes() == b"good"
-    assert not any(p.name == "evil.txt" for p in dest.rglob("*"))
-
-
 def test_on_error_stop_raises_on_member_failure(tmp_path: Path) -> None:
     # Genuine member failure (CRC mismatch) still raises immediately under STOP.
     from tests.zip_corrupt import zip_with_flipped_cd_crc
@@ -1718,40 +1685,11 @@ def test_on_error_stop_raises_on_member_failure(tmp_path: Path) -> None:
         corrupt_name="b.txt",
     )
     dest = tmp_path / "out"
-    with (
-        raises_corruption_not_truncation(),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        open_and_extract(src, dest, on_error="stop")
+    with raises_corruption_not_truncation():
+        open_and_extract(src, dest, on_problem="stop")
     assert (dest / "a.txt").read_bytes() == b"hello"
     assert not (dest / "b.txt").exists()
     assert not (dest / "c.txt").exists()
-
-
-def test_on_error_stop_blocks_then_raises_on_failure(tmp_path: Path) -> None:
-    # Mixed archive under STOP: policy blocks continue; first real failure raises.
-    from tests.zip_corrupt import zip_with_flipped_cd_crc
-
-    src = zip_with_flipped_cd_crc(
-        tmp_path / "mixed.zip",
-        {
-            "../evil.txt": b"bad",
-            "good.txt": b"good",
-            "corrupt.txt": b"payload",
-            "after.txt": b"after",
-        },
-        corrupt_name="corrupt.txt",
-    )
-    dest = tmp_path / "out"
-    with (
-        raises_corruption_not_truncation(),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        open_and_extract(src, dest, on_error="stop")
-    assert (dest / "good.txt").read_bytes() == b"good"
-    assert not (dest / "corrupt.txt").exists()
-    assert not (dest / "after.txt").exists()
-    assert not any(p.name == "evil.txt" for p in dest.rglob("*"))
 
 
 # ---------------------------------------------------------------------------
@@ -1804,7 +1742,7 @@ _TIGHT_RATIO = ArchiveyConfig(
 
 def test_zip_bomb_member_is_refused_before_any_byte_is_written(tmp_path: Path) -> None:
     # Its recorded size decides the verdict, so nothing of it is decoded or written;
-    # under on_error="continue" it fails alone and the other member is extracted.
+    # under on_problem="continue" it fails alone and the other member is extracted.
     dest = tmp_path / "out"
     written: list[int] = []
     report = open_and_extract(
@@ -3697,7 +3635,7 @@ def test_orphan_link_refused_by_the_policy_fails_alone(
 
 
 def test_orphan_link_refused_by_the_policy_stops_under_stop(tmp_path: Path) -> None:
-    # Under OnError.STOP the first link's own failure ends the run, as any other
+    # Under OnProblem.STOP the first link's own failure ends the run, as any other
     # link's would.
     src = _orphan_tar(tmp_path, ["L1.txt", "L2.txt"])
     dest = tmp_path / "out"
@@ -6626,20 +6564,19 @@ def test_file_over_a_directory_already_there_is_no_collision(tmp_path: Path) -> 
     assert member.collided_with is None
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
 def test_file_over_a_directory_already_there_is_no_collision_after_a_merge(
     tmp_path: Path,
 ) -> None:
     """A directory member that merges into a directory already in ``dest`` reports
     it, but the directory is still the caller's: a file landing on it afterwards
-    gets ``collided_with`` ``None``, and ``NAME_COLLISION`` does not fire."""
+    gets ``collided_with`` ``None``."""
     dest = tmp_path / "out"
     (dest / "x").mkdir(parents=True)
     report = open_and_extract(
         io.BytesIO(_tar_bytes([("dir", "x/", None), ("file", "x", b"file")])),
         dest,
         overwrite=OverwritePolicy.SKIP,
-        abort_on={AbortOn.NAME_COLLISION},
+        on_problem="continue",
     )
     directory, member = report.results
     assert directory.status is ExtractionStatus.EXTRACTED
@@ -6818,7 +6755,7 @@ def test_o2_orphan_hardlink_honours_collision_map(tmp_path: Path) -> None:
             overwrite=OverwritePolicy.REPLACE,
             members=lambda m: (
                 m.name != "src.bin"
-            ),  # exclude the source -> readme orphans, on_blocked="skip"
+            ),  # exclude the source -> readme orphans
         )
     # One casefold-equivalent file, not README + readme. The deferred link holds its
     # name from its place in archive order, so the later README replaces it there, as
@@ -7847,7 +7784,7 @@ def _held_and_made(
 def test_a_held_back_link_stops_where_a_made_one_does(
     tmp_path: Path, entries: list
 ) -> None:
-    # Under OnError.STOP the run stops at the same member as the made run, and the
+    # Under OnProblem.STOP the run stops at the same member as the made run, and the
     # links that interact with it are made as in archive order, whatever order
     # their sources come in. A later link that does not interact with that member
     # can already be made when the run stops, so each shape here holds only links
@@ -8042,7 +7979,7 @@ def test_bidi_override_name_is_refused_by_default(
 
     Refused at the default policy and at `STANDARD`. Like every other name rejection it
     surfaces as a `BLOCKED` result rather than a raised error at the `extract_all()` level —
-    `OnError` governs failures, not blocks.
+    `OnProblem.CONTINUE` governs failures, not blocks.
     """
     src = _tar_with_member(tmp_path / "a.tar", name)
     dest = tmp_path / "out"
@@ -8159,8 +8096,7 @@ def test_bidi_override_is_a_blocked_result_under_continue(tmp_path: Path) -> Non
 
 
 # ---------------------------------------------------------------------------
-# extraction-results-authoritative: results are the sole record, and abort_on
-# is the named replacement for the escalation that left with the diagnostics.
+# extraction-results-authoritative: results are the sole record.
 # ---------------------------------------------------------------------------
 
 
@@ -8177,9 +8113,7 @@ def test_three_spellings_filter_rename_then_portable_rewrite(tmp_path: Path) -> 
         report = reader.extract_all(
             dest,
             policy=ExtractionPolicy.STRICT,
-            filter=lambda m: m.replace(
-                name="renamed."
-            ),  # trailing dot -> rewritten, on_blocked="skip"
+            filter=lambda m: m.replace(name="renamed."),  # trailing dot -> rewritten
         )
     (result,) = report.results
     assert result.member.name == "orig.txt"
@@ -8191,114 +8125,7 @@ def test_three_spellings_filter_rename_then_portable_rewrite(tmp_path: Path) -> 
     assert result.requested_path == result.path
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_collision_replace(tmp_path: Path) -> None:
-    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
-    dest = tmp_path / "out"
-    with pytest.raises(NameCollisionError):
-        open_and_extract(
-            io.BytesIO(archive),
-            dest,
-            overwrite=OverwritePolicy.REPLACE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-    # Abort stops the run, it does not roll it back: the first member's bytes remain.
-    assert (dest / "README").read_bytes() == b"A"
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "overwrite",
-    [
-        OverwritePolicy.REPLACE,
-        OverwritePolicy.SKIP,
-        OverwritePolicy.ERROR,
-        OverwritePolicy.RENAME,
-    ],
-)
-def test_abort_on_name_collision_fires_on_every_resolution(
-    tmp_path: Path, overwrite: OverwritePolicy
-) -> None:
-    """The trigger is the collision, not its outcome — parity with the escalation this
-    replaces, which fired on all four resolutions."""
-    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
-    with pytest.raises(NameCollisionError):
-        open_and_extract(
-            io.BytesIO(archive),
-            tmp_path / "out",
-            overwrite=overwrite,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "overwrite",
-    [
-        OverwritePolicy.REPLACE,
-        OverwritePolicy.SKIP,
-        OverwritePolicy.ERROR,
-        OverwritePolicy.RENAME,
-    ],
-)
-def test_abort_on_name_collision_fires_for_a_directory_member(
-    tmp_path: Path, overwrite: OverwritePolicy
-) -> None:
-    """A directory member landing on a file this run wrote is a collision too, under
-    every resolution: the abort follows the collision, not the policy."""
-    archive = _tar_bytes([("file", "x", b"A"), ("dir", "x/", None)])
-    dest = tmp_path / "out"
-    with pytest.raises(NameCollisionError) as excinfo:
-        open_and_extract(
-            io.BytesIO(archive),
-            dest,
-            overwrite=overwrite,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-    assert excinfo.value.member_name == "x/"
-    assert (dest / "x").read_bytes() == b"A"
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "overwrite",
-    [
-        OverwritePolicy.REPLACE,
-        OverwritePolicy.SKIP,
-        OverwritePolicy.ERROR,
-        OverwritePolicy.RENAME,
-    ],
-)
-@pytest.mark.parametrize("parent", ["explicit", "implicit"])
-def test_abort_on_name_collision_fires_for_a_file_over_a_run_directory(
-    tmp_path: Path, overwrite: OverwritePolicy, parent: str
-) -> None:
-    """A file member landing on a directory this run wrote, or created as a parent,
-    is a collision too, under every resolution. The abort comes before the policy
-    touches the directory, so an empty one is not removed under REPLACE."""
-    entries = [("file", "x", b"B")]
-    if parent == "explicit":
-        entries.insert(0, ("dir", "x/", None))
-    else:
-        entries.insert(0, ("file", "x/f", b"A"))
-    dest = tmp_path / "out"
-    with pytest.raises(NameCollisionError) as excinfo:
-        open_and_extract(
-            io.BytesIO(_tar_bytes(entries)),
-            dest,
-            overwrite=overwrite,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-    assert excinfo.value.member_name == "x"
-    assert "with a directory this run created at" in str(excinfo.value)
-    assert (dest / "x").is_dir()
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_collision_not_triggered_by_a_directory_under_trusted(
+def test_trusted_records_no_collision_for_a_directory(
     tmp_path: Path,
 ) -> None:
     """TRUSTED has no collision events, for a directory member as for a file."""
@@ -8309,15 +8136,14 @@ def test_abort_on_name_collision_not_triggered_by_a_directory_under_trusted(
         dest,
         policy=ExtractionPolicy.TRUSTED,
         overwrite=OverwritePolicy.RENAME,
-        abort_on={AbortOn.NAME_COLLISION},
+        on_problem="continue",
     )
     directory = report.results[1]
     assert directory.path == dest / "x (1)"
     assert directory.collided_with is None
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_collision_not_triggered_under_trusted(tmp_path: Path) -> None:
+def test_trusted_records_no_collision_for_a_file(tmp_path: Path) -> None:
     """TRUSTED keys on the exact path, so there is no collision event to abort on, not
     even where the filesystem makes both names one file."""
     archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
@@ -8327,24 +8153,10 @@ def test_abort_on_name_collision_not_triggered_under_trusted(tmp_path: Path) -> 
         dest,
         policy=ExtractionPolicy.TRUSTED,
         overwrite=OverwritePolicy.REPLACE,
-        abort_on={AbortOn.NAME_COLLISION},
+        on_problem="continue",
     )
     assert report.results[-1].status is ExtractionStatus.EXTRACTED
     assert [r.collided_with for r in report.results] == [None, None]
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_sanitized(tmp_path: Path) -> None:
-    archive = _tar_bytes([("file", "foo.", b"x"), ("file", "later.txt", b"y")])
-    dest = tmp_path / "out"
-    with pytest.raises(NameRewrittenError):
-        open_and_extract(
-            io.BytesIO(archive),
-            dest,
-            policy=ExtractionPolicy.STRICT,
-            abort_on={AbortOn.NAME_SANITIZED},
-        )
-    assert not (dest / "later.txt").exists()  # no later member processed
 
 
 def test_name_sanitized_without_opt_in_is_a_success(tmp_path: Path) -> None:
@@ -8402,9 +8214,7 @@ def test_hardlink_failure_group_is_recorded_on_results(
         report = reader.extract_all(
             dest,
             on_problem="continue",
-            members=lambda m: (
-                m.name != "src.bin"
-            ),  # orphan both links, on_blocked="skip"
+            members=lambda m: m.name != "src.bin",  # orphan both links
         )
     failed = [r for r in report.results if r.status is ExtractionStatus.FAILED]
     assert len(failed) == 2
@@ -8684,7 +8494,7 @@ def test_anti_delete_releases_the_collision_claim(tmp_path: Path) -> None:
 
     Both track what this run put on disk. Leaving a claim behind means a later member
     resolving to the same key collides against content that no longer exists — a
-    spurious ``NameCollisionError`` under ``abort_on``, or an ``OVERWRITTEN`` revision
+    spurious collision, or an ``OVERWRITTEN`` revision
     of a member that was already deleted.
 
     Exercised at the coordinator level: reaching it through a backend needs two members
@@ -9097,21 +8907,6 @@ def test_unknown_overwrite_policy_raises_instead_of_unlinking(
     assert existing.read_bytes() == b"keep me"
 
 
-@pytest.mark.parametrize("on_error", list(OnError))
-def test_stops_on_failure_names_every_on_error_member(on_error: OnError) -> None:
-    """Every declared ``OnError`` member has an explicit answer."""
-    coordinator = ExtractionCoordinator(on_error=on_error)
-    assert coordinator._stops_on_failure() is (on_error is OnError.STOP)
-
-
-def test_unknown_on_error_raises_instead_of_continuing() -> None:
-    """An ``OnError`` member the chain does not name is not treated as CONTINUE."""
-    future = cast(OnError, SimpleNamespace(name="FUTURE"))
-    coordinator = ExtractionCoordinator(on_error=future)
-    with pytest.raises(AssertionError, match="unreachable"):
-        coordinator._stops_on_failure()
-
-
 # ---------------------------------------------------------------------------
 # A parent the archive implies, where the caller has a non-directory
 # ---------------------------------------------------------------------------
@@ -9144,7 +8939,7 @@ def _extract_over_callers_file(
     overwrite: OverwritePolicy,
     obstacle: str = "file",
 ) -> tuple[list[tuple[str, ExtractionStatus, str | None, str | None]], list[str]]:
-    """Extract ``data`` with ``on_error=CONTINUE`` into ``dest``, where the caller
+    """Extract ``data`` with ``on_problem=CONTINUE`` into ``dest``, where the caller
     has ``foo`` (a file holding ``MINE``, or a dangling symlink); return each result
     as ``(name, status, path, requested_path)`` with errors checked to be typed, and
     the tree."""
@@ -9274,7 +9069,7 @@ def test_implied_parent_over_callers_dangling_symlink(
 def test_implied_parent_over_callers_file_under_stop(
     tmp_path: Path, overwrite: OverwritePolicy
 ) -> None:
-    """Under the default ``OnError.STOP``, ``ERROR`` raises its ``ExtractionError``,
+    """Under the default ``OnProblem.STOP``, ``ERROR`` raises its ``ExtractionError``,
     not the ``FileExistsError`` ``mkdir`` gives; the other policies finish."""
     dest = tmp_path / "out"
     dest.mkdir()

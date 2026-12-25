@@ -36,6 +36,7 @@ from archivey import (
 from archivey.config import (
     ListingLimits,
     RarDecompressor,
+    RarOptions,
     SalvageLimits,
     SpoolLimits,
 )
@@ -762,7 +763,9 @@ def test_a_found_solid_stream_that_starts_after_the_damage_reads(
 @requires_binary("unar")
 def test_unar_refuses_a_found_member_that_needs_a_program(tmp_path: Path) -> None:
     path = _solid_groups(tmp_path, 100, 110)
-    config = ArchiveyConfig(rar_decompressor=RarDecompressor.UNAR)
+    config = ArchiveyConfig(
+        format_options=[RarOptions(decompressor=RarDecompressor.UNAR)]
+    )
     with open_archive(path, config=with_salvage(config)) as reader:
         found = [m for m in reader.members_report().members if m.name == "c.txt"]
         with pytest.raises(UnsupportedFeatureError, match="salvage mode found"):
@@ -1076,10 +1079,13 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
 
     data = b"RARBOX" + (_RAR / "basic_nonsolid__.rar").read_bytes()
     seen: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=seen.append)
     with registration_scope():
         register_format(BoxHandler)
-        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
+        with open_archive(
+            io.BytesIO(data),
+            config=with_salvage(ArchiveyConfig()),
+            on_diagnostic=seen.append,
+        ) as reader:
             members = reader.members()
             [member] = [m for m in members if m.name == "file1.txt"]
             assert reader.read(member)
@@ -2005,7 +2011,7 @@ def _pass_outcomes(reader: object, access: str, dest: Path) -> list[object]:
         return out
     try:
         reader.extract_all(  # type: ignore[attr-defined]
-            dest, on_error="continue", overwrite="rename"
+            dest, on_problem="continue", overwrite="rename"
         )
     except ArchiveyError:
         pass  # the listing's own error ends the call
