@@ -154,17 +154,22 @@ def test_an_interrupted_first_registration_starts_over() -> None:
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_fork_during_registration_gives_the_child_every_format() -> None:
     """A fork while another thread registers waits for it, so the child's first open
-    neither hangs on the copied lock nor sees part of the table."""
+    neither hangs on the copied lock nor sees part of the table.
+
+    The thread only registers. One that went on to list the formats would import, and a
+    fork copies the lock Python holds for the module being imported: the child would
+    wait on that one, whatever archivey does."""
     script = (
         "import os, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "from archivey.internal.registry import get_registry\n"
         "real = format_table.load\n"
         "def load(path):\n"
         "    time.sleep(0.01)\n"
         "    return real(path)\n"
         "format_table.load = load\n"
-        "t = threading.Thread(target=list_supported_formats)\n"
+        "t = threading.Thread(target=get_registry)\n"
         "t.start()\n"
         "time.sleep(0.05)\n"
         "pid = os.fork()\n"
@@ -253,11 +258,13 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
     anyway, so the hook must still take the lock.
 
     Registration goes on only once the interrupt has arrived, so it always finds the
-    hook waiting for the lock, on a loaded machine too."""
+    hook waiting for the lock, on a loaded machine too. The thread only registers, for
+    the reason in ``test_a_fork_during_registration_gives_the_child_every_format``."""
     script = (
         "import os, signal, sys, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "from archivey.internal.registry import get_registry\n"
         "loading, interrupted = threading.Event(), threading.Event()\n"
         "real = format_table.load\n"
         "def load(path):\n"
@@ -280,7 +287,7 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
         "            frame = frame.f_back\n"
         "    time.sleep(0.05)\n"
         "    os.kill(os.getpid(), signal.SIGINT)\n"
-        "t = threading.Thread(target=list_supported_formats)\n"
+        "t = threading.Thread(target=get_registry)\n"
         "t.start()\n"
         "loading.wait()\n"
         "threading.Thread(target=interrupt_the_hook, daemon=True).start()\n"
