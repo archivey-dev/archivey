@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import io
 from types import SimpleNamespace
 
 import pytest
 
-from archivey import ArchiveFormat, ArchiveyConfig, format_availability
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    PackageNotInstalledError,
+    format_availability,
+    open_archive,
+)
 from archivey.core import list_known_formats
 from archivey.format_policy import FormatPolicy
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
@@ -235,3 +242,40 @@ def test_snappy_reports_the_policy_when_it_turns_every_package_off() -> None:
     found = format_availability(moved_formats.SNAPPY, config=config).faster_with
     assert [str(m.name) for m in found] == ["archivey_speedups"]
     assert all(m.reason == EXCLUDED_REASON for m in found)
+
+
+@requires("archivey_compressors")
+@pytest.mark.parametrize(
+    ("policy", "recommended"),
+    [
+        (FormatPolicy(), True),
+        (FormatPolicy(exclude_libraries={"archivey_speedups"}), False),
+        (FormatPolicy(only_libraries={"brotli", "pyppmd"}), False),
+    ],
+    ids=["default", "excluded", "not-in-only"],
+)
+def test_ppmd_and_brotli_hints_name_what_the_policy_leaves_on(
+    monkeypatch: pytest.MonkeyPatch, policy: FormatPolicy, recommended: bool
+) -> None:
+    """``[recommended]`` brings archivey-speedups for both, so a call that turns it off
+    is told to install the package it can use."""
+    _absent(monkeypatch, OptionalLibrary.ARCHIVEY_SPEEDUPS)
+    for name in (OptionalLibrary.PYPPMD, OptionalLibrary.BROTLI):
+        monkeypatch.setattr(deps, name.value, LazyOptional(name, present=False))
+    config = ArchiveyConfig(formats=policy)
+
+    def hint(name: str) -> str:
+        return speedups.RECOMMENDED_HINT if recommended else f"pip install {name}"
+
+    (missing,) = format_availability(moved_formats.BROTLI, config=config).missing
+    assert (missing.name, missing.install_hint) == ("brotli", hint("brotli"))
+    seven_zip = format_availability(ArchiveFormat.SEVEN_Z, config=config).missing
+    assert {m.name: m.install_hint for m in seven_zip}["pyppmd"] == hint("pyppmd")
+    # The error says the same.
+    with pytest.raises(PackageNotInstalledError) as raised:
+        open_archive(
+            io.BytesIO(b"\x0b\x02\x80hello\x03"),
+            format=moved_formats.BROTLI,
+            config=config,
+        ).read("data")
+    assert raised.value.missing[0].install_hint == hint("brotli")

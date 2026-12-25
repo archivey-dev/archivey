@@ -19,8 +19,8 @@ use too.
   `CodecError` family, a `KERNELS` revision table, type stubs.
 - archivey gains `internal/native.py` dispatch (from #1416) with per-kernel minimum
   revisions and a Python fallback at every call site.
-- New public names in archivey: the `[speedups]` extra and
-  `OptionalLibrary.ARCHIVEY_SPEEDUPS`. Both need the maintainer's ruling.
+- A new public name in archivey, `OptionalLibrary.ARCHIVEY_SPEEDUPS`, and the package in
+  `[recommended]` and `[free-threaded]`. Both needed the maintainer's ruling.
 - New CI: a wheel matrix built with `PyO3/maturin-action`, a per-wheel test job, parity
   tests on PRs that touch a kernel or its Python twin, and a post-merge and nightly
   full-suite job with the kernels on.
@@ -34,7 +34,7 @@ use too.
 
 ### Modified Capabilities
 
-- `packaging-and-extras`: the `[speedups]` extra and the accelerator's opt-out.
+- `packaging-and-extras`: the package in the extras and the accelerator's opt-out.
 
 ## Impact
 

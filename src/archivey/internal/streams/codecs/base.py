@@ -229,7 +229,8 @@ class CodecParams:
 _DEFAULT_PARAMS = CodecParams()
 
 # The packages archivey-speedups decodes in place of. ``[recommended]`` brings that
-# package and not these, wherever it has a wheel (pyproject.toml).
+# package and not these, wherever it has a wheel (pyproject.toml). The requirement still
+# names these: a policy's reason (``excluded_by``) is about that name.
 _REPLACED_BY_SPEEDUPS = (OptionalLibrary.PYPPMD, OptionalLibrary.BROTLI)
 
 

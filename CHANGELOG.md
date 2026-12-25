@@ -121,7 +121,7 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 - **Breaking:** `[recommended]`, `[all]` and `archivey-cli` install archivey-speedups, and
   `[free-threaded]` does from Python 3.14. It takes the place of pyppmd, brotli,
   compress-utils and google-crc32c, which they no longer install. Where it has no wheel, such
-  as on PyPy or 32-bit Windows, they still install brotli, and pyppmd except on PyPy. If your
+  as on PyPy or RISC-V, they still install brotli, and pyppmd except on PyPy. If your
   program imports one of the four, or turns archivey-speedups off, install that package
   yourself. archivey still uses each one it finds. [Install](docs/install.md) has the details.
 - **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`

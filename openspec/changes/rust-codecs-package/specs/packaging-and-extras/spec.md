@@ -2,8 +2,8 @@
 
 ### Requirement: Optional extras enable specific capabilities
 
-The system SHALL expose exactly **six** user-facing extras (`[recommended]`,
-`[seekable]`, `[free-threaded]`, `[all]`, `[bzip3]`, `[speedups]`), each answering a
+The system SHALL expose exactly **five** user-facing extras (`[recommended]`,
+`[seekable]`, `[free-threaded]`, `[all]`, `[bzip3]`), each answering a
 question a user asks about their own environment rather than naming an internal
 dependency group. 7z and RAR reading are native for the common case, so extras cover
 less-common member codecs, encryption, seeking accelerators, and the CLI.
@@ -11,12 +11,11 @@ less-common member codecs, encryption, seeking accelerators, and the CLI.
 | Extra | Pulls in | Enables |
 | --- | --- | --- |
 | *(none)* | stdlib only + native parsers | ZIP, TAR + stdlib compressed TAR variants including `.tar.Z`, GZ, BZ2, XZ, Z (unix-compress), directory, ISO (ISO 9660, Joliet, Rock Ridge, UDF), 7z read for common codecs (including every BCJ branch filter), RAR metadata/listing; RAR data still needs RARLAB `unrar` |
-| `[recommended]` | `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
+| `[recommended]` | `archivey-speedups` where it has wheels (CPython on macOS, and on Linux and Windows on x86_64 or arm64), elsewhere `brotli` and, on CPython, `pyppmd`; `inflate64`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
 | `[seekable]` | `rapidgzip` | Faster gzip/bzip2 decompression and random access via rapidgzip / bundled `IndexedBzip2File` |
-| `[free-threaded]` | `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14, `archivey-speedups` where it has wheels | The subset that keeps the GIL **disabled** on free-threaded builds |
+| `[free-threaded]` | `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14, `archivey-speedups` on Python >=3.14 where it has wheels | The subset that keeps the GIL **disabled** on free-threaded builds |
 | `[all]` | `[recommended]` + `[seekable]` | Everything above |
 | `[bzip3]` | `bzip3` | `.bz3` files and `.tar.bz3`; in neither `[recommended]` nor `[all]` |
-| `[speedups]` | `archivey-speedups`, only on CPython for Linux, macOS and Windows on x86_64 or arm64 | Rust versions of the decoders archivey runs in Python (LZX, `.Z`, LZO, ZipCrypto, BCJ2, ARM64 and RISC-V filters, CRC-16/ARC); same results, faster. `[recommended]` (and so `[all]`) includes it one archivey release after its first release |
 
 The system SHALL make `[recommended]` the sensible all-useful install and `[seekable]`
 an opt-in on top of it. `[seekable]` MUST remain separate rather than folded into
@@ -46,8 +45,10 @@ table small enough that no user has to reason about it. (Extras, once published,
 never be removed; fewer names is the durable choice.)
 
 `PackageNotInstalledError` install hints MUST name the extra that provides the missing
-package (`[recommended]`, `[seekable]` for rapidgzip, or `[bzip3]` for bzip3) and MUST
-NOT name another format, since member codecs are shared across containers.
+package (`[recommended]`, `[seekable]` for rapidgzip, or `[bzip3]` for bzip3), or the
+package alone when no extra brings it on this platform or the call turns off
+archivey-speedups, which the extra brings in its place. They MUST NOT name another
+format, since member codecs are shared across containers.
 
 A missing package is reported through two channels — the hint on `MissingComponent`
 (what listing and `format_availability()` surface) and the message of the
@@ -122,8 +123,8 @@ system SHALL NOT list `uncompresspy` in any user-facing extra or the `dev` group
 | Any optional package absent, compared across both channels | The hint in the raised error and the one reported by `format_availability()` are the same string |
 | A package archivey does not use under PyPy that lowers format support (lz4, pyppmd, inflate64), installed, running under PyPy | Treated as absent; both channels give the reason archivey does not use it there, not install advice |
 | `pip install archivey[7z]` | Fails: the extra no longer exists |
-| `pip install archivey[speedups]` on linux armv7l, ppc64le, s390x or i686, or 32-bit Windows | archivey installs; `archivey-speedups` is not requested |
-| `pip install archivey[speedups]` on PyPy | archivey installs; `archivey-speedups` is not requested |
+| `pip install archivey[recommended]` on linux armv7l, ppc64le, s390x or i686, or 32-bit Windows | `archivey-speedups` is not requested; `brotli` and `pyppmd` are |
+| `pip install archivey[recommended]` on PyPy | `archivey-speedups` and `pyppmd` are not requested; `brotli` is |
 
 ### Requirement: an archivey-cli companion distribution installs the CLI with [recommended]
 
@@ -131,7 +132,7 @@ The repository SHALL ship a second distribution, `archivey-cli`, from
 `packages/archivey-cli/`. It SHALL contain no Python modules. It SHALL depend on
 `archivey[recommended]` pinned with `==` to its own version, which SHALL equal the root
 `archivey` version, plus `fsspec` and `aiohttp` for URL arguments. It SHALL also depend
-on the packages of the root's `[bzip3]`, `[seekable]` and `[speedups]` extras, at the
+on the packages of the root's `[bzip3]` and `[seekable]` extras, at the
 same floors, each behind an environment marker that keeps it to the platforms where it
 installs from a wheel, so installing the CLI does not compile them. The one exception is
 rapidgzip on free-threaded CPython 3.14 for Windows, which has no wheel and which no
