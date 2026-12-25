@@ -963,7 +963,7 @@ def _note_unused_arguments(
     fmt_name = resolved_format.display_name
     # `password=` is a *resource offered for use if needed*, not an
     # assertion about this archive, so a backend that cannot use one is a diagnostic
-    # rather than a refusal (``archive-reading`` §"assertion vs resource"). `format=` is
+    # rather than a refusal (`dev-docs/topics/reading-members.md`). `format=` is
     # the assertion, and ``_decide_format`` still refuses it for a directory path.
     if passwords.has_concrete_passwords() and not backend_cls.SUPPORTS_PASSWORD:
         # Every form opens alike: none is refused. Only a concrete value is recorded,
@@ -1559,7 +1559,7 @@ def open_stream(
 ) -> ArchiveStream:
     """Open a single-file compressed stream and return a decompressing stream.
 
-    This is the compressed-streams entry point for a bare ``.gz`` / ``.bz2`` / ``.xz`` /
+    This is the entry point for a bare ``.gz`` / ``.bz2`` / ``.xz`` /
     … payload (no archive container). ``seekable`` is the same capability
     :func:`open_archive` spells ``seekable_members``; concurrency is not a concept here
     — the call returns exactly one stream — so there is no counterpart to

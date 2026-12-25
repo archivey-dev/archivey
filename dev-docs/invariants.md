@@ -30,20 +30,20 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | --- | --- | --- | --- |
 | INV-2 | A member whose bytes are delivered without an error has its original bytes, for a format with a per-member checksum (ZIP), wherever a flipped byte or a cut lands | DR-1 | **tested**: `test_access_modes_agree` |
 | INV-3 | Every error from damaged input is an `ArchiveyError`; nothing else escapes (no `struct.error`, `IndexError`, `zlib.error`) | DR-15a | **tested**: all three tests (any other exception fails them) |
-| INV-5 | A member read start to end with no error gives its original bytes, also after seeks back to 0 | DR-1, compressed-streams "A caller who catches the verdict and seeks back SHALL NOT read the damaged member as complete" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs |
+| INV-5 | A member read start to end with no error gives its original bytes, also after seeks back to 0 | DR-1, [member-streams](topics/member-streams.md) "The error stays" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs |
 | INV-10 | An error offset counts from the start of the file, also inside a nested or embedded archive | ruling "error offsets count from file start" | next |
 
 ## Streams and the call after a failure
 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
-| INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows, also after a read or seek that raised: the next call returns the bytes from `tell()`, or raises | compressed-streams "full-count" reads | **tested**: `ReaderLifecycle`; `test_every_failed_read_or_seek_can_be_retried` |
-| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (`read(0)` exempt, Q2) |
+| INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows, also after a read or seek that raised: the next call returns the bytes from `tell()`, or raises | member-streams "Reads and errors" | **tested**: `ReaderLifecycle`; `test_every_failed_read_or_seek_can_be_retried` |
+| INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | member-streams "The error stays" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (`read(0)` exempt, Q2) |
 | INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | error-handling "usage error matrix" | **tested**: `ReaderLifecycle` |
-| INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | compressed-streams, concurrency.md | **tested**: `ReaderLifecycle` |
+| INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | member-streams, concurrency.md | **tested**: `ReaderLifecycle` |
 | INV-11 | A stream that failed in `close()` stays closed: repeated `close()` neither retries nor re-raises | error-handling "Close teardown failures preserve state" | next (needs a fault-injecting source) |
-| INV-12 | A decoder that died (child crash, kill) raises the same error on every later read | compressed-streams decoder child | unit |
-| INV-13 | `verify()` after a failed `verify()` raises the same error; `read()` after `stream_members()` verification failure raises `ArchiveyUsageError` | compressed-streams | next |
+| INV-12 | A decoder that died (child crash, kill) raises the same error on every later read | [process-isolation](topics/process-isolation.md) Guarantees | unit |
+| INV-13 | `verify()` after a failed `verify()` raises the same error; `read()` after `stream_members()` verification failure raises `ArchiveyUsageError` | [verification](topics/verification.md) §3.1 | next |
 
 ## Reader lifecycle
 

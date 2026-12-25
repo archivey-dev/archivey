@@ -2,7 +2,7 @@
 
 After a failed source read or seek, or an interrupt, the next read returns the bytes at
 ``tell()`` or raises: never other bytes, and never a verdict on a file that is intact.
-Spec ``compressed-streams``, "A decoder seek decodes at the next read".
+``dev-docs/topics/member-streams.md`` §3.
 """
 
 from __future__ import annotations

@@ -89,7 +89,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 
 | Guarantee | Why |
 | --- | --- |
-| A set that 7-Zip cuts (`name.zip.001` …, or `name.exe.001` … for a self-extractor) and one that Info-ZIP or WinZip writes in parts (`name.z01` …, `name.zip`) read as one archive, from any part. `ArchiveInfo.is_multivolume` is true, and `extra["zip.volume_count"]` of the archive has the number of parts | How a set is found is the same for every format (`archive-reading`) |
+| A set that 7-Zip cuts (`name.zip.001` …, or `name.exe.001` … for a self-extractor) and one that Info-ZIP or WinZip writes in parts (`name.z01` …, `name.zip`) read as one archive, from any part. `ArchiveInfo.is_multivolume` is true, and `extra["zip.volume_count"]` of the archive has the number of parts | How a set is found is the same for every format ([`volumes.md`](../topics/volumes.md)) |
 | With a part missing, the open raises `TruncatedError`. It names the parts that the names or the end record show to be missing, or says how many there should be. So does a part that is opened alone, and a list with another number of parts than the end record says | The data is cut, not damaged. Any other error would send the caller to look for the wrong thing |
 | A `name.zip` whose end record names one disk is read alone, whatever `.z01` lies beside it | The archive says what it is made of. The file beside it can be from another one |
 | An entry on a disk that the set does not have, or a directory on a disk after the end record's, raises `CorruptionError` | No part can be missing that would explain it |
@@ -115,7 +115,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 | An AE-1 member lists its CRC-32, which is checked besides the HMAC. An AE-2 member lists none | AE-2 leaves the field at 0 on purpose: a CRC-32 of the plaintext would tell something about it |
 | Under `seekable_members=True`, an encrypted member seeks as an unencrypted one does | The option is the same promise for every member (DR-5) |
 | Reading, with a password, an AES or ZipCrypto member whose declared size cannot hold its encryption header raises `CorruptionError`, with or without `cryptography` | The header contradicts itself, so no password and no package can help (DR-4) |
-| A wrong password raises `EncryptionError`, or, in the rare case that it passes the scheme's own check, an error that [Password rules](#password-rules) name. Where the member has a CRC-32 or an HMAC, a read to the end does not return a wrong password's bytes without an error, except after a forward seek in a stored ZipCrypto member | ZipCrypto checks one byte and AES two, so some wrong passwords pass. The CRC-32 or the HMAC at the end is what tells (DR-1) |
+| A wrong password raises `EncryptionError`, or, in the rare case that it passes the scheme's own check, an error that [Password rules](#password-rules) name. Where the member has a CRC-32 or an HMAC, a read to the end does not return a wrong password's bytes without an error | ZipCrypto checks one byte and AES two, so some wrong passwords pass. The CRC-32 or the HMAC at the end is what tells (DR-1) |
 | Closing a member after a read that stopped before that check reports `ENCRYPTED_MEMBER_UNVERIFIED`, unless a CRC-32 or an HMAC had confirmed its password at the open | The bytes the caller has may come from a wrong password, and nothing else says so |
 | With several passwords, archivey never holds a member's decrypted data to tell them apart, and a stored ZipCrypto member in a file is read once for a whole list, not once for each password | A long password list over a large member must not cost memory or time that no limit counts (DR-9) |
 
@@ -592,7 +592,8 @@ not its ZIP structure, which is single-disk.
 #### Name rules
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
-`fallback_encoding="auto"` guesses is in `archive-reading`.
+`fallback_encoding="auto"` guesses is in
+[`topics/member-model.md`](../topics/member-model.md#2-guessed-names).
 
 1. A name with the UTF-8 flag (bit 11) reads as UTF-8 when its bytes are valid UTF-8.
 2. An unflagged name is the text of the central directory's Unicode Path field
@@ -904,7 +905,7 @@ where the directory would start. The signature is not checked.
 
 These rules are part of the guarantees about reading from a pipe: each numbered rule is
 a promise. They hold for `pipe=True` with any source. What holds for every format read
-so is in `archive-reading` and
+so is in [`topics/reading-members.md`](../topics/reading-members.md) and
 [`topics/access-modes.md`](../topics/access-modes.md#guarantees).
 
 1. `stream_members()` gives each member with what its local header has: no `mode`, host,
@@ -1383,7 +1384,7 @@ the same fused verifier:
 
 | | Decrypt stage | Notes |
 | --- | --- | --- |
-| Traditional ZipCrypto | archivey (`zip/zipcrypto.py`, `ZipCryptoDecryptStream`) | Pure Python, byte by byte, at the speed of stdlib's own decrypter (~1.6 MiB/s here). The cipher state depends on every earlier byte, so a backward seek restarts from the saved post-header state and a forward seek decrypts what it skips; `AUTO` accelerators stay off over it, because they read out of order. A seek back, or a forward seek in a compressed member (whose next read decodes the gap), keeps the CRC; a forward seek in a STORED member jumps, and a read past it gives the CRC up. The CRC is ZipCrypto's only content check: after that, the rest of the member is checked for length only (ADR 0014). A 12-byte header the file cuts short is `TruncatedError` on every password path |
+| Traditional ZipCrypto | archivey (`zip/zipcrypto.py`, `ZipCryptoDecryptStream`) | Pure Python, byte by byte, at the speed of stdlib's own decrypter (~1.6 MiB/s here). The cipher state depends on every earlier byte, so the stream keeps the state at every 64 KiB it has decrypted (further apart past 256 MiB) and a seek decrypts from the last one before its target; a seek past everything decrypted so far decrypts all it skips. `AUTO` accelerators stay off over it, because they read out of order. Every seek keeps the CRC, ZipCrypto's only content check: the bytes a forward seek skips have to be decrypted anyway, so the next read hashes them (ADR 0014). A 12-byte header the file cuts short is `TruncatedError` on every password path |
 | WinZip AES (method 99, extra `0x9901`) | archivey (`zip/aes.py`) | AES-128, -192 or -256, as the extra's strength byte says · PBKDF2-HMAC-SHA1 at 1 000 iterations · AES-CTR · HMAC-SHA1 truncated to 10 bytes |
 | PKWARE Strong Encryption (APPNOTE §7: bit 6, or extra `0x0017`) | refused | A directory that is itself encrypted (bit 13) is recognised only by an archive extra data record where it should start: the end record's position minus the directory size it gives, from the ZIP64 record in a ZIP64 archive. Without that record the archive reads as corrupt |
 
@@ -1462,8 +1463,8 @@ codec.
 8. `ENCRYPTED_MEMBER_UNVERIFIED` says in `check` what accepted the password
    (`weak_open_check`, or `confirm_budget_exhausted` when the trial of several ended
    before a CRC-32 or HMAC), and in `reason` why the end check did not run:
-   `partial_read`, or `seek` after a forward seek in a stored ZipCrypto member, which
-   gives up its CRC-32 even when the read then goes to the end.
+   `partial_read`, or `seek` when a seek gave the check up (in a ZIP only one that
+   raised, since both encryptions keep their check across seeks).
 
 #### How the reader applies them
 
@@ -1511,7 +1512,7 @@ writing phase rather than edited around. The format-level fact it rested on surv
 
 These rules are part of the guarantee about salvage mode: each numbered rule is a
 promise. What salvage mode does in every format, and that it needs a seekable source, is
-in `archive-reading`.
+in [`topics/salvage.md`](../topics/salvage.md).
 
 1. The search looks for local headers in the bytes that nothing accounts for: neither a
    listed member, nor the directory, nor the end records. A header counts when it passes
@@ -1878,7 +1879,6 @@ ours.
 | A legacy name that is not valid UTF-8 renders garbled unless the caller names its encoding or asks for a guess | **format** | Unless the writer added a Unicode Path field (§2.2), which Info-ZIP `zip` does and many writers do not, many codepages decode the same bytes, so nothing proves which one was used. The garble is honest and `raw_name` round-trips. `fallback_encoding="auto"` guesses from all the names so far (§2.2): it can leave a name garbled, most often the first, and it can be wrong ([measurements](../investigations/name-encoding-guess.md)) |
 | A wrong ZipCrypto password can be accepted, and a damaged ZipCrypto member reads as a password error | **format** | One-byte verifier. With several candidates, confirmation narrows it; nothing eliminates it. A damaged member read with the right password fails the same way, so the error names both causes ([Password rules](#password-rules) 1 to 3) |
 | A DEFLATE member that holds two streams, with a size and CRC that cover both, reads as both under rapidgzip and is `DataAfterEndError` without it | **library** / **archivey** | Only when the second stream holds the last point of rapidgzip's index, so a short second stream is refused either way. rapidgzip does not say where a stream ends, and finding the first one's end costs a decode from the start (§2.3, DR-5a). 7-Zip and Info-ZIP read the first stream and fail the CRC; no known writer makes such a member. `use_rapidgzip=OFF` refuses it |
-| After a forward seek in a STORED ZipCrypto member, no CRC checks it, and a wrong password that passed the check byte goes unnoticed | **format** / **archivey** | The CRC is the only content check ZipCrypto has, and it covers the plaintext in order. A seek back keeps it, and so does a compressed member's forward seek, whose skipped bytes the verifier reads and hashes (ADR 0014, since 2026-10-10). A STORED member's forward seek jumps, so a read past it gives the CRC up and returns whatever the key produced. `ENCRYPTED_MEMBER_UNVERIFIED` (`reason="seek"`) says so on close when only the check byte vouched for the password (§2.3). WinZip AES keeps its HMAC across seeks |
 | A ZIP over 4 GiB written without ZIP64 (macOS Archive Utility) reads, with an `ARCHIVE_OFFSET_WRAPPED` per corrected offset (advisory: macOS writes and reads them by default, so `STRICT` reads them too) | **format** | The writer stores offsets modulo 2³². The walk adds 2³² to an offset below the furthest end of the members before it and keeps it only when a local header with the member's name is there (§3) |
 | A large deflated member of a macOS ZIP can list with `size=None` until it is read | **format** | Archive Utility stores sizes modulo 2³² and records the real size nowhere. Deflate's ratio settles it for members under about 4.16 MB compressed; for larger ones, `extra["size_mod_2_32"]` holds the stored one and a read to the end fills `size` in after the length and CRC-32 checks (§3). Members without the writer's fingerprint keep their stored sizes |
 | An archive inside another ZIP's comment is the one listed when its writer moved its offsets to count from the outer file's start, and nothing reports the outer one | **archivey** | Its end record then ends the file and describes an archive that fills it, the shape of an ordinary ZIP, which opens with one small read; telling the two apart would cost every open another request on a remote source. stdlib and Info-ZIP `unzip` list the same archive, 7-Zip the outer one. No known writer makes it. With a comment of its own after it, the inner archive is still the one listed, and the outer one is reported. An end record in a comment that claims, in another way, to reach back over the archive's own record is listed too, and the archive's own is reported (§2.2.1) |
@@ -2014,7 +2014,7 @@ not move.
 | A local name that differs from the directory's, and a central CRC-32 of 0 under a right local one, read from a file and a pipe, strict refusing the name case only; a wrong local CRC-32 and 0 in both still fail; both headers understating the size stays refused |
 | WinZip AES seeks at every block phase and backward; the HMAC survives seeks, including over bytes a seek skipped and on a `read(n)` ending exactly at the end; a partial read after a seek has no verdict |
 | A tampered AE-2 DEFLATE member still raises under rapidgzip's own seeks (`AUTO` and `ON`, one password and two) |
-| A lone ZipCrypto password that passed the check byte: a partial read is reported unverified, a read to EOF and extraction are not; a forward seek on a compressed member raises the password-or-damage error, and a seek on a STORED one is reported as `seek` |
+| A lone ZipCrypto password that passed the check byte: a partial read is reported unverified, a read to EOF and extraction are not; a forward seek on a compressed member raises the password-or-damage error, and so does one on a STORED member |
 | A seek then a full read of a weakly accepted AES member is not reported unverified; a seek then a partial read is, as `partial_read` |
 | A method-99 member with bit 0 clear lists as encrypted and asks for a password |
 | WinZip AES candidates confirmed, not taken on `pw_verify` |
@@ -2048,7 +2048,7 @@ fixture would skip on every machine that matters and prove nothing about the ref
   external file attributes · §4.5.5 extended timestamp · §4.5.12 strong encryption header
   (`0x0017`) · §4.3.11 archive extra data record · §6 traditional encryption · §7 strong
   encryption · §8 splitting and spanning · Appendix D CP437
-- Specs: [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
+- Specs: [`member-streams.md`](../topics/member-streams.md) ·
   [`topics/detection.md`](../topics/detection.md)
 - Code: `internal/backends/zip/reader.py` · `internal/backends/zip/forward_reader.py`
   and `internal/backends/zip/local_walk.py` (the forward pass) ·
