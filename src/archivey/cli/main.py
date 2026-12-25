@@ -181,7 +181,7 @@ def _grammar() -> _Grammar:
 
 
 class _ArchiveyArgumentParser(argparse.ArgumentParser):
-    """argparse tweaks for product-facing error messages (P12 / P13)."""
+    """argparse tweaks for product-facing error messages."""
 
     def error(self, message: str) -> NoReturn:
         # bpo-26240: nargs='*' positionals are wrongly listed as required. argparse
@@ -758,7 +758,7 @@ def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:
 
 
 def _format_os_error(exc: OSError) -> str:
-    """Human prose for missing paths / I/O errors (cli-product P6).
+    """Human prose for missing paths / I/O errors.
 
     Returned **unescaped**: the caller escapes it once, at the print site. The filename
     is therefore delimited with :func:`~archivey.terminal.quoted`, not ``!r`` — ``repr``

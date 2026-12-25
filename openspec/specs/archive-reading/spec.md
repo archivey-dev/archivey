@@ -1058,7 +1058,7 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 | Close/abandon partial generator | Current stream closed; pass ownership released once |
 | `reader.close()` / `with`-exit while the pass is suspended at a yield | Reader closed; yielded stream closed; next `next()` → `ArchiveyUsageError`; a body exception propagates unchanged |
 | `reader.close()` while the pass is executing (another thread inside `next()`) | `close()` returns; the pass raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
-| Random `open()` into solid block | Decode from the block start, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
+| Random `open()` into solid block | Decode from the block start, from a restart point inside a 7z block, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
 | Unencrypted solid 7z, selector excludes a symlink, pass to the end (default config), either access mode | The link's target is resolved; its folder is decoded up to the link once |
 | Pass to the end without `members()`, either access mode, over a ZIP, 7z, RAR4 or RAR5 holding symlinks (default config) | Each yielded symlink ends with the same `link_target` a `members()` call would set, unset where that read cannot produce one |
 | Encrypted solid 7z `[a.txt, link, b.txt]`, `read_link_targets=False`, `stream_members(lambda m: False)` to the end | Nothing decoded; provider never consulted; `link_target` unset; no `SYMLINK_TARGET_UNAVAILABLE` |

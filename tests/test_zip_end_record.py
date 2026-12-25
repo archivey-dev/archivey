@@ -1,4 +1,4 @@
-"""ZIP end record and central directory that disagree (format-zip §"End record checks").
+"""ZIP end record and central directory that disagree (``dev-docs/formats/zip.md``, Guarantees).
 
 stdlib zipfile reads entries until it has consumed the directory size the end record
 gives and ignores the rest. Info-ZIP unzip and 7-Zip list and test every member, then

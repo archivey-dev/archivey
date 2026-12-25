@@ -33,22 +33,28 @@ for ``DecoderLimits.max_decoder_memory`` to cap.
 
 **Raw blocks.** ``compress-utils``, else ``cramjam``, decodes a raw block when one is
 installed (``snappy_worker``, through ``call.native(optional=True)``), else
-:func:`decode_raw_python`. Every check of the framing, the sizes and the CRC is done
-here, the same for all of them, and a block a native package refuses is decoded again
-in Python, which decides (:class:`NativeChunks`). So the installed packages change the
-speed, never which files read or what they read to.
+archivey-speedups (``call.speedup("snappy")``), else :func:`decode_raw_python`. Every
+check of the framing, the sizes and the CRC is done here, the same for all of them, and
+a block a native package refuses is decoded again in Python, which decides
+(:class:`NativeChunks`). So the installed packages change the speed, never which files
+read or what they read to.
 
 **Process isolation.** Under ``ProcessIsolation.NATIVE_DECODERS`` the same packages
-run in a decoder child held for the stream, and the framing and every check stay here;
-only the Python decoder and CRC run here when no package is usable.
+run in a decoder child held for the stream, and the framing and every check stay here.
+archivey-speedups' block decoder also keeps one child for the stream's blocks, which
+goes back when the stream closes. Its CRC runs in the caller's process, as its other
+checksums do.
 
 **CRC-32C.** The standard library has no CRC-32C (``zlib.crc32`` is a different
 polynomial). ``google-crc32c`` (only with its C extension), else ``crc32c``, is used
-when installed; otherwise a table-driven Python CRC runs at about 20 MB/s.
+when installed, else archivey-speedups (``call.speedup("crc32c")``); otherwise a
+table-driven Python CRC runs at about 20 MB/s.
 
 **Speed.** With a native decoder and the Python CRC, the CRC bounds the decode. With
 nothing installed, the Python decoder costs about as much again as the Python CRC, and
-a read runs at about 10 MB/s; with native packages for both, at hundreds of MB/s.
+a read runs at about 10 MB/s; with native code for both, at hundreds of MB/s. On text,
+archivey-speedups alone gives about half the speed of compress-utils with
+google-crc32c, so the packages come first.
 """
 
 from __future__ import annotations
@@ -56,11 +62,13 @@ from __future__ import annotations
 import functools
 import struct
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from archivey.formats import BlockStart
+from archivey.exceptions import CorruptionError
+from archivey.formats import BlockStart, CodecCall
 from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS
+from archivey.speedups import BlockDecompress
 
 STREAM_IDENTIFIER = b"\xff\x06\x00\x00sNaPpY"
 
@@ -255,23 +263,42 @@ def decode_raw_python(block: bytes, size: int) -> bytes:
     return bytes(out)
 
 
-class LocalChunks:
-    """A data chunk's decode and CRC-32C in this process: in Python when no native
-    package is usable (a test passes another ``decode``)."""
+def kernel_decoder(kernel: BlockDecompress) -> Callable[[bytes, int], bytes]:
+    """archivey-speedups' raw-block decoder. A block it refuses is decoded again in
+    Python, which decides, as with the native packages (:class:`NativeChunks`)."""
 
-    def __init__(self, decode: Callable[[bytes, int], bytes] | None = None) -> None:
+    def decode(block: bytes, size: int) -> bytes:
+        try:
+            return kernel(block, out_size=size)
+        except CorruptionError:
+            return decode_raw_python(block, size)
+
+    return decode
+
+
+class LocalChunks:
+    """A data chunk's decode and CRC-32C as two calls, for the jobs no native package
+    does: ``decode`` and ``crc32c`` are archivey-speedups' when it can run, and
+    ``None`` is the Python one."""
+
+    def __init__(
+        self,
+        decode: Callable[[bytes, int], bytes] | None = None,
+        crc32c: Callable[[bytes], int] | None = None,
+    ) -> None:
         self.decode = decode_raw_python if decode is None else decode
+        self.crc32c = crc32c_python if crc32c is None else crc32c
 
     def __call__(self, compressed: bool, body: bytes) -> tuple[bytes, int]:
         """The chunk's data (``body`` decoded when ``compressed``) and its CRC-32C."""
         data = decode_raw_chunk(self.decode, body) if compressed else body
-        return data, crc32c_python(data)
+        return data, self.crc32c(data)
 
 
 class NativeChunks:
     """A data chunk's decode and CRC-32C through the native packages
     (``snappy_worker.SnappyNative``, here or in a decoder child): one call per chunk,
-    whichever of the two jobs has a package; the other runs here, in Python.
+    whichever of the two jobs has a package; ``local`` does the other.
 
     The packages are tried in this order. compress-utils first: it matched Google
     Snappy on every input measured, while cramjam refuses three valid but unusual raw
@@ -283,17 +310,18 @@ class NativeChunks:
     twice.
     """
 
-    def __init__(self, native: Any) -> None:
+    def __init__(self, native: Any, local: LocalChunks) -> None:
         # An attribute, so that the stream finds a child to give back.
         self._native = native
         self._chunk = native.chunk
+        self._local = local
         used = native.libraries_used()
-        self._decoder = any(name in DECODERS for name in used)
-        self._crc = any(name in CRCS for name in used)
+        self._decoder = has_decoder(used)
+        self._crc = has_crc(used)
 
     def _crc32c(self, data: bytes) -> int:
         if not self._crc:
-            return crc32c_python(data)
+            return self._local.crc32c(data)
         reply = self._chunk(data, -1)
         assert reply is not None
         return reply[1]
@@ -304,22 +332,39 @@ class NativeChunks:
             reply = self._chunk(body, size)
             if reply is not None and len(reply[0]) == size:
                 data, crc = reply
-                return data, crc32c_python(data) if crc < 0 else crc
+                return data, self._local.crc32c(data) if crc < 0 else crc
             data = decode_raw_chunk(decode_raw_python, body)
-            return data, self._crc32c(data)
-        data = decode_raw_chunk(decode_raw_python, body) if compressed else body
+        elif compressed:
+            data = decode_raw_chunk(self._local.decode, body)
+        else:
+            data = body
         return data, self._crc32c(data)
 
 
 ChunkDecoder = Callable[[bool, bytes], tuple[bytes, int]]
 
 
-def chunk_decoder(native: Any) -> ChunkDecoder:
-    """What decodes a data chunk and computes its CRC-32C: the native packages
-    ``native`` uses (``call.native(optional=True)``), or Python alone for ``None``."""
-    if native is None:
-        return LocalChunks()
-    return NativeChunks(native)
+def has_decoder(used: Sequence[str]) -> bool:
+    """Whether a package in ``used`` decodes raw blocks."""
+    return any(name in DECODERS for name in used)
+
+
+def has_crc(used: Sequence[str]) -> bool:
+    """Whether a package in ``used`` computes the CRC-32C."""
+    return any(name in CRCS for name in used)
+
+
+def chunk_decoder(call: CodecCall) -> ChunkDecoder:
+    """What decodes ``call``'s data chunks and computes their CRC-32C. For each of the
+    two jobs: a native package, else archivey-speedups, else Python. The packages come
+    first because they are faster: Google's decoder, and CRCs that use the processor's
+    CRC instruction."""
+    native = call.native(optional=True)
+    used = () if native is None else native.libraries_used()
+    block = None if has_decoder(used) else call.speedup("snappy")
+    crc = None if has_crc(used) else call.speedup("crc32c")
+    local = LocalChunks(None if block is None else kernel_decoder(block), crc)
+    return local if native is None else NativeChunks(native, local)
 
 
 def decode_raw_chunk(decode: Callable[[bytes, int], bytes], block: bytes) -> bytes:
