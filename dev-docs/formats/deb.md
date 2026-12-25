@@ -23,7 +23,7 @@ both tars with archivey's own TAR reader, in the one forward pass.
 | Checksums | MD5 per installed file, from `DEBIAN/md5sums`, in `member.hashes` and checked on a full read |
 | Name encoding | Bytes, as TAR's: UTF-8 first, then `fallback_encoding`, then escaped |
 | Refuses | A format version other than 2.x (`UnsupportedFeatureError`); a member other than `_*` before the data tar, a data-tar member in `DEBIAN/`, or a control-tar member outside it (`CorruptionError`) |
-| Contract | [Guarantees](#guarantees) below, with the tests in §4. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
 
 Not here, though a reader might look for it: the old pre-ar format (`0.939000`), signature
 checking (a `_gpgorigin` member is skipped, not verified), `conffiles` and the other
@@ -42,7 +42,7 @@ and may change, as does anything else on this page. Rows also promised in the pu
 docs (`docs/formats.md`, Debian packages) change only together with that page. Behaviour
 every reader shares (the reader API, `format=` spellings, detection, limits, extraction
 rules) is not repeated here, and neither is what the ar layer ([`ar.md`](ar.md)) and the
-TAR reader promise for their own bytes. The tests in the file §4 names explore each
+TAR reader promise for their own bytes. The tests in the file §8 names explore each
 row's cases.
 
 **Reading a package**
@@ -351,13 +351,7 @@ with the same target text, read from the hard link's own directory (`extraction.
 `_as_written`, as GNU tar does), so the tree records it as one (review K4 on #1607:
 `q/h` linked to `a/b/x -> ../DEBIAN` left `q/h -> ../DEBIAN` on disk).
 
-### 2.3 Member data
-
-Nothing deb-specific: `open_nested` hands each inner member's decoded stream through as
-`MemberSpan.data`. Random access walks the package again from the start
-(`AccessCost.SOLID`).
-
-## 3. Damage
+#### Damage
 
 - A cut package raises `TruncatedError` from the ar layer, or what the TAR reader or
   the decompressor raises inside a tar.
@@ -370,10 +364,84 @@ Nothing deb-specific: `open_nested` hands each inner member's decoded stream thr
   `control.tar*` or `data.tar*` is read, and each of its members is listed with
   `MEMBER_FOUND_BY_SCAN`. The tars themselves are read as they are.
 
-## 4. Tests
+### 2.3 Member data
 
-`packages/archivey-package-formats/tests/test_deb.py`: the `dpkg-deb` fixtures
-(`tests/fixtures/deb/make-archives.sh`, xz, gzip and zstd) from a file and a pipe,
-random access and seeking, detection and the raw ar view, every compression `dpkg-deb`
-reads (built in the test), the MD5 checks, and each refusal, among them the data-tar
-names in `DEBIAN/` that `dpkg-deb -R` refuses and the `DEBIAN` names it accepts.
+Nothing deb-specific: `open_nested` hands each inner member's decoded stream through as
+`MemberSpan.data`. Random access walks the package again from the start
+(`AccessCost.SOLID`).
+
+### 2.4 Extract
+
+Nothing here is format-specific. The control files land in `DEBIAN/`, beside the
+installed files, as `dpkg-deb -R` puts them. Extracting does not install: no script is
+run.
+
+### 2.5 Write
+
+Not shipped.
+
+## 3. In the wild
+
+- **`dpkg-deb`** writes xz, gzip or Zstandard tars, by version and distribution, and has
+  written bzip2 and LZMA ones. It writes ar names with no slash at the end.
+- **Signing tools** add members: `dpkg-sig` a `_gpgbuilder` before the data tar, debsigs
+  a `_gpgorigin`, others `_gpg` members after it (§1, §2.2).
+- **Related packages** have the same layout under other names: `.udeb` for the Debian
+  installer, `.ddeb` for Ubuntu's debug symbols.
+
+## 4. Threat surface
+
+Names, sizes and counts are archive-controlled, as in any format, and go through the
+shared limits and extraction rules ([`threat-model.md`](../threat-model.md)). What is
+deb's own is that two archives land in one tree:
+
+- **The data tar must not write a control file,** by name, by hard link or through a
+  symlink, whichever members the caller extracts and in whatever order
+  ([Separation rules](#separation-rules)).
+- **Checking that costs work** that a crafted tar can multiply, so it is capped
+  (Guarantees, Limits).
+- **`control` and `md5sums` are read into memory,** so they count toward
+  `max_metadata_bytes` first (§2.2).
+- **The MD5 checksums find damage and not an attacker,** who can write a new `md5sums`.
+
+## 5. Sharp edges
+
+| What you see | Where | More |
+| --- | --- | --- |
+| A package that installs a `debian/` directory is refused | **archivey** | It would meet `DEBIAN/` on a disk that ignores case ([Separation rules](#separation-rules) 2) |
+| `extra` has no `deb.*` keys right after the open | **archivey** | The open reads one step; the listing reads `control` (§2.2) |
+| Members after the data tar are not listed or reported | **archivey** | `dpkg-deb` stops there too (§2.2) |
+| Listing takes as long as decompressing both tars | **format** | There is no index |
+| A read out of order decodes from the start once more after a listing | **archivey** | Keeping the listing's reader would hold every member twice (§2.2) |
+| A file has no checksum | **format** | `md5sums` is optional and written by the packager's tools |
+
+## 6. Decisions
+
+- **In a package of archivey's own, not in core,** as ar is
+  ([ar's decision](ar.md#6-decisions)).
+- **Refuse what would mix the two trees, at the listing.** The reasons and what was
+  rejected are with the rules: [why](#why-the-separation-rules-are-what-they-are).
+- **Stop at the data tar without looking on.** A report of what follows would mean
+  reading past it from a pipe (§2.2).
+- **The listing's reader is not kept,** at the cost of one more decode for a later read
+  (§2.2).
+
+## 7. Open questions
+
+None are open.
+
+## 8. Verify
+
+```bash
+./scripts/test.sh packages/archivey-package-formats/tests/test_{deb,nested_random_access}.py
+```
+
+`tests/fixtures/deb/make-archives.sh` builds the fixtures with `dpkg-deb` (xz, gzip and
+zstd). The other compressions and the packages that must be refused are built in the
+tests.
+
+## 9. References
+
+- `deb(5)`, and `src/deb/extract.c` of dpkg 1.22.6.
+- [Measurements behind the work
+  limit](../investigations/deb-separation-measurements.md).
