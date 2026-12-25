@@ -88,7 +88,7 @@ Read on 2026-11-24.
   little of their code would move.
 - New diagnostic codes for plugins.
 - A `--plugin` option for the CLI. Installed packages are found without one.
-- Moving rapidgzip, compress-utils or cramjam onto the codec registry's priority rule.
+- Moving rapidgzip or compress-utils onto the codec registry's priority rule.
   Possible later; nothing here needs it.
 - Declaring the plugin API stable. That stays the maintainer's call.
 
