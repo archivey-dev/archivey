@@ -402,6 +402,7 @@ def test_a_7z_salvage_search_of_failing_candidates_starts_one_child(
         list(archive)
     assert len(made) >= len(candidates)
     assert len(started) == 1
+    assert decoder_child.POOL.idle_count() == 0  # it met data it refused
 
 
 def test_the_7z_salvage_search_decodes_in_a_child(

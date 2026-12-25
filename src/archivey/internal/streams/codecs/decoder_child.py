@@ -126,6 +126,10 @@ class _Process:
         self.served = 0
         # The stream the last decoder belonged to, or ``None`` when it named none.
         self.stream: object | None = None
+        # Whether a trial of ``stream`` failed here (``DecoderChild``'s ``trial``): the
+        # child then serves no other stream, as one that reported any other error
+        # serves nothing more.
+        self.bound = False
 
     def owned(self) -> bool:
         """Whether this process started the child: a process created by ``fork``
@@ -187,7 +191,7 @@ class _Pool:
     def take(self, *, fresh: bool = False, stream: object | None = None) -> _Process:
         """An idle child, or a new one; always a new one when ``fresh``. The child that
         last served ``stream`` is taken first, so two streams read in turn keep one
-        each."""
+        each. One bound to another stream is never taken."""
         if fresh:
             return _Process()
         while True:
@@ -201,13 +205,22 @@ class _Pool:
 
     def _pop_idle(self, stream: object | None) -> _Process | None:
         """The idle child to take for ``stream``: called under the lock."""
-        if not self._idle:
-            return None
         if stream is not None:
             for index, process in enumerate(self._idle):
                 if process.stream is stream:
                     return self._idle.pop(index)
-        return self._idle.pop()
+        for index in reversed(range(len(self._idle))):
+            if not self._idle[index].bound:
+                return self._idle.pop(index)
+        return None
+
+    def end_bound(self, stream: object) -> None:
+        """End the idle children bound to ``stream``, which is done."""
+        with self._lock:
+            done = [p for p in self._idle if p.bound and p.stream is stream]
+            self._idle = [p for p in self._idle if p not in done]
+        for process in done:
+            process.end()
 
     def give_back(self, process: _Process, stream: object | None = None) -> None:
         if not process.owned():
@@ -373,9 +386,11 @@ class DecoderChild:
     after another with the same object count as one toward ``MAX_DECODERS_PER_CHILD``.
     ``trial`` is for a search that builds a decoder per candidate of one ``stream`` and
     expects most to fail: an error in ``known`` is the library's answer about the data,
-    so the child goes on to the next candidate, and in a child that served nothing but
-    this stream it is taken without the re-run below. Otherwise every failed candidate
-    would cost a new process or two, and hostile input chooses how many fail.
+    so the child goes on to the next candidate of the same search, and no other stream
+    (``_Process.bound``; the search ends it with ``Natives.end_trials``). In a child
+    that served nothing but this stream the error is taken without the re-run below.
+    Otherwise every failed candidate would cost a new process or two, and hostile input
+    chooses how many fail.
 
     A child that served earlier decoders may carry damage one of them left without
     crashing, so its crash or error is not blamed on this decoder at once: the decoder
@@ -599,7 +614,14 @@ class DecoderChild:
             if self._log is not None:
                 return self._rerun_fresh(tag, arg, parts)
             exc = rebuild_error(output, self._known, native=self._native_errors)
-            if not (self._trial and isinstance(exc, tuple(self._known.values()))):
+            process = self._lease.process
+            if (
+                self._trial
+                and process is not None
+                and isinstance(exc, tuple(self._known.values()))
+            ):
+                process.bound = True
+            else:
                 self._lease.reusable = False
             raise exc
         self._state = state

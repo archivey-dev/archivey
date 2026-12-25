@@ -141,7 +141,7 @@ children are reused across archives.
   tries a decoder at many offsets of one archive (`natives_for_trials`, the 7z salvage
   search): there the library's own error is the expected answer, so the child goes on to
   the next offset. Hostile input would otherwise start a process or two for each
-  failure.
+  failure. Such a child serves that search alone and ends with it.
 - The pool keeps at most `MAX_IDLE` idle children. More are ended.
 - A child is ended after `MAX_DECODERS_PER_CHILD` decoders. A fault that corrupts memory
   without crashing at once could surface on a later decoder; the bound limits how long

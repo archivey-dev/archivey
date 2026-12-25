@@ -401,6 +401,22 @@ def test_failed_trials_of_one_search_share_one_child() -> None:
     assert POOL.idle_count() == 1
 
 
+def test_a_child_whose_trial_failed_serves_no_other_stream() -> None:
+    """Neither while the search goes on, when another thread can take an idle child,
+    nor after it."""
+    natives = natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+    pid = _fail_a_trial(natives)
+    for stream in (None, object()):
+        child = DecoderChild("zlib", stream=stream)
+        assert child._lease.process is not None
+        assert child._lease.process.proc.pid != pid
+        child.close()
+    assert _fail_a_trial(natives) == pid
+    natives.end_trials()
+    assert all(not process.bound for process in POOL._idle)
+    assert POOL.idle_count() == 1
+
+
 def test_a_trial_in_a_child_others_used_is_judged_by_a_fresh_one() -> None:
     """A child that served another stream may carry damage from it, so the first
     failure there is run again in a fresh child, which the search then keeps. Another

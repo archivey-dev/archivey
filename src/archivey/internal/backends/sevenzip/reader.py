@@ -1435,22 +1435,22 @@ class SevenZipReader(BaseArchiveReader):
         max_header = MAX_NEXT_HEADER_SIZE
         if max_metadata is not None:
             max_header = min(max_header, max_metadata)
-        cap = DecoderCap(
-            self._config.decoder_limits,
-            self._usage,
-            natives_for_trials(self._config.process_isolation),
-        )
+        natives = natives_for_trials(self._config.process_isolation)
+        cap = DecoderCap(self._config.decoder_limits, self._usage, natives)
         max_members = self._config.listing_limits.max_members
-        walk = walk_packed_area(
-            read_at,
-            end,
-            search=search,
-            claim=claim,
-            cap=cap,
-            max_members=max_members,
-            refused=refused,
-            max_header=max_header,
-        )
+        try:
+            walk = walk_packed_area(
+                read_at,
+                end,
+                search=search,
+                claim=claim,
+                cap=cap,
+                max_members=max_members,
+                refused=refused,
+                max_header=max_header,
+            )
+        finally:
+            natives.end_trials()
         outcome.limit_reached = state.limit_reached
         if walk.work_cut is not None:
             outcome.work_cut = (origin + walk.work_cut[0], origin + walk.work_cut[1])

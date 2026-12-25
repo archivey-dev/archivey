@@ -25,6 +25,7 @@ from archivey.config import ProcessIsolation
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import (
+    POOL,
     DecoderChild,
     DecoderChildStartError,
     decoder_child_unavailable_reason,
@@ -231,6 +232,11 @@ class Natives:
     def __repr__(self) -> str:
         return f"Natives(isolated={self.isolated})"
 
+    def end_trials(self) -> None:
+        """End the child a search's failed trials kept (:func:`natives_for_trials`)."""
+        if self._trial:
+            POOL.end_bound(self._stream)
+
     # -- the child ---------------------------------------------------------------------
 
     def _child(
@@ -351,7 +357,8 @@ def natives_for(isolation: ProcessIsolation, stream: object | None = None) -> Na
 
 def natives_for_trials(isolation: ProcessIsolation) -> Natives:
     """The :class:`Natives` for one search that decodes at many candidate offsets of
-    one archive, most of which fail (``DecoderChild``'s ``trial``)."""
+    one archive, most of which fail (``DecoderChild``'s ``trial``). The search calls
+    :meth:`Natives.end_trials` when it is done."""
     if isolation is not ProcessIsolation.NATIVE_DECODERS:
         return IN_PROCESS
     return Natives(isolated=True, stream=object(), trial=True)
