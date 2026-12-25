@@ -41,7 +41,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 needs_zstd = pytest.mark.skipif(deps.zstd is None, reason="zstd is not installed")
-GNU_TAR = shutil.which("tar")
+#: GNU tar on Linux, bsdtar on Windows and macOS.
+TAR = shutil.which("tar")
+GNU_TAR = (
+    TAR is not None
+    and "GNU tar"
+    in subprocess.run(
+        [TAR, "--version"], capture_output=True, text=True, check=False
+    ).stdout
+)
 
 TAR_FORMATS = [
     "tar",
@@ -156,12 +164,12 @@ def test_round_trip(fmt: str, tmp_path: Path) -> None:
     assert infos["hard"].islnk()
     assert infos["d"].mode == 0o755
 
-    if GNU_TAR:
+    if TAR:
         (tmp_path / "plain.tar").write_bytes(data)
         out = tmp_path / "x"
         out.mkdir()
         subprocess.run(
-            [GNU_TAR, "-xf", "../plain.tar"], cwd=out, check=True, capture_output=True
+            [TAR, "-xf", "../plain.tar"], cwd=out, check=True, capture_output=True
         )
         assert (out / "d/big").read_bytes() == big
         assert (out / "link").readlink() == Path("d/a.txt")
@@ -207,9 +215,9 @@ def test_names(name: str) -> None:
     if "\udcff" not in name:
         assert set(members) == {name, "s", name + "x/"}
         assert members["s"].link_target == name
-    if GNU_TAR:
+    if TAR and GNU_TAR:
         listed = subprocess.run(
-            [GNU_TAR, "-tf", "-", "--quoting-style=literal", "--null"],
+            [TAR, "-tf", "-", "--quoting-style=literal", "--null"],
             input=data,
             capture_output=True,
             check=True,
@@ -445,10 +453,10 @@ def test_failed_stream_output_is_refused(
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             tar.extractall(tmp_path / "x", filter="data")
 
-    if GNU_TAR and fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
+    if TAR and fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
         flag = {"tar": [], "tar.gz": ["-z"], "tar.bz2": ["-j"], "tar.xz": ["-J"]}[fmt]
         run = subprocess.run(
-            [GNU_TAR, *flag, "-tf", "-"], input=data, capture_output=True, check=False
+            [TAR, *flag, "-tf", "-"], input=data, capture_output=True, check=False
         )
         assert run.returncode != 0
 

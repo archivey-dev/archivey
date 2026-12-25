@@ -114,20 +114,18 @@ class _SizedGzipEncoder:
     """One gzip member that names its own size, so it is held until its end."""
 
     def __init__(self, level: int, *, bgzf: bool) -> None:
-        self._level = level
         self._bgzf = bgzf
         self._deflate = DeflateEncoder(level)
+        # A BGZF block is small enough to compress in one go, which makes its bytes the
+        # same however the data came: zlib-ng's depend on the size of each piece.
         self._held: list[bytes] = []
-        self._raw: list[bytes] = []
         self._crc = 0
         self._size = 0
 
     def compress(self, data: bytes, /) -> bytes:
         self._crc = zlib.crc32(data, self._crc)
         self._size += len(data)
-        self._held.append(self._deflate.compress(data))
-        if self._bgzf:
-            self._raw.append(data)
+        self._held.append(data if self._bgzf else self._deflate.compress(data))
         return b""
 
     def _head(self, subfield: bytes) -> bytes:
@@ -137,13 +135,16 @@ class _SizedGzipEncoder:
         )
 
     def finish(self) -> bytes:
-        body = b"".join(self._held) + self._deflate.finish()
+        body = b"".join(self._held)
         if self._bgzf:
+            raw = body
+            body = self._deflate.compress(raw) + self._deflate.finish()
             if len(body) > 0x10000 - 26:  # Data that grew: stored blocks fit.
                 stored = DeflateEncoder(0)
-                body = stored.compress(b"".join(self._raw)) + stored.finish()
+                body = stored.compress(raw) + stored.finish()
             subfield = struct.pack("<2sHH", b"BC", 2, len(body) + 25)
         else:
+            body += self._deflate.finish()
             subfield = struct.pack("<2sHI", b"MZ", 4, len(body))
         trailer = struct.pack("<II", self._crc, self._size)
         return self._head(subfield) + body + trailer
