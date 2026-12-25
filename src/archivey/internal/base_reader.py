@@ -113,7 +113,7 @@ from archivey.internal.pe_resources import ProgramResources
 if TYPE_CHECKING:
     from archivey.config import PasswordInput
     from archivey.diagnostics import OnDiagnostic
-    from archivey.internal.bomb_tracker import ReadRatioTally
+    from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
@@ -1468,6 +1468,9 @@ class BaseArchiveReader(ArchiveReader):
             else None
         )
         self._stage_draws = StageDraws.of(self._nest, self._listing_decode)
+        # The ratio guard on the archive's own decode, the last one of a salvage
+        # walk's (:meth:`_codec_stage`). Weak: the stream over it owns it.
+        self._codec_guard: weakref.ref[DecodeRatioGuard] | None = None
         # How close this reader came to each reader-lifetime limit (private; read by
         # the scan script and ``archivey extract --dry-run``).
         self._usage = ResourceUsageRecorder()
@@ -2059,7 +2062,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
-        method in ``member``'s compression chain.
+        method in ``member``'s compression chain, or bars the package that decodes it.
 
         Every path that hands out or reads a member's data calls it before the
         member's decoder runs: :meth:`_open_member_handle`, :meth:`_lazy_member_stream`,
@@ -2070,17 +2073,26 @@ class BaseArchiveReader(ArchiveReader):
         with that member as its ``link_target_member``) is checked by the member
         whose data is decoded.
         """
-        if not self._config.formats.exclude:
+        formats = self._config.formats
+        if not formats.exclude and formats.providers is None:
             return
         decoded = member
         if member.type is MemberType.FILE and member.link_target_member is not None:
             decoded = member.link_target_member
-        excluded = self._config.formats._excluded_methods(
-            member.compression + decoded.compression
-            if decoded is not member
-            else member.compression
-        )
+        chain = member.compression
+        if decoded is not member:
+            chain += decoded.compression
+        excluded = formats._excluded_methods(chain)
         if not excluded:
+            for method in chain:
+                barred = formats._codec_refusal(method.algo)
+                if barred is not None:
+                    raise UnsupportedFeatureError(
+                        f"{quoted(member.name)}: {barred}.",
+                        source_format=self._format,
+                        archive_name=self._archive_name,
+                        member_name=member.name,
+                    )
             return
         subject = (
             f"{quoted(member.name)} is"
@@ -4046,9 +4058,9 @@ class BaseArchiveReader(ArchiveReader):
     ) -> None:
         """Report one ``MEMBER_NAME_FALLBACK_ENCODING`` finding, attached to ``member``:
         its name declares no encoding usable for its bytes and is not valid UTF-8, so
-        ``codec`` (the caller's ``fallback_encoding``, the format's own fallback, or
-        ``"surrogateescape"``) decoded it, and a different fallback could change it.
-        ``why`` says why the name reached the fallback, for the message.
+        ``codec`` (the caller's ``fallback_encoding``, a guess, the format's own
+        fallback, or ``"surrogateescape"``) decoded it, and a different fallback could
+        change it. ``why`` says why the name reached the fallback, for the message.
         ``member_id`` is the walk position, as for :meth:`_emit_timestamp_invalid`.
         """
         how = (
@@ -5333,7 +5345,7 @@ class BaseArchiveReader(ArchiveReader):
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return decoded
-        return DecodeRatioGuard(
+        guard = DecodeRatioGuard(
             decoded,
             limits=limits,
             static_size=self._trusted_source_size(),
@@ -5342,6 +5354,8 @@ class BaseArchiveReader(ArchiveReader):
             tally=tally,
             key=key,
         )
+        self._codec_guard = weakref.ref(guard)
+        return guard
 
     def _draw_stage_bytes(
         self, count: int, tally: ReadRatioTally, key: int, *, position: int
@@ -5352,12 +5366,7 @@ class BaseArchiveReader(ArchiveReader):
         which they bring to ``position``, the archive-wide ratio."""
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
 
-        budget = self._stage_draws
-        if budget is not None and not (
-            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
-        ):
-            budget._check_bytes_left()
-            budget._draw_bytes(count)
+        self._draw_listing_bytes(count)
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return
@@ -5369,6 +5378,17 @@ class BaseArchiveReader(ArchiveReader):
             counted="the archive decoded",
             owner=self._nest.refusal_stamp,
         )
+
+    def _draw_listing_bytes(self, count: int) -> None:
+        """Count ``count`` bytes a listing decode produced toward
+        ``ListingLimits.max_decoded_bytes`` alone: a salvage search decoded again what
+        the archive-wide ratio counted before."""
+        budget = self._stage_draws
+        if budget is not None and not (
+            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
+        ):
+            budget._check_bytes_left()
+            budget._draw_bytes(count)
 
     # --- Public API: listing ----------------------------------------------------------
 

@@ -32,10 +32,10 @@ the first two.
 
 Damage can look like something else, and then the exception names what it looks like. In an
 encrypted member, a format with no reliable password check can't tell damaged data from a wrong
-password, so it raises `EncryptionError`. That's the case for 7z, and for the old ZIP encryption,
-whose check is a single byte. WinZip AES and RAR 5 check the password on its own, so damage there
-raises `CorruptionError`. A damaged header field that nothing else checks, such as a ZIP entry's
-compression method, can look like a feature archivey doesn't support and raise
+password, so it raises `EncryptionError`. That's the case for 7z, for RAR 4 and older, and for the
+old ZIP encryption, whose check is a single byte. WinZip AES and RAR 5 check the password on its
+own, so damage there raises `CorruptionError`. A damaged header field that nothing else checks, such
+as a ZIP entry's compression method, can look like a feature archivey doesn't support and raise
 `UnsupportedFeatureError`. Either way, you can't use the file.
 
 If reading fails and the format was only a guess, the exception has `format_unconfirmed=True`. That
@@ -368,8 +368,9 @@ a `.tar.zst` of several frames, and nothing says which ones, so archivey reports
 than pass a damaged file. On a streaming reader `verify_all()` is the one pass, and
 `members_report()` returns what it listed without reading again.
 
-`report.diagnostics` holds the diagnostics recorded during the call; the ones recorded earlier,
-such as while opening or listing the archive, stay in `reader.diagnostics`. Diagnostics don't make
+`report.diagnostics` holds the diagnostics from listing the archive, whether you listed it before
+the call or not, and those recorded while checking the members. Other earlier ones, such as those
+from detecting the format or reading a member, stay in `reader.diagnostics`. Diagnostics don't make
 `ok` false: your [diagnostic policy](#raising-or-quieting-a-diagnostic)
 decides which ones are errors, and one it raises on stops `verify_all()` with
 `DiagnosticRaisedError`.

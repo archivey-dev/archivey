@@ -18,6 +18,7 @@ import pytest
 import archivey
 from archivey import (
     ArchiveFormat,
+    ArchiveyConfig,
     CorruptionError,
     MemberType,
     ResourceLimitError,
@@ -254,6 +255,28 @@ def test_a_wrong_md5_fails_the_read() -> None:
         assert reader.read("usr/b") == FILES["usr/b"]
         with pytest.raises(CorruptionError):
             reader.read("usr/a")
+
+
+@pytest.mark.parametrize("fallback", [None, "cp932", "auto"])
+def test_md5sums_match_names_that_are_not_utf8(fallback: str | None) -> None:
+    # The data tar guesses its names' encoding after md5sums is read.
+    raw_names = [n.encode("cp932") for n in ("usr/呆", "usr/日本語の資料フォルダ.txt")]
+    names = [raw.decode("utf-8", "surrogateescape") for raw in raw_names]
+    good = hashlib.md5(b"good").hexdigest().encode()
+    lines = [good + b"  " + raw_names[0], b"z" * 32 + b"  " + raw_names[1]]
+    package = _deb(
+        control=[("./control", CONTROL), ("./md5sums", b"\n".join(lines))],
+        data=[(f"./{name}", b"bad") for name in names],
+    )
+    config = ArchiveyConfig(fallback_encoding=fallback)
+    with open_archive(io.BytesIO(package), config=config) as archive:
+        checked, unreadable = archive.members()[-2:]
+        assert checked.hashes[HashAlgorithm.MD5] == hashlib.md5(b"good").digest()
+        assert any(
+            d.code is DiagnosticCode.DIGEST_UNVERIFIABLE for d in unreadable.diagnostics
+        )
+        with pytest.raises(CorruptionError):
+            archive.read(checked)
 
 
 def test_blank_lines_before_the_control_fields_are_skipped() -> None:

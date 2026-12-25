@@ -46,6 +46,7 @@ from archivey.types import (
     MissingComponent,
     StreamFormat,
 )
+from tests.conftest import has_package, requires
 from tests.sample_archives import (
     CORPUS,
     FORMAT_KEYS,
@@ -384,7 +385,7 @@ _FORWARD_ONLY_CONTAINERS = {
     ContainerFormat.AR,
     ContainerFormat.DEB,
     ContainerFormat.CPIO,
-    ContainerFormat.RPM,
+    ContainerFormat("rpm"),
     ContainerFormat.MAKESELF,
     ContainerFormat.ZIP,
     ContainerFormat.RAR,
@@ -674,7 +675,6 @@ def test_container_optional_codecs_match_method_tables() -> None:
     from archivey.internal.backends import (
         deb_reader,
         makeself_reader,
-        rpm_reader,
         squashfs_reader,
         xar_reader,
     )
@@ -698,7 +698,6 @@ def test_container_optional_codecs_match_method_tables() -> None:
         ContainerFormat.SEVEN_Z: {m.codec for m in _METHODS if m.codec is not None},
         ContainerFormat.ZIP: set(_ZIP_METHOD_CODECS.values()),
         ContainerFormat.DEB: of_streams(deb_reader._DATA_STREAMS.values()),
-        ContainerFormat.RPM: of_streams(rpm_reader._COMPRESSORS.values()),
         ContainerFormat.MAKESELF: of_streams(makeself_reader._COMPRESSION_NAMES),
         ContainerFormat.XAR: of_streams(s for s, _ in xar_reader._ENCODINGS.values()),
         ContainerFormat.SQUASHFS: {
@@ -708,7 +707,11 @@ def test_container_optional_codecs_match_method_tables() -> None:
             if isinstance(d, CompressionAlgorithm)
         },
     }
-    for container in core_names(ContainerFormat):
+    if has_package("archivey-package-formats"):
+        from archivey_package_formats import rpm
+
+        used[ContainerFormat("rpm")] = of_streams(rpm._COMPRESSORS.values())
+    for container in {*core_names(ContainerFormat), *used}:
         optional = {
             c for c in used.get(container, set()) if codec_requirement(c) is not None
         }
@@ -722,7 +725,12 @@ _FIXTURES = Path(__file__).parent / "fixtures"
     ("fmt", "fixture"),
     [
         pytest.param(ArchiveFormat.DEB, "deb/hello-zstd.deb", id="deb-zstd"),
-        pytest.param(ArchiveFormat.RPM, "rpm/payload-zstd.rpm", id="rpm-zstd"),
+        pytest.param(
+            ArchiveFormat("rpm"),
+            "rpm/payload-zstd.rpm",
+            marks=requires("archivey-package-formats"),
+            id="rpm-zstd",
+        ),
         pytest.param(ArchiveFormat.SQUASHFS, "squashfs/zstd.sqfs", id="squashfs-zstd"),
         pytest.param(ArchiveFormat.SQUASHFS, "squashfs/lz4.sqfs", id="squashfs-lz4"),
         pytest.param(

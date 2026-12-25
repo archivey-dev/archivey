@@ -56,8 +56,8 @@ VRS_START = 32768
 _VRS_STRIDES = (2048, 4096)
 # How many Volume Recognition descriptors are looked at before giving up: the ISO 9660
 # descriptors come first on a bridge image, and real images have fewer than ten. A
-# structural bound, not a policy limit (format-iso spec): a scan guard far past what
-# any writer produces, and each step is one 6-byte read.
+# structural bound, not a policy limit (iso.md, "UDF bound rules"): a scan guard far
+# past what any writer produces, and each step is one 6-byte read.
 _VRS_MAX = 64
 # Block sizes tried for the anchor at block 256 (ECMA-167 3/8.4.2.1). 2048 first:
 # every optical disc and every image writer uses it.
@@ -79,8 +79,8 @@ _TAG_TE = 260
 _TAG_FE = 261
 _TAG_EFE = 266
 
-# The bounds below are structural, not policy limits (format-iso spec, "Bound the
-# UDF chains"): they stop a loop in a chain that the format lets point anywhere, and
+# The bounds below are structural, not policy limits (iso.md, "UDF bound
+# rules"): they stop a loop in a chain that the format lets point anywhere, and
 # no writer comes near them, so ``ArchiveyConfig`` has no setting for them.
 # How many Volume Descriptor Sequence extents (VDP chain) and descriptors are read.
 # Writers record one extent of fewer than ten descriptors.
@@ -289,6 +289,7 @@ class UdfEntry:
     spans: tuple[Span, ...]
     inline: bytes | None
     partition: int
+    set_id_bits: int = 0  # setuid, setgid and sticky, as POSIX places them
     # The image offset of the first recorded byte of the data, or ``None`` when no
     # extent is recorded (no data, or zeros only). Worked out once here: the listing
     # reads it once per name, and an entry can hold thousands of unrecorded spans
@@ -318,11 +319,11 @@ class UdfEntry:
     def mode(self) -> int:
         """The POSIX mode: the file type's bits, and UDF's permissions for owner,
         group and others (ECMA-167 4/14.9.5: execute 1, write 2, read 4 per class, in
-        the same order as POSIX). UDF keeps setuid, setgid and sticky in an extended
-        attribute that is not read."""
+        the same order as POSIX), with setuid, setgid and sticky from the ICB tag's
+        flags."""
         perms = self.permissions
         bits = (perms & 0o7) | ((perms >> 5) & 0o7) << 3 | ((perms >> 10) & 0o7) << 6
-        return _FILE_TYPE_MODE.get(self.file_type, 0) | bits
+        return _FILE_TYPE_MODE.get(self.file_type, 0) | self.set_id_bits | bits
 
 
 @dataclass(slots=True)
@@ -841,6 +842,10 @@ class UdfVolume:
             spans=spans,
             inline=inline,
             partition=partition,
+            # ECMA-167 4/14.6.8: flag bits 6, 7 and 8.
+            set_id_bits=(
+                (flags & 0x40) << 5 | (flags & 0x80) << 3 | (flags & 0x100) << 1
+            ),
         )
 
     def _allocation(

@@ -31,7 +31,7 @@ read.
 | [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | Core. Zstandard* and LZ4 images need `[recommended]` |
 | [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | Core. Zstandard* packages need `[recommended]` |
-| [RPM](#rpm) (`.rpm`) | Core. Zstandard* payloads (Fedora's default) need `[recommended]` |
+| [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
 | [XAR](#xar) (`.xar`) | Core |
 | [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | Core |
 | [CAB](#cab) (`.cab`) | Core |
@@ -195,6 +195,8 @@ RarOptions(decompressor="none")   # run no program
   reading a member with data in the missing volume raises `TruncatedError`.
 - **Encryption:** RAR5 stores a password check, so a list of passwords is tried quickly. RAR 1.5-4
   doesn't, so each wrong candidate costs a decode, and putting the likely password first is faster.
+  For the same reason, a wrong password and a damaged member fail there with the same
+  `EncryptionError`.
 - **File versions:** older revisions are listed under names like `path;1`, as `unrar`
   names them, with the number in `extra["rar.file_version"]` and `is_current=False`. Extraction
   skips them by default.
@@ -284,7 +286,7 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
 - **Not supported:** UDF on a rewritable or incrementally written disc (a sparable or virtual
   partition), or with extended allocation descriptors: the image is listed from another tree when
   it has one, and otherwise raises `UnsupportedFeatureError`. zisofs2 members are listed, and
-  reading one raises `UnsupportedFeatureError`. Video and audio-only CD images raise
+  reading one raises `UnsupportedFeatureError`. Video CD, CD-i and audio-only CD images raise
   `UnsupportedFeatureError`.
 
 - **Names:** Rock Ridge and plain names are read as UTF-8, then with `fallback_encoding` when you
@@ -403,9 +405,14 @@ the rules and their limits.
 
 ### RPM
 
+The package `archivey-package-formats` reads RPMs. `[recommended]` installs it, and so does
+`pip install archivey-package-formats` alone. Without it archivey still recognises an RPM, and
+opening one raises `PackageNotInstalledError` with that command.
+
 An RPM package is a header listing every file, followed by a compressed CPIO payload. gzip,
-bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) ones (Fedora's default)
-need `[recommended]`.
+bzip2, xz and LZMA payloads need nothing more, and Zstandard[\*](#overview) ones (Fedora's default)
+need `[recommended]`. Where a call takes a format, use `archivey_package_formats.RPM` or
+`"rpm"`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
 - **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
@@ -719,8 +726,9 @@ Some formats behave differently from a pipe:
   wrong password or a member with no size, that member and every later member with data raise.
   Closing the reader can leave a read of the source pending, so give a socket a timeout, or call
   `shutdown()` on it before you close it.
-- **TAR** reads up to 1 MiB past the end of the archive to check for trailing data, so the listing
-  ends only when the sender closes the pipe.
+- **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
+  lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
+  pipe.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_archive` on a file of a few KiB waits for the pipe to close. Close the sending side when

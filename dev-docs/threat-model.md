@@ -62,7 +62,7 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 | archivey to a terminal or log | Messages carrying archive-derived text | Escaped at construction ([terminal](#attacker-bytes-reaching-a-terminal-are-inert)) |
 | Directory source to other processes | The tree between listing and reading | No-follow opens and identity checks ([directory sources](#directory-sources-changed-concurrently)) |
 | Caller to fsspec, through `archivey://` | A `str` archive location given to `ArchiveyFileSystem`, which fsspec opens with whatever protocol it names; a URL chained on `::` | Not defended: the location is trusted caller input, unlike a `str` given to `open_archive`, which is only ever a local path. A member name belongs in the path given to `open()`, never formatted into a URL, where a `::` in it would name a protocol of its own (`ArchiveyFileSystem` docstring). The tree holds only paths extraction under the file system's policy writes |
-| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`) or another version (`ETag`, `Last-Modified`); where answers name no version, one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
+| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`) or another version (`ETag`, `Last-Modified`), and on S3 and Google Cloud Storage any replacement does (`ETag`, generation); where answers name no version, one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
 | Caller to archivey | Recursion into nested archives the caller opens, time budgets | Bounded when the caller links each level with `open_archive(parent=)`: the nest is held to one `max_members` total, `max_ratio` of the outermost archive's size (each reader's one-pass high-water mark, summed) and an optional `max_nest_decoded_bytes`, and each level keeps its own limits ([nested-archive amplification](#nested-archive-amplification)); not defended for archives the caller opens unlinked, nor for time |
 
 ## 3. Defended properties
@@ -751,13 +751,14 @@ open.
 
 The format handlers' parsers charge a declared size to `max_metadata_bytes` before they
 read the bytes it covers, so a size past the budget is refused with `ResourceLimitError`
-before any read: RPM each header's index and data store (`rpm_reader.py`
-`_read_header`), ar its GNU long-name table, deb its `debian-binary` member and control
-files, XAR its table of contents, stored and decoded, which it then reads whole, and CAB
-each block table it keeps, one block at a time. Within the budget the source bounds the
-read: random access reads through `ArchiveSource` and the format adapter's forward walk
-reads in 64 KiB steps, both as above, so a streaming read of a header that declares more
-than the source holds stops at the first short read.
+before any read: RPM each header's index and data store
+(`archivey_package_formats/rpm.py` `_read_header`), ar its GNU long-name table, deb its
+`debian-binary` member and control files, XAR its table of contents, stored and decoded,
+which it then reads whole, and CAB each block table it keeps, one block at a time.
+Within the budget the source bounds the read: random access reads through
+`ArchiveSource` and the format adapter's forward walk reads in 64 KiB steps, both as
+above, so a streaming read of a header that declares more than the source holds stops at
+the first short read.
 
 **Tests.** `tests/test_tar.py::test_extended_header_size_does_not_drive_the_allocation`;
 `tests/test_tar_parser.py::test_extended_header_is_charged_before_it_is_read`;
@@ -1132,7 +1133,7 @@ writes itself) is exercised against mutated and coverage-guided input.
    libFuzzer's own `-timeout` and `-rss_limit_mb` bound those targets: unlike a Python
    alarm, they fire while the main thread is inside native code. The full partition runs
    on a change-guarded nightly and on `workflow_dispatch`, which the release gates use
-   (`.github/workflows/atheris-fuzz.yml`, `openspec/specs/testing-contract/spec.md`).
+   (`.github/workflows/atheris-fuzz.yml`, `dev-docs/fuzzing.md`).
    `atheris` is in the `fuzz` dependency group only.
 
 `pycdlib` before 1.22 looped forever when corrupt directory records formed a back-edge,
@@ -1444,16 +1445,21 @@ header it checks. A CPIO or ar walk over such a stream searches at every byte to
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
-them once in each header. Extraction resolves each member's parent from the destination
-root before it writes the member, because an earlier member can have changed the tree,
-and a dry run also walks each member's path from the scratch root to copy in what dest
-holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its
-members times its depth, and `PATH_MAX` is the only bound on the depth. A tar listing
-`a`, `a/a`, … 1000 levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and
-dry-runs in about 19 s (CPython 3.11). The directories a run creates under one member
-are resolved from their parent's answer instead, so a single member that deep costs
-about 0.2 s. Callers who need a time bound run archivey in a worker they can kill.
-Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
+them once in each header. The search for a 7z end header in the last 1 MiB (rule R4)
+runs on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
+signature. It parses a header at each `01 04` and `17 06`, about 13 µs each, too short
+to reach the cap on parse work: 1 MiB of nothing but those pairs costs about 7 s an open
+(CPython 3.11), against about 0.1 s for 2 MiB of random bytes. Extraction resolves each
+member's parent from the destination root before it writes the member, because an
+earlier member can have changed the tree, and a dry run also walks each member's path
+from the scratch root to copy in what dest holds there (`DryRun.bring_in`). Each is one
+`lstat` per level, so a tree costs its members times its depth, and `PATH_MAX` is the
+only bound on the depth. A tar listing `a`, `a/a`, … 1000 levels deep (14 KB gzipped at
+800 levels) extracts in about 6 s and dry-runs in about 19 s (CPython 3.11). The
+directories a run creates under one member are resolved from their parent's answer
+instead, so a single member that deep costs about 0.2 s. Callers who need a time bound
+run archivey in a worker they can kill. Public: [where the guarantees
+stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
@@ -1671,7 +1677,8 @@ from a pipe, or the furthest offset a seekable stream of unknown size has reache
 live rule waits for `live_ratio_activation_threshold` (256 MiB), so before that only the
 per-member rule holds reads from such a source. A container inside a compression stream
 (a `.tar.gz`) holds its whole decode, listing included, to the archive-wide ratio
-(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything; the stream
+(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything, all but the
+bounded look at a TAR's padding (`leave_out_padding`, about 4 MiB once); the stream
 `open_stream()` returns gets the same guard against its source's size
 (`core._hold_stream_to_ratio`: the size hint; else, when seeks are cheap, a seek to the
 end; else the bytes the codec has taken, the furthest offset on a source whose seek may
@@ -1764,16 +1771,16 @@ one behind a server that redirects each request to a new address, whose first an
 there has nothing to be compared with: the advisory below is recorded for any redirect.
 The advisory is decided from the answer that gives the size, before any data is read, so
 a server that names a version there, but whose range answers have no such header or are
-redirected, is neither checked in full nor reported. Without those headers, and on other
-stores, a replacement of the same length returns full ranges and nothing in the requests
-shows it, nor does a longer one on other stores: `cat_file` reports no total size, and a
-size request per fetch would double the request count. Member data with a checksum is
-checked when it is read to the end, so a change there most often raises
-`CorruptionError`; other bytes, such as an index, a TAR member or a partly read member,
-may come from the new file with no error. archivey records the advisory
-`SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
-Version pinning would close this for the stores that have versions; it is later work
-(the archived `fsspec-integration` design, D7). Accepted by the maintainer (2026-10-25,
+redirected, is neither checked in full nor reported. On S3 (`s3fs`) and Google Cloud
+Storage (`gcsfs` 2026.7 and later) each request is held to the version seen at open, so
+no replacement is missed there. Without those headers, and on other stores, a
+replacement of the same length returns full ranges and nothing in the requests shows it,
+nor does a longer one on other stores: `cat_file` reports no total size, and a size
+request per fetch would double the request count. Member data with a checksum is checked
+when it is read to the end, so a change there most often raises `CorruptionError`; other
+bytes, such as an index, a TAR member or a partly read member, may come from the new
+file with no error. archivey records the advisory `SOURCE_CHANGE_UNDETECTABLE` at open,
+so but for that server silence means "checked". Accepted by the maintainer (2026-10-25,
 design §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
 changes](../docs/remote.md#if-the-remote-file-changes).
 

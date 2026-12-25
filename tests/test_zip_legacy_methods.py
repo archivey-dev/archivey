@@ -14,7 +14,9 @@ import shutil
 import struct
 import subprocess
 import time
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,11 +29,15 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import CodecCall
+from archivey.internal.streams.codecs import zip_legacy_codec
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.zip_legacy_decoder import (
+    IMPLODE_EARLY,
     EarlyImplodeDecompressor,
     ImplodeDecompressor,
     ShrinkDecompressor,
+    decompressor,
 )
 from archivey.types import CompressionAlgorithm
 from tests.conftest import run_7z
@@ -41,8 +47,10 @@ from tests.zip_legacy_build import (
     BitWriter,
     LegacyEntry,
     build_zip,
+    dcl_implode_entry,
     implode,
     implode_entry,
+    reduce_entry,
     shrink,
     shrink_entry,
     unshrink_reference,
@@ -420,7 +428,7 @@ def test_a_last_match_cut_to_the_size_does_not_choose_the_early_rule() -> None:
     data = b"abcabX" + b"Q" * 60
     entry = implode_entry("x", data, large_window=True, literal_tree=False)
     early = ImplodeDecompressor(
-        len(data), large_window=True, literal_tree=False, min_match=3
+        len(data), large_window=True, literal_tree=False, early=True
     )
     out = early.decompress(entry.compressed)
     assert (early.eof, early.unused_data, len(out)) == (True, b"", len(data))
@@ -471,24 +479,17 @@ def test_damaged_early_data_gives_what_the_ordinary_decoder_gives(
         return ImplodeDecompressor(len(data), large_window=large, literal_tree=literal)
 
     for cut in cases:
-        both = EarlyImplodeDecompressor(
-            len(data), large_window=large, literal_tree=literal, standard=standard
-        )
+        both = _either_rule(len(data), large=large, literal=literal)
         assert run(both) == run(standard())
 
 
 def _either_rule(
     size: int, *, large: bool, literal: bool, **kwargs: int
 ) -> EarlyImplodeDecompressor:
-    """The decoder of a member with one flag set, over the Python APPNOTE one."""
+    """The decoder of a member with one flag set, over the Python decoders."""
+    flags = (0x2 if large else 0) | (0x4 if literal else 0)
     return EarlyImplodeDecompressor(
-        size,
-        large_window=large,
-        literal_tree=literal,
-        standard=lambda: ImplodeDecompressor(
-            size, large_window=large, literal_tree=literal
-        ),
-        **kwargs,
+        lambda rule: decompressor(6, size, flags | rule), **kwargs
     )
 
 
@@ -504,20 +505,75 @@ def test_a_member_appnote_reads_whole_reads_by_appnote() -> None:
         entry = implode_entry("x", data, large_window=False, literal_tree=True)
         for padding in range(256):
             compressed = entry.compressed[:-1] + bytes([entry.compressed[-1] | padding])
-            appnote, early = (
-                ImplodeDecompressor(
-                    len(data), large_window=False, literal_tree=True, min_match=shortest
-                )
-                for shortest in (3, 2)
-            )
-            if not appnote.decode_exactly(compressed):
-                continue
-            both += early.decode_exactly(compressed)
             decoder = _either_rule(len(data), large=False, literal=True)
+            appnote = decoder._decode_exactly(0, compressed)
+            if appnote is None:
+                continue
+            both += decoder._decode_exactly(IMPLODE_EARLY, compressed) is not None
             decoder.decompress(compressed)
             decoder.end_input()
-            assert decoder.decompress(b"") == appnote.decompress(b"")
+            assert decoder.decompress(b"") == appnote
     assert both
+
+
+@pytest.mark.parametrize(("large", "literal"), _IMPLODE_VARIANTS)
+def test_one_zero_coded_after_the_data_is_its_end(large: bool, literal: bool) -> None:
+    """A ZIP writer of 1991 coded one more literal, a zero, after each member's last
+    byte: 11 of the 17 members of ``DSKUTL11.ZIP`` have a byte or two left by it, and
+    ``unzip`` reads them with a warning."""
+    left = set()
+    for size in range(1_000, 1_030):
+        data = _README[:size]
+        plain, entry = (
+            implode_entry(
+                "x", data, large_window=large, literal_tree=literal, after=after
+            )
+            for after in ((), (0,))
+        )
+        left.add(len(entry.compressed) - len(plain.compressed))
+        assert _read_one(entry, entry.compressed) == data
+        # The same wherever the input is split.
+        decoder = ImplodeDecompressor(size, large_window=large, literal_tree=literal)
+        out = b"".join(decoder.decompress(bytes([b])) for b in entry.compressed)
+        if not decoder.eof:
+            decoder.end_input()
+        assert (out, decoder.eof, decoder.unused_data) == (data, True, b"")
+        for split in range(1, 4):
+            decoder = ImplodeDecompressor(
+                size, large_window=large, literal_tree=literal
+            )
+            decoder.decompress(entry.compressed[:-split])
+            decoder.decompress(entry.compressed[-split:])
+            if not decoder.eof:
+                decoder.end_input()
+            assert (decoder.eof, decoder.unused_data) == (True, b"")
+    assert left & {1, 2}
+    _read_everywhere(entry)
+
+
+@pytest.mark.parametrize(("large", "literal"), _IMPLODE_VARIANTS)
+def test_any_other_byte_after_implode_data_is_refused(
+    large: bool, literal: bool
+) -> None:
+    """Only the one zero literal is taken: another literal, a second one, a whole byte
+    after it, or a part of it is input after the end."""
+    for size in range(1_000, 1_012):
+        data = _README[:size]
+
+        def packed(*after: int, data: bytes = data) -> bytes:
+            return implode(data, large_window=large, literal_tree=literal, after=after)[
+                0
+            ]
+
+        plain = packed()
+        zero = packed(0)
+        entry = implode_entry("x", data, large_window=large, literal_tree=literal)
+        cases = [packed(1), packed(0, 0), zero + b"\0", zero + b"\xff", plain + b"\0\0"]
+        if len(zero) - len(plain) == 2:
+            cases.append(zero[:-1])
+        for compressed in cases:
+            with pytest.raises(CorruptionError, match="bytes are left after its end"):
+                _read_one(entry, compressed)
 
 
 def test_what_is_held_stays_under_the_decoder_memory_cap() -> None:
@@ -805,3 +861,100 @@ def test_an_orphan_reads_its_parent_slot_as_it_is_now() -> None:
     )  # fmt: skip
     assert _decode_or_error(data, 1 << 20, -1) == b"abcabcaxyxyx"
     assert unshrink_reference(data, 2**62) == b"abcabcaxyxyx"
+
+
+# --- the handlers, as a package's codec sees the call -----------------------------------
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+def test_the_call_carries_the_zip_method_and_flags(
+    monkeypatch: pytest.MonkeyPatch, pipe: bool
+) -> None:
+    """Reduce takes its factor from ``CodecCall.method_id``, Implode its settings from
+    ``method_flags``: the number and the bits the ZIP headers hold."""
+    data = b"the quick brown fox jumps over the lazy dog\n" * 20
+    entries = [
+        shrink_entry("a", data),
+        reduce_entry("b", data, factor=4),
+        implode_entry("c", data, large_window=True, literal_tree=False),
+        implode_entry("d", data, large_window=False, literal_tree=True),
+    ]
+    seen: list[CodecCall] = []
+    make = zip_legacy_codec._decompressor
+
+    def spy(call: CodecCall, *args: Any) -> Any:
+        # A member with one Implode flag tries both rules, each with its own decoder.
+        if call not in seen:
+            seen.append(call)
+        return make(call, *args)
+
+    monkeypatch.setattr(zip_legacy_codec, "_decompressor", spy)
+    raw = build_zip(entries)
+    source = NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw)
+    with open_archive(source, pipe=pipe) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read() == data
+    # Bits 1 and 2 only: the others say nothing to these codecs.
+    assert [(c.method_id, c.method_flags & 0x6) for c in seen] == [
+        (1, 0),
+        (5, 0),
+        (6, 0x2),
+        (6, 0x4),
+    ]
+    assert [c.size for c in seen] == [len(data)] * 4
+    assert not any(c.input_runs_on for c in seen)
+
+
+def test_the_call_says_that_a_pipe_goes_on_after_the_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DCL Implode ends its own data, so it reads either way: the field says what the
+    input is, not what the codec needs."""
+    data = b"the quick brown fox jumps over the lazy dog\n" * 20
+    entry = dcl_implode_entry("a", data, coded=False, window_bits=6)
+    raw = build_zip([entry], descriptor=True)
+    seen: list[CodecCall] = []
+    make = zip_legacy_codec._decompressor
+
+    def spy(call: CodecCall, *args: Any) -> Any:
+        seen.append(call)
+        return make(call, *args)
+
+    monkeypatch.setattr(zip_legacy_codec, "_decompressor", spy)
+    for source in (NonSeekableBytesIO(raw), io.BytesIO(raw)):
+        with open_archive(source, pipe=isinstance(source, NonSeekableBytesIO)) as zf:
+            assert [s.read() for _, s in zf.stream_members() if s] == [data]
+    assert [c.input_runs_on for c in seen] == [True, False]
+
+
+@pytest.mark.parametrize("method", [8, 12, 14, 93, 98])
+def test_every_members_params_have_its_method(method: int) -> None:
+    """Each branch that sets a method's own settings, and the ones with none."""
+    from archivey.internal.backends.zip.reader import ZipReader
+
+    reader = object.__new__(ZipReader)
+    bodies = {
+        14: b"\x09\x14\x05\x00" + bytes((0x5D,)) + (1 << 16).to_bytes(4, "little")
+    }
+    bodies[98] = ((8 - 1) | (1 << 4)).to_bytes(2, "little")
+    loc = types.SimpleNamespace(flags=0x2)
+    params = reader._member_codec_params(
+        loc, io.BytesIO(bodies.get(method, b"")), method=method, size=10, keyed=False
+    )
+    assert (params.method_id, params.method_flags) == (method, 0x2)
+
+
+@pytest.mark.parametrize("method", [None, 1, 6])
+def test_reduce_needs_its_method_number(method: int | None) -> None:
+    with pytest.raises(UnsupportedFeatureError, match="method number"):
+        zip_legacy_codec.ReduceHandler().decompressor(
+            CodecCall(size=10, method_id=method)
+        )
+
+
+def test_shrink_without_a_size_needs_an_input_that_ends() -> None:
+    handler = zip_legacy_codec.ShrinkHandler()
+    assert handler.decompressor(CodecCall(method_id=1)) is not None
+    with pytest.raises(UnsupportedFeatureError, match="no end marker"):
+        handler.decompressor(CodecCall(method_id=1, input_runs_on=True))

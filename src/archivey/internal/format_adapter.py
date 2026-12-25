@@ -457,7 +457,7 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> tuple[BinaryIO, Callable[[CorruptionError], ArchiveyError]]:
         """``stream``, unlocked with ``verdict[0]``, watched while that verdict is
         ``INCONCLUSIVE``: closed before its digest, it reports
-        ``ENCRYPTED_MEMBER_UNVERIFIED``, and a digest archivey checks that fails
+        ``ENCRYPTED_MEMBER_UNVERIFIED``, and data that fails its size or digest
         raises the wrong-password-or-damage ``EncryptionError``. ``verdict`` is a
         cell a respawn of the stream updates."""
 
@@ -470,8 +470,8 @@ class _PluginAdapter(BaseArchiveReader):
             if verdict[0] is not PasswordConfirmVerdict.INCONCLUSIVE:
                 return mismatch
             return unverified_data_error(
-                f"{quoted(member.name)} failed its checksum: the password may be "
-                f"wrong, or the data damaged"
+                f"{quoted(member.name)} does not match its size or checksum: the "
+                f"password may be wrong, or the data damaged"
             )
 
         watched = self._watch_unverified_read(
@@ -1708,7 +1708,9 @@ class IndexedReaderAdapter(_PluginAdapter):
         assert isinstance(plugin, IndexedFormatHandler)
         opened: IndexedReader[Any] | None = None
         try:
-            with self._translated_errors(), self._handle_guard():
+            # What the open decodes (an index) is part of the first listing, as the
+            # first step of a sequential walk is.
+            with self._translated_errors(), self._handle_guard(), self._listing_work():
                 reader = plugin.open(plugin_source, context)
                 reader = self._resolve_returned(
                     reader,
@@ -2940,7 +2942,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._release_streams()
             raise
         try:
-            with self._translated_errors(), self._handle_guard():
+            with (
+                self._translated_errors(),
+                self._handle_guard(),
+                self._listing_work(),
+            ):
                 reader = plugin.open_sequential(context)
             if not isinstance(reader, SequentialReader):
                 self._wrong_reader(reader, "open_sequential", "a SequentialReader")
@@ -3816,9 +3822,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         if damage is None:
             # The kernel's CPIO writer counts the target's ending NUL in its size. No
             # target ends in one, so the NULs at the end are the writer's.
-            member.link_target = target.rstrip(b"\0").decode(
-                "utf-8", errors="surrogateescape"
-            )
+            member.link_target = self._reader_context.decode_name(target.rstrip(b"\0"))
         elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
             reason, message = self._locked_link_target_report(
                 member, unverified_data_error(damage.raw_message)

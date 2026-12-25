@@ -2,7 +2,7 @@
 """Decide whether a CI run needs the library's tests.
 
 Reads the changed paths of a pull request or a merge group, one per line, on stdin,
-and prints ``full=`` and ``lowest=`` lines (``true`` or ``false``) for
+and prints ``full=``, ``core=`` and ``lowest=`` lines (``true`` or ``false``) for
 ``$GITHUB_OUTPUT``. A diff that changes none of `FULL` (the library, the plugin
 packages, the library tests and the files they read, the benchmarks, the dependencies,
 the CI that tests them, and every script outside `NOT_FULL`) says ``full=false``. ci.yml
@@ -10,10 +10,17 @@ uses that one answer in two ways:
 
 - On a pull request push, ``full=false`` runs only the lint job, which runs the script
   tests, and skips the library legs of the pull request set.
-- In the merge queue, ``full=false`` skips the jobs a pull request push never runs: the
-  `test-queue` leg (macOS) and PyPy. The group still runs lint, Linux 3.15 [all], Linux
-  3.11 core-only, Windows, the free-threaded legs and the benchmark job on the merged
-  tree, so the library is tested once before the change merges.
+- In the merge queue, ``full=false`` (through ``core=false``, below) skips the jobs a
+  pull request push never runs: the `test-queue` leg (macOS) and PyPy. The group still
+  runs lint, Linux 3.15 [all], Linux 3.11 core-only, Windows, the free-threaded legs,
+  the format packages and the benchmark job on the merged tree, so the library is tested
+  once before the change merges.
+
+``core=false`` (every path of `FULL` in the diff belongs to a format package, on
+`FORMAT_PACKAGES`) skips the same queue-only jobs and nothing of the pull request set,
+which runs core's tests and the packages' own. It is also false whenever ``full`` is, so
+the queue-only jobs ask for it alone. A format package is pure Python that reads files
+through archivey's public API, so what macOS or PyPy would add is left to the daily run.
 
 ``lowest=false`` (the diff changes none of `DEPS`: the dependency files and CI) skips
 the minimum-versions leg, `test-lowest`, in the merge queue. A dependency floor matters
@@ -63,6 +70,11 @@ FULL = (
     "scripts/",
 )
 
+#: The packages of formats whose readers left the library. Another package that needs
+#: one of these in its tests would be tested with it: the pull request set installs all
+#: of them.
+FORMAT_PACKAGES = ("packages/archivey-package-formats/",)
+
 #: Paths whose change runs the minimum-versions leg in the merge queue: the files that
 #: declare or lock the dependencies, and the CI that installs them. Each is on `FULL`
 #: too, so ``lowest=true`` never comes with ``full=false``.
@@ -98,6 +110,15 @@ def needs_full(paths: list[str], *, truncated: bool = False) -> bool:
     return any(_covers(FULL, p) and not _covers(NOT_FULL, p) for p in paths)
 
 
+def needs_core(paths: list[str], *, truncated: bool = False) -> bool:
+    """Whether a path that needs the whole matrix is outside `FORMAT_PACKAGES` (or the
+    list is empty or cut off). ``False`` whenever `needs_full` is."""
+    if truncated or not paths:
+        return True
+    rest = [p for p in paths if not _covers(FORMAT_PACKAGES, p)]
+    return bool(rest) and needs_full(rest)
+
+
 def needs_lowest(paths: list[str], *, truncated: bool = False) -> bool:
     """Whether any of ``paths`` is on `DEPS` (or the list is empty or cut off)."""
     if truncated or not paths:
@@ -113,6 +134,7 @@ def main(argv: list[str]) -> int:
     paths = [line.strip() for line in sys.stdin if line.strip()]
     truncated = "--truncated" in argv
     print(f"full={_flag(needs_full(paths, truncated=truncated))}")
+    print(f"core={_flag(needs_core(paths, truncated=truncated))}")
     print(f"lowest={_flag(needs_lowest(paths, truncated=truncated))}")
     return 0
 

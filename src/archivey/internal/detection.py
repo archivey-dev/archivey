@@ -384,13 +384,13 @@ def _match_trailer(
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     """Whether ``fmt`` is a plugin's: its container or its stream is one.
 
-    Not for a container that a package reads and archivey's own table knows
-    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
-    data, so they count whatever the policy says of the package: the file is recognised
-    and then refused."""
-    return is_plugin_name(fmt.stream) or (
-        is_plugin_name(fmt.container)
-        and get_registry().hinted_package(fmt.container) is None
+    Not for a name whose package archivey's own table knows
+    (``format_table.HINTED_FORMATS``, and ``CodecEntry.package`` for a stream). Its
+    signatures and extensions are archivey's data, so they count whatever the policy
+    says of the package: the file is recognised and then refused."""
+    return any(
+        is_plugin_name(name) and get_registry().hinted_package(name) is None
+        for name in (fmt.container, fmt.stream)
     )
 
 

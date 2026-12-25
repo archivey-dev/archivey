@@ -159,12 +159,13 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
         c.SQUASHFS: (Codec.LZO,),
         c.XAR: (Codec.ZLIB, Codec.BZIP2),
         c.PKG: (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
-        c.RPM: (Codec.GZIP, Codec.BZIP2),
         c.DEB: (Codec.GZIP, Codec.BZIP2),
         c.MAKESELF: (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
     }
     for container in core_names(c):
         assert container_speedup_codecs(container) == expected.get(container, ())
+    # A format that a package of archivey's reads: the hint table has them.
+    assert container_speedup_codecs(c("rpm")) == (Codec.GZIP, Codec.BZIP2)
 
 
 def test_a_module_entry_s_format_is_the_one_its_backend_reads() -> None:

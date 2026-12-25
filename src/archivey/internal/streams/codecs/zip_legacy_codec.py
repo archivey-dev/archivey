@@ -1,143 +1,123 @@
-"""The DOS-era ZIP methods: Shrink (1), Reduce (2 to 5), Implode (6), DCL Implode (10).
+"""The DOS-era ZIP methods as :class:`~archivey.formats.CodecHandler` classes: Shrink
+(1), Reduce (2 to 5), Implode (6), DCL Implode (10).
 
 Each decodes through archivey-speedups' ``zip_legacy`` kernel when it can run, else
 through the Python decoders of :mod:`~.zip_legacy_decoder`, which give the same bytes
 and errors.
+
+This module uses public archivey names only, as a codec outside archivey would: it
+leaves core with the legacy formats (``openspec/changes/plugin-platform``). Until the
+manifest lists codecs, core's codec table names these handlers and loads them on the
+first decode (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
 
+import typing
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import UnsupportedFeatureError
-from archivey.internal.config import StreamConfig
-from archivey.internal.overrides import override
-from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
+from archivey.formats import CodecCall, CodecHandler
 from archivey.internal.streams.codecs.zip_legacy_decoder import (
     IMPLODE_LARGE_WINDOW,
     IMPLODE_LITERAL_TREE,
     MAX_EARLY_IMPLODE,
     EarlyImplodeDecompressor,
+    decompressor as python_decompressor,
 )
+from archivey.speedups import ZipLegacyFactory
 
 if TYPE_CHECKING:
+    from typing_extensions import override
+
     from archivey.formats import Decompressor
     from archivey.speedups import ZipLegacyDecompressor
+else:
+    override = getattr(typing, "override", lambda method: method)
+
+
+class _LegacyHandler(CodecHandler):
+    """What the four share: a member method only, decoded forward only, where a corrupt
+    code raises only once the bytes before it are handed out. Both decoders raise
+    archivey's own exceptions, so there is none to translate."""
+
+    concatenated = False
+    holds_back_errors = True
 
 
 def _decompressor(
-    config: StreamConfig, method: int, size: int | None, flags: int = 0
+    call: CodecCall, method: int, size: int | None, flags: int = 0
 ) -> ZipLegacyDecompressor:
     """ZIP ``method``'s decoder: the kernel when it can run, else the Python one."""
-    # Imported here: archivey.config and the kernels import the codecs package.
-    from archivey.config import ProcessIsolation
-    from archivey.internal import kernels
-
-    make = kernels.zip_legacy(
-        config.excluded_libraries,
-        isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-    ).Decompressor
+    make: ZipLegacyFactory = call.speedup("zip_legacy") or python_decompressor
     return make(method, size, flags)
 
 
-class ShrinkCodec(StreamCodec):
-    """Shrink: container-only (no stream format), forward-only.
+def _needed_size(call: CodecCall, name: str) -> int:
+    if call.size is None:
+        raise UnsupportedFeatureError(
+            f"{name} data has no end marker: it cannot be read without its size"
+        )
+    return call.size
 
-    ``params.unpack_size`` is where the data ends; without it the data ends with the
-    input, which a source that runs on past it (``params.input_runs_on``) cannot give.
-    """
 
-    codec = Codec.SHRINK
-    # A corrupt code raises only once the bytes before it are handed out.
-    holds_back_errors = True
+class ShrinkHandler(_LegacyHandler):
+    """Shrink. ``call.size`` is where the data ends; without it the data ends with the
+    input, which a source that runs on past it (``call.input_runs_on``) cannot give."""
 
     @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        if params.unpack_size is None and params.input_runs_on:
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        if call.size is None and call.input_runs_on:
             raise UnsupportedFeatureError(
                 "Shrink data has no end marker: it cannot be read without its size "
                 "from a source that goes on after it"
             )
-        return _decompressor(config, 1, params.unpack_size)
+        return _decompressor(call, 1, call.size)
 
 
-class ImplodeCodec(StreamCodec):
-    """Implode: container-only, forward-only.
-
-    Needs ``params.unpack_size`` (the data has no end marker), and the two settings ZIP
-    keeps in general-purpose bits 1 and 2: ``implode_large_window`` (an 8 KiB window,
-    else 4 KiB) and ``implode_literal_tree`` (three trees, else two). With only one of
-    them set, PKZIP 1.01 and 1.02 wrote other data than the rest of the writers, so such
-    a member is held whole, up to 8 MiB, to tell which (``EarlyImplodeDecompressor``).
-    """
-
-    codec = Codec.IMPLODE
-    # A corrupt code raises only once the bytes before it are handed out.
-    holds_back_errors = True
+class ImplodeHandler(_LegacyHandler):
+    """Implode. Its two settings are ZIP's general-purpose bits 1 (an 8 KiB window, else
+    4 KiB) and 2 (three Shannon-Fano trees, else two). With only one of them set, PKZIP
+    1.01 and 1.02 wrote other data than the rest of the writers, so such a member is held
+    whole, up to 8 MiB, to tell which (``EarlyImplodeDecompressor``)."""
 
     @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        size = params.unpack_size
-        if size is None:
-            raise UnsupportedFeatureError(
-                "Implode data has no end marker: it cannot be read without its size"
-            )
-        flags = (IMPLODE_LARGE_WINDOW if params.implode_large_window else 0) | (
-            IMPLODE_LITERAL_TREE if params.implode_literal_tree else 0
-        )
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        size = _needed_size(call, "Implode")
+        flags = call.method_flags & (IMPLODE_LARGE_WINDOW | IMPLODE_LITERAL_TREE)
         # The input held and a copy of it, and the output of each rule.
-        cap = config.decoder_limits.max_decoder_memory
+        cap = call.limits.max_decoder_memory
         max_held = (
             MAX_EARLY_IMPLODE if cap is None else min(MAX_EARLY_IMPLODE, cap // 4)
         )
-        if (
-            params.implode_large_window != params.implode_literal_tree
-            and size <= max_held
-        ):
+        one_flag = flags in (IMPLODE_LARGE_WINDOW, IMPLODE_LITERAL_TREE)
+        if one_flag and size <= max_held:
             return EarlyImplodeDecompressor(
-                size,
-                large_window=params.implode_large_window,
-                literal_tree=params.implode_literal_tree,
-                standard=lambda: _decompressor(config, 6, size, flags),
+                lambda rule: _decompressor(call, 6, size, flags | rule),
                 max_held=max_held,
             )
-        return _decompressor(config, 6, size, flags)
+        return _decompressor(call, 6, size, flags)
 
 
-class ReduceCodec(StreamCodec):
-    """Reduce: container-only, forward-only.
-
-    Needs ``params.unpack_size`` (the data has no end marker) and
-    ``params.reduce_factor``, 1 to 4 for ZIP methods 2 to 5.
-    """
-
-    codec = Codec.REDUCE
-    # A corrupt code raises only once the bytes before it are handed out.
-    holds_back_errors = True
+class ReduceHandler(_LegacyHandler):
+    """Reduce. The method number holds its compression factor: ZIP methods 2 to 5 are
+    factors 1 to 4."""
 
     @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        if params.unpack_size is None:
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        size = _needed_size(call, "Reduce")
+        method = call.method_id
+        if not (isinstance(method, int) and 2 <= method <= 5):
             raise UnsupportedFeatureError(
-                "Reduce data has no end marker: it cannot be read without its size"
+                "Reduce data cannot be read without its ZIP method number, 2 to 5, "
+                f"which holds its compression factor (got {method!r})"
             )
-        if params.reduce_factor is None:
-            raise ValueError("Reduce needs its compression factor")
-        if not 1 <= params.reduce_factor <= 4:
-            raise ValueError(
-                f"Reduce compression factor {params.reduce_factor} is not 1 to 4"
-            )
-        return _decompressor(config, 1 + params.reduce_factor, params.unpack_size)
+        return _decompressor(call, method, size)
 
 
-class DclImplodeCodec(StreamCodec):
-    """DCL Implode: container-only, forward-only. Its data ends with an
-    end code, so it needs no size."""
-
-    codec = Codec.DCL_IMPLODE
-    # A corrupt code raises only once the bytes before it are handed out.
-    holds_back_errors = True
+class DclImplodeHandler(_LegacyHandler):
+    """DCL Implode. Its data ends with an end code, so it needs no size."""
 
     @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        return _decompressor(config, 10, params.unpack_size)
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        return _decompressor(call, 10, call.size)
