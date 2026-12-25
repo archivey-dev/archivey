@@ -447,8 +447,8 @@ attribute. The reason is seekability, not trust: a seekable caller stream's `siz
 reported unchecked, and a pipe has no `SEEK_END` to answer instead. `compressed_size` is
 more than metadata. Extraction has two ratio guards: the per-member one divides by
 `compressed_size`, and the archive-wide one divides by
-`BaseArchiveReader.compressed_source_size`. Both follow this rule (`safe-extraction`,
-"Archive-wide decompression ratio for solid containers"), so a pipe's `size` attribute
+`BaseArchiveReader.compressed_source_size`. Both follow this rule
+([`extraction.md`](../topics/extraction.md) §6), so a pipe's `size` attribute
 reaches neither, and the live ratio applies. A member stream's declared length is
 unchecked too: a ZIP member that holds less than it declares is refused with
 `TruncatedError` only after its payload is decoded, and a TAR member answers a
@@ -535,6 +535,7 @@ Where resume points come from, per codec:
 | LZ4 | On declared seek demand or restart points: every frame after the first, and every block of a legacy (`lz4 -l`) stream, recorded as a forward read reaches it. A frame's own blocks are not points ([`zstd-lz4.md`](zstd-lz4.md) §2.3) |
 | lzop | On declared seek demand or restart points: every block, recorded as a forward read reaches it; nothing indexes the blocks without decoding |
 | Snappy | On declared seek demand or restart points: every data chunk with output, recorded as a forward read reaches it; nothing indexes the chunks without decoding |
+| uuencode, base64 | On declared seek demand or restart points: about every 192 KiB of output, recorded as a forward read reaches it. Skipped characters and short lines put no fixed distance between text and output, so no point can be computed |
 | LZMA Alone, Brotli | None |
 
 **The rewind report.** A backward seek emits `STREAM_REWIND_REDECOMPRESSES`, once per
@@ -625,7 +626,7 @@ ratio guard has a denominator; a path or seekable stream uses its length.
 
 Nothing here is codec-specific. The one member is written under its inferred name through
 the shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). gzip's `FNAME` is
+([`extraction.md`](../topics/extraction.md)). gzip's `FNAME` is
 never used as the output name: it is attacker-chosen bytes, and a caller renaming
 `a.gz` to `b.gz` expects `b`.
 
@@ -792,7 +793,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 ## 9. References
 
 - Pages and specs:
-  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
+  [`member-streams.md`](../topics/member-streams.md) ·
   [`seeking.md`](../topics/seeking.md) ·
   [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`

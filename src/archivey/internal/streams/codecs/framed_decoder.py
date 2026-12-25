@@ -618,8 +618,9 @@ class FramedDecoder(BaseDecoder):
             except Exception as exc:
                 self._failed = True
                 # Bytes decoded before an error are handed back, not lost with it
-                # (spec ``compressed-streams``): the next feed raises. That covers a
-                # damaged next stream's start too, after an earlier stream's output.
+                # (``dev-docs/topics/member-streams.md`` §2): the next feed raises. That
+                # covers a damaged next stream's start too, after an earlier stream's
+                # output.
                 if not got:
                     raise
                 self._raise_next = exc

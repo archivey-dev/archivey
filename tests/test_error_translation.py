@@ -243,7 +243,7 @@ def test_an_interrupted_lazy_open_is_not_blamed_on_another_caller() -> None:
 def test_archive_stream_translates_closed_source_before_backend_translator() -> None:
     # The inner stream hitting a closed handle ("I/O operation on closed file.") is a
     # library-agnostic condition (reader or caller source closed under a live member
-    # stream — see archive-reading's concurrent-open "fail loudly" clause). It must map
+    # stream — see `dev-docs/topics/reading-members.md`, "Opening"). It must map
     # to ArchiveyUsageError *before* the per-library translator runs, so a
     # backend's generic ValueError mapping (e.g. ZIP's corrupt-offset rule) cannot
     # claim it as corruption.
@@ -376,10 +376,10 @@ def test_source_closed_before_a_member_opens_is_a_usage_error(
 ) -> None:
     """The caller closes the ``BinaryIO`` they passed in, then opens a member.
 
-    That is a usage error on every format (archive-reading spec: a caller-supplied
-    source closed early). ZIP and ISO reported it as corruption, because the error
-    came while the member opened, outside the member stream that already mapped it;
-    a solid RAR let the raw ``ValueError`` out.
+    That is a usage error on every format (``dev-docs/topics/reading-members.md``: a
+    caller-supplied source closed early). ZIP and ISO reported it as corruption, because
+    the error came while the member opened, outside the member stream that already
+    mapped it; a solid RAR let the raw ``ValueError`` out.
     """
     source = io.BytesIO(build(tmp_path))
     with open_archive(source) as reader:

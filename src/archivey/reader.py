@@ -880,7 +880,7 @@ class ForwardArchiveReader(ABC):
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
     ) -> ExtractionReport:
-        """Extract members to ``dest`` (safe-by-default; see ``safe-extraction``).
+        """Extract members to ``dest`` (safe-by-default; see ``docs/extracting.md``).
 
         ``members`` selects which members to extract: any iterable of names or
         ``ArchiveMember``s (read once, so a generator works), a predicate, or ``None``
@@ -1023,8 +1023,8 @@ class ArchiveReader(ForwardArchiveReader):
         Raises:
             ArchiveyUsageError: The reader is closed or streaming, or ``name`` is not a
                 ``str``.
-            CorruptionError: The scan finds the member list damaged, as :meth:`members`
-                raises it.
+            CorruptionError: The member list is damaged, and ``name`` is not among the
+                members found before the damage: it may be in the part that was lost.
             ResourceLimitError: The listing exceeds :class:`~archivey.config.ListingLimits`.
             DiagnosticRaisedError: A diagnostic that the
                 :class:`~archivey.DiagnosticPolicy` in the config raises on, recorded

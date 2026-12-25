@@ -6,9 +6,11 @@ import base64
 import binascii
 import io
 import os
+import re
 import tarfile
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,6 +37,8 @@ from archivey.internal.streams.codecs.text_codecs import (
     _b64_lines_check,
     _decoded_has_magic,
 )
+from archivey.types import BlockStart
+from tests.nested_samples import CountingBytesIO
 
 _PAYLOAD = os.urandom(10_000)
 
@@ -427,3 +431,93 @@ def test_uuencode_decodes_fed_a_byte_at_a_time(size: int) -> None:
         out += decoder.decompress(text[i : i + 1])
     assert bytes(out) == _PAYLOAD[:size]
     assert decoder.eof
+
+
+# Restart points -----------------------------------------------------------------------
+
+_LONG = os.urandom(5 * text_codecs._BLOCK_SIZE + 1000)
+_LONG_TEXTS = {
+    "uu": _uu(_LONG),
+    "uu after mail text": b"From: a\n\nHello\n" + _uu(_LONG),
+    "begin-base64": _uu_b64(_LONG),
+    "base64": base64.encodebytes(_LONG),
+    "base64 crlf": base64.encodebytes(_LONG).replace(b"\n", b"\r\n"),
+    "base64 one line": base64.b64encode(_LONG),
+    # No group of four starts a line but every fourth.
+    "base64 lines of 7": re.sub(rb"(.{7})", rb"\1\n", base64.b64encode(_LONG)),
+}
+
+
+def _decoder(kind: str, restart: BlockStart | None = None) -> Any:
+    if kind.startswith("base64"):
+        return Base64Decompressor()
+    return UuDecompressor(restart)
+
+
+def _decode_in_steps(decoder: Any, text: bytes, step: int) -> tuple[bytes, list[Any]]:
+    out, starts = [], []
+    for at in range(0, len(text), step):
+        out.append(decoder.decompress(text[at : at + step]))
+        starts += decoder.block_starts()
+    decoder.end_input()
+    out.append(decoder.decompress(b""))
+    return b"".join(out), starts + decoder.block_starts()
+
+
+@pytest.mark.parametrize("kind", _LONG_TEXTS)
+def test_a_decode_from_any_block_agrees_with_one_from_the_start(kind: str) -> None:
+    text = _LONG_TEXTS[kind]
+    whole, blocks = _decode_in_steps(_decoder(kind), text, 65_536)
+    assert whole == _LONG
+    assert len(blocks) == 5
+    for step in (997, len(text)):
+        assert _decode_in_steps(_decoder(kind), text, step) == (_LONG, blocks)
+    for i, block in enumerate(blocks):
+        rest, later = _decode_in_steps(
+            _decoder(kind, block), text[block.input_offset :], 10_007
+        )
+        assert rest == _LONG[block.output_offset :]
+        assert later == [
+            BlockStart(
+                b.input_offset - block.input_offset,
+                b.output_offset - block.output_offset,
+                b.state,
+            )
+            for b in blocks[i + 1 :]
+        ]
+
+
+@pytest.mark.parametrize("kind", _LONG_TEXTS)
+def test_a_seek_back_reads_from_the_block_before_its_target(kind: str) -> None:
+    source = CountingBytesIO(_LONG_TEXTS[kind])
+    fmt = StreamFormat.BASE64 if kind.startswith("base64") else StreamFormat.UU
+    with open_stream(source, format=fmt, seekable=True) as stream:
+        assert stream.read() == _LONG
+        before = source.total
+        for at in (4 * text_codecs._BLOCK_SIZE + 5, 800_000, 200_001):
+            stream.seek(at)
+            assert stream.read(100) == _LONG[at : at + 100]
+        # Three blocks of text and the engine's read-ahead, not the file three times.
+        assert source.total - before < len(_LONG_TEXTS[kind]) * 0.95
+        stream.seek(5)
+        assert stream.read() == _LONG[5:]
+
+
+def test_damage_after_a_restart_raises_where_a_first_read_does() -> None:
+    text = bytearray(_LONG_TEXTS["base64"])
+    text[-500] = ord("!")
+    with open_stream(
+        io.BytesIO(bytes(text)), format=StreamFormat.BASE64, seekable=True
+    ) as stream:
+        good = b""
+        with pytest.raises(CorruptionError):
+            while True:
+                good += stream.read(1000)
+        stream.seek(700_000)
+        again = b""
+        with pytest.raises(CorruptionError):
+            while True:
+                again += stream.read(1000)
+        # The second read of the damage may drop the piece it was in the middle of.
+        assert good[700_000:].startswith(again)
+        assert len(good) - 700_000 - len(again) < 1000

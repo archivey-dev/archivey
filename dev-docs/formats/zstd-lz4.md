@@ -150,6 +150,9 @@ more than one block, so a decode can start at any of them. A frame's blocks are 
 points, even when the frame marks them independent (the `lz4` command's default): a
 decode that starts inside a frame could not check its xxHash32 checksums, which only
 `lz4.frame` checks. So a backward seek in a one-frame file decodes again from the start.
+That is cheap enough to leave: a 27 MB `lz4.frame` file of base64 text decoded at about
+500 MB/s through `open_archive` (2026-11-18, cloud container), so going back 1 GB costs
+about 2 s, and less for data that compresses better.
 A ZIP zstd member is read as a `.zst` file is, with the same seek points and table.
 
 **Salvage: the frames after a damaged one** (`ArchiveyConfig(salvage=SalvageLimits())`,
@@ -312,7 +315,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
   `size` for most files. Tracked internally.
 - **Frame index without a seek table.** A multi-frame file with no seek table (`pzstd`)
   gets its frame points only as a forward read reaches them. Walking the frame and block
-  headers would find them without decoding.
+  headers would find them without decoding. Not planned: it helps only multi-frame
+  files.
 
 ## 8. Verify
 

@@ -80,7 +80,7 @@ would let old code silently acquire new semantics.
 
 [The data model](../../dev-docs/topics/member-model.md) pairs the
 reader and `member_id` for source identity. Registration precedes delivery
-under the [reading contract](../../openspec/specs/archive-reading/spec.md).
+under the [reading contract](../../dev-docs/topics/reading-members.md).
 Use the public integer within **one reader**. There is no need for a second
 `occurrence_id` unless a supported backend disproves the invariant. Verify that
 every surviving occurrence keeps its ID and no ID is reused for another

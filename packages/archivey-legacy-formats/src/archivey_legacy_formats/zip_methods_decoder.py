@@ -94,7 +94,8 @@ class _BitDecompressor:
         # Output decoded but not yet returned, and the total decoded so far.
         self._out = bytearray()
         # A corrupt code met with output held: that output is handed out first, and
-        # this raises once it is gone (spec ``compressed-streams``).
+        # this raises once it is gone (``dev-docs/topics/member-streams.md``
+        # §2).
         self._raise_after: CorruptionError | None = None
         self._produced = 0
         self._paused = False

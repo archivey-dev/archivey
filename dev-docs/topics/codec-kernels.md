@@ -277,13 +277,18 @@ damage ([`../formats/brotli.md`](../formats/brotli.md) §2.3).
 ### 2.8 Snappy: after the native packages (`archivey_compressors/snappy_framed.py`)
 
 A Snappy chunk has two jobs, its raw block and its CRC-32C, and each picks its own
-backend: a native package (compress-utils or cramjam; google-crc32c or crc32c), else the
+backend: a native package (compress-utils; google-crc32c or crc32c), else the
 kernel (`snappy`, `crc32c`), else Python. The kernels come second here, unlike LZO's,
-because the packages are faster: on text, 580 MB/s for a whole read with the two
-kernels against 1,200 MB/s with compress-utils and google-crc32c, whose CRC uses the
-processor's instruction. The kernel modules forbid the `unsafe` code that takes. What
-the kernels are for is an install that lacks a package, such as a Python with no
-google-crc32c wheel, where the Python CRC runs at 20 MB/s.
+because the packages are faster: on text, 544 MB/s for a whole read with the two
+kernels against 691 MB/s with compress-utils and google-crc32c. The kernel's CRC uses
+the processor's instruction where it has one, as google-crc32c does. That takes one
+`unsafe` call for each of x86-64 and ARM64, in `src/crc32c_cpu.rs`, outside the kernel
+modules, which forbid it.
+What the kernels are for is an install that lacks a package, where the Python CRC runs
+at 20 MB/s. Under `NATIVE_DECODERS` the kernels are faster, 288 against 185 MB/s; the
+kernel's CRC stays in the caller's process, while google-crc32c runs in the decoder
+child. The order is still the same under every isolation setting, so that one install
+uses the same decoders in all of them.
 
 The twins are `decode_raw_python` and `crc32c_python`, in `snappy_framed.py`. A block
 the kernel refuses is decoded again in Python, which decides, as for a block a native

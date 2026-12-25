@@ -1,7 +1,7 @@
 """Extraction under ``STRICT`` and ``STANDARD`` gives the same tree on every OS.
 
-The ``safe-extraction`` rule "Cross-platform name safety is deterministic across policy
-levels": an archive extracted on Linux into an NTFS volume ends up as it would on
+The rule of ``dev-docs/topics/extraction.md`` that a name gives the same result on every
+system: an archive extracted on Linux into an NTFS volume ends up as it would on
 Windows on that volume. Each test here pins one place where the two used to differ.
 The tests run on POSIX and exercise the shared rule; the Windows-only parts either run
 only on Windows or simulate the Windows error with monkeypatch.

@@ -354,7 +354,8 @@ promise.
 #### Name rules
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
-`fallback_encoding="auto"` guesses is in `archive-reading`.
+`fallback_encoding="auto"` guesses is in [`member-model.md`](../topics/member-model.md)
+§2.
 
 1. Rock Ridge names, plain ISO 9660 identifiers, Rock Ridge link targets and the volume
    identifier read as UTF-8 when their bytes are valid UTF-8. Otherwise they are decoded
@@ -729,7 +730,7 @@ only: the lock serialises parallel reads of one image.
 
 Nothing here is ISO-specific. Path safety, link handling, collisions and limits are the
 shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). Three ISO facts reach
+([`extraction.md`](../topics/extraction.md)). Three ISO facts reach
 it through member fields rather than code: `OTHER` members (device nodes, FIFOs, sockets)
 are skipped; superseded plain-ISO versions are not current and are not written; and
 records that share an extent are written once each, as separate files.

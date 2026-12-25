@@ -1344,7 +1344,7 @@ def test_extract_past_a_listing_limit_writes_the_members_before_it(
 ) -> None:
     """The pass registers each member with the limits enforced: the members before the
     one that crosses a limit are written, then ``ResourceLimitError`` is raised, in
-    either access mode (DR-5; the safe-extraction damaged-listing matrix)."""
+    either access mode (DR-5; ``dev-docs/topics/extraction.md``)."""
     data = build_toys(_INCOMPRESSIBLE)
     if mode == "gzip":
         data = _gz(data)

@@ -1297,12 +1297,12 @@ def test_corpus_reader_close_mid_read_closes_the_member_stream(
     """``reader.close()`` after a member's first byte is read closes that stream, on
     every enrolled backend and codec path.
 
-    The ``archive-reading`` lifecycle rule: a member stream does not outlive its
-    reader, and a read after the close raises as for any closed stream (``ValueError``,
-    as ``zipfile`` and ``tarfile`` give). With ``zipfile`` underneath, a stored ZIP
-    member had kept serving bytes from its own handle while a deflated one refused.
-    The matrix keeps the corpus's zero-byte members: those are at EOF after the read,
-    not part-read, and still show the close reaching the stream.
+    The lifecycle rule of ``dev-docs/topics/concurrency.md``: a member stream does not
+    outlive its reader, and a read after the close raises as for any closed stream
+    (``ValueError``, as ``zipfile`` and ``tarfile`` give). With ``zipfile`` underneath,
+    a stored ZIP member had kept serving bytes from its own handle while a deflated one
+    refused. The matrix keeps the corpus's zero-byte members: those are at EOF after the
+    read, not part-read, and still show the close reaching the stream.
     """
     with _open_enrolled(spec, tmp_path, seekable_members=seekable) as ar:
         member = _resolve_file_member(ar, member_name)
