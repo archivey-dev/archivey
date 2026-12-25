@@ -60,6 +60,7 @@ def run_cat(
     archive: str,
     patterns: list[str],
     exclude: list[str],
+    exact: bool = False,
     outer: bool,
     verbose: bool,
     password: str | None,
@@ -103,6 +104,7 @@ def run_cat(
         archive,
         patterns=patterns,
         exclude=exclude,
+        exact=exact,
         verbose=verbose,
         password=password,
         track_io=track_io,
@@ -171,6 +173,7 @@ def _cat_members(
     *,
     patterns: list[str],
     exclude: list[str],
+    exact: bool,
     verbose: bool,
     password: str | None,
     track_io: bool,
@@ -181,7 +184,7 @@ def _cat_members(
     progress: ProgressCallback | None,
 ) -> int:
     pwd: PasswordInput = resolve_password(password)
-    selection = MemberSelection(patterns, exclude)
+    selection = MemberSelection(patterns, exclude, exact=exact)
     with open_for_cli(
         archive,
         password=pwd,

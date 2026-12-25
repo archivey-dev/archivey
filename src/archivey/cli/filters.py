@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Sequence
 from typing import TextIO
 
@@ -15,8 +16,16 @@ from archivey.paths import match_glob
 from archivey.types import ArchiveMember
 
 
+def _literal(text: str) -> str:
+    """The ``match_glob`` pattern in which every character of ``text`` means itself."""
+    return re.sub(r"[*?\[]", r"[\g<0>]", text)
+
+
 def _compile(
-    texts: Sequence[str], *, backslash_is_separator: bool | None = None
+    texts: Sequence[str],
+    *,
+    exact: bool = False,
+    backslash_is_separator: bool | None = None,
 ) -> list[Callable[[ArchiveMember], bool]]:
     """Build one :func:`archivey.paths.match_glob` predicate per command-line pattern.
 
@@ -27,7 +36,12 @@ def _compile(
     select ``docs/`` and its contents, but not a file named ``docs.txt``.
 
     On Windows a ``\\`` in the pattern is read as ``/``. Elsewhere it stays a literal
-    character, because a TAR member name can contain one. That is the one CLI-only rule.
+    character, because a TAR member name can contain one.
+
+    ``exact`` takes each text as a name: ``*``, ``?`` and ``[`` mean themselves, and a
+    ``\\`` stays one on Windows too, since a listed name that holds one holds it there
+    as well. A folder still brings its contents.
+
     A pattern ``match_glob`` refuses (an empty one, ``a//b``, a reversed range such as
     ``[z-a]``) is a usage error.
     """
@@ -35,7 +49,10 @@ def _compile(
         backslash_is_separator = os.sep == "\\"
     predicates: list[Callable[[ArchiveMember], bool]] = []
     for text in texts:
-        pattern = text.replace("\\", "/") if backslash_is_separator else text
+        if exact:
+            pattern = _literal(text)
+        else:
+            pattern = text.replace("\\", "/") if backslash_is_separator else text
         try:
             predicates.append(match_glob(pattern, with_contents=True))
         except ArchiveyUsageError as exc:
@@ -57,6 +74,7 @@ class MemberSelection:
     that finds unmatched patterns. Without an index, a second pass to find them would
     decompress the archive again. Calling it twice for one member records nothing new,
     so it can see a free index first and then the run's own pass.
+    ``exact`` (``--exact``) takes includes and excludes as names, not patterns.
     ``backslash_is_separator`` defaults to whether this is Windows.
     """
 
@@ -65,15 +83,20 @@ class MemberSelection:
         includes: Sequence[str] | None,
         excludes: Sequence[str] | None,
         *,
+        exact: bool = False,
         backslash_is_separator: bool | None = None,
     ) -> None:
         # dict.fromkeys: a repeated include is matched, and reported, once.
         self._include_texts = list(dict.fromkeys(includes or ()))
         self._includes = _compile(
-            self._include_texts, backslash_is_separator=backslash_is_separator
+            self._include_texts,
+            exact=exact,
+            backslash_is_separator=backslash_is_separator,
         )
         self._excludes = _compile(
-            excludes or (), backslash_is_separator=backslash_is_separator
+            excludes or (),
+            exact=exact,
+            backslash_is_separator=backslash_is_separator,
         )
         self._include_hit = [False] * len(self._includes)
         self._included_any = False

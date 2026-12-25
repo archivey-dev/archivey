@@ -22,6 +22,7 @@ from archivey.cli.format import (
     format_format_label,
     probe_content_hint,
 )
+from archivey.cli.json_output import archive_record, write_json_line
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.cli.sources import is_remote, resolve_archive, url_label
@@ -109,6 +110,7 @@ def run_info(
     track_io: bool,
     verbose: bool,
     hide_progress: bool = False,
+    json_line: bool = False,
     config: ArchiveyConfig | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -154,6 +156,15 @@ def run_info(
             # detecting a second time. No format= is passed, so it is never None.
             detected = reader.format_info
             assert detected is not None
+            if json_line:
+                # Read first: a damaged index can raise here, and the handler below
+                # then prints the object without it.
+                record = archive_record(
+                    archive, detected, reader.info, reader.diagnostics.retained
+                )
+                identity_printed = True
+                write_json_line(record, out)
+                return EXIT_OK
             _print_identity(archive, detected, out)
             identity_printed = True
             info = reader.info
@@ -184,7 +195,17 @@ def run_info(
         # A URL is read with range requests, so it always rereads; local existence
         # says nothing about it.
         if not identity_printed and (remote or _can_reread(archive)):
-            _print_identity(archive, detect_format(source, config=config), out)
+            detected = detect_format(source, config=config)
+            if json_line:
+                # What detection can still say; the error itself goes to stderr.
+                write_json_line(
+                    archive_record(
+                        archive, detected, None, detected.diagnostics.retained
+                    ),
+                    out,
+                )
+            else:
+                _print_identity(archive, detected, out)
         refusal = read_once_refusal(archive, exc, pipe=pipe)
         if refusal is not None:
             _field("open", escape_control_chars(refusal), err)

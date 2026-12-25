@@ -11,6 +11,7 @@ that can seek.
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
 import warnings
@@ -125,6 +126,21 @@ def test_list_salvage_says_which_names_archivey_made_up(tmp_path: Path) -> None:
     assert {line.split(None, 1)[1] for line in found} == {
         "by salvage (content), name unknown"
     }
+
+
+def test_list_json_salvage_says_how_each_member_was_found(
+    damaged: tuple[Path, list[str], int],
+) -> None:
+    path, _, default_count = damaged
+    code, out, _ = _run(["list", "--json", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    found = [json.loads(line)["found_by_salvage"] for line in out.splitlines()]
+    assert found[:default_count] == [None] * default_count
+    assert len(found) > default_count
+    assert all(
+        entry == {"method": "header_search", "name_unknown": False}
+        for entry in found[default_count:]
+    )
 
 
 def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:

@@ -264,10 +264,8 @@ Each idea carries a status:
 - **Read the archive from stdin in every verb.** *Open idea.* `archivey cat -` reads a
   piped archive, and the other verbs read one through `/dev/stdin` on Linux and macOS.
   They still refuse the `-` argument, and Windows has no `/dev/stdin`.
-- **`--json` output.** *Needs design.* Waits for a designed member schema. The flag name
-  is `--json`.
-- **`--raw` names.** *Open idea.* An escape hatch that prints exact names, for scripts that
-  need them before `--json` exists.
+- **`--json` for `extract`.** *Open idea.* One object per member with what happened to
+  it and its final path, in the form that `list --json` has.
 
 ## Writing
 

@@ -355,6 +355,14 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
             "wins over include)"
         ),
     )
+    parser.add_argument(
+        "--exact",
+        action="store_true",
+        help=(
+            "take the patterns and --exclude as names: *, ? and [ mean themselves "
+            "(for a script that passes names on; a folder still brings its contents)"
+        ),
+    )
 
 
 class _Common(TypedDict):
@@ -379,20 +387,32 @@ class _Selection(TypedDict):
 
     patterns: list[str]
     exclude: list[str]
+    exact: bool
 
 
 def _selection(args: argparse.Namespace) -> _Selection:
-    return _Selection(patterns=list(args.patterns), exclude=list(args.exclude))
+    return _Selection(
+        patterns=list(args.patterns),
+        exclude=list(args.exclude),
+        exact=bool(args.exact),
+    )
 
 
 # The runners look their run_* up by name when called, so tests can patch it.
 def _run_list(args: argparse.Namespace, common: _Common) -> int:
+    if args.json and args.digests:
+        raise CliError(
+            "--digests adds to the plain listing; --json always has the digests, "
+            "under 'hashes'",
+            code=EXIT_USAGE,
+        )
     return run_list(
         **common,
         **_selection(args),
         digests=bool(args.digests),
         long=bool(args.long),
         details=bool(args.details),
+        json_lines=bool(args.json),
     )
 
 
@@ -419,7 +439,7 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
 
 
 def _run_info(args: argparse.Namespace, common: _Common) -> int:
-    return run_info(**common)
+    return run_info(**common, json_line=bool(args.json))
 
 
 def _run_cat(args: argparse.Namespace, common: _Common) -> int:
@@ -503,6 +523,11 @@ def _add_list_verb(
         "--details",
         action="store_true",
         help="print every stored field of each member as key: value lines",
+    )
+    layout.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object per member, one per line, for scripts",
     )
 
 
@@ -628,6 +653,11 @@ def _add_info_verb(
         help="format detection + archive identity",
     )
     p_info.add_argument("archive", help="archive path")
+    p_info.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object, for scripts",
+    )
 
 
 def _add_cat_verb(

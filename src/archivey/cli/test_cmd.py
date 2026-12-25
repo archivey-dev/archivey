@@ -50,6 +50,7 @@ def run_test(
     archive: str,
     patterns: list[str],
     exclude: list[str],
+    exact: bool = False,
     verbose: bool,
     password: str | None,
     track_io: bool,
@@ -63,7 +64,7 @@ def run_test(
     del out  # test writes summaries to stderr only
     err = err if err is not None else sys.stderr
     pwd: PasswordInput = resolve_password(password)
-    selection = MemberSelection(patterns, exclude)
+    selection = MemberSelection(patterns, exclude, exact=exact)
 
     members_total: int | None = None
     # --outer tests the compression layer alone, as gzip -t does: the one member is

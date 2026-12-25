@@ -16,6 +16,8 @@ files.
 | Lists, summaries of `info` and the bytes of `cat` go to stdout. Progress, warnings, errors and the counts of `test` and `extract` go to stderr | Output can be piped without cleaning it |
 | `0` means that everything asked for was done. `test` with something it could not test or could not check exits with `1`, and so does a listing that ended on damage, after it printed what it found | A script that checks only for `0` must not take half an answer for a whole one |
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
+| With `--json`, stdout holds only JSON: one object per line for `list`, one for `info`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
+| With `--exact`, a name from a listing selects that member, and a folder its contents, whatever characters the name holds | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
 | `4` to `127` are not used | They stay free for later meanings |
 | A pattern that matches nothing is named on stderr. When the patterns select no member at all, `test`, `extract` and `cat` exit with `1` | A typo in a script would otherwise do nothing and look fine |
@@ -97,6 +99,11 @@ exceptions from elsewhere (an `OSError` with a file name), the command escapes t
 A path is written with `/` before it is escaped, or each Windows separator would be
 doubled. Files on disk and values in the API are never changed by this.
 
+`--json` (`cli/json_output.py`) needs no escaping of its own: the output is ASCII, so
+JSON writes each control character as `\u001b`. It has the names of the fields in the
+API, not those of `list --details`, so there is one vocabulary. A lone surrogate in a
+name becomes U+FFFD, because parsers disagree about it, and `raw_name` has the bytes.
+
 For a URL the secrets are removed first. What an fsspec backend prints is cleaned of the
 exact text that was typed, and of each link in a chain. `aiohttp` writes the address in
 its own way, so its message is built from the status. A backend that rewrites the URL
@@ -137,5 +144,5 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
 ## 6. Where the tests are
 
 `test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
-for §3, `urls` for §4, `uses_public_api` for §5. `test_extraction_dry_run.py` compares
-`--dry-run` with the real run.
+and `json` for §3, `urls` for §4, `uses_public_api` for §5. `test_extraction_dry_run.py`
+compares `--dry-run` with the real run.

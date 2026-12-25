@@ -24,7 +24,7 @@ archivey cat photos.zip notes.txt   # write one member to stdout
 ## Listing and inspecting
 
 `archivey list` prints one line per member: its type, permissions, size, modification time and
-name. Three options add more:
+name. Three options add more, and [`--json`](#json-for-scripts) prints the same facts for a script:
 
 - `--long` adds columns for the compressed size, the space saved, the compression method and the
   CRC-32 checksum.
@@ -32,7 +32,7 @@ name. Three options add more:
 - `--digests` adds the checksums the archive stores, such as `[crc32=363a3020]`, without reading
   the members' data.
 
-`--long` and `--details` can't be used together.
+`--long`, `--details` and `--json` can't be used together.
 
 `archivey info` describes the archive instead of its members: its format and how archivey
 recognised it, whether it's encrypted, solid or split into volumes, how many members it has, and
@@ -170,10 +170,66 @@ that match:
 given more than once. On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't
 expand them first.
 
+With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves. Use it
+in a script that passes on names it got from somewhere, because `archivey cat a.zip 'a[1].txt'`
+prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints `a[1].txt`. A folder still
+brings its contents.
+
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
 matches or `--exclude` leaves nothing, `test`, `extract` and `cat` exit with `1`; `list` exits with
 `0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)` from
 `archivey.paths`.
+
+## JSON for scripts
+
+`archivey list --json` prints one JSON object per member, one per line, and `archivey info --json`
+prints one object about the archive. [`jq`](https://jqlang.org/) reads both as they come:
+
+```bash
+set -o pipefail                                                      # keep archivey's exit code
+archivey list a.zip --json | jq -r 'select(.size > 1e8) | .name'     # files over 100 MB
+archivey list a.zip --json | jq -s 'map(.size) | add'                # total size
+archivey list a.zip --json | jq -r '[.name, .size, .hashes.crc32] | @tsv'
+archivey info a.zip --json | jq -r .format
+```
+
+A member looks like this, on one line:
+
+```json
+{
+  "name": "2024/beach.jpg", "raw_name": "323032342f62656163682e6a7067", "name_encoding": null,
+  "type": "file", "size": 48213, "compressed_size": 47990,
+  "modified": "2024-07-02T10:15:00Z", "accessed": null, "created": null, "ctime": null,
+  "mode": "0644", "uid": 1000, "gid": 1000, "uname": null, "gname": null,
+  "link_target": null, "compression": ["deflate"],
+  "is_encrypted": false, "is_current": true, "is_sparse": false,
+  "comment": null, "create_system": "unix", "windows_attrs": null,
+  "hashes": {"crc32": "62d277af"}, "extra": {"zip.compress_type": 8},
+  "diagnostics": [], "found_by_salvage": null
+}
+```
+
+The keys are the fields of [`ArchiveMember`](api.md), so its reference explains each one. Every key
+is always there, and `null` means the archive doesn't say. What `hashes` and `extra` hold depends on
+the format.
+
+- **Bytes** are hex digits, and `mode` is octal text.
+- **Times** end in `Z` when they are UTC. Some formats, such as ZIP and RAR, can store a local time
+  without its time zone, and that has no `Z`. `jq`'s `fromdate` needs whole seconds and a `Z`, so
+  use `.modified[:19] + "Z" | fromdate`, which reads a local time as if it were UTC.
+- **`name`** is always valid text. A byte that isn't becomes `�`, and `raw_name` has the bytes as
+  stored.
+- **`diagnostics`** lists the warnings about the member, each with a `code` and a `message`.
+- **`found_by_salvage`** says how [`--salvage`](#reading-a-damaged-archive) found the member.
+
+Only JSON goes to stdout. Warnings and errors go to stderr as without `--json`, and the exit code is
+the same: a listing that ends on damage prints the members it found and exits with `1`. In a pipe
+the shell reports the last command's code, which is why the example starts with `set -o pipefail`.
+When `info` recognises the format but can't open the archive, it exits with `1` too, and the keys it
+couldn't fill are `null`.
+
+A new release can add keys. It removes or renames one only as it would a name in the
+[Python API](versioning.md). The text of a `message` can change at any time.
 
 ## Passwords
 
