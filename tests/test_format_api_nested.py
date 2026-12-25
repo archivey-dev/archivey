@@ -28,7 +28,6 @@ from archivey import (
     ArchiveFormat,
     ArchiveMember,
     ArchiveyConfig,
-    ArchiveyUsageError,
     ContainerFormat,
     CorruptionError,
     DiagnosticPolicy,
@@ -42,7 +41,7 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode, NameDuplicateContext
-from archivey.exceptions import DiagnosticRaisedError
+from archivey.exceptions import DiagnosticRaisedError, PluginError
 from archivey.formats import (
     ForwardStream,
     IndexedFormatHandler,
@@ -771,7 +770,7 @@ def test_open_nested_outside_a_walk_is_refused() -> None:
             super().__init__(context)
             try:
                 context.open_nested(io.BytesIO(b""), ArchiveFormat.TAR)
-            except ArchiveyUsageError as exc:
+            except PluginError as exc:
                 caught.append(exc)
 
     class EarlyHandler(BoxesHandler):
@@ -797,13 +796,13 @@ def test_take_stream_ends_and_hands_back() -> None:
     # The walk moves on: the rest of the taken bytes are skipped.
     assert forward.read(2) == b"45"
     assert forward.offset == 6
-    with pytest.raises(ArchiveyUsageError, match="after the walk moved past"):
+    with pytest.raises(PluginError, match="after the walk moved past"):
         taken.read()
     # A sized read after the walk moved on raises too, whatever an earlier read took.
     sized = forward.take(3)
     assert sized.read(1) == b"6"
     forward.read(1)
-    with pytest.raises(ArchiveyUsageError, match="after the walk moved past"):
+    with pytest.raises(PluginError, match="after the walk moved past"):
         sized.read(1)
     short = forward.take(10)
     with pytest.raises(TruncatedError):
@@ -1612,7 +1611,7 @@ def test_open_member_of_a_member_from_no_inner_archive_is_refused() -> None:
         register_format(StrayHandler)
         with (
             open_archive(io.BytesIO(_TWO), format=StrayHandler.format) as reader,
-            pytest.raises(ArchiveyUsageError, match="open_nested"),
+            pytest.raises(PluginError, match="open_nested"),
         ):
             reader.read("plain")
 
@@ -1676,7 +1675,7 @@ def test_read_nested_refuses_a_span_open_nested_did_not_yield() -> None:
             ArchiveMember(name="a", type=MemberType.FILE, size=1),
             data=io.BytesIO(b"a"),
         )
-        with pytest.raises(ArchiveyUsageError, match="open_nested") as raised:
+        with pytest.raises(PluginError, match="open_nested") as raised:
             self._context.read_nested(span)
         seen.append(raised.value)
         stream.read_exact(5)
@@ -1855,13 +1854,13 @@ def test_keep_out_lists_what_stays_out_as_it_is(
     ],
     ids=["rooted", "dotdot", "empty", "keep-out-dotdot", "keep-out-str"],
 )
-def test_a_folder_that_names_no_folder_of_the_listing_is_a_usage_error(
+def test_a_folder_that_names_no_folder_of_the_listing_is_a_plugin_bug(
     border_boxes: pytest.MonkeyPatch,
     under: str | None,
     keep_out: Any,
     match: str,
 ) -> None:
-    with pytest.raises(ArchiveyUsageError, match=match):
+    with pytest.raises(PluginError, match=match):
         _border_listing(border_boxes, [("a", "f", "a")], under=under, keep_out=keep_out)
 
 

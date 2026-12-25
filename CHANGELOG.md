@@ -123,6 +123,10 @@ line. How to write the entry: see
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
   `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
+- `archivey.exceptions.PluginError` is raised when a format or codec plugin breaks the
+  plugin interface while an archive is read. It names the plugin's class and the package
+  that ships it, and is neither an `ArchiveyError` nor an `ArchiveyUsageError`, so it is
+  not mistaken for a damaged archive or for a mistake in your code.
 - `archivey.types.ExtraKey` and a constant for every key of `ArchiveMember.extra` and
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
@@ -165,12 +169,15 @@ line. How to write the entry: see
   it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
   are normally compressed. A package with uncompressed payloads, or with none, reports it
   too and costs less to list.
+- **Breaking:** what a plugin does wrong while an archive is read raises `PluginError`,
+  where it raised `ArchiveyUsageError`, `TypeError` or `ValueError`. Refusals when a
+  plugin is registered are unchanged.
 - **Breaking:** A format plugin's `IndexedReader` declares what its listing costs with
   `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
   `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
   with `REQUIRES_DECOMPRESSION` where the reader decompresses the archive to list it.
   Opening an archive with a reader that still sets `member_list_upfront` raises
-  `TypeError`.
+  `PluginError`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,
@@ -206,6 +213,13 @@ line. How to write the entry: see
 - A ZIP's archive comment can hold another end record, or a whole ZIP, without hiding
   the archive's own members. The second reading is reported as
   `ARCHIVE_STRUCTURE_INCONSISTENT`, so `DiagnosticPolicy.STRICT` refuses the archive.
+- `DiagnosticPolicy.STRICT` refuses four more kinds of ZIP that two tools can read as
+  two different archives, and the default policy warns about them: a local header with
+  other sizes than the index, two central directories, ZIP64 records that contradict the
+  end record, and a Unicode Path field that gives another, ASCII name. From a pipe, a
+  stored member whose recorded compressed size its data does not have now raises, as it
+  does from a file. The shapes come from the paper "My ZIP isn't your ZIP" (USENIX
+  Security 2025).
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read

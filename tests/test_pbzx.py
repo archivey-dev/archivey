@@ -31,9 +31,9 @@ from archivey import (
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
-    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
+    PluginError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -275,7 +275,7 @@ def test_a_core_xz_decompressor_keeps_to_the_calls_limits() -> None:
 
 @pytest.mark.parametrize("fmt", [StreamFormat.GZIP, StreamFormat.PBZX])
 def test_a_core_decompressor_serves_xz_only(fmt: StreamFormat) -> None:
-    with pytest.raises(ArchiveyUsageError, match="StreamFormat.XZ only"):
+    with pytest.raises(PluginError, match="StreamFormat.XZ only"):
         CodecCall().core_decompressor(fmt)
 
 

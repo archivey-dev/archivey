@@ -24,7 +24,7 @@ from archivey import (
     open_stream,
 )
 from archivey.config import ProcessIsolation
-from archivey.exceptions import ResourceUnavailableError
+from archivey.exceptions import PluginError, ResourceUnavailableError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -168,7 +168,7 @@ def test_a_native_error_is_a_plain_exception() -> None:
 
 
 def test_a_codec_without_a_native_object_cannot_ask_for_one() -> None:
-    with pytest.raises(ArchiveyUsageError, match="native"):
+    with pytest.raises(PluginError, match="native"):
         _read(StreamFormat("nbzp"), b"x")
 
 
@@ -908,9 +908,9 @@ def test_a_library_that_failed_to_import_is_warned_about_once_and_not_offered_ag
 
 @pytest.mark.usefixtures("fake_native")
 def test_optional_needs_speedups_and_owns_libraries() -> None:
-    with pytest.raises(ArchiveyUsageError, match="speedups"):
+    with pytest.raises(PluginError, match="speedups"):
         _optional_call("NONE", ()).native(optional=True)
-    with pytest.raises(ArchiveyUsageError, match="libraries= itself"):
+    with pytest.raises(PluginError, match="libraries= itself"):
         _optional_call("NONE", ("zlib",)).native(optional=True, libraries=("x",))
 
 

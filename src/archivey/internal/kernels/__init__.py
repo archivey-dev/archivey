@@ -668,19 +668,21 @@ def for_plugin(
     *,
     isolated: bool,
     lease: KernelLease,
+    codec: bool = False,
 ) -> object | None:
     """The kernel ``name`` for a plugin, or ``None`` when its Python decoder must run:
     archivey-speedups is missing, too old for it, or excluded, or no decoder child can
-    run it under ``isolated``. A usage error for a name that is not a
-    :data:`~archivey.speedups.SpeedupName`."""
+    run it under ``isolated``. A :class:`~archivey.exceptions.PluginError` for a name
+    that is not a :data:`~archivey.speedups.SpeedupName`, marked as the codec's own when
+    ``codec`` is true."""
     if name not in get_args(SpeedupName):
-        from archivey.exceptions import ArchiveyUsageError
+        from archivey.exceptions import PluginError
+        from archivey.internal.plugin_errors import codec_plugin_error
         from archivey.terminal import quoted
 
         names = ", ".join(quoted(n) for n in get_args(SpeedupName))
-        raise ArchiveyUsageError(
-            f"no speedup is named {quoted(str(name))}; the speedups are {names}"
-        )
+        message = f"no speedup is named {quoted(str(name))}; the speedups are {names}"
+        raise codec_plugin_error(message) if codec else PluginError(message)
     # Every branch asks for the package alone and never loads a Python twin: the
     # twin of a plugin's kernel leaves core with the plugin, so core may not have it.
     if name == "crc16_arc":
