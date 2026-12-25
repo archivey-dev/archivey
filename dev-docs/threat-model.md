@@ -1467,6 +1467,11 @@ instead, so a single member that deep costs about 0.2 s. Callers who need a time
 run archivey in a worker they can kill. Public: [where the guarantees
 stop](../docs/security.md#where-the-guarantees-stop).
 
+Under `NATIVE_DECODERS` the block decoders of archivey-speedups (Snappy, LZO, Apple's
+codecs) keep one child for a whole stream and make one round trip a block: 20,000 empty
+Snappy chunks (180 KB) decode isolated in 1.4 s, about 8 s a MB, against 0.06 s in the
+parent in Python.
+
 ### A native decoder crash or MemoryError
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
