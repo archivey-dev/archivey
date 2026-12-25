@@ -206,6 +206,13 @@ line. How to write the entry: see
 - A ZIP's archive comment can hold another end record, or a whole ZIP, without hiding
   the archive's own members. The second reading is reported as
   `ARCHIVE_STRUCTURE_INCONSISTENT`, so `DiagnosticPolicy.STRICT` refuses the archive.
+- `DiagnosticPolicy.STRICT` refuses four more kinds of ZIP that two tools can read as
+  two different archives, and the default policy warns about them: a local header with
+  other sizes than the index, two central directories, ZIP64 records that contradict the
+  end record, and a Unicode Path field that gives another, ASCII name. From a pipe, a
+  stored member whose recorded compressed size its data does not have now raises, as it
+  does from a file. The shapes come from the paper "My ZIP isn't your ZIP" (USENIX
+  Security 2025).
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
