@@ -28,6 +28,7 @@ from archivey import (
     open_stream,
 )
 from archivey.config import ProcessIsolation
+from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
     Magic,
@@ -122,7 +123,7 @@ def test_a_codec_gets_a_kernel_only_when_it_can_run(
 
 def test_an_unknown_kernel_name_is_a_usage_error() -> None:
     call = CodecCall()
-    with pytest.raises(ArchiveyUsageError, match="'bcj2'"):
+    with pytest.raises(PluginError, match="'bcj2'"):
         # A name that is not a kernel, on purpose.
         call.speedup("bcj2")  # pyrefly: ignore[no-matching-overload]  # ty: ignore[no-matching-overload]
 
