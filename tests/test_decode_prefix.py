@@ -24,9 +24,9 @@ from typing import Any
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_stream
 from archivey.config import ProcessIsolation
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams.codecs import (
     Codec,
@@ -39,7 +39,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder, ZlibDecoder
 from archivey.internal.streams.decompressor_stream import probe_streams
 from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
-from tests.conftest import requires, requires_for
+from tests.conftest import importorskip, requires, requires_for
 from tests.streams_util import NonSeekableBytesIO, ShortReadNonSeekable
 from tests.test_salvage_segments_xz import _stream as _xz_blocks
 
@@ -737,6 +737,32 @@ def test_a_damaged_second_stream_start_keeps_the_first_stream(
     assert _prefix(source, Codec.LZOP, size) == (expected, "CorruptionError")
 
 
+def test_small_reads_of_a_cut_lz4_frame_get_every_decoded_byte() -> None:
+    """python-lz4 asks for input once it has taken what it was given, also while it
+    holds output past ``max_length``. In a frame cut right after a block that output
+    comes before the ``TruncatedError``, as it does for one large read."""
+    lz4_frame = importorskip("lz4.frame")
+    data = b"".join(b"line %d\n" % i for i in range(20_000))[:150_000]
+    # Without a checksum the frame ends with a 4-byte end mark: cut before it.
+    raw = lz4_frame.compress(data)[:-4]
+
+    def delivered(n: int) -> int:
+        got = b""
+        with (
+            open_stream(io.BytesIO(raw), format="lz4", seekable=True) as stream,
+            pytest.raises(TruncatedError),
+        ):
+            while True:
+                chunk = stream.read(n)
+                assert chunk, "a cut frame ended with no error"
+                got += chunk
+        assert got == data[: len(got)]
+        return len(got)
+
+    assert delivered(1 << 20) == len(data)
+    assert delivered(1000) == len(data)
+
+
 def _flip(blob: bytes, at: int) -> bytes:
     return blob[:at] + bytes([blob[at] ^ 0x55]) + blob[at + 1 :]
 
@@ -828,7 +854,7 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
         starts = _zstd_blocks(bytes(blob))
         codec = Codec.ZSTD
     else:
-        frame = pytest.importorskip("lz4.frame")
+        frame = importorskip("lz4.frame")
         block = 64 << 10
         data = PAYLOAD[: 3 * block]
         blob = bytearray(
@@ -906,7 +932,7 @@ def test_an_intact_frame_block_before_the_damage_reads_whole(
 
 
 def _lz4_frame(data: bytes) -> bytes:
-    return pytest.importorskip("lz4.frame").compress(data)
+    return importorskip("lz4.frame").compress(data)
 
 
 def test_a_tar_member_that_ends_with_an_intact_xz_block_reads_whole() -> None:

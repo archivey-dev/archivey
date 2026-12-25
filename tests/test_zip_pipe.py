@@ -724,19 +724,18 @@ def test_a_directory_size_the_entries_do_not_fill_is_refused_as_from_a_file(
         _piped_view(bytes(data))
 
 
-def test_a_decoy_end_record_in_the_comment_is_the_one_used() -> None:
-    """A file read takes the last end record in the tail, here a decoy for an empty
-    archive in the comment; the pass takes the same, and the members it yielded are
-    left out as unlisted, as a file read never lists them."""
-    decoy = b"PK\x05\x06" + bytes(18)
-    data = _zip([("a.txt", b"one"), ("b.txt", b"two")], comment=b"x" + decoy)
-    assert _seekable_view(data) == ([], {})
+def test_an_end_record_in_the_comment_is_not_the_one_used() -> None:
+    """A file read takes the record whose comment holds the other, here one for an
+    empty archive; the pass takes the same."""
+    inner = b"PK\x05\x06" + bytes(18)
+    data = _zip([("a.txt", b"one"), ("b.txt", b"two")], comment=b"x" + inner)
+    assert [m["name"] for m in _seekable_view(data)[0]] == ["a.txt", "b.txt"]
     with archivey.open_archive(_pipe(data), pipe=True) as reader:
         yielded = [m.name for m, _ in reader.stream_members()]
-        listed = list(reader.members_report().members)
+        listed = [m.name for m in reader.members_report().members]
         codes = list(reader.diagnostics.counts)
-    assert (yielded, listed) == (["a.txt", "b.txt"], [])
-    assert DiagnosticCode.ARCHIVE_UNLISTED_DATA in codes
+    assert yielded == listed == ["a.txt", "b.txt"]
+    assert codes == [DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT]
 
 
 @pytest.mark.parametrize(
@@ -2380,19 +2379,20 @@ def test_a_damaged_end_record_fails_in_the_file_reads_words(
     assert type(from_pipe.value) is type(from_file.value)
 
 
-def test_a_digital_signature_record_is_refused_as_from_a_file() -> None:
+@pytest.mark.parametrize("counted", [False, True], ids=["not-counted", "counted"])
+def test_a_digital_signature_record_reads_as_from_a_file(counted: bool) -> None:
     """A digital signature record (APPNOTE 4.3.13) between the directory and the end
-    record is counted as the directory's, which moves it off its entries; stdlib
-    ``zipfile`` and the file read refuse the archive, and so does the pass."""
+    record is passed over, whether or not the directory's size counts it."""
     data = bytearray(_zip([("a.txt", b"one"), ("b.txt", b"two")]))
     eocd = data.rindex(b"PK\x05\x06")
-    data[eocd:eocd] = b"PK\x05\x05" + struct.pack("<H", 5) + b"sig!!"
-    with pytest.raises(zipfile.BadZipFile, match="Bad magic number"):
-        zipfile.ZipFile(io.BytesIO(bytes(data)))
-    with pytest.raises(CorruptionError, match="Bad magic number"):
-        _seekable_view(bytes(data))
-    with pytest.raises(CorruptionError, match="Bad magic number"):
-        _piped_view(bytes(data))
+    record = b"PK\x05\x05" + struct.pack("<H", 5) + b"sig!!"
+    if counted:
+        (cd_size,) = struct.unpack_from("<L", data, eocd + 12)
+        struct.pack_into("<L", data, eocd + 12, cd_size + len(record))
+    data[eocd:eocd] = record
+    from_file = _seekable_view(bytes(data))
+    assert [m["name"] for m in from_file[0]] == ["a.txt", "b.txt"]
+    assert _piped_view(bytes(data)) == from_file
 
 
 def _bit3_deflate_zip(
@@ -2991,7 +2991,7 @@ def test_an_overrun_under_a_crc_of_the_declared_bytes_never_verifies(
 
 
 class _FailsOnceFrom(io.RawIOBase):
-    """A pipe whose first read from offset ``at`` on fails once, taking nothing."""
+    """A pipe whose first read from offset ``at`` on stalls once, taking nothing."""
 
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__()
@@ -3005,7 +3005,7 @@ class _FailsOnceFrom(io.RawIOBase):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         if not self.failed and self._inner.tell() >= self._at:
             self.failed = True
-            raise OSError("transient")
+            return None
         return self._inner.readinto(b)
 
 
@@ -3023,7 +3023,7 @@ def test_a_member_read_to_the_end_that_raised_loses_no_bytes(method: int) -> Non
     source = _FailsOnceFrom(raw, at=len(raw) * 2 // 3)
     with archivey.open_archive(source, pipe=True) as reader:
         for _member, stream in reader.stream_members():
-            with pytest.raises(OSError, match="transient"):
+            with pytest.raises(BlockingIOError):
                 stream.read()
             assert stream.read() == content
     assert source.failed
@@ -3039,7 +3039,7 @@ class _FailsTwiceFrom(_FailsOnceFrom):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         if self.failures < 2 and self._inner.tell() >= self._at:
             self.failures += 1
-            raise OSError("transient")
+            return None
         return self._inner.readinto(b)
 
 
@@ -3054,10 +3054,10 @@ def test_a_member_read_after_kept_bytes_were_returned_raises_the_held_error() ->
     source = _FailsTwiceFrom(raw, at=len(raw) * 2 // 3)
     with archivey.open_archive(source, pipe=True) as reader:
         for _member, stream in reader.stream_members():
-            with pytest.raises(OSError, match="transient"):
+            with pytest.raises(BlockingIOError):
                 stream.read()
             got = stream.read(len(content))
             assert 0 < len(got) < len(content)
-            with pytest.raises(OSError, match="transient"):
+            with pytest.raises(BlockingIOError):
                 stream.read(10)
             assert got + stream.read() == content

@@ -48,7 +48,12 @@ OUR_PACKAGES_USE = {
     "deb.py": _WALK,
     # Its digests over a payload's stored bytes, which the TAR reader reads.
     "makeself.py": (("archivey.internal.watched_take", "take_watched"),),
-    # A message's offset in the file, for a reader that got the archive alone.
+    # A message's offset in the file, for a reader that got the archive alone, and
+    # whether a byte after a cabinet is the program's.
+    "cab.py": (
+        ("archivey.internal.sfx", "data_after_program"),
+        ("archivey.internal.sfx", "file_offset"),
+    ),
     "lha.py": (("archivey.internal.sfx", "file_offset"),),
     "arj.py": (("archivey.internal.sfx", "file_offset"),),
 }

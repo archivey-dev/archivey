@@ -1,7 +1,7 @@
 """The built-in Snappy framed (``.sz``) codec, with each raw-block backend.
 
 The framing is archivey's own (``snappy_framed``). These tests check it the same way for
-the three raw-block backends (compress-utils, cramjam and the pure-Python decoder), the
+the raw-block backends (compress-utils, cramjam, archivey-speedups and Python), the
 selection between them, and that they agree on the raw blocks the study kept as repros
 (``scripts/investigations/snappy_compress_utils/repros``). Compressed test data comes
 from the small encoder in ``tests/snappy_build.py``, so the Python backend's cases need
@@ -20,9 +20,11 @@ import tarfile
 import types
 from collections.abc import Callable
 from pathlib import Path
+from typing import ClassVar
 
 import archivey_compressors
 import pytest
+from archivey_compressors import SNAPPY
 from archivey_compressors.snappy_codec import SnappyHandler
 from archivey_compressors.snappy_framed import (
     MAX_CHUNK_DATA,
@@ -50,10 +52,14 @@ from archivey import (
 from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.formats import CodecCall
-from archivey.internal import native_codec
-from archivey.internal.kernels import CallSpeedups
+from archivey.internal import codec_adapter, native_codec
+from archivey.internal.kernels import CallSpeedups, _select
+from archivey.internal.registry import get_registry
 from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import POOL
+from archivey.internal.streams.codecs.registry import stream_codec_for_format
+from archivey.types import OptionalLibrary
 from tests.conftest import importorskip
 from tests.snappy_build import (
     chunk,
@@ -77,7 +83,21 @@ _BACKENDS: dict[str, str | None] = {
     "compress-utils": "compress_utils",
     "cramjam": "cramjam",
     "python": None,
+    "speedups": "archivey_speedups",
 }
+
+
+@pytest.fixture(autouse=True)
+def _speedups_only_where_named(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """archivey-speedups looks absent, except to a test that runs on it: it would
+    decode where these tests expect Python to."""
+    named = "backend" in request.fixturenames
+    if named and request.getfixturevalue("backend") == "speedups":
+        return
+    absent = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=False)
+    monkeypatch.setattr(deps, "archivey_speedups", absent)
 
 
 @pytest.fixture(params=sorted(_BACKENDS))
@@ -94,6 +114,17 @@ def decode(backend: str) -> Callable[[bytes, int], bytes]:
     library = _BACKENDS[backend]
     if library is None:
         return decode_raw_python
+    if backend == "speedups":
+        kernel = CodecCall().speedup("snappy")
+        assert kernel is not None
+
+        def decode_kernel(block: bytes, size: int) -> bytes:
+            try:
+                return kernel(block, out_size=size)
+            except CorruptionError as exc:
+                raise SnappyFormatError(str(exc)) from None
+
+        return decode_kernel
     native = SnappyNative((library,))
     assert native.libraries_used() == [library]
 
@@ -108,14 +139,34 @@ def decode(backend: str) -> Callable[[bytes, int], bytes]:
 
 def _hide(monkeypatch: pytest.MonkeyPatch, *libraries: str) -> None:
     """archivey reads ``.sz`` as if ``libraries`` were not installed."""
-    kept = tuple(name for name in SnappyHandler.speedups if name not in libraries)
-    monkeypatch.setattr(SnappyHandler, "speedups", kept)
+    _use(monkeypatch, *(n for n in SnappyHandler.speedups if n not in libraries))
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, *libraries: str) -> None:
+    """archivey reads ``.sz`` with ``libraries`` alone, in this order."""
+    # An empty tuple is a handler with no speed-ups, which may not ask for one.
+    names = libraries or ("no_such_snappy_package",)
+    monkeypatch.setattr(SnappyHandler, "speedups", names)
+    # archivey keeps what it read from the handler class when the package loaded. Only
+    # Snappy's entry changes: another codec may load for the first time in this test.
+    get_registry()
+    codec = stream_codec_for_format(SNAPPY.stream)
+    assert isinstance(codec, codec_adapter.PackagedCodec)
+    assert isinstance(codec.handler, SnappyHandler)
+    kept = codec_adapter._native_target(SnappyHandler)
+    assert kept is not None
+    changed = native_codec.NativeTarget(
+        kept.path, kept.floor, kept.errors, names, kept.origin, kept._load
+    )
+    monkeypatch.setitem(codec_adapter._NATIVE_TARGETS, SnappyHandler, changed)
 
 
 @pytest.fixture
 def selected(backend: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """archivey reads ``.sz`` with ``backend``: the other native packages look absent."""
     _hide(monkeypatch, *(lib for lib in DECODERS if lib != _BACKENDS[backend]))
+    if backend == "speedups":
+        _hide(monkeypatch, *CRCS)
     return backend
 
 
@@ -139,7 +190,7 @@ def _chunks(
         label="snappy",
     )
     call = CodecCall(_speedups=state)
-    return chunk_decoder(call.native(optional=True)), state
+    return chunk_decoder(call), state
 
 
 def _sample(size: int, seed: int = 1) -> bytes:
@@ -651,7 +702,7 @@ def test_python_decodes_when_no_native_package_can() -> None:
     chunks, state = _chunks(excluded=frozenset(SnappyHandler.speedups))
     assert isinstance(chunks, LocalChunks)
     assert chunks.decode is decode_raw_python
-    assert chunk_decoder(None).decode is decode_raw_python  # type: ignore[attr-defined]
+    assert chunks.crc32c is crc32c_python
     state.lease.release()
 
 
@@ -665,8 +716,9 @@ def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
         if selected == "python" and not _crc_installed():
             assert isinstance(chunks, LocalChunks)
             return
-        assert isinstance(chunks, NativeChunks)
-        assert isinstance(chunks._native, native_codec.ChildNative)
+        if selected != "speedups":
+            assert isinstance(chunks, NativeChunks)
+            assert isinstance(chunks._native, native_codec.ChildNative)
         data = _sample(MAX_CHUNK_DATA)
         assert chunks(True, raw_block(data)) == (data, crc32c_python(data))
         assert chunks(False, data) == (data, crc32c_python(data))
@@ -700,7 +752,7 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         monkeypatch.setenv("PYTHONPATH", str(tmp_path))
         monkeypatch.syspath_prepend(str(tmp_path))
         monkeypatch.delitem(sys.modules, "cramjam", raising=False)
-        monkeypatch.setattr(SnappyHandler, "speedups", ("cramjam",))
+        _use(monkeypatch, "cramjam")
         # The parent caches find_spec per process: an earlier test may have found
         # no cramjam.
         monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
@@ -821,10 +873,144 @@ def test_a_block_a_native_package_refuses_is_decided_in_python(
     block: bytes, out: bytes | None
 ) -> None:
     expected = _LONG_TAG_LITERALS[block]
-    chunks = NativeChunks(_FakeNative(out, ["compress_utils"]))
+    chunks = NativeChunks(_FakeNative(out, ["compress_utils"]), LocalChunks())
     assert chunks(True, block) == (expected, crc32c_python(expected))
     with pytest.raises(SnappyFormatError, match="Python decoder"):
         chunks(True, b"\x04\x01\x00")
+
+
+class PanicException(BaseException):
+    """What PyO3 raises for a Rust panic, found by its module and name."""
+
+
+PanicException.__module__ = "pyo3_runtime"
+
+
+class _FakeSpeedups:
+    """``archivey_speedups`` with its two Snappy kernels, in Python, and their calls."""
+
+    KERNELS: ClassVar[dict[str, int]] = {"crc32c": 1, "snappy": 1}
+
+    class CodecError(ValueError): ...
+
+    class CorruptDataError(CodecError): ...
+
+    class TruncatedDataError(CodecError): ...
+
+    class UnsupportedDataError(CodecError): ...
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.block_error: BaseException | None = None
+        self.crc_error: BaseException | None = None
+        self.snappy = types.SimpleNamespace(decompress=self._block)
+
+    def _block(self, block: bytes, *, out_size: int) -> bytes:
+        self.calls.append("snappy")
+        if self.block_error is not None:
+            raise self.block_error
+        return decode_raw_python(block, out_size)
+
+    def crc32c(self, data: bytes, value: int = 0, /) -> int:
+        self.calls.append("crc32c")
+        if self.crc_error is not None:
+            raise self.crc_error
+        return crc32c_python(data)
+
+
+@pytest.fixture
+def fake_speedups(monkeypatch: pytest.MonkeyPatch) -> _FakeSpeedups:
+    module = _FakeSpeedups()
+    package = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=True)
+    package._module = module  # type: ignore[assignment]
+    monkeypatch.setattr(deps, "archivey_speedups", package)
+    monkeypatch.setattr(_select, "_too_old_logged", set())
+    return module
+
+
+@pytest.mark.parametrize(
+    ("packages", "expected"),
+    [
+        ((), ["snappy", "crc32c"]),
+        (("compress_utils",), ["crc32c"]),
+        (("google_crc32c",), ["snappy"]),
+        (("compress_utils", "google_crc32c"), []),
+    ],
+)
+def test_speedups_does_the_jobs_no_package_does(
+    packages: tuple[str, ...],
+    expected: list[str],
+    fake_speedups: _FakeSpeedups,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in packages:
+        importorskip(name)
+    _use(monkeypatch, *packages)
+    data = _sample(1000)
+    with open_stream(io.BytesIO(written_frame(data)), format="sz") as stream:
+        assert stream.read() == data
+    assert fake_speedups.calls == expected
+    usage = ResourceUsageRecorder()
+    _, state = _chunks(usage=usage)
+    state.lease.release()
+    used = {use.name for use in usage.backends()}
+    assert used == {*packages, *(["archivey_speedups"] if expected else [])}
+
+
+@pytest.mark.parametrize("case", ["excluded", "an old kernel"])
+def test_python_reads_where_the_speedups_cannot_run(
+    case: str, fake_speedups: _FakeSpeedups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(monkeypatch)
+    excluded: frozenset[str] = frozenset()
+    if case == "excluded":
+        excluded = frozenset({"archivey_speedups"})
+    else:
+        monkeypatch.setattr(fake_speedups, "KERNELS", {"crc32c": 0}, raising=False)
+    chunks, state = _chunks(excluded=excluded)
+    state.lease.release()
+    assert isinstance(chunks, LocalChunks)
+    assert chunks.decode is decode_raw_python
+    assert chunks.crc32c is crc32c_python
+
+
+@pytest.mark.parametrize(
+    "error", [_FakeSpeedups.CorruptDataError("damaged"), PanicException("bug")]
+)
+def test_a_block_the_speedup_refuses_is_decided_in_python(
+    error: BaseException, fake_speedups: _FakeSpeedups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As for the native packages, so a fault of the speedup's own costs no data."""
+    _use(monkeypatch)
+    fake_speedups.block_error = error
+    data = _sample(1000)
+    with open_stream(io.BytesIO(written_frame(data)), format="sz") as stream:
+        assert stream.read() == data
+    bad = frame(chunk(0x00, bytes(4) + b"\x04\x01\x00"))
+    with (
+        pytest.raises(CorruptionError, match="the Python decoder refused"),
+        open_stream(io.BytesIO(bad), format="sz") as stream,
+    ):
+        stream.read()
+
+
+def test_a_panic_in_the_crc_speedup_is_corruption(
+    fake_speedups: _FakeSpeedups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(monkeypatch)
+    fake_speedups.crc_error = PanicException("index out of bounds")
+    with (
+        pytest.raises(CorruptionError, match="CRC-32C decoder failed"),
+        open_stream(io.BytesIO(written_frame(b"abc")), format="sz") as stream,
+    ):
+        stream.read()
+
+
+def test_the_speedups_crc32c_matches_python() -> None:
+    package = importorskip("archivey_speedups")
+    for size in (0, 1, 15, 16, 17, 4096, 65536):
+        data = os.urandom(size)
+        assert package.crc32c(data) == crc32c_python(data)
 
 
 def test_every_backend_reads_the_long_tag_literals(selected: str) -> None:

@@ -16,9 +16,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.exceptions import ArchiveyUsageError, TruncatedError
+from archivey.exceptions import TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.streams.codecs.framed_blocks import (
     BlockwiseFrameDecompressor,
 )
@@ -28,6 +29,7 @@ from archivey.internal.streams.decompressor_stream import (
     DecodeOut,
     Decoder,
     DecompressorStream,
+    FindPoint,
     FrameChecks,
     SeekPoint,
     damaged_stream_error,
@@ -403,6 +405,8 @@ class FramedDecoder(BaseDecoder):
         # ``_draining`` while its held-back output is still coming (``flush``).
         self._told_end = False
         self._draining = False
+        # A decode raised, or the input ended inside a stream (``damaged_unit_bit``).
+        self._failed = False
         # Past a stream's end: the source offset of the bytes after it, which a
         # damaged further stream's header starts in (``damaged_unit_bit``).
         self._after_stream: int | None = None
@@ -612,6 +616,7 @@ class FramedDecoder(BaseDecoder):
                         assert self.frame_checks is not None
                         self.frame_checks.note(False)
             except Exception as exc:
+                self._failed = True
                 # Bytes decoded before an error are handed back, not lost with it
                 # (spec ``compressed-streams``): the next feed raises. That covers a
                 # damaged next stream's start too, after an earlier stream's output.
@@ -687,6 +692,7 @@ class FramedDecoder(BaseDecoder):
             self._pending_error = TruncatedError(
                 "File is truncated" if self._fed else "File is empty"
             )
+        self._failed = self._failed or self._pending_error is not None
         self._produced += len(output)
         return DecodeOut(output, points)
 
@@ -715,7 +721,7 @@ class FramedDecoder(BaseDecoder):
         # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
         if not isinstance(starts, list):
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{self._codec_name}: block_starts() must return a list of "
                 f"BlockStart, not {type(starts).__name__}"
             )
@@ -767,7 +773,7 @@ class FramedDecoder(BaseDecoder):
         reported_end, self._reported_end = self._reported_end, 0
         self._last_block = None
         if reported_end > stream_end:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{self._codec_name}: block_starts() reported a bad block: "
                 "output_offset is past the stream's output"
             )
@@ -810,7 +816,7 @@ class FramedDecoder(BaseDecoder):
             else:
                 charge = weight
         if problem is not None:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{self._codec_name}: block_starts() reported a bad block: {problem}"
             )
         self._last_block = (block.input_offset, block.output_offset)
@@ -829,7 +835,9 @@ class FramedDecoder(BaseDecoder):
         self._told_end = True
         try:
             if end_input():
-                raise TypeError("a decompressor's end_input() returns no output")
+                raise codec_plugin_error(
+                    f"{self._codec_name}: end_input() returned output; it returns none"
+                )
         except Exception as exc:  # noqa: BLE001 - the codec's error, raised later
             self._pending_error = exc
 
@@ -853,7 +861,8 @@ class FramedDecoder(BaseDecoder):
         """Once a decode raised, the source bit where the unit that failed starts:
         for a damaged further stream header (any codec this decodes), the bytes after
         the ended stream; within a stream, the failed unit's start where the
-        decompressor knows it (``unit_start``: bzip2 one block at a time). Else
+        decompressor knows it (``unit_start``: bzip2 one block at a time), or the
+        stream's start for a codec whose streams are frames (zstd, LZ4). Else
         ``None``, as once the stream ended cleanly. Salvage starts its search for
         the next segment there (``codecs.segments``)."""
         if self._done:
@@ -864,9 +873,28 @@ class FramedDecoder(BaseDecoder):
             at = self._after_stream
             return None if at is None else 8 * at
         unit = getattr(self._decomp, "unit_start", None)
-        if unit is None:
-            return None
-        return 8 * self._stream_comp + unit
+        if unit is not None:
+            return 8 * self._stream_comp + unit
+        return 8 * self._stream_comp if self._failed_in_frame else None
+
+    @property
+    def damaged_unit_offset(self) -> int | None:
+        """The output offset where the frame :attr:`damaged_unit_bit` names starts;
+        ``None`` for a codec whose units are not frames."""
+        if self._between and not self._done and self._frame_check is not None:
+            return self._produced
+        return self._stream_dec if self._failed_in_frame else None
+
+    @property
+    def _failed_in_frame(self) -> bool:
+        """Whether a decode failed inside a frame, of a codec that has them: one whose
+        streams each say whether they carry a check (``frame_check``)."""
+        return (
+            self._failed
+            and self._frame_check is not None
+            and not self._between
+            and not self._done
+        )
 
     @property
     def checks_every_byte(self) -> bool:
@@ -986,10 +1014,13 @@ def FramedDecompressorStream(
     plugin_states: bool = False,
     file_index: bool = True,
     source_origin: int = 0,
+    find_point: FindPoint | None = None,
+    owns_inner: bool = False,
 ) -> DecompressorStream:
     """Decode a one-stream library decompressor's codec.
 
-    Forward-only with an O(n) rewind, unless ``index`` makes its streams seek points.
+    Forward-only with an O(n) rewind, unless ``index`` makes its streams seek points or
+    ``find_point`` finds one (:class:`DecompressorStream`).
     ``source_origin`` is ``StreamConfig.source_origin``, for the offsets messages name.
     """
     return DecompressorStream(
@@ -1013,4 +1044,6 @@ def FramedDecompressorStream(
         refuse_input_after_end=refuse_input_after_end,
         file_index=file_index,
         source_origin=source_origin,
+        find_point=find_point,
+        owns_inner=owns_inner,
     )

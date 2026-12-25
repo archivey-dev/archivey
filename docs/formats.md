@@ -143,9 +143,16 @@ Archivey reads the index at the end of the file. Members are solid, so reaching 
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
 `stream_members()` pass always decodes each solid block once. By default, opening its members one
 after another in archive order does too, and opening a member before the last one you read decodes
-the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+the block again from its start. Every open starts over with `seekable_members=True`, in a
 block whose files have only one checksum between them, and in an encrypted block with no checksum
 that confirmed the password.
+
+Starting over is cheaper in a large LZMA2 block that 7-Zip wrote with several threads, which it does
+by default: it has a restart point about every four times the dictionary size (every 64 or 128 MiB
+at the default level, depending on the version), and archivey decodes from the last one before the
+member. Blocks that are encrypted, use an executable or Delta filter, or have one checksum for
+several files always decode from the start, and so does any archive read from a remote file or from
+inside another archive.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -199,6 +206,8 @@ RarOptions(decompressor="none")   # run no program
   reading a member with data in the missing volume raises `TruncatedError`.
 - **Encryption:** RAR5 stores a password check, so a list of passwords is tried quickly. RAR 1.5-4
   doesn't, so each wrong candidate costs a decode, and putting the likely password first is faster.
+  For the same reason, a wrong password and a damaged member fail there with the same
+  `EncryptionError`.
 - **File versions:** older revisions are listed under names like `path;1`, as `unrar`
   names them, with the number in `extra["rar.file_version"]` and `is_current=False`. Extraction
   skips them by default.
@@ -258,8 +267,9 @@ Some formats have more to know:
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
 - **lzop** (`.lzo`) and Snappy decode in Python, many times slower, when `archivey-compressors` is
-  installed without what `[recommended]` adds. A `compress-utils` built from source that leaves out
-  LZO1X or Snappy is skipped for that format.
+  installed without what `[recommended]` adds and without
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups). A `compress-utils` built from
+  source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, whose library is in neither `[recommended]` nor `[all]` and
   doesn't install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
@@ -289,7 +299,7 @@ first, then UDF, then Joliet, then plain ISO 9660, and says which in
 - **Not supported:** UDF on a rewritable or incrementally written disc (a sparable or virtual
   partition), or with extended allocation descriptors: the image is listed from another tree when
   it has one, and otherwise raises `UnsupportedFeatureError`. zisofs2 members are listed, and
-  reading one raises `UnsupportedFeatureError`. Video and audio-only CD images raise
+  reading one raises `UnsupportedFeatureError`. Video CD, CD-i and audio-only CD images raise
   `UnsupportedFeatureError`.
 
 - **Names:** Rock Ridge and plain names are read as UTF-8, then with `fallback_encoding` when you
@@ -488,7 +498,8 @@ Microsoft cabinets: Windows updates and drivers, the payloads inside many instal
 `makecab` and `gcab` write. They need nothing more than the package: MSZIP is read with Python's
 `zlib`, and LZX is decoded in Python, at a few megabytes a second.
 
-- **Supported:** stored, MSZIP and LZX folders, and cabinets split across several files.
+- **Supported:** stored, MSZIP and LZX folders, cabinets split across several files, and the
+  cabinet inside a Windows installer ([Self-extracting archives](#self-extracting-archives)).
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
   `UnsupportedFeatureError`.
 - **Split cabinets:** open any one file of the set (`disk1.cab`, `disk2.cab`), and archivey finds
@@ -593,6 +604,13 @@ are read directly, or inside a compressor (`.cpio.gz`, …) one after another, a
 - **Supported:** the binary (either byte order), odc, newc and crc variants, plain or inside any
   compressor a TAR can be in. `ArchiveInfo.extra["cpio.variant"]` names the variant as GNU cpio's
   `-H` option does. In crc, each file's checksum is checked as it is read.
+- **Initramfs images:** CPIO archives written one after another in one file are listed as one
+  archive, including a compressed one at the end. That is how Linux distributions build an
+  initramfs. `reader.cost` says from the start that reading such a file needs decompression. A cut
+  or damaged plain CPIO file may say so too. The cost can still change when the listing reaches
+  the compressed part if archivey could not read the end of the file cheaply (a pipe, a stream of
+  unknown size, a compressed member of another archive), or if the end looks like that of a plain
+  archive.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.
@@ -605,7 +623,7 @@ are read directly, or inside a compressor (`.cpio.gz`, …) one after another, a
 
 The [CPIO development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/cpio.md) cover afio's
-large headers, detection inside a compressor, and data after the trailer.
+large headers, detection inside a compressor, and data after the last trailer.
 
 ### ar
 
@@ -732,8 +750,9 @@ Some formats behave differently from a pipe:
   wrong password or a member with no size, that member and every later member with data raise.
   Closing the reader can leave a read of the source pending, so give a socket a timeout, or call
   `shutdown()` on it before you close it.
-- **TAR** reads up to 1 MiB past the end of the archive to check for trailing data, so the listing
-  ends only when the sender closes the pipe.
+- **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
+  lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
+  pipe.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_archive` on a file of a few KiB waits for the pipe to close. Close the sending side when
@@ -747,11 +766,13 @@ Some formats behave differently from a pipe:
 A self-extracting archive is a program with an archive stored after it, or for some Windows
 installers inside it. Archivey reads the archive and never runs the program. It finds:
 
-- a ZIP, 7z, RAR, LHA or ARJ behind a Windows, Linux or macOS program;
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a Windows, Linux or macOS program;
+- the cabinet inside a Windows installer, such as one made with IExpress, and the first cabinet of
+  a WiX bundle, which holds its setup screens;
 - the DOS, Windows, Amiga, Atari and X68000 self-extractors of LHA, and ARJ's own;
-- a ZIP, 7z, RAR, LHA or ARJ behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
   compressed TAR behind a shell-script installer, such as CMake's CPack `.sh`;
-- a ZIP, 7z, RAR, LHA or ARJ behind any other bytes, such as an image, within the first 2 MiB.
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind any other bytes, such as an image, within the first 2 MiB.
 
 `FormatInfo.prefixed` is `True`, and `payload_offset` says where the archive starts. A signed
 Windows program's signature isn't reported as data after the archive. makeself `.run` installers

@@ -19,6 +19,8 @@ from archivey.speedups import ZipLegacyFactory
 from archivey_legacy_formats.zip_methods_decoder import (
     IMPLODE_LARGE_WINDOW,
     IMPLODE_LITERAL_TREE,
+    MAX_EARLY_IMPLODE,
+    EarlyImplodeDecompressor,
     decompressor as python_decompressor,
 )
 
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
     from typing_extensions import override
 
     from archivey.formats import Decompressor
+    from archivey.speedups import ZipLegacyDecompressor
 else:
     override = getattr(typing, "override", lambda method: method)
 
@@ -41,7 +44,7 @@ class _LegacyHandler(CodecHandler):
 
 def _decompressor(
     call: CodecCall, method: int, size: int | None, flags: int = 0
-) -> Decompressor:
+) -> ZipLegacyDecompressor:
     """ZIP ``method``'s decoder: the kernel when it can run, else the Python one."""
     make: ZipLegacyFactory = call.speedup("zip_legacy") or python_decompressor
     return make(method, size, flags)
@@ -71,12 +74,25 @@ class ShrinkHandler(_LegacyHandler):
 
 class ImplodeHandler(_LegacyHandler):
     """Implode. Its two settings are ZIP's general-purpose bits 1 (an 8 KiB window, else
-    4 KiB) and 2 (three Shannon-Fano trees, else two)."""
+    4 KiB) and 2 (three Shannon-Fano trees, else two). With only one of them set, PKZIP
+    1.01 and 1.02 wrote other data than the rest of the writers, so such a member is held
+    whole, up to 8 MiB, to tell which (``EarlyImplodeDecompressor``)."""
 
     @override
     def decompressor(self, call: CodecCall) -> Decompressor:
         size = _needed_size(call, "Implode")
         flags = call.method_flags & (IMPLODE_LARGE_WINDOW | IMPLODE_LITERAL_TREE)
+        # The input held and a copy of it, and the output of each rule.
+        cap = call.limits.max_decoder_memory
+        max_held = (
+            MAX_EARLY_IMPLODE if cap is None else min(MAX_EARLY_IMPLODE, cap // 4)
+        )
+        one_flag = flags in (IMPLODE_LARGE_WINDOW, IMPLODE_LITERAL_TREE)
+        if one_flag and size <= max_held:
+            return EarlyImplodeDecompressor(
+                lambda rule: _decompressor(call, 6, size, flags | rule),
+                max_held=max_held,
+            )
         return _decompressor(call, 6, size, flags)
 
 

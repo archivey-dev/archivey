@@ -15,7 +15,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-__all__ = ["KeptBytes", "read_keeping"]
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    ReadableStream,
+    read_blocking,
+)
+
+__all__ = ["KeptBytes", "read_exact_keeping", "read_keeping"]
 
 
 class KeptBytes:
@@ -95,4 +101,45 @@ def read_keeping(
         raise
     if len(parts) == 1:
         return parts[0]
+    return b"".join(parts)
+
+
+def read_exact_keeping(kept: KeptBytes, stream: ReadableStream, n: int) -> bytes:
+    """:func:`~.binaryio.read_exact` of ``stream``, or for ``n < 0`` its read to the end,
+    that returns ``kept`` first and keeps the chunks it took when a later read raises.
+
+    A short result means the end, as :func:`read_exact`'s does: unlike a bounded
+    :func:`read_keeping`, an error is never held back behind the bytes before it. So it
+    suits a stage that transforms its input, whose next read must start where the
+    last one it transformed ended."""
+    held = kept.data
+    if 0 <= n <= len(held):
+        kept.data = held[n:]
+        return held[:n]
+    if not held:
+        # One read is enough nearly always, and one that raises took nothing.
+        held = read_blocking(stream, n)
+        if n < 0 or len(held) == n or not held:
+            return held
+    kept.data = b""
+    parts = [held]
+    got = len(held)
+    try:
+        if got > n >= 0:
+            raise OverReadError(f"inner returned {got} bytes for read({n}): {stream!r}")
+        while n < 0 or got < n:
+            part = read_blocking(stream, -1 if n < 0 else n - got)
+            if not part:
+                break
+            if 0 <= n - got < len(part):
+                raise OverReadError(
+                    f"inner returned {len(part)} bytes for read({n - got}): {stream!r}"
+                )
+            parts.append(part)
+            got += len(part)
+    except BaseException:
+        kept.data = b"".join(parts)
+        # As in :func:`read_keeping`: the raise's traceback keeps the frame.
+        parts.clear()
+        raise
     return b"".join(parts)

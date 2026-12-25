@@ -33,10 +33,12 @@ from archivey import (
     MemberType,
     ResourceLimitError,
     StreamFormat,
+    TruncatedError,
     open_archive,
 )
 from archivey.config import ArchiveyConfig, DecoderLimits, PasswordRequest
 from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
     IndexedFormatHandler,
@@ -587,7 +589,9 @@ def test_bad_check_result_is_a_plugin_bug(tmp_path: Path) -> None:
         register_format(Handler)
         with (
             open_archive(_one(tmp_path), password="right") as reader,
-            pytest.raises(TypeError, match="not a \\(data, PasswordConfirmVerdict\\)"),
+            pytest.raises(
+                PluginError, match="not a \\(data, PasswordConfirmVerdict\\)"
+            ),
         ):
             reader.read("a.txt")
 
@@ -640,7 +644,7 @@ def test_handler_without_supports_password(tmp_path: Path) -> None:
         with open_archive(_one(tmp_path), password="right") as reader:
             codes = [d.code for d in reader.diagnostics.retained]
             assert DiagnosticCode.PASSWORD_ARGUMENT_UNUSED in codes
-            with pytest.raises(ArchiveyUsageError, match="supports_password is False"):
+            with pytest.raises(PluginError, match="supports_password is False"):
                 reader.read("a.txt")
 
 
@@ -682,7 +686,7 @@ def test_key_derivation_rejects_a_bad_count(
     toyx.rounds = -1
     with (
         open_archive(_one(tmp_path), password="right") as reader,
-        pytest.raises(ArchiveyUsageError, match="int of 0 or more"),
+        pytest.raises(PluginError, match="int of 0 or more"),
     ):
         reader.read("a.txt")
 
@@ -831,6 +835,8 @@ class ToyWHandler(SequentialFormatHandler):
 
 @pytest.fixture
 def toyw() -> Iterator[None]:
+    # A test with a subclass of its own leaves its walks counted.
+    ToyWReader.walks = 0
     with registration_scope():
         register_format(ToyWHandler)
         yield
@@ -1208,6 +1214,43 @@ def test_a_data_walk_uses_its_own_verdict(toyw: None, tmp_path: Path) -> None:
     assert is_unverified_data_error(raised.value)
 
 
+def test_short_output_under_an_inconclusive_password_names_both_causes(
+    toyx: type[ToyXReader], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Too few bytes is the same doubt as a wrong checksum, and the message does not
+    say that a checksum failed."""
+    original = ToyXReader.open_member
+
+    def open_member(self: ToyXReader, member: ArchiveMember, locator: Any) -> Any:
+        request = original(self, member, locator)
+        assert isinstance(request, NeedsPassword)
+        then = request.then
+        assert then is not None
+
+        def short(key: bytes, verdict: PasswordConfirmVerdict) -> MemberData:
+            data = then(key, verdict)
+            data.stream.close()
+            cut = self._source.view(locator.offset, locator.size - 2)
+            return data._replace(stream=cut, unlocked=INCONCLUSIVE)
+
+        return request.__class__(
+            request.what,
+            request.check,
+            full_check=request.full_check,
+            member=request.member,
+            then=short,
+        )
+
+    monkeypatch.setattr(ToyXReader, "open_member", open_member)
+    with (
+        open_archive(_one(tmp_path), password="right") as reader,
+        pytest.raises(EncryptionError, match="its size or checksum") as raised,
+    ):
+        reader.read("a.txt")
+    assert is_unverified_data_error(raised.value)
+    assert isinstance(raised.value.__cause__, TruncatedError)
+
+
 def test_an_indexed_respawn_that_becomes_inconclusive_is_watched(
     toyx: type[ToyXReader], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1490,7 +1533,7 @@ def test_an_indexed_respawn_must_describe_its_checks_the_same(
     ):
         assert stream.read() == _SECRET
         toyx.then_checked = True
-        with pytest.raises(ValueError, match="different checked when opened again"):
+        with pytest.raises(PluginError, match="different checked when opened again"):
             stream.seek(0)
             stream.read()
 
@@ -1504,7 +1547,7 @@ def test_a_rewalk_must_state_the_same_digests(
     path = _write(tmp_path, build_toyw([("a", b"alpha")], b"pw"), "t.toyw")
     with open_archive(path, password="pw", seekable_members=seek_back) as reader:
         reader.members()
-        with pytest.raises(ValueError, match="different digests when walked again"):
+        with pytest.raises(PluginError, match="different digests when walked again"):
             if seek_back:
                 with reader.open("a") as stream:
                     assert stream.read() == b"alpha"
@@ -1538,7 +1581,7 @@ def test_a_rewalk_must_describe_its_checks_the_same(
     monkeypatch.setattr(ToyWReader, "walk", walk)
     with open_archive(path, password="pw") as reader:
         reader.members()
-        with pytest.raises(ValueError, match="checked=True when walked again"):
+        with pytest.raises(PluginError, match="checked=True when walked again"):
             reader.read("a")
 
 

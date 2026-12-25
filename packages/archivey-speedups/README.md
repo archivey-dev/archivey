@@ -4,9 +4,10 @@ Rust decoders for [archivey](https://github.com/archivey-dev/archivey). When arc
 finds this package, some of its decoders get faster and safer, with the same results
 either way. Most replace a Python decoder: the output bytes are the same, and a damaged
 archive raises the same exception type with the same message (two caller-only exceptions
-are listed below). The PPMd decoder replaces pyppmd, a C library that archivey otherwise
-runs in a child process: the bytes are the same, and a damaged stream may raise a more
-exact error.
+are listed below). Two replace a C library. PPMd replaces pyppmd, which archivey
+otherwise runs in a child process: the bytes are the same, and a damaged stream may
+raise a more exact error. Brotli replaces the `brotli` package: the bytes are the same,
+and it also finds where a stream ends when the data comes from a pipe.
 
 This is a pre-release. Every kernel has its final, standard-library-shaped API
 (`zlib.crc32`-style checksums, `lzma.LZMADecompressor`-style decoders). The API holds
@@ -15,6 +16,8 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | Name | Used for | archivey's Python twin |
 | --- | --- | --- |
 | `crc16_arc` | LHA data and header checks | `archivey_legacy_formats.lha.crc16_arc` |
+| `crc32c` | the checks in Snappy files (`.sz`) | `archivey_compressors.snappy_framed.crc32c_python` |
+| `snappy.decompress` | Snappy files (`.sz`) | `archivey_compressors.snappy_framed.decode_raw_python` |
 | `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `archivey_compressors.lzo_decoder` |
 | `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `archivey_legacy_formats.unix_compress_decoder` |
 | `zipcrypto.Decryptor` | ZIP members with traditional encryption | `kernels.python.zipcrypto` |
@@ -24,6 +27,7 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `archivey_legacy_formats.lzh_decoder` |
 | `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `archivey_legacy_formats.zip_methods_decoder` |
 | `ppmd.Decompressor` | PPMd in 7z (PPMd7) and ZIP (PPMd8, method 98) | none: pyppmd decodes without the package |
+| `brotli.Decompressor` | Brotli files and 7z members | none: `brotli` decodes without the package |
 | `adc.decompress` | ADC runs in old DMG images | `archivey_dmg.adc_decoder` |
 | `lzfse.decompress`, `lzvn.decompress` | LZFSE runs in DMG images, LZFSE and LZVN compressed files on HFS+ | `archivey_dmg.lzfse_decoder` |
 
@@ -32,7 +36,8 @@ that archivey's call sites use, with the same names, arguments and behaviour. It
 leaves out the state methods (`getstate`, `from_state`, `copy` other than ZipCrypto's)
 and LZX's `unused_data` and `total_in`. The stubs in `python/archivey_speedups/` give
 the package's whole API. archivey's call sites cannot tell which one runs, except
-LZO's, which tries compress-utils between the two.
+LZO's, which tries compress-utils between the two, and Snappy's, which tries the native
+Snappy and CRC-32C packages first.
 
 ```python
 import archivey_speedups
@@ -64,7 +69,9 @@ raise `RuntimeError` on a call made while another thread's call on the same obje
 the running call is not affected. Two LZX refusals that only a caller can reach (a frame
 size off the 32 KiB grid) raise `CorruptDataError` where Python raises `IndexError` or
 grows its window; see `src/kernels/lzx.rs`. The kernel modules (`src/kernels/`) forbid
-`unsafe` code. The PPMd decoder is the crate `ppmd-rust` with one small patch, in
+`unsafe` code. The Brotli decoder is the crate
+`brotli-decompressor`, built without its `unsafe` feature, so it has no `unsafe` code
+either. The PPMd decoder is the crate `ppmd-rust` with one small patch, in
 `vendor/ppmd-rust` (see `ARCHIVEY.md` there); its one `unsafe` block allocates the
 model.
 

@@ -39,13 +39,12 @@ import threading
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import BinaryIO, Literal, cast
+from typing import Any, BinaryIO, Literal, cast
 
 from archivey.config import RarDecompressor
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.exceptions import (
     ArchiveyError,
-    CorruptionError,
     EncryptionError,
     ReadError,
     StreamNotSeekableError,
@@ -111,6 +110,7 @@ from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.streamtools import DelegatingStream, SolidBlockReader
 from archivey.internal.streams.streamtools.binaryio import read_exact
 from archivey.internal.streams.streamtools.shared import SharedSource, SharedView
+from archivey.internal.streams.verify import raised_from_corruption
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfo,
@@ -450,7 +450,8 @@ class _ForwardPass:
             named_member=False,
             # Every member is verified on its own, as in the seekable pass.
             has_verifiable_hash=True,
-            encrypted=password is not None,
+            password_in_doubt=reader._any_password_in_doubt,
+            holds_undecryptable=reader._any_encryption_damaged,
         )
         return self.stream
 
@@ -542,7 +543,7 @@ class _ForwardUnrarStream(_RollingUnrarStream):
         feeder: VolumeFeeder,
         volumes: RollingVolumes,
         release: Callable[[], None],
-        **kwargs: bool,
+        **kwargs: Any,
     ) -> None:
         self._fpass = fpass
         source = fpass.source
@@ -630,12 +631,11 @@ class RarForwardReader(RarReader):
                 )
         self._origin = 0
         self._end = None
-        self._program_tail = False
         self._unar_runs = None
         self._members_by_raw = None
         self._unmeasurable = set()
         self._unar_policy = None
-        self._solid_after_unknown = {}
+        self._solid_after_undecodable = {}
         self._members: list[ArchiveMember] = []
         self._dictionary_costs = {}
         self._behind_encryption = set()
@@ -764,7 +764,7 @@ class RarForwardReader(RarReader):
             excluded=self._excluded,
             max_members=self._config.listing_limits.max_members,
             max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-            name_encoding=self._encoding,
+            name_fallback=self._names,
         )
         gen = public_walk_errors(walk.walk())
         first = next(gen, None)
@@ -1215,8 +1215,9 @@ class RarForwardReader(RarReader):
         so its length is known even when its digest fails."""
         raw = member._raw
         assert isinstance(raw, RarMemberInfo)
+        # The verdict may come mapped to a password error (``_content_error``).
         if (
-            isinstance(error, CorruptionError)
+            raised_from_corruption(error)
             and not self._can_direct_read(raw)
             and self._pipe_end is not None
         ):
@@ -1261,6 +1262,8 @@ class RarForwardReader(RarReader):
         self, member: ArchiveMember, raw: RarMemberInfo
     ) -> ArchiveyError | None:
         """Why ``member`` cannot be read with the pass's one password, or ``None``."""
+        if raw.encryption_damaged:
+            return self._encryption_damaged_error(member)
         if not (raw.is_encrypted or raw.encryption_unknown):
             return None
         if self._archive.has_header_encryption:

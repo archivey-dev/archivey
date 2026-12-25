@@ -933,13 +933,13 @@ cumulative snapshot without being retained twice. A standalone `ArchiveStream`
 the pass reaches it, which holds in every format and both access modes but one: a ZIP
 directory whose local header defers its sizes to a data descriptor (bit 3, which every
 writer to a pipe sets), read as a pipe (`pipe=True`), is paired with `None`,
-since its data has gone past before the descriptor says it is data (`format-zip`, "Two
-shapes read differently from a pipe"). That stream SHALL deliver the bytes `open()`
-delivers for the directory, under the same checks (the stored digest,
-`DIGEST_UNVERIFIABLE` where there is none), and SHALL raise on its first read what
-`open()` raises for it (RAR: `UnsupportedFeatureError` for compressed or encrypted
-directory data). For every directory but that ZIP one, the pass and `open()` SHALL
-agree: a stream where `open()` reads, `None` where it refuses.
+since its data has gone past before the descriptor says it is data (the ZIP handbook
+page, Pipe rule 10). That stream SHALL deliver the bytes `open()` delivers for the
+directory, under the same checks (the stored digest, `DIGEST_UNVERIFIABLE` where there
+is none), and SHALL raise on its first read what `open()` raises for it (RAR:
+`UnsupportedFeatureError` for compressed or encrypted directory data). For every
+directory but that ZIP one, the pass and `open()` SHALL agree: a stream where `open()`
+reads, `None` where it refuses.
 
 #### Scenario: non-file stream matrix
 
@@ -1058,7 +1058,7 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 | Close/abandon partial generator | Current stream closed; pass ownership released once |
 | `reader.close()` / `with`-exit while the pass is suspended at a yield | Reader closed; yielded stream closed; next `next()` → `ArchiveyUsageError`; a body exception propagates unchanged |
 | `reader.close()` while the pass is executing (another thread inside `next()`) | `close()` returns; the pass raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
-| Random `open()` into solid block | Decode from the block start, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
+| Random `open()` into solid block | Decode from the block start, from a restart point inside a 7z block, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
 | Unencrypted solid 7z, selector excludes a symlink, pass to the end (default config), either access mode | The link's target is resolved; its folder is decoded up to the link once |
 | Pass to the end without `members()`, either access mode, over a ZIP, 7z, RAR4 or RAR5 holding symlinks (default config) | Each yielded symlink ends with the same `link_target` a `members()` call would set, unset where that read cannot produce one |
 | Encrypted solid 7z `[a.txt, link, b.txt]`, `read_link_targets=False`, `stream_members(lambda m: False)` to the end | Nothing decoded; provider never consulted; `link_target` unset; no `SYMLINK_TARGET_UNAVAILABLE` |
@@ -1185,6 +1185,12 @@ be idempotent.
 allowed and is the way to cancel that call: the call stops at the checkpoint after the
 callback returns and raises `ArchiveyUsageError`. A member stream's own `close()` from
 such a callback raises `ArchiveyUsageError`.
+
+A `StopIteration` that `on_source_read`, `on_diagnostic` or a password provider raises
+SHALL reach the caller as a `RuntimeError` whose cause it is: raised out of a member
+iterator, it would end the caller's loop as if there were no more members (DR-1: such an
+end is silent loss; the shape follows PEP 479). `on_progress` and `filter=` are left
+out: only extraction calls them, and it is no iterator.
 
 Lease/token/teardown once-guards and dual-failure `ExceptionGroup` rules:
 `dev-docs/topics/concurrency.md`.
@@ -1534,13 +1540,14 @@ one differs.
 `fallback_encoding` SHALL name the codec for a member name that declares no encoding its
 bytes fit and whose bytes are not valid UTF-8, in every format that reads it (ZIP, TAR,
 ISO, RAR 1.5-4 and the formats whose readers decode names with
-`ReaderContext.decode_name`); `None` SHALL keep each format's own fallback. An unknown or
-text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader opened with
-`open_archive(parent=)` and no `config=` uses its parent's config, so it SHALL use the
-same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0, removed in
-0.7.0) SHALL warn at the caller's line, move its value into `fallback_encoding` and read
-back as unset; beside a different `fallback_encoding` it SHALL raise
-`ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
+`ReaderContext.decode_name_and_encoding`); `None` SHALL keep each format's own fallback,
+and `"auto"` SHALL guess the codec ("Guess an undeclared name encoding on request"). An
+unknown or text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader
+opened with `open_archive(parent=)` and no `config=` uses its parent's config, so it
+SHALL use the same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0,
+removed in 0.7.0) SHALL warn at the caller's line, move its value into
+`fallback_encoding` and read back as unset; beside a different `fallback_encoding` it
+SHALL raise `ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
 `ArchiveyFileSystem(encoding=)` SHALL warn at the caller's line and replace
 `fallback_encoding` for that call.
 
@@ -1655,6 +1662,56 @@ max_entries=10_000)` and `use_rapidgzip=OFF`. A caller adjusts it with
 | `ArchiveyConfig(process_isolation="none")` | Holds `ProcessIsolation.NONE` |
 | `ArchiveyConfig(process_isolation=ProcessIsolation.NONE, use_rapidgzip=AcceleratorMode.ON)` | `ArchiveyUsageError` at construction |
 | Password list `["wrong", right]`, budget covering only the right candidate's derivations | `ResourceLimitError`, not `EncryptionError`; the list does not continue |
+
+### Requirement: Guess an undeclared name encoding on request
+
+`ArchiveyConfig(fallback_encoding="auto")` SHALL guess, for each archive, the legacy
+code page of the member names that a caller-named codec would decode. It SHALL be
+opt-in: with any other setting no name is guessed. Whatever outranks a caller-named
+codec (a declared encoding, a valid UTF-8 name, a ZIP Unicode Path field) SHALL outrank
+the guess, and so SHALL the Joliet name of an ISO Rock Ridge record.
+
+The evidence SHALL be the stored bytes of the archive's member names, and of the link
+targets stored beside them, and nothing else, taken in an order the archive's bytes fix:
+the listing order, or the order the format stores them where a reader needs every name
+before it lists one (CAB). The answer for a name SHALL depend only on that name and
+those before it in that order, never on what the caller asks for or when. So a pipe and
+a file SHALL give the same names (except in a ZIP whose local and central headers
+disagree on a name's bytes or UTF-8 flag, where each read guesses from the header it
+reads), a `max_members` limit SHALL NOT change a name, and a second walk SHALL give the
+names the first gave. Until the evidence settles a codec, a name SHALL decode as with
+`fallback_encoding=None`, and so SHALL a name the settled codec cannot decode, except
+that a multi-byte character cut at the end of a name leaves its byte as a lone
+surrogate. The evidence kept SHALL be bounded, however many names the archive holds. The
+stored name of a ZIP member that a Unicode Path field names SHALL still count as
+evidence, since a pipe may meet the field last. A RAR 1.5-4 header that fails its CRC
+SHALL be neither evidence nor guessed.
+
+A guessed name SHALL be reported as a name decoded by a caller-named codec is:
+`name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the guessed codec, and
+`raw_name` holds the stored bytes. Text that is not a member name or link target (a
+comment, a user or group name, an ISO volume identifier) SHALL decode as with
+`fallback_encoding=None`. `ReaderContext.encoding` SHALL be `None` under `"auto"`. An
+archive opened with `open_archive(parent=)` and no `config=` SHALL make its own guess,
+from its own names.
+
+#### Scenario: guessed names matrix
+
+| Case (`fallback_encoding="auto"` unless said) | Expected |
+| --- | --- |
+| ZIP, TAR, RAR 1.5-4, ISO or CAB with Japanese names stored as cp932 | The Japanese names; `name_encoding == "cp932"`; one `MEMBER_NAME_FALLBACK_ENCODING` each |
+| The same, `fallback_encoding=None` | Each format's own fallback, as before |
+| `caf\xe9.txt` alone | Too little to settle it: cp437 in ZIP, `caf\udce9.txt` in TAR |
+| A folder with a two-character name, then files that settle the codec | The folder keeps the format's fallback; the files are guessed; the same from a pipe |
+| A ZIP with a Unicode Path field for its first name in the central directory only, then a short name | The short name is guessed alike from a pipe and from a file |
+| A RAR 1.5-4 header with a bad CRC before undamaged ones | The undamaged names are guessed without it |
+| cp1252 settled, then a name with the byte `0x81`, which cp1252 leaves undefined | The format's fallback for that name, wherever the byte is |
+| A `.deb` whose data files and `md5sums` name them in cp932 | Each file has its MD5, as with `fallback_encoding="cp932"` |
+| A name whose cp949 bytes are also valid UTF-8, among cp949 names | Read as UTF-8 |
+| UTF-8 names, one of them cut inside a character | No guess |
+| A ZIP comment stored as cp932 beside cp932 names | cp437, whether read before or after the listing |
+| A TAR symlink before the member it names | Its target decodes as the member's name does |
+| An ISO with Latin-1 Rock Ridge names and a Joliet tree that lines up | The Joliet names |
 
 ### Requirement: Reader-lifetime cumulative diagnostic snapshots
 
@@ -2211,25 +2268,29 @@ verification level.
 A PE program can hold an archive as one of its resources, inside its resource section,
 with other resources, other sections and a certificate table after it (Squirrel's setup
 program holds its ZIP this way). For a backend whose format can carry a stub (ZIP, 7z,
-RAR), on a seekable source of known size, `open_archive` SHALL let the backend learn the
-file extents of the resources of a PE program at the start of the source, read from its
-headers and the start of its resource directory, whether the format was detected or
-named. The ZIP, 7z and RAR (lone archive) readers SHALL NOT report
-`ARCHIVE_TRAILING_DATA` for a non-zero byte that lies at or past the end of the resource
-whose data holds the archive's end. A non-zero byte after the archive and before that
-resource's end SHALL be reported as before. An archive whose end lies in no resource
-SHALL be reported as before. The extents SHALL be read only when a reader has found a
-non-zero byte after its archive, at most 4096 header bytes and 64 KiB of resource tables,
-and they SHALL NOT change what the archive lists. LHA is not covered and reports as
-before.
+RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend
+learn the file extents of the resources of a PE program at the start of the source, read
+from its headers and the start of its resource directory, whether the format was
+detected or named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR
+(lone archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies
+between that resource's end and the end of the program's last section, nor for its
+certificate table. A non-zero byte after the archive and before that resource's end
+SHALL be reported as before, and so SHALL one after the program, before or after a
+certificate table that ends within the file. An archive whose end lies in no resource
+SHALL be reported as before, except a cabinet that ends after every resource and inside
+the resource section, which is treated as one in a resource that ends with it. The
+extents SHALL be read only when a reader has found a non-zero byte after its archive, at
+most 4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
+archive lists. LHA and ARJ are not covered and report as before.
 
 #### Scenario: archive stored as a program resource
 
 | Case | Default policy | `STRICT` |
 | --- | --- | --- |
-| ZIP, 7z or RAR filling one resource, other resources and `.reloc` after it, detected or forced | Nothing reported | Opens |
+| ZIP, 7z, RAR or CAB filling one resource, other resources and `.reloc` after it, detected or forced | Nothing reported | Opens |
 | The same, signed | Nothing reported | Opens |
 | Zero padding after the archive inside its resource | Nothing reported | Opens |
+| The same, signed or not, with non-zero bytes after the program | `ARCHIVE_TRAILING_DATA`, measured from the archive's end | Refused |
 | Non-zero bytes after the archive inside its resource | `ARCHIVE_TRAILING_DATA`, measured from the archive's end | Refused |
 | Archive appended in the overlay of a program that has resources, bytes after it | `ARCHIVE_TRAILING_DATA` | Refused |
 | GitHub Desktop's Squirrel installer | `ZIP` at 169 888, 5 members, nothing reported | Opens |

@@ -39,6 +39,7 @@ from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.streams.codecs import Codec, deps, registry
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 from tests.memory_util import traced_peak
+from tests.streams_util import FailsOnce
 
 DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "squashfs"
 
@@ -1389,3 +1390,71 @@ def test_more_members_than_max_members_is_refused_before_any_is_yielded(
             for member, _stream in reader.stream_members():
                 yielded.append(member.name)
         assert yielded == []
+
+
+def _inode(kind: int, number: int) -> bytes:
+    return struct.pack("<HHHHII", kind, 0o644, 0, 0, 0, number)
+
+
+def _image_with_a_split_block_list(first: bytes, second: bytes) -> tuple[bytes, int]:
+    """A SquashFS image of a symlink ``a`` and a file ``b``, and where the inode
+    table's second metadata block starts.
+
+    ``b`` is ``first``, then ``second`` (stored compressed), then two holes. The
+    symlink's target is as long as it takes for the size of the second block, 4 bytes
+    of the file's block list, to lie half in each of the two metadata blocks.
+    """
+    packed = zlib.compress(second)
+    # The zeros keep the inode table out of the read buffer that serves the data.
+    data = first + packed + bytes(256 * 1024)
+    file = _inode(2, 3) + struct.pack("<IIII", 96, 0xFFFFFFFF, 0, 4 * 4096)
+    file += struct.pack("<IIII", len(first) | 1 << 24, len(packed), 0, 0)
+    target = 8192 - 2 - 4 - 32 - 24  # the list's second entry then starts at 8190
+    link = _inode(3, 2) + struct.pack("<II", 1, target) + b"t" * target
+    listing = b"".join(
+        struct.pack("<III", 0, 0, number)
+        + struct.pack("<HhHH", offset, 0, kind, 0)
+        + name
+        for number, name, kind, offset in ((2, b"a", 3, 0), (3, b"b", 2, len(link)))
+    )
+    root = _inode(1, 1) + struct.pack("<IIHHI", 0, 2, len(listing) + 3, 0, 4)
+    table = link + file
+    root_at = len(table) - 8192
+    head, tail = _metadata(table[:8192]), _metadata(table[8192:] + root)
+    inodes = 96 + len(data)
+    directory = inodes + len(head) + len(tail)
+    ids = directory + len(_metadata(listing))
+    id_table = ids + len(_metadata(bytes(4)))
+    none = 0xFFFFFFFFFFFFFFFF
+    superblock = struct.pack(
+        "<IIIIIHHHHHHQQQQQQQQ",
+        0x73717368, 3, 0, 4096, 0, 1, 12, 0, 1, 4, 0,
+        len(head) << 16 | root_at, id_table + 8, id_table, none,
+        inodes, directory, none, none,
+    )  # fmt: skip
+    body = data + head + tail + _metadata(listing) + _metadata(bytes(4))
+    return superblock + body + struct.pack("<Q", ids), inodes + len(head)
+
+
+def test_a_block_list_read_that_raised_loses_no_part_of_an_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A block list entry can lie across two metadata blocks. When the read of the
+    second one raises, the retry reads the entry from its start: from its middle, the
+    size below reads as 0, a hole, and zeros come back for the block's data."""
+    # The second metadata block must have left the cache, which in a real image takes
+    # 64 later ones.
+    monkeypatch.setattr(squashfs_reader, "_METADATA_CACHE", 1)
+    first, second = b"1" * 4096, b"2" * 4096
+    raw, second_metadata_block = _image_with_a_split_block_list(first, second)
+    source = FailsOnce(raw)
+    with open_archive(source) as reader:
+        member = reader.get("b")
+        assert member is not None
+        assert reader.read(member) == first + second + bytes(8192)
+        with reader.open(member) as stream:
+            assert stream.read(4096) == first
+            source.arm(at=second_metadata_block)
+            with pytest.raises(OSError, match="failed once"):
+                stream.read(4096)
+            assert stream.read(4096) == second

@@ -68,9 +68,11 @@ detection found, so `False` is not proof that nothing comes first: a file named 
 whose first bytes are neither an archive signature nor a program or `#!` header is taken at its
 name's word, with no search for leading bytes. For a signed Windows
 program, `payload_end` is where its signature starts, and archivey reads the archive only up to
-there. A file in no format archivey knows raises `FormatDetectionError`. The confidence grade is
-for a person reading it and may change between releases, so decide what to do from the format,
-not the grade.
+there. A file in no format archivey knows raises `FormatDetectionError`. If you lowered
+`detection_budget`, look at the error's `unavailable_tiers`: a step with the reason
+`TierSkipReason.BUDGET_EXHAUSTED` means a larger budget may still find a format. The confidence
+grade is for a person reading it and may change between releases, so decide what to do from the
+format, not the grade.
 
 ## Single compressed files
 
@@ -173,6 +175,41 @@ SquashFS, CAB, XAR, LHA and ARJ read it. The other formats decode names their ow
 config = archivey.ArchiveyConfig(fallback_encoding="cp1252")
 with archivey.open_archive("old.zip", config=config) as archive:
     ...
+```
+
+If you don't know it, `fallback_encoding="auto"` guesses the encoding of each archive from the names
+in it:
+
+```python
+config = archivey.ArchiveyConfig(fallback_encoding="auto")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    for member in archive:
+        print(member.name, member.name_encoding)  # 資料/説明書.txt cp932
+```
+
+The guess is good at Japanese, Chinese, Korean, Russian, Greek and other scripts that aren't Latin,
+where a few names usually settle it. It rarely settles the accented letters of Western European
+languages, because several encodings turn the same few bytes into believable letters. When the names
+don't settle it, they are decoded as they would be without the option. archivey guesses each name
+from the names listed up to it, so the first ones, often a short folder name, can stay undecoded in
+an archive whose other names come out right. A guess can also be wrong. `member.name_encoding` says
+what it was, and `member.raw_name` still has the stored bytes. Comments and user names are never
+guessed.
+
+To get those first names too, open the archive again with the encoding guessed for the others.
+The three encodings skipped here are the formats' own, used where nothing was guessed:
+
+```python
+import collections
+
+not_guessed = (None, "cp437", "windows-1252", "surrogateescape")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    guesses = collections.Counter(
+        m.name_encoding for m in archive if m.name_encoding not in not_guessed
+    )
+if guesses:
+    encoding = guesses.most_common(1)[0][0]
+    config = archivey.ArchiveyConfig(fallback_encoding=encoding)
 ```
 
 Each name a fallback decoded, the format's or yours, gets a `MEMBER_NAME_FALLBACK_ENCODING`

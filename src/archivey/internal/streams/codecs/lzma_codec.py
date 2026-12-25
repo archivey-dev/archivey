@@ -566,7 +566,7 @@ def _new_alone_decompressor(
     liblzma's ``memlimit``, on the first ``decompress`` call, so on read. That timing
     matters: ``.lzma`` has no magic, detection claims it by content probe alone, and a
     probe-only claim's read errors are stamped ``format_unconfirmed``
-    (``error-handling``). The single-file reader opens a codec stream eagerly at
+    (``topics/errors.md``). The single-file reader opens a codec stream eagerly at
     ``open_archive``, before that provenance is attached, so a refusal raised on open
     would reach the caller unstamped, telling them to raise the cap for a file the
     probe may have misread. A probe (``read_bound``) clamps the dictionary instead, and
@@ -765,6 +765,9 @@ class _RawLzmaCodec(_LzmaErrorCodec):
                 zero_padding=False,
                 collector=config.collector,
                 refuse_input_after_end=True,
+                find_point=(
+                    params.restarts.nearest if params.restarts is not None else None
+                ),
             )
         size = params.unpack_size
         lzma2 = any(spec.get("id") == lzma.FILTER_LZMA2 for spec in filters)

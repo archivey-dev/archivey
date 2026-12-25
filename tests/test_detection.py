@@ -10,6 +10,7 @@ import gzip
 import io
 import logging
 import lzma
+import pickle
 import random
 import struct
 import subprocess
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
-from archivey import ArchiveFormat, detect_format, open_archive
+from archivey import ArchiveFormat, detect_format, open_archive, open_stream
 from archivey.config import ArchiveyConfig
 from archivey.detection import DetectionConfidence, FormatInfo
 from archivey.exceptions import FormatDetectionError
@@ -1316,6 +1317,59 @@ def test_far_budget_below_the_iso_span_records_the_far_tier_as_cut_short(
     assert info.cost_receipt.far_bytes == 0
 
 
+@pytest.mark.parametrize("call", [detect_format, open_archive, open_stream])
+def test_a_failed_detection_lists_the_steps_that_the_budget_cut_short(
+    call: Callable[..., object],
+) -> None:
+    # A ZIP behind 300 KiB of a photo: FAST scans 256 KiB, BALANCED 2 MiB.
+    from archivey.detection_cost import TierSkip, TierSkipReason
+
+    data = b"\xff\xd8\xff\xe0" + b"\x01" * 300 * 1024 + _zip_bytes()
+    with pytest.raises(FormatDetectionError) as caught:
+        call(io.BytesIO(data), config=ArchiveyConfig(detection_budget="fast"))
+    cut = TierSkip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
+    assert cut in caught.value.unavailable_tiers
+    # A worker process hands the error to its parent whole.
+    copied = pickle.loads(pickle.dumps(caught.value))
+    assert copied.unavailable_tiers == caught.value.unavailable_tiers
+    assert detect_format(io.BytesIO(data)).format == ArchiveFormat.ZIP
+
+
+def test_a_failed_detection_that_a_larger_budget_would_not_change_says_so() -> None:
+    from archivey.detection_cost import TierSkip, TierSkipReason
+
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(
+            io.BytesIO(b"just text"), config=ArchiveyConfig(detection_budget="fast")
+        )
+    # The probes for formats without a signature are off for a source with no name.
+    assert caught.value.unavailable_tiers == (
+        TierSkip("content_probe", TierSkipReason.NOT_ENABLED_BY_POLICY),
+    )
+
+
+@requires("brotli")
+def test_the_error_does_not_list_a_probe_whose_package_is_turned_off() -> None:
+    """The limit that the attribute's documentation states: a package turned off reads
+    as an absent one, whose probe answers no and records nothing."""
+    brotli = pytest.importorskip("brotli")
+    data = brotli.compress(b"hello world " * 200)
+    found = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
+    assert found.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br"))
+    config = ArchiveyConfig(
+        always_probe_content=True, formats=FormatPolicy(only_libraries=set())
+    )
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(io.BytesIO(data), config=config)
+    assert caught.value.unavailable_tiers == ()
+
+
+def test_the_error_for_a_format_that_was_detected_lists_no_skipped_steps() -> None:
+    with pytest.raises(FormatDetectionError) as caught:
+        open_stream(io.BytesIO(_zip_bytes()))
+    assert caught.value.unavailable_tiers == ()
+
+
 def test_far_budget_skip_is_not_recorded_for_a_source_too_short_for_the_iso_span() -> (
     None
 ):
@@ -1539,6 +1593,40 @@ def test_sfx_miss_in_a_budget_shortened_window_records_the_scan_as_cut_short(
             long_miss, config=ArchiveyConfig(detection_budget=FAST_BUDGET)
         ).unavailable_tiers
     )
+
+
+def test_a_miss_on_stub_and_volume_lists_what_both_passes_left_out(
+    tmp_path: Path,
+) -> None:
+    # The stub's search was cut short by the budget; the volume beside it is empty.
+    # open_archive runs two detections here and used to report the second one's skips.
+    from archivey.detection_cost import (
+        BALANCED_BUDGET,
+        FAST_BUDGET,
+        TierSkip,
+        TierSkipReason,
+    )
+
+    stub = tmp_path / "vol.exe"
+    stub.write_bytes(b"MZ" + b"\x00" * (300 * 1024 - 2) + _zip_bytes())
+    (tmp_path / "vol.exe.001").write_bytes(b"")
+    fast = ArchiveyConfig(detection_budget=FAST_BUDGET)
+
+    with pytest.raises(FormatDetectionError) as detected:
+        detect_format(stub, config=fast)
+    with pytest.raises(FormatDetectionError) as opened:
+        open_archive(stub, config=fast)
+    cut_short = TierSkip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
+    skips = opened.value.unavailable_tiers
+    assert cut_short in skips
+    assert len(set(skips)) == len(skips)
+    assert set(skips) == set(detected.value.unavailable_tiers)
+
+    # What the skip says is true: the larger budget opens it.
+    with open_archive(
+        stub, config=ArchiveyConfig(detection_budget=BALANCED_BUDGET)
+    ) as reader:
+        assert reader.info.format == ArchiveFormat.ZIP
 
 
 def test_sfx_miss_in_a_source_shorter_than_the_window_is_not_cut_short(
@@ -1846,9 +1934,10 @@ def test_the_leading_scan_error_names_every_format_it_searched_for() -> None:
     with pytest.raises(FormatDetectionError) as caught:
         detect_format(io.BytesIO(b"hello world " * 400))
     message = str(caught.value)
-    assert " No 7z, ARJ, LHA, RAR or ZIP archive starts in the first " in message
+    assert " No 7z, ARJ, CAB, LHA, RAR or ZIP archive starts in the first " in message
     validators = get_registry().sfx_hit_validators()
-    assert {ArchiveFormat("lha"), ArchiveFormat("arj")} <= set(validators)
+    stub_formats = {ArchiveFormat("lha"), ArchiveFormat("arj"), ArchiveFormat("cab")}
+    assert stub_formats <= set(validators)
 
 
 def test_mutable_receipt_freezes_every_public_counter() -> None:
@@ -1957,7 +2046,7 @@ def _odc_cpio_of_noise() -> bytes:
     ("container", "payload"),
     [
         pytest.param(ContainerFormat.TAR, _tar_of_noise(), id="tar"),
-        pytest.param(ContainerFormat.CPIO, _odc_cpio_of_noise(), id="cpio"),
+        pytest.param(ContainerFormat("cpio"), _odc_cpio_of_noise(), id="cpio"),
     ],
 )
 def test_a_failed_source_read_is_not_taken_for_no_archive_inside(

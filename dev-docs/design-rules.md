@@ -276,8 +276,9 @@ than with a diagnostic on every member.
   truncated (2026-09-23, PR 412).
 - A cut-short RAR5 extra area: the member still lists, but its stored bytes are checked
   against a surviving digest before any are returned (2026-09-22, PR 401).
-- The RAR5 encryption record stays fatal: a member shown as plaintext would be a wrong
-  answer (PR 371, `formats/rar.md` §6).
+- A member whose RAR5 encryption record cannot be read is listed as encrypted, never as
+  plaintext, its data is refused, and the listing ends in `CorruptionError` (maintainer,
+  2026-12-23, replacing PR 371, which refused the archive; `formats/rar.md` §6).
 - Salvage (2026-11-07, davi): "since the goal of salvage is to salvage as much as
   possible, a file under a wrong name is better than nothing." A member listed from a
   header that failed its CRC, once the next header confirms its sizes, is listed with
@@ -323,8 +324,11 @@ verified (DR-1 wins).
 
 **Rule.**
 - Leftover compressed input inside a member's declared data is a `CorruptionError` by
-  default. rapidgzip on a DEFLATE member is the one exception, for a long second stream
-  (DR-5a).
+  default. rapidgzip on a DEFLATE member lets a long second stream through (DR-5a).
+  Bytes that a known writer leaves and that can hold nothing else are part of the data's
+  end: one zero byte after LZMA data with no end marker, which 7-Zip's encoder sometimes
+  writes, and one more zero literal after an Implode member (agent decision, PR #2368,
+  2026-12-24).
 - Bytes after the end of an archive or stream are reported as `ARCHIVE_TRAILING_DATA`: a
   warning by default, refused under strict.
 - Zero padding is silent.
@@ -960,7 +964,7 @@ the rulings above.
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
 
-Public docs: `docs/how-it-is-built.md` §Versioning and stability.
+Public docs: `docs/versioning.md`.
 
 **Why.** 1.0 waits until early users have run archivey for a while (maintainer,
 2026-10-21), so those users are who the 0.x line serves. A warning release keeps their

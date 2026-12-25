@@ -32,6 +32,8 @@ src/archivey/
     ├── extraction.py    extraction coordinator
     ├── placements.py    which result owns each file a run wrote, by key and by file
     │                    identity (the coordinator's collision claims)
+    ├── spellings.py     which names the disk makes one entry, and the one spelling a run
+    │                    uses for each
     ├── bomb_tracker.py  decompression-bomb tracker: byte, ratio and entry-count limits
     ├── dry_run.py       the dry run's scratch tree, what it copies in from dest, and
     │                    its path translation
@@ -117,7 +119,9 @@ Three things about this path are worth knowing before you debug it:
   a caller-misuse fault cannot be produced by a translator that can only return archive
   errors. A wrong argument raises one of its two private subclasses, `_UsageTypeError`
   or `_UsageValueError`, which are also `TypeError` / `ValueError` (DR-15); mode misuse
-  and closed readers raise it plain.
+  and closed readers raise it plain. A plugin that breaks the plugin interface raises
+  `PluginError`, outside both; the check raises it unnamed, and the first translator
+  that knows the plugin names it (`internal/plugin_errors.py`).
 
 ---
 
@@ -136,13 +140,13 @@ Three things about this path are worth knowing before you debug it:
 | A codec in a package of its own (LZ4, mozlz4, Brotli, lzop, raw LZO1X, bzip3, Snappy; `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode) | `packages/archivey-compressors/`, `packages/archivey-legacy-formats/` (the handlers and decoders, `archivey-manifest.toml`, its tests) · `internal/format_table.py` `CORE_CODECS`, the rows with a `package` (what core keeps of it) · `internal/streams/codecs/codec_hints.py` (what core knows in code of a codec of its own packages: its library, the faster ones, its checks) · `internal/codec_adapter.py` `PackagedCodec` (the stand-in, and the package's codec in its place) |
 | A codec, or adding one | `streams/codecs/`: one `<name>_codec.py` per codec (`registry.py` lists them), its engine beside it (`<name>_decoder.py`, framing and resume helpers, the PPMd and rapidgzip child processes and workers), and the rapidgzip modules for the accelerator; which decoders run in a child and why: handbook [`topics/process-isolation.md`](topics/process-isolation.md); handbook [`formats/single-file.md`](formats/single-file.md) and the codec's own page |
 | archivey-speedups (Rust kernels) and their Python twins | `internal/kernels/` (the switch, `python/` twins, `rust.py` wrappers, `child.py` for `NATIVE_DECODERS`) · `packages/archivey-speedups/`; handbook [`topics/codec-kernels.md`](topics/codec-kernels.md) |
-| Seeking inside a compressed stream | `streams/decompressor_stream.py`; spec `seekable-decompressor-streams` |
+| Seeking inside a compressed stream | `streams/decompressor_stream.py`; [`topics/seeking.md`](topics/seeking.md) |
 | Stream wrapping / slicing / locking | `streams/streamtools/`; handbook [`topics/stream-ownership.md`](topics/stream-ownership.md); archived review `review/archive/2026-07-19-stream-layering/` |
 | Extraction safety, path traversal, symlinks | `internal/filters.py` + `internal/extraction.py`; a later member changing where an earlier link resolves: `internal/link_watch.py`; Windows paths past `MAX_PATH`: `internal/long_paths.py`; `dev-docs/threat-model.md` |
 | Verification levels, `verify()`, `verify_all()` | `internal/streams/verification.py` (proofs, level lock) · `streams/archive_stream.py` (level and ceiling) · `reader.py` (`ArchiveStream.verify`) · `base_reader.py` (`verify_all`); handbook [`topics/verification.md`](topics/verification.md) |
 | Decompression-bomb limits | `internal/bomb_tracker.py`; listing-side caps in `internal/listing_limits.py` |
 | Member names, encoding, bidi, cross-platform safety | `internal/naming.py`; ADRs 0013, 0017 |
-| The error hierarchy or a translation | `exceptions.py` + the backend's translator; spec `error-handling` |
+| The error hierarchy or a translation | `exceptions.py` + the backend's translator; [`topics/errors.md`](topics/errors.md) |
 | Warnings-as-data | `diagnostics.py` (public types) + `internal/diagnostics_collector.py` (emission) |
 | Cost or IO accounting | `cost.py` · `internal/measurement.py` (not public: harness, tests, CLI `--track-io`) · `streams/counting.py` |
 | Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; spec `reader-concurrency` |
@@ -154,7 +158,8 @@ Three things about this path are worth knowing before you debug it:
 | Test-suite leak oracle (live children, owning streams; pipe fds as context) | `tests/leak_oracle.py` (autouse plugin); `tests/test_leak_oracle.py` |
 | Whether cramjam or unpackio fits the codec or format layer | [Investigation](investigations/codec-libraries-cramjam-unpackio.md); `scripts/investigations/codec_libraries/` (parity, throughput, memory, packaging and saved repros) |
 | Should archivey use a Snappy package or compress-utils? | [`investigations/codec-libraries-snappy-compress-utils.md`](investigations/codec-libraries-snappy-compress-utils.md); `scripts/investigations/snappy_compress_utils/`: codec inventory, upstream test cross-reads, parity repros, bounded C API prototype, performance and packaging |
-| Snappy framed (`.sz`) reading; which raw backend (compress-utils, cramjam or pure Python) and CRC-32C is used | `packages/archivey-compressors/src/archivey_compressors/snappy_framed.py` (framing, Python CRC and decoder, re-check of native refusals), `snappy_worker.py` beside it (native packages and their selection, through `call.native(optional=True)`), `snappy_codec.py` (the handler); [`investigations/snappy-framing-backends.md`](investigations/snappy-framing-backends.md); `scripts/investigations/snappy_framing/` (differential fuzzing, comparison) |
+| Snappy framed (`.sz`) reading; which raw backend (compress-utils, cramjam, archivey-speedups or pure Python) and CRC-32C is used | `packages/archivey-compressors/src/archivey_compressors/snappy_framed.py` (framing, Python CRC and decoder, re-check of native refusals), `snappy_worker.py` beside it (native packages and their selection, through `call.native(optional=True)`), `snappy_codec.py` (the handler); [`investigations/snappy-framing-backends.md`](investigations/snappy-framing-backends.md); `scripts/investigations/snappy_framing/` (differential fuzzing, comparison) |
+| How `fallback_encoding="auto"` guesses a code page, how often it is right, and why it is opt-in | `src/archivey/internal/name_encoding.py`; [`investigations/name-encoding-guess.md`](investigations/name-encoding-guess.md); `scripts/investigations/name_encoding/` (corpus builder, detectors, evaluation) |
 | Why compress-utils and not python-lzo for LZO1X, and why other end-marker lengths are refused | [`investigations/lzo-compress-utils-vs-python-lzo.md`](investigations/lzo-compress-utils-vs-python-lzo.md); `scripts/investigations/lzo_compress_utils/compare.py`: differential fuzz and speed |
 | Whether rapidgzip still crashes in-process, so whether its child process is still needed | `scripts/investigations/accelerator_crash_search.py` (in-process decodes of damaged input in a watched process, crashes by signature, known ones listed); `.github/workflows/accelerator-crash-search.yml` (monthly and after a merge that changes the lockfile, not required) |
 | Why an xdist worker died silently in a rapidgzip cut-stream test; stress the child-process path | `scripts/investigations/rapidgzip_resume_stress.py` (named scenarios, per-test stall stacks of the worker and its children); `.github/workflows/rapidgzip-resume-stress.yml` (not required); [`investigations/rapidgzip-worker-deaths.md`](investigations/rapidgzip-worker-deaths.md) |

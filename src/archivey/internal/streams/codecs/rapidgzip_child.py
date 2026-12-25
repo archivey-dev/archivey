@@ -53,12 +53,17 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    PluginError,
     ReadError,
     ResourceLimitError,
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.caller_stop import CallerStop, as_raised_to_caller
+from archivey.internal.caller_stop import (
+    CallerStop,
+    as_raised_to_caller,
+    is_interrupt,
+)
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import mark_callers_source
 from archivey.internal.streams.child_process import (
@@ -1091,7 +1096,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         try:
             offsets = self.block_offsets()
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - None decodes from the start, the full check
             return None
@@ -1114,7 +1119,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 if not data:
                     break
                 window += data
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - as above
             window = bytearray()
@@ -1150,6 +1155,11 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         # A caller's stop too: the next read must start where this one did.
         except (Exception, CallerStop):
             self._rewind_after_failed_read(start)
+            raise
+        except BaseException:
+            # An interrupt once the reply was in: the child has moved on, and nothing
+            # tells how much of its output this read had taken.
+            self._abandon()
             raise
         if self._noted:
             self._report_noted()
@@ -1279,14 +1289,17 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         payload = bytes([whence])
         try:
             position, _ = self._call(SEEK, offset, payload)
-        except BaseException:
+            self._drop_buffer()
+            self._sequential = False
+            self._pos = position
+            self._moved_to(position)
+        except BaseException as exc:
+            if self._death is None and is_interrupt(exc):
+                # The child moved, or not: its position is not known here.
+                self._abandon()
             if self._death is not None:
                 self._pos = None
             raise
-        self._drop_buffer()
-        self._sequential = False
-        self._pos = position
-        self._moved_to(position)
         if self._noted:
             self._report_noted()
         return position
@@ -1320,7 +1333,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         try:
             value, _ = self._call(RESUME, target, keep_parked=True)
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - a diagnostic probe never breaks a read
             return None
@@ -1340,7 +1353,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         try:
             value, _ = self._call(TELL_COMPRESSED, keep_parked=True)
-        except (ArchiveyError, ArchiveyUsageError, OSError, MemoryError):
+        except (ArchiveyError, ArchiveyUsageError, PluginError, OSError, MemoryError):
             raise
         except Exception:  # noqa: BLE001 - a probe; None leaves the caller's check as it was
             return None
@@ -1365,7 +1378,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         if self._death is None and self._proc is not None:
             try:
                 self._known_offsets = self._offsets(OFFSETS_AVAILABLE)
-            except ArchiveyUsageError:
+            except (ArchiveyUsageError, PluginError):
                 raise
             except Exception:  # noqa: BLE001, S110 - the last index sent is still true
                 pass

@@ -38,6 +38,7 @@ from archivey import (
 from archivey.cli.version_report import _provider_lines
 from archivey.config import ProcessIsolation
 from archivey.core import list_known_formats, list_supported_formats
+from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -732,6 +733,22 @@ def test_providers_changes_no_availability(site: Path) -> None:
     for fmt in list_known_formats():
         assert format_availability(fmt, config=barred) == format_availability(fmt)
     assert list_supported_formats(config=barred) == list_supported_formats()
+
+
+@requires("archivey_legacy_formats")
+@pytest.mark.usefixtures("method_hint")
+def test_a_bug_in_the_package_s_method_names_the_package(site: Path) -> None:
+    """A method's handler has no stream format to look its package up by."""
+    broken = """
+class Shrink(ShrinkHandler):
+    def decompressor(self, call):
+        return None
+"""
+    modules = {"toz_plugin/shrink.py": METHOD.partition("\n\n\n")[0] + "\n\n" + broken}
+    _install(site, _package(METHOD_MANIFEST, more=modules))
+    with open_archive(_zip()) as archive, pytest.raises(PluginError) as info:
+        archive.read("a.txt")
+    assert (info.value.plugin, info.value.provider) == ("Shrink", OWNER)
 
 
 @pytest.mark.usefixtures("method_hint")

@@ -11,8 +11,7 @@ Callers read the collected records from ``reader.diagnostics``, a stream's
 :class:`MemberListReport`. A raised record is on the error, as
 ``DiagnosticRaisedError.diagnostic``.
 
-See ``openspec/specs/diagnostics`` (and the ``diagnostics-warnings-as-data`` change)
-for the lifecycle, retention, and policy contracts.
+``dev-docs/topics/diagnostics.md`` has the lifecycle, retention and policy contracts.
 
 Layout of this module:
 
@@ -183,7 +182,8 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     ``tar czf a.tar.gz .`` writes, or for a directory gaining its trailing ``/``."""
     MEMBER_NAME_FALLBACK_ENCODING = "member_name_fallback_encoding"
     """A member's name declares no encoding its bytes fit and is not valid UTF-8, so
-    the fallback decoded it: ``ArchiveyConfig.fallback_encoding``, or the format's own
+    the fallback decoded it: ``ArchiveyConfig.fallback_encoding`` (the code page
+    guessed, with ``"auto"``), or the format's own
     (cp437 for ZIP, surrogate escapes for most others). A different
     ``fallback_encoding`` could change the name; the context names the codec used."""
     MEMBER_NAME_ENCODING_MISMATCH = "member_name_encoding_mismatch"
@@ -381,9 +381,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
     and over HTTP so does an answer that names another size, longer included. Over HTTP
     it is recorded when the server, asked for the size, sends no ``ETag`` or
-    ``Last-Modified``, or redirects. An ``OpenFile`` with ``compression=`` records it
-    too: it is read through fsspec's decompressing file, and archivey checks nothing
-    about the object. Advisory: it
+    ``Last-Modified``, or redirects. On S3 and Google Cloud Storage each request is held
+    to the version seen at open, so it is recorded only when the store or the installed
+    ``s3fs`` or ``gcsfs`` cannot tell that version. An ``OpenFile`` with
+    ``compression=`` records it too: it is read through fsspec's decompressing file, and
+    archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
     MEMBER_PATH_REFUSED = "member_path_refused"
     """A member is left out of an ``archivey://`` file system's tree
@@ -431,17 +433,26 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     listing, in place of ``MEMBER_FOUND_BY_SCAN``. Salvage only."""
     MEMBER_HIDDEN = "member_hidden"
     """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member of an
-    archive that reads whole without it: its header is in the file, but the archive's
-    own index leaves it out, so the format's usual tools do not show it. For a ZIP, a
-    local header no entry of the central directory points at: an archive with another
-    one appended to it, or an entry a tool deleted from the directory alone. The
-    context (``SalvageScanContext``, ``method="unlisted_header"``) says where the
-    header is. In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since
-    the damage may be why nothing lists the member. Reported once per member, at
-    listing. Salvage only."""
+    archive whose listing is whole without it: its header is in the file, but the
+    archive's own index does not give it, so the format's usual tools do not show it.
+    The context (``SalvageScanContext``) says where the header is, and its ``method``
+    which kind this is. For a ZIP:
+
+    - ``"unlisted_header"``: a local header no entry of the central directory points
+      at, as in an archive with another one appended to it, or after a tool deleted an
+      entry from the directory alone;
+    - ``"second_copy"``: the local header of a listed member, which disagrees with the
+      member's directory entry.
+
+    In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since the damage
+    may be why the index does not give the member. Damaged means that the listing
+    without salvage raises, or that a listed member's own header cannot be read. A
+    CRC-32 or size that only a read of the data checks does not count, so this code
+    does not say that every listed member reads. Reported once per member, at listing.
+    Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
-    # the placement clause in ``openspec/specs/diagnostics``.
+    # "When to add a code" in ``dev-docs/topics/diagnostics.md``.
 
     @property
     def group(self) -> DiagnosticGroup:
@@ -612,13 +623,14 @@ class NameEncodingContext(_JsonSafeContext):
 
     ``fallback_encoding`` is the codec of the decode that gave ``member_name``, and
     the member's ``name_encoding``: the caller's
-    ``ArchiveyConfig.fallback_encoding`` or the format's own fallback, such as
+    ``ArchiveyConfig.fallback_encoding``, the codec guessed under
+    ``fallback_encoding="auto"``, or the format's own fallback, such as
     ``"cp437"`` for ZIP, or ``"surrogateescape"`` when each byte that is not UTF-8 was
     kept as a lone surrogate. Where a format decodes a path one component at a time
     (ISO, XAR), it is the codec of the deepest component a fallback decoded, which
     the joined bytes need not decode with. It is empty when no decode of the stored
     bytes produced the name: ISO takes a Rock Ridge name that is not UTF-8 from the
-    file's Joliet record instead, unless a ``fallback_encoding`` is set.
+    file's Joliet record instead, unless ``fallback_encoding`` names a codec.
 
     ``raw_name_base64`` is the member's ``raw_name``, the name as stored, kept as
     evidence. A format may decode other bytes than these: RPM decodes its payload's
@@ -683,7 +695,7 @@ class UnusedArgumentContext(_JsonSafeContext):
     """An explicit argument the resolved backend cannot act on, accepted anyway.
 
     Carries no argument *value*: the password variant must never surface candidates
-    (``diagnostics`` §"No diagnostic surface SHALL contain passwords"), and the count
+    (``dev-docs/topics/diagnostics.md``, Guarantees), and the count
     would leak a little of the same thing.
     """
 
@@ -837,7 +849,8 @@ class ArchiveEofContext(_JsonSafeContext):
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
       end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
-      signature the header places after it is skipped), ``"xar"`` for the furthest byte
+      signature the header places after it is skipped, and so is the rest of a Windows
+      program the cabinet is stored in), ``"xar"`` for the furthest byte
       a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is
       skipped) and ``"dmg"`` for the end of an encrypted DMG image's last
       encrypted block; a format plugin names its own format. ``observed_bytes`` is that
@@ -918,7 +931,7 @@ class ArchiveStructureContext(_JsonSafeContext):
     """A structure of a disk image or archive that is damaged or disagrees with
     another, which the read worked around (``ARCHIVE_STRUCTURE_INCONSISTENT``).
 
-    ``format`` is ``"dmg"`` or ``"7z"``. ``structure`` names it:
+    ``format`` is ``"dmg"``, ``"7z"`` or ``"zip"``. ``structure`` names it:
 
     - ``"code_signature"``: the UDIF code signature's range is outside the file or
       overlaps another structure. It is ignored; ``offset`` is where it says it starts.
@@ -950,6 +963,15 @@ class ArchiveStructureContext(_JsonSafeContext):
     - ``"folder_thread"``: HFS+ folders whose thread record is missing, unreadable, or
       names another parent or name than the folder record. Reported once per volume; the folder
       records decide the paths, and ``offset`` is the first such folder's catalog id.
+    - ``"end_record"`` (ZIP): the file holds two usable end of central directory
+      records, one inside the other's archive comment, so two tools can list
+      different members. ``offset`` is the one not used.
+    - ``"directory"`` (ZIP): the end record's offset points at one central directory,
+      and another ends right before the end record. The second is used, as ``unzip``
+      uses it; ``offset`` is the first.
+    - ``"zip64_end_record"`` (ZIP): the ZIP64 end record and the end record give
+      different directories or entry counts, although the end record does not defer to
+      the ZIP64 one. The ZIP64 values are used; ``offset`` is the end record.
     - ``"start_header"`` (7z): the start header is zero, as 7-Zip leaves it when a
       write stops before it fills it in, so the end header was found by its position,
       as 7-Zip finds it: from the last pair of its first two bytes in the file's last
@@ -1179,6 +1201,11 @@ class HeaderAmbiguityContext(_JsonSafeContext):
       field anyway lists another size or reads other bytes. ``field`` is the first
       value that differs: ``"uncompressed size"``, ``"compressed size"`` or
       ``"local header offset"``.
+    - ``"unicode_path"`` (ZIP): a central directory entry has an Info-ZIP Unicode Path
+      extra field that readers resolve to different names: it has an unknown version,
+      comes twice with two names, sits beside the UTF-8 flag with another name, or
+      gives an ASCII name other than the stored one. A writer adds one, for a name
+      that is not ASCII. ``field`` is ``"name"``.
 
     ``field`` is the PAX keyword (the header field's name for ``"field_tail"``,
     ``"size"`` for ``"size_on_no_data"``, ``"chksum"`` for ``"signed_checksum"`` and
@@ -1213,6 +1240,7 @@ class HeaderAmbiguityContext(_JsonSafeContext):
         "newline_in_value",
         "copies_differ",
         "zip64_unused",
+        "unicode_path",
     ] = "repeated"
     field: str = ""
     more_fields: int = 0
@@ -1357,8 +1385,8 @@ class LocalHeaderContext(_JsonSafeContext):
     """A ZIP member's local header disagrees with its central directory entry, and the
     member is read anyway.
 
-    ``field`` says on what. ``"name"``, ``"method"`` and ``"offset"`` come with
-    ``MEMBER_LOCAL_HEADER_DIFFERS``, ``"crc32"`` with ``MEMBER_LOCAL_CRC_USED``.
+    ``field`` says on what. ``"name"``, ``"method"``, ``"offset"`` and ``"size"`` come
+    with ``MEMBER_LOCAL_HEADER_DIFFERS``, ``"crc32"`` with ``MEMBER_LOCAL_CRC_USED``.
 
     ``"name"``: the local header stores other name bytes (``local_raw_name_base64``),
     such as another code page or ``\\`` for ``/``. The member keeps the central
@@ -1379,6 +1407,11 @@ class LocalHeaderContext(_JsonSafeContext):
     checked as for any member (by its CRC-32, or by its HMAC for a WinZip AE-2
     member). ``STRICT`` refuses the member.
 
+    ``"size"``: the local header gives other sizes than the directory, and no data
+    descriptor defers them. The directory's sizes are used, so a tool that trusts the
+    local header reads more or fewer bytes; ``STRICT`` refuses the member. A read from
+    a pipe has only the local sizes, and fails.
+
     ``"crc32"``: the central directory stores CRC-32 0 and the local header a non-zero
     value (``local_crc32``). The data is checked against the local value, as unzip
     checks it, and ``hashes`` holds it. Every Adobe AIR package stores
@@ -1389,7 +1422,7 @@ class LocalHeaderContext(_JsonSafeContext):
     archive_name: str | None = None
     member_name: str = ""
     member_id: int | None = None
-    field: Literal["name", "method", "crc32", "offset"] = "name"
+    field: Literal["name", "method", "crc32", "offset", "size"] = "name"
     local_raw_name_base64: str | None = None
     local_crc32: int | None = None
     local_method: int | None = None
@@ -1549,10 +1582,11 @@ class NameDuplicateContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
-    way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
+    meaning to a repeated name (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
-    compared after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). A XAR's
+    names are compared after normalization, as the listing presents them, and a
+    cabinet's by their stored bytes. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.
@@ -1657,7 +1691,12 @@ class SalvageScanContext(_JsonSafeContext):
       decode (``RegionSkippedContext`` with ``reason="undecodable"``);
     - ``"unlisted_header"`` (``MEMBER_HIDDEN``): the same search as
       ``"header_search"``, over the bytes of an undamaged archive that nothing it lists
-      accounts for (for ZIP, a local header the central directory leaves out).
+      accounts for (for ZIP, a local header the central directory leaves out);
+    - ``"second_copy"``: the archive describes the member's data twice, and the copy
+      that decides the listed member disagrees with this one (for ZIP, a local header
+      whose name, sizes, CRC-32 or encryption differ from its central directory
+      entry's). Both are listed. ``MEMBER_HIDDEN``, or
+      ``MEMBER_FOUND_BY_SCAN`` in a damaged archive (as ``MEMBER_HIDDEN`` defines it).
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1674,7 +1713,8 @@ class SalvageScanContext(_JsonSafeContext):
     then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end. For ZIP, whose headers carry no check, it is
+    checks, or is the format's clean end, and for a ``"second_copy"``, whose data the
+    listed copy places. For ZIP, whose headers carry no check, it is
     ``True`` when a ZIP record follows the member's data, when the data ends exactly
     where the searched bytes do, or when stored data matches its CRC-32. A format whose
     headers carry a 32-bit check confirms a header by that check alone: RAR5 by its
@@ -1709,6 +1749,7 @@ class SalvageScanContext(_JsonSafeContext):
         "next_volume",
         "stream_segment",
         "unlisted_header",
+        "second_copy",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
@@ -1967,8 +2008,8 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
-- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and ``diagnostics`` forbids
-  treating zero members as an error.
+- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and no check can tell an empty
+  TAR from a file of zeros (ADR 0015).
 - ``ENCODING_ARGUMENT_UNUSED`` / ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
   pipeline that speculatively passes a password to every call would otherwise raise on
   every unencrypted archive.
@@ -2051,8 +2092,8 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
-  repeated name only in a format with no way to repeat one (CAB), where no writer
-  makes the shape (maintainer, 2026-11-11).
+  repeated name only in a format that gives one no meaning (CAB, XAR), where no known
+  writer makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``MEMBER_HIDDEN``,
   ``ARCHIVE_REGION_SKIPPED`` and ``SALVAGE_UNAVAILABLE`` — recorded only when the caller
   turned salvage on, which lists past damage, and what an index leaves out, on purpose.
@@ -2076,7 +2117,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.SALVAGE_UNAVAILABLE,
     }
 )
-"""Codes whose log record is INFO rather than WARNING (``logging`` spec).
+"""Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of
@@ -2122,11 +2163,15 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                         "header_repair",
                         "next_volume",
                         "stream_segment",
+                        "second_copy",
                     }
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
-            DiagnosticCode.MEMBER_HIDDEN: ("method", frozenset({"unlisted_header"})),
+            DiagnosticCode.MEMBER_HIDDEN: (
+                "method",
+                frozenset({"unlisted_header", "second_copy"}),
+            ),
             DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
                 "argument",
                 frozenset({"encoding"}),
@@ -2168,7 +2213,7 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             ),
             DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS: (
                 "field",
-                frozenset({"name", "method", "offset"}),
+                frozenset({"name", "method", "offset", "size"}),
             ),
             DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING: (
                 "declared_encoding",

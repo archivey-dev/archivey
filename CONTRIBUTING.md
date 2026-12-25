@@ -225,9 +225,8 @@ Commits, where `fix` means a patch and `feat` a minor. Here the public API file 
 `needs-minor` label decide ([Cutting a release](#cutting-a-release)), and some features
 ship in a patch. (Maintainer, 2026-12-24.)
 
-The squash commit on `main` takes the title. When the pull request has a single commit,
-GitHub takes that commit's subject instead, so give that commit the same title. A new
-title does not reach a commit the merge queue has already built.
+The squash commit on `main` takes the title. A new title does not reach a commit the
+merge queue has already built.
 
 The PR dashboard checks every open pull request (`scripts/review/pr_title.py`, which you
 can run on a title first). A bad title gets a failed `PR title` status and waits at
@@ -252,7 +251,7 @@ conflict on it. The release PR does the final
 pass (triage, order, wording), so each entry is an organized list at release time.
 
 Whether a release can be a patch follows
-[`docs/how-it-is-built.md`](docs/how-it-is-built.md) §Versioning and stability, and
+[`docs/versioning.md`](docs/versioning.md), and
 `scripts/release/release.py notes` answers it from two sources:
 
 - **`dev-docs/api-surface.txt`** lists the public API one line per item: the public
@@ -280,7 +279,7 @@ Whether a release can be a patch follows
   below, not a number.
 - **Zero-dependency core.** The core (incl. native 7z read + RAR metadata) imports no
   third-party packages. Everything else is an optional extra (see
-  `openspec/specs/packaging-and-extras/spec.md`). Don't add a runtime dependency to the
+  `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the
   core.
 - **Format packages.** A format under `packages/` (RPM, CAB and others) is a plugin of
   archivey's own: it imports archivey's public names only. `uv sync --extra all`
@@ -514,8 +513,8 @@ maintainer.
   exception translator is exercised.
 - **Use the declarative corpus.** Tests are driven by API-agnostic archive specs +
   expected data (generated on demand and cached); cross-validate against the `py7zr` /
-  `rarfile` / frozen-DEV oracles where applicable (see
-  `openspec/specs/testing-contract/spec.md`).
+  `rarfile` / standard-library oracles where applicable. What the suite must cover is in
+  [`dev-docs/topics/testing.md`](dev-docs/topics/testing.md).
 - **Fixing a bug? Red–green TDD.** First write a test that **reproduces** the bug and
   **fails**; then make it pass with the fix. The failing test is the proof the bug
   existed and that you fixed *that* bug.

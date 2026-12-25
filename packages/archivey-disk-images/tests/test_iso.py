@@ -660,7 +660,7 @@ def test_max_metadata_bytes_is_one_budget_for_the_whole_image() -> None:
 
 def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
     # A genuine OSError (missing file) is unrelated to ISO decoding and must propagate
-    # unchanged, not be reclassified as CorruptionError (error-handling spec).
+    # unchanged, not be reclassified as CorruptionError (topics/errors.md).
     missing = tmp_path / "does-not-exist.iso"
     with pytest.raises(FileNotFoundError):
         open_archive(missing, format=ISO)
@@ -3174,3 +3174,36 @@ def test_an_interleaved_section_refuses_the_whole_multi_extent_file() -> None:
         assert member.size == 2 * _BLOCK
         with pytest.raises(UnsupportedFeatureError, match="interleaved"):
             reader.read(member)
+
+
+def test_an_iso_lists_guessed_names_and_link_targets() -> None:
+    pytest.importorskip("pycdlib")
+    text = "日本語の説明書.txt"
+    raw = text.encode("cp932")
+    placeholder = "X" * len(raw)
+
+    def populate(iso: Any) -> None:
+        iso.add_fp(io.BytesIO(b"x"), 1, "/A.TXT;1", rr_name=placeholder)
+        iso.add_symlink("/L.;1", "link", placeholder)
+        iso.add_symlink("/M.;1", "absolute", "/" + placeholder)
+        iso.add_symlink("/N.;1", "outside", "../gone/" + placeholder)
+
+    data = _build_rr_iso(populate).replace(placeholder.encode(), raw)
+    with open_archive(
+        io.BytesIO(data), config=ArchiveyConfig(fallback_encoding="auto")
+    ) as reader:
+        members = {m.name: m for m in reader.members()}
+    assert members[text].name_encoding == "cp932"
+    assert members["link"].link_target == text
+    assert members["absolute"].link_target == "/" + text
+    assert members["outside"].link_target == "../gone/" + text
+
+
+def test_an_iso_takes_the_joliet_name_before_a_guess() -> None:
+    pytest.importorskip("pycdlib")
+    data = _latin1_names_with_joliet_image()
+    listed = []
+    for config in (ArchiveyConfig(fallback_encoding="auto"), ArchiveyConfig()):
+        with open_archive(io.BytesIO(data), config=config) as reader:
+            listed.append({(m.name, m.name_encoding) for m in reader.members()})
+    assert listed[0] == listed[1]

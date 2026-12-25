@@ -41,7 +41,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
-    from archivey.formats import ReaderContext
     from archivey.internal.base_reader import BaseArchiveReader
 
 # How many archives deep a nest may go below its outermost archive, both kinds of
@@ -113,14 +112,6 @@ def _stricter_ratio(a: float | None, b: float | None) -> float | None:
     if b is None:
         return a
     return min(a, b)
-
-
-def refusal_stamp_of(context: ReaderContext) -> object | None:
-    """The refusal stamp of the reader a format reader's ``context`` belongs to
-    (:attr:`NestDraws.refusal_stamp`), for a limit the format checks itself:
-    ``None`` for a context no reader built."""
-    nest = context._nest
-    return None if nest is None else nest.refusal_stamp
 
 
 def _nest_error(message: str, stamp: object) -> Exception:

@@ -13,6 +13,7 @@ import tarfile
 import zipfile
 import zlib
 from pathlib import Path
+from random import Random
 from typing import BinaryIO, cast
 
 import pytest
@@ -39,8 +40,14 @@ from archivey.internal.streams.decompressor_stream import DataAfterEndError
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.types import MemberType
 from tests.conftest import requires
-from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, SizedNonSeekable
+from tests.streams_util import (
+    FailsOnce,
+    NonSeekableBytesIO,
+    ShortReadBytesIO,
+    SizedNonSeekable,
+)
 from tests.test_audit_tar_streams import _TRAILER, _gnu_sparse
+from tests.zipcrypto import build_zipcrypto_zip
 
 _MIB = 2**20
 
@@ -851,3 +858,22 @@ def test_a_members_list_still_reports_an_unmatched_entry_under_unlimited(
         )
     assert report.diagnostics.counts[DiagnosticCode.MEMBER_SELECTOR_UNMATCHED] == 1
     assert (tmp_path / "out" / "zeros").stat().st_size == 1024
+
+
+def test_a_seek_that_raised_part_way_leaves_tell_where_the_next_read_starts() -> None:
+    """A forward seek in a stored ZipCrypto member decrypts what it skips, so a source
+    error can stop it with the decryptor already moved. ``tell()`` follows it."""
+    data = Random(3).randbytes(600_000)
+    source = FailsOnce(
+        build_zipcrypto_zip(b"pw", b"member.bin", data, compression=zipfile.ZIP_STORED)
+    )
+    with (
+        open_archive(source, password=b"pw", seekable_members=True) as reader,
+        reader.open("member.bin") as stream,
+    ):
+        assert stream.read(100) == data[:100]
+        source.arm(at=400_000)
+        with pytest.raises(OSError, match="failed once"):
+            stream.seek(500_000)
+        at = stream.tell()
+        assert stream.read(50) == data[at : at + 50]

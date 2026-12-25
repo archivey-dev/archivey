@@ -19,6 +19,7 @@ import archivey
 from archivey import (
     ArchiveyConfig,
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
@@ -1438,15 +1439,38 @@ def test_a_name_listed_three_times_keeps_the_last_current() -> None:
     ]
 
 
-def test_a_name_listed_twice_after_normalization_is_reported() -> None:
-    # Names are compared as the listing presents them: "a\\b" and "a/b" are one.
+def test_two_spellings_of_one_name_are_an_ordinary_duplicate() -> None:
+    # Microsoft's Visual C++ 2010 installer lists one file so. Only the same stored
+    # bytes are what no writer makes, so STRICT reads this cabinet.
     raw = write_cab(
-        [CabFile("a\\b", b"one"), CabFile("a/b", b"two")], [CabFolder("none")]
+        [
+            CabFile(".\\.\\.\\UiInfo.xml", b"one"),
+            CabFile(".\\.\\.\\.\\UiInfo.xml", b"two"),
+        ],
+        [CabFolder("none")],
+    )
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), config=strict) as reader:
+        earlier, later = reader.members()
+        assert reader.read("UiInfo.xml") == b"two"
+    assert [m.name for m in (earlier, later)] == ["UiInfo.xml"] * 2
+    assert (earlier.is_current, later.is_current) == (False, True)
+    assert [d.code for d in later.diagnostics] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
+
+
+def test_a_stored_name_repeated_past_another_spelling_is_reported() -> None:
+    # The entry between the two has the same name in the listing, not in the table.
+    raw = write_cab(
+        [CabFile("a\\b", b"1"), CabFile("a/b", b"2"), CabFile("a\\b", b"3")],
+        [CabFolder("none")],
     )
     with open_archive(io.BytesIO(raw)) as reader:
-        (_, later) = reader.members()
-    assert DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED in [
-        d.code for d in later.diagnostics
+        members = reader.members()
+    unexpected = DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED
+    assert [unexpected in [d.code for d in m.diagnostics] for m in members] == [
+        False,
+        False,
+        True,
     ]
 
 
@@ -2079,3 +2103,55 @@ def test_an_lzx_folder_with_no_block_left_is_truncated() -> None:
         pytest.raises(TruncatedError, match="ends inside folder 0"),
     ):
         reader.read("a")
+
+
+def test_a_read_after_an_interrupted_lzx_decode_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interrupt stops the Python decoder with its state half written back, and a
+    cabinet has no checksum over the decoded data to catch what comes after."""
+    rng = random.Random(1)
+    words = [rng.randbytes(rng.randint(3, 9)) for _ in range(300)]
+    data = b"".join(rng.choice(words) for _ in range(20_000))[:90_000]
+    raw = write_cab([CabFile("a.bin", data)], [CabFolder("lzx", window_bits=16)])
+    use_python_twin(monkeypatch, "lzx")
+
+    real = lzx_decoder.LzxDecoder._slow_fill
+    calls = 0
+
+    def interrupted(
+        self: lzx_decoder.LzxDecoder, bits: int, nbits: int, buf: bytearray, pos: int
+    ) -> tuple[int, int, bytearray, int]:
+        # The signal arrives while the hot loop refills its bits.
+        nonlocal calls
+        calls += 1
+        filled = real(self, bits, nbits, buf, pos)
+        if calls == 1:
+            raise KeyboardInterrupt
+        return filled
+
+    with (
+        open_archive(io.BytesIO(raw), seekable_members=True) as archive,
+        archive.open("a.bin") as stream,
+    ):
+        assert stream.read(1000) == data[:1000]
+        monkeypatch.setattr(lzx_decoder.LzxDecoder, "_slow_fill", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            stream.read()
+        # What was decoded before the interrupt is still there, and nothing after it.
+        assert stream.read(20_000) == data[1000:21_000]
+        for n in (20_000, -1):
+            with pytest.raises(ArchiveyUsageError, match="interrupted"):
+                stream.read(n)
+        # A seek back opens the folder again, with a new decoder.
+        stream.seek(0)
+        assert stream.read() == data
+
+
+def test_a_cabinet_lists_guessed_names() -> None:
+    path = LIBARCHIVE / "test_read_format_cab_filename_cp932.cab"
+    with open_archive(path, config=ArchiveyConfig(fallback_encoding="auto")) as reader:
+        assert [m.name for m in reader.members()] == [
+            "表だよ/漢字.txt",
+            "表だよ/一覧表.txt",
+        ]

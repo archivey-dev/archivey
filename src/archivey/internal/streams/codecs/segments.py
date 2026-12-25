@@ -42,15 +42,17 @@ state cannot be kept or copied.
 (bzip2 one block at a time), never an accelerator, which decodes a whole stream from
 its start; ``process_isolation`` applies as for any decode.
 
-**Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`) and xz (:data:`XZ_SEGMENTS`). xz stores
-where its units start: a codec that does (:class:`StructuredCodec`) is asked first for
-the unit after the failed one (the xz index), and that unit is trial-decoded as a found
-candidate is; when it fails, the jump is dropped and the search runs from the failed
-unit (design §2, step 1). The same structure gives a segment's ``decoded_start``
-(design §4): an index whose CRC-32 passes and whose stream header lies where its sizes
-put it, or the failed block's header sizes when they land on the segment found. A size
-no check covers is never an offset. Codecs whose structure is only a hint (BGZF, lzip,
-zstd) come with their own PRs.
+**Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`), xz (:data:`XZ_SEGMENTS`), gzip
+(:mod:`.gzip_segments`: its members, those of BGZF and mgzip included), lzip
+(:mod:`.lzip_segments`), zstd (:mod:`.zstd_segments`) and LZ4
+(:mod:`.lz4_segments`). xz stores where its units
+start: a codec that does (:class:`StructuredCodec`) is asked first for the unit after
+the failed one (the xz index), and that unit is trial-decoded as a found candidate is;
+when it fails, the jump is dropped and the search runs from the failed unit (design §2,
+step 1). The same structure gives a segment's ``decoded_start`` (design §4): an index
+whose CRC-32 passes and whose stream header lies where its sizes put it, or the failed
+block's header sizes when they land on the segment found. A size no check covers is
+never an offset.
 """
 
 from __future__ import annotations
@@ -63,12 +65,17 @@ from collections.abc import Callable, Hashable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, cast, runtime_checkable
 
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.overrides import override
 from archivey.internal.salvage import ARCHIVE_LAYER, WINDOW_SIZE
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.internal.streams.codecs.base import CodecParams
+from archivey.internal.streams.codecs.base import CodecParams, StreamCodec
 from archivey.internal.streams.codecs.bzip2_blocks import (
     BLOCK_MAGIC,
     MARKER_BITS,
@@ -133,10 +140,10 @@ _FIRST_WINDOW = 1 << 10
 # The input a trial decode is fed first, and the most one call is fed: each call
 # after the first doubles it. A false candidate usually fails in its first bytes
 # (``bz2`` refuses its tables), so a trial charges the search budget little for it.
-_TRIAL_FIRST_CHUNK = 1 << 10
+TRIAL_FIRST_CHUNK = 1 << 10
 # The read buffer of a segment's view of the codec input (``open_segment``).
-_READ_BUFFER = 8 << 10
-_TRIAL_CHUNK = 64 << 10
+READ_BUFFER = 8 << 10
+TRIAL_CHUNK = 64 << 10
 # The pure check of a block header (``_plausible_block``) reads this much first, and
 # at most ``_HEADER_CHECK_MAX``.
 _HEADER_CHECK_FIRST = 32
@@ -145,10 +152,11 @@ _HEADER_CHECK_MAX = 40 << 10
 # header checks read, the input they are fed, and a share for each decoder built
 # (``_DECODER_WORK`` in process, ``_ISOLATED_DECODER_WORK`` in a child process under
 # ``process_isolation``, whose round trips cost about 60 ms a decoder) stay within
-# ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder examined, plus
-# ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block fed whole, before the finder walks
-# its bytes). A trial that passes starts a segment: its input is a real block, which
-# no later search reads again, and its output counts through ``draw``.
+# ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder examined or a structure step
+# passed over with a failed trial, plus ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block
+# fed whole, before the finder walks its bytes). A trial that passes starts a segment:
+# its input is a real block, which no later search reads again, and its output counts
+# through ``draw``.
 _DECODER_WORK = 4 << 10
 _ISOLATED_DECODER_WORK = 64 << 10
 _TRIAL_WORK_PER_BYTE = 4
@@ -177,7 +185,9 @@ class StreamSegment:
     later unit's size is needed, it is read from that unit's own header). A segment
     runs on into the streams after that one, which the search did not read:
     the flags say nothing of them, and the segment's ``CheckedSpans`` (its
-    ``DecompressorStream.checked_spans``) cover only the output a check passed."""
+    ``DecompressorStream.checked_spans``) cover only the output a check passed.
+    ``trial_output``: the decoded bytes of its first unit, which the trial that found it
+    decoded and a read of the segment decodes again."""
 
     number: int
     compressed_start: int
@@ -185,6 +195,7 @@ class StreamSegment:
     decoded_start: int | None
     every_unit_checked: bool
     sizes_stored: bool
+    trial_output: int
 
 
 @dataclass(frozen=True)
@@ -193,12 +204,17 @@ class Trial:
     segment the candidate starts, when its first unit passed; ``None`` when it did not.
     ``fed`` is the input it read. ``limit_reached``: the search budget ran out before
     the unit ended. ``work``: what it cost, for the bound on failed trials' work
-    (``fed``, the bytes its header check read, and a share for each decoder built)."""
+    (``fed``, the bytes its header check read, and a share for each decoder built).
+    ``output``: the decoded bytes of the unit that passed.
+    ``failed``: where, inside the unit that failed, the part that failed starts, when a
+    structure step found it (an LZ4 frame's block); the bytes before it decoded."""
 
     start: tuple[int, Hashable] | None
     fed: int
     limit_reached: bool = False
     work: int = 0
+    output: int = 0
+    failed: int | None = None
 
 
 class SegmentCodec(Protocol):
@@ -269,12 +285,25 @@ class StructuredCodec(SegmentCodec, Protocol):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int, int], bool],
+        failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the unit the stream's structure puts after the unit that
         failed at ``failed_byte``, and the decoded offset the structure gives it;
         ``None`` when the structure does not say. ``memo`` is kept for the input's
         layer across its searches (``SalvageState.structures``): the structure is
-        read once there, not once per search."""
+        read once there, not once per search. ``failed_output``: the bytes the failed
+        unit handed out before it failed, as far as the caller knows (at least that
+        many), for a unit made of smaller ones (an LZ4 frame's blocks).
+        ``draw_again`` takes the place of ``draw`` for output the failed unit handed
+        out before, which the step decodes again.
+
+        A step that tries several units calls ``charge(work, start, end)`` after each
+        that failed, before it builds the next decoder: the trial's ``work``, and where
+        the unit it passed over starts and ends. ``False`` says the bound on failed
+        trials' work is spent, and the step stops. The ``work`` of the trial it returns
+        is what it has not charged."""
         ...
 
     def decoded_start(
@@ -303,6 +332,15 @@ class StructuredCodec(SegmentCodec, Protocol):
         ...
 
 
+def later_unit_damage(exc: UnsupportedFeatureError) -> CorruptionError:
+    """``exc``, which a unit after a damaged one raised, as damage: a unit whose header
+    was overwritten reads as one that asks for what archivey does not support, and the
+    search goes on at the next unit either way."""
+    damage = CorruptionError(exc.raw_message)
+    damage.__cause__ = exc
+    return damage
+
+
 def find_next_segment(
     state: SalvageState,
     codec: SegmentCodec,
@@ -315,6 +353,8 @@ def find_next_segment(
     draw: Callable[[int], None] | None = None,
     config: StreamConfig | None = None,
     failed_decoded: int | None = None,
+    failed_output: int = 0,
+    draw_again: Callable[[int], None] | None = None,
 ) -> StreamSegment | None:
     """The next segment of the codec's input after the unit that failed at
     ``after_bit``, or ``None`` when no unit passes before the input ends or the
@@ -326,7 +366,10 @@ def find_next_segment(
     stream's start is lost: the search starts at bit 0, and the region record at byte
     0. ``number`` is the number the segment found gets. ``draw`` counts a trial's
     output toward the listing's decoded bytes and may raise a limit error, which this
-    raises. ``config`` gives the trial its decoder limits and process isolation.
+    raises; ``draw_again`` (``draw`` when not given) counts output that the failed
+    unit's reader counted before, decoded again. ``config`` gives the trial its
+    decoder limits and process isolation.
+    ``failed_output``: the bytes that unit handed out (:meth:`StructuredCodec.jump`).
     ``failed_decoded``: the offset in the decoded stream where the failed unit's
     output starts, when known (``DecompressorStream.damaged_unit_offset`` plus the
     failed segment's ``decoded_start``); a codec whose units store their sizes turns
@@ -360,6 +403,10 @@ def find_next_segment(
             cause=cause,
         )
 
+    # The end of what a structure step passed over with its failed trials, which counts
+    # as examined once: the search that follows reads those bytes for headers.
+    passed_to = 0
+
     def pay(to: int) -> bool:
         """Count the bytes up to ``to`` as examined, within the budget; ``False`` when
         the budget stops short of it."""
@@ -369,7 +416,7 @@ def find_next_segment(
         left = state.remaining_bytes()
         reach = to if left is None else min(to, counted_to + left)
         state._examined(layer, counted_to, reach, volume_index)
-        state.segment_scanned += reach - counted_to
+        state.segment_scanned += max(0, reach - max(counted_to, passed_to))
         counted_to = reach
         return reach == to
 
@@ -383,9 +430,9 @@ def find_next_segment(
                 undecodable=codec.unit,
             )
 
-    def found(
-        compressed_start: int, token: Hashable, decoded: int | None
-    ) -> StreamSegment:
+    def found(trial: Trial, decoded: int | None) -> StreamSegment:
+        assert trial.start is not None
+        compressed_start, token = trial.start
         skipped(compressed_start)
         if decoded is None and isinstance(codec, StructuredCodec) and after_bit >= 0:
             decoded = codec.decoded_start(
@@ -401,7 +448,24 @@ def find_next_segment(
             decoded_start=decoded,
             every_unit_checked=checked,
             sizes_stored=sizes,
+            trial_output=trial.output,
         )
+
+    def overworked() -> bool:
+        """Whether failed trials cost more than the bytes searched allow."""
+        allowed = _TRIAL_WORK_PER_BYTE * state.segment_scanned
+        return state.trial_work > allowed + _TRIAL_WORK_ALLOWANCE
+
+    spent = False
+
+    def charge(work: int, start: int, end: int) -> bool:
+        """Count a structure step's failed trial (:meth:`StructuredCodec.jump`)."""
+        nonlocal spent, passed_to
+        state.trial_work += work
+        state.segment_scanned += max(0, end - max(start, passed_to))
+        passed_to = max(passed_to, end)
+        spent = overworked()
+        return not spent
 
     memo = state.structures.setdefault((layer, volume_index), {})
     if state.limit_reached:
@@ -414,14 +478,27 @@ def find_next_segment(
             draw=draw,
             config=config,
             memo=memo,
+            charge=charge,
+            failed_output=failed_output,
+            draw_again=draw_again or draw,
         )
         if jumped is not None:
             trial, decoded = jumped
             state.spend(trial.fed)
+            if trial.failed is not None:
+                # What the failed unit gave whole before this one was read.
+                failed_byte = trial.failed
+                counted_to = max(counted_to, failed_byte)
+                # Its first byte too: it may be the next unit's header, read as a part
+                # of the failed one that lost bytes.
+                cursor = max(cursor, 8 * failed_byte)
             if trial.start is not None:
-                return found(*trial.start, decoded)
+                return found(trial, decoded)
             if trial.limit_reached:
                 limit()
+                return None
+            if spent:
+                limit(_TRIAL_WORK_CAUSE)
                 return None
             state.trial_work += trial.work
     window = _FIRST_WINDOW
@@ -441,6 +518,10 @@ def find_next_segment(
             if not pay(bit // 8):
                 limit()
                 return None
+            # A structure step's failed trials, charged before any byte was searched.
+            if overworked():
+                limit(_TRIAL_WORK_CAUSE)
+                return None
             trial = codec.trial(
                 read_at,
                 bit,
@@ -452,13 +533,12 @@ def find_next_segment(
             )
             state.spend(trial.fed)
             if trial.start is not None:
-                return found(*trial.start, None)
+                return found(trial, None)
             if trial.limit_reached:
                 limit()
                 return None
             state.trial_work += trial.work
-            allowed = _TRIAL_WORK_PER_BYTE * state.segment_scanned
-            if state.trial_work > allowed + _TRIAL_WORK_ALLOWANCE:
+            if overworked():
                 limit(_TRIAL_WORK_CAUSE)
                 return None
         if not pay(scan_end):
@@ -490,6 +570,35 @@ def open_segment(
     return codec.open(
         source, segment, config, repeat_verdict=repeat_verdict, stamp=stamp
     )
+
+
+def segment_stream(
+    engine: Callable[[], BinaryIO],
+    codec: StreamCodec,
+    config: StreamConfig,
+    *,
+    repeat_verdict: bool,
+    stamp: Callable[[ArchiveyError], None] | None,
+) -> BinaryIO:
+    """A segment's decoder as ``open_codec_stream`` wraps a codec's stream: the codec's
+    errors come out as archivey's (``CorruptionError``, ``TruncatedError``)."""
+    return ArchiveStreamImpl(
+        engine,
+        translate=codec.translate,
+        stamp=stamp,
+        lazy=False,
+        seekable=True,
+        rewind_warning=None,
+        collector=config.collector,
+        checks_content=codec.checks_content,
+        repeat_verdict=repeat_verdict,
+    )
+
+
+def decoder_work(config: StreamConfig) -> int:
+    """What building one trial decoder counts toward the bound on failed trials'
+    work."""
+    return _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
 
 
 class _Bzip2Segments:
@@ -537,6 +646,14 @@ class _Bzip2Segments:
             looked += len(data)
             return data
 
+        output = 0
+
+        def drawn(count: int) -> None:
+            nonlocal output
+            output += count
+            if draw is not None:
+                draw(count)
+
         if not _plausible_block(counted, bit):
             return Trial(None, 0, work=looked)
         byte = bit // 8
@@ -550,21 +667,20 @@ class _Bzip2Segments:
         work = looked
         for start, start_token, restart in tries:
             room = None if max_input is None else max_input - fed
+            output = 0
             passed, used, limit_reached = _decode_first_block(
                 read_at,
                 start,
                 restart,
                 room=room,
-                draw=draw,
+                draw=drawn,
                 config=config,
                 end=input_end,
             )
             fed += used
-            work += used + (
-                _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
-            )
+            work += used + decoder_work(config)
             if passed:
-                return Trial((start, start_token), fed, work=work)
+                return Trial((start, start_token), fed, work=work, output=output)
             if limit_reached:
                 return Trial(None, fed, limit_reached=True, work=work)
         return Trial(None, fed, work=work)
@@ -602,7 +718,7 @@ class _Bzip2Segments:
                 # The stream's origin is the segment's first block, not a stream
                 # header.
                 point = origin
-            return _SegmentDecoder(
+            return SegmentDecoder(
                 make_decoder,
                 new,
                 magic=codec.stream_start(params),
@@ -621,7 +737,7 @@ class _Bzip2Segments:
             # past the buffer.
             raw = SlicingStream(source, segment.compressed_start)
             return DecompressorStream(
-                io.BufferedReader(raw, buffer_size=_READ_BUFFER),
+                io.BufferedReader(raw, buffer_size=READ_BUFFER),
                 make_decoder=make_decoder,
                 collector=config.collector,
                 codec_name=codec.stream_name,
@@ -631,18 +747,8 @@ class _Bzip2Segments:
                 source_origin=config.source_origin + segment.compressed_start,
             )
 
-        # As ``open_codec_stream`` wraps a codec's stream: the codec's errors come out
-        # as archivey's (``CorruptionError``, ``TruncatedError``).
-        return ArchiveStreamImpl(
-            engine,
-            translate=codec.translate,
-            stamp=stamp,
-            lazy=False,
-            seekable=True,
-            rewind_warning=None,
-            collector=config.collector,
-            checks_content=codec.checks_content,
-            repeat_verdict=repeat_verdict,
+        return segment_stream(
+            engine, codec, config, repeat_verdict=repeat_verdict, stamp=stamp
         )
 
 
@@ -737,9 +843,9 @@ def _decode_first_block(
 
     Only the decoder's refusal of the data fails the block: ``OSError`` and
     ``EOFError`` from ``bz2``, and archivey's ``CorruptionError``. Any other error,
-    ``MemoryError`` included, propagates as from the default decode (proof pass P2),
+    ``MemoryError`` included, propagates as from the default decode,
     and so do limit errors and errors from a caller's source. What ``draw`` raises
-    propagates as that same exception, whatever its type (review C7)."""
+    propagates as that same exception, whatever its type."""
     decomp = Bzip2BlockDecompressor(
         config.natives.bz2_decompressor,
         memory_cap=config.decoder_limits.max_decoder_memory,
@@ -747,7 +853,7 @@ def _decode_first_block(
         on_output=draw,
     )
     fed = 0
-    chunk_size = _TRIAL_FIRST_CHUNK
+    chunk_size = TRIAL_FIRST_CHUNK
     ended = False
     try:
         while True:
@@ -770,7 +876,7 @@ def _decode_first_block(
                     if room is not None:
                         ask = min(ask, room - fed)
                     chunk = read_at(start + fed, ask)
-                    chunk_size = min(2 * chunk_size, _TRIAL_CHUNK)
+                    chunk_size = min(2 * chunk_size, TRIAL_CHUNK)
                     fed += len(chunk)
                     at_end = len(chunk) < ask
                 at_end = at_end or (end is not None and start + fed >= end)
@@ -805,7 +911,7 @@ def _decode_first_block(
         release_decoder(decomp)
 
 
-class _SegmentDecoder(FramedDecoder):
+class SegmentDecoder(FramedDecoder):
     """A :class:`FramedDecoder` whose restart at the stream's origin starts at the
     segment's first unit: a seek back to offset 0 builds it again through ``remake``,
     which maps the origin point to the segment's start."""
@@ -884,7 +990,7 @@ class _XzSegments:
         memo: dict[str, Any] | None = None,
     ) -> Trial:
         # The layer's size, which ``input_end`` gives when the search window
-        # reaches the end, is in the layer's memo (``_layer_size``).
+        # reaches the end, is in the layer's memo (``layer_size``).
         del input_end
         return self._try(
             read_at,
@@ -918,7 +1024,7 @@ class _XzSegments:
         does not count against the search budget's limit. A block that runs a filter
         the format policy excludes raises the refusal a read of it raises, before any
         of it is decoded."""
-        counted = _CountedReads(read_at, max_input)
+        counted = CountedReads(read_at, max_input)
         try:
             walks = _index_walks(counted, memo)
             head: bytes | None = None
@@ -946,21 +1052,18 @@ class _XzSegments:
                 if check is not None
                 else _xz_check_order(counted, padded, walks)
             )
-        except _ReadBudgetSpent:
+        except ReadBudgetSpent:
             return Trial(None, counted.used, limit_reached=True, work=counted.used)
         fed = counted.used
         work = fed
-        decoder_work = (
-            _ISOLATED_DECODER_WORK if config.natives.isolated else _DECODER_WORK
-        )
-        size = _layer_size(counted, memo)
+        size = layer_size(counted, memo)
         for kind in order:
             if padded + _check_size(kind) > size:
                 continue
             need = padded + _check_size(kind) - start
             if max_input is not None and fed + need > max_input:
                 return Trial(None, fed, limit_reached=True, work=work)
-            verdict, used, _out = decode_one_block(
+            verdict, used, output = decode_one_block(
                 read_at,
                 block,
                 data_end,
@@ -971,10 +1074,10 @@ class _XzSegments:
                 draw=draw,
             )
             fed += used
-            work += used + decoder_work
+            work += used + decoder_work(config)
             if verdict == "pass":
                 token = None if head is not None else XzBlockStart(kind, walks)
-                return Trial((start, token), fed, work=work)
+                return Trial((start, token), fed, work=work, output=output)
             if verdict == "data":
                 break
         return Trial(None, fed, work=work)
@@ -988,13 +1091,16 @@ class _XzSegments:
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int, int], bool],
+        failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         # The index walk reads the input's end once per layer; it counts as searched
         # and stops at the budget, as a trial's reads do.
-        counted = _CountedReads(read_at, max_input)
+        counted = CountedReads(read_at, max_input)
         try:
             blocks = _xz_index(counted, memo)
-        except _ReadBudgetSpent:
+        except ReadBudgetSpent:
             return Trial(None, counted.used, limit_reached=True), None
         target = _index_next(blocks, failed_byte) if blocks else None
         if target is None:
@@ -1107,26 +1213,18 @@ class _XzSegments:
                 source_origin=origin,
             )
 
-        return ArchiveStreamImpl(
-            engine,
-            translate=codec.translate,
-            stamp=stamp,
-            lazy=False,
-            seekable=True,
-            rewind_warning=None,
-            collector=config.collector,
-            checks_content=codec.checks_content,
-            repeat_verdict=repeat_verdict,
+        return segment_stream(
+            engine, codec, config, repeat_verdict=repeat_verdict, stamp=stamp
         )
 
 
-class _ReadBudgetSpent(Exception):
-    """A :class:`_CountedReads` read past its budget."""
+class ReadBudgetSpent(Exception):
+    """A :class:`CountedReads` read past its budget."""
 
 
-class _CountedReads:
+class CountedReads:
     """``read_at`` that counts the bytes it returns (``used``) and raises
-    :class:`_ReadBudgetSpent` on a read once ``limit`` bytes have been returned:
+    :class:`ReadBudgetSpent` on a read once ``limit`` bytes have been returned:
     a search's structure reads stop at most one read past the search budget."""
 
     def __init__(self, read_at: Callable[[int, int], bytes], limit: int | None) -> None:
@@ -1136,7 +1234,7 @@ class _CountedReads:
 
     def __call__(self, offset: int, size: int) -> bytes:
         if self._limit is not None and self.used >= self._limit:
-            raise _ReadBudgetSpent
+            raise ReadBudgetSpent
         data = self._read_at(offset, size)
         self.used += len(data)
         return data
@@ -1293,7 +1391,7 @@ def _input_size(read_at: Callable[[int, int], bytes]) -> int:
     return low
 
 
-class _ReadAtIO(io.RawIOBase):
+class ReadAtIO(io.RawIOBase):
     """A seekable reader over ``read_at`` for the index walk."""
 
     def __init__(self, read_at: Callable[[int, int], bytes], size: int) -> None:
@@ -1334,7 +1432,7 @@ class _ReadAtIO(io.RawIOBase):
         return len(data)
 
 
-def _layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
+def layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
     """The size of the layer's input, found once per layer (:func:`_input_size`)."""
     if "size" not in memo:
         memo["size"] = _input_size(read_at)
@@ -1347,7 +1445,7 @@ def _index_walks(
     """The layer's bound on index walks, shared by its searches and its segments'
     readers (:class:`IndexWalks`)."""
     if "index_walks" not in memo:
-        memo["index_walks"] = IndexWalks(_layer_size(read_at, memo))
+        memo["index_walks"] = IndexWalks(layer_size(read_at, memo))
     return memo["index_walks"]
 
 
@@ -1360,11 +1458,9 @@ def _xz_index(
     where its sizes put it. Read once per layer and kept in ``memo``."""
     if "xz_index" in memo:
         return memo["xz_index"]
-    size = _layer_size(read_at, memo)
+    size = layer_size(read_at, memo)
     try:
-        blocks = _read_xz_index_backwards(
-            cast(BinaryIO, _ReadAtIO(read_at, size)), size
-        )
+        blocks = _read_xz_index_backwards(cast(BinaryIO, ReadAtIO(read_at, size)), size)
     except ArchiveyError:
         blocks = None
     memo["xz_index"] = blocks
@@ -1415,4 +1511,20 @@ def segment_codec(codec: object) -> SegmentCodec | None:
         return BZIP2_SEGMENTS
     if codec == Codec.XZ:
         return XZ_SEGMENTS
+    if codec == Codec.GZIP:
+        from archivey.internal.streams.codecs.gzip_segments import GZIP_SEGMENTS
+
+        return GZIP_SEGMENTS
+    if codec == Codec.LZIP:
+        from archivey.internal.streams.codecs.lzip_segments import LZIP_SEGMENTS
+
+        return LZIP_SEGMENTS
+    if codec == Codec.ZSTD:
+        from archivey.internal.streams.codecs.zstd_segments import ZSTD_SEGMENTS
+
+        return ZSTD_SEGMENTS
+    if codec == Codec.LZ4:
+        from archivey.internal.streams.codecs.lz4_segments import LZ4_SEGMENTS
+
+        return LZ4_SEGMENTS
     return None

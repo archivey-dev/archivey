@@ -10,8 +10,8 @@ itself (``openspec/changes/plugin-platform``, ruling R13).
 The bar for one is high: arithmetic over the bytes detection already holds, in a few
 lines, with no decoding and no reading.
 
-LHA and ARJ have one for each place their signature turns up inside a program: it says
-whether an archive starts there, and so finds one behind a self-extracting stub.
+LHA, ARJ and CAB have one for each place their signature turns up inside a program: it
+says whether an archive starts there, and so finds one behind a self-extracting stub.
 archivey runs it for detection and for a forced ``format=`` alike, and hands the reader
 the archive alone, so the package needs no scan of its own.
 """
@@ -59,7 +59,7 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
     return DetectionConfidence.REJECTED
 
 
-# LHA and ARJ behind a self-extracting stub: validators of a scan hit (``sfx``).
+# LHA, ARJ and CAB behind a self-extracting stub: validators of a scan hit (``sfx``).
 
 # How many members past the first the LHA check walks looking for the end byte. The
 # decoy it looks for (the usage text Amiga LhASFX carries inside its stub) is one
@@ -240,3 +240,53 @@ def _arj_block(source: PeekSource, at: int, size: int) -> bytes | None:
     raw = source.read_exact(at, size + 4)
     body = raw[:size]
     return body if zlib.crc32(body) == int.from_bytes(raw[size:], "little") else None
+
+
+_CAB_HEADER = struct.Struct("<4sIIIIIBBHHHHH")
+_CAB_FOLDER = struct.Struct("<IHH")
+_CAB_FILE = struct.Struct("<IIHHHH")
+# A cabinet before or after it in a set, or a reserve area: each adds to the header.
+_CAB_LONGER_HEADER = 0x0001 | 0x0002 | 0x0004
+# From here on, a file's folder number says that it crosses into another cabinet.
+_CAB_CROSSING = 0xFFFD
+_CAB_NAME_MAX = 256  # as the reader's
+
+
+def cabinet_header(
+    peek_more: Callable[[int], bytes], remaining: int | None
+) -> HitOutcome:
+    """Whether a cabinet starts at the candidate: its header is version 1.3 and names
+    at least one folder and one file, and the first record of each fits in the size the
+    header gives, the file's with a name and a folder the cabinet has.
+
+    No checksum covers these fields, and a program that unpacks cabinets can hold the
+    signature in its code. A cabinet the source ends inside, after the name of its first
+    file, is ``VALID`` too: the members before the cut read. One cut before that gives
+    too little to tell.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        header = _CAB_HEADER.unpack(source.read_exact(0, _CAB_HEADER.size))
+        _, _, size, _, files_at, _, minor, major, folders, files, flags, _, _ = header
+        if (major, minor) != (1, 3) or not folders or not files:
+            return HitOutcome.NOT_THIS_FORMAT
+        folders_end = _CAB_HEADER.size + folders * _CAB_FOLDER.size
+        if files_at < folders_end or files_at + _CAB_FILE.size + 2 > size:
+            return HitOutcome.NOT_THIS_FORMAT
+        # The folder records follow what the flags add to the header: then the first
+        # record's place takes a full parse.
+        if not flags & _CAB_LONGER_HEADER:
+            folder_record = source.read_exact(_CAB_HEADER.size, _CAB_FOLDER.size)
+            data_at, _, _ = _CAB_FOLDER.unpack(folder_record)
+            if not folders_end <= data_at <= size:
+                return HitOutcome.NOT_THIS_FORMAT
+        record = source.read_exact(files_at, _CAB_FILE.size)
+        _, _, folder, _, _, _ = _CAB_FILE.unpack(record)
+        if folder >= folders and folder < _CAB_CROSSING:
+            return HitOutcome.NOT_THIS_FORMAT
+        name = source.read_at(files_at + _CAB_FILE.size, _CAB_NAME_MAX)
+        if name.startswith(b"\0") or b"\0" not in name:
+            return HitOutcome.NOT_THIS_FORMAT
+    except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    return HitOutcome.VALID

@@ -386,8 +386,8 @@
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core
-- [x] 4.8 SFX stub scan (LHA, ARJ) run by core: needles, whether an open scans too, and
-  the check of a candidate are data in the hint table, and the checks are core's
+- [x] 4.8 SFX stub scan (LHA, ARJ, CAB) run by core: needles, whether an open scans too,
+  and the check of a candidate are data in the hint table, and the checks are core's
   (`internal/hint_checks.py`), so there is one copy and a manifest key is not needed
   (design.md §5); a 2 MiB program with chance `60 EA` bytes is not ARJ; on a core-only
   install an LHA stub and an ARJ stub are both refused with the hint
@@ -407,10 +407,12 @@
     oldest 0.7 package against the newest archivey 0.7
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
 - [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
-  behind a stub starts in the file (LHA's and ARJ's messages name file offsets), and for
-  a taken range whose bytes the reader also follows (`internal.watched_take`, makeself's
-  digests), then archivey's own packages use public names only, and the list of
-  5.1 goes (maintainer ruling, 2026-12-23)
+  behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
+  for whether a byte after it is the program's (CAB), for a taken range whose bytes the
+  reader also follows (`internal.watched_take`, makeself's digests), and for a codec to
+  say that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`),
+  then archivey's own packages use public names only, and the list of 5.1 goes
+  (maintainer ruling, 2026-12-23)
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
   refused with the hint without it (`tests/test_hint_checks.py`). The package names no

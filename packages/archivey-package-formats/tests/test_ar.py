@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from random import Random
 
 import pytest
 from archivey_package_formats import AR, DEB, ar as ar_module
@@ -31,7 +32,13 @@ from archivey import (
 from archivey.formats import SequentialReader
 from tests.ar_samples import ar as _ar
 from tests.memory_util import traced_peak
-from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, open_mode
+from tests.streams_util import (
+    FAILED_ONCE,
+    FailsOnce,
+    NonSeekableBytesIO,
+    ShortReadBytesIO,
+    open_mode,
+)
 
 DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "ar"
 
@@ -808,3 +815,77 @@ def test_a_quote_in_a_header_field_does_not_hide_where_it_ends() -> None:
     with pytest.raises(archivey.ArchiveyError) as info:
         ar_module._field(b"1'x\xe9", 10, "size", 8)
     assert '"1\'x\\xe9"' in info.value.message, info.value.message
+
+
+@pytest.mark.parametrize("mode", ["random", "streaming", "pipe"])
+def test_a_pass_read_that_raised_keeps_the_bytes_buffered_before_it(mode: str) -> None:
+    """The walk's buffer holds a member's first bytes when the source raises on the
+    rest: the read raises, and the retry starts with them."""
+    data = Random(7).randbytes(300_000)
+    source = FailsOnce(_ar((b"a", data), (b"b", b"next")), seekable=mode != "pipe")
+    source.arm(at=200_000)
+    with open_archive(
+        source, streaming=mode == "streaming", pipe=mode == "pipe"
+    ) as reader:
+        members = reader.stream_members()
+        _, stream = next(members)
+        assert stream is not None
+        got = stream.read(150_000)
+        with pytest.raises(OSError, match=FAILED_ONCE):
+            stream.read(100_000)
+        assert stream.tell() == len(got) == 150_000
+        assert got + stream.read() == data
+        _, stream = next(members)
+        assert stream is not None
+        assert stream.read() == b"next"
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("mode", ["random", "streaming", "pipe"])
+def test_a_pass_read_of_many_steps_that_raised_keeps_every_step(
+    mode: str, compressed: bool
+) -> None:
+    """The walk serves a read over 64 KiB in steps of it. When a later step raises, the
+    steps before it are read again, by a sized retry and by one to the end."""
+    data = Random(7).randbytes(600_000)
+    raw = _ar((b"a", data), (b"b", b"next"))
+    source_bytes = gzip.compress(raw, 1) if compressed else raw
+    for size in (300_000, -1):
+        for at in range(150_000, 600_000, 50_000):
+            source = FailsOnce(source_bytes, seekable=mode != "pipe")
+            with open_archive(
+                source, streaming=mode == "streaming", pipe=mode == "pipe"
+            ) as reader:
+                members = reader.stream_members()
+                _, stream = next(members)
+                assert stream is not None
+                got = stream.read(100_000)
+                source.arm(at=at)
+                while len(got) < len(data):
+                    here = stream.tell()
+                    assert here == len(got)
+                    try:
+                        got += stream.read(size)
+                    except OSError as error:
+                        assert re.search(FAILED_ONCE, str(error))
+                        assert stream.tell() == here
+                assert got == data
+                _, stream = next(members)
+                assert stream is not None
+                assert stream.read() == b"next"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_source_error_inside_a_header_is_not_a_truncation(streaming: bool) -> None:
+    """The walk's buffer ends inside the second header, and the source raises on the
+    rest: the listing raises that error, not a cut found in the header's first part."""
+    # From Python 3.15 the buffer that detection reads through is the larger one.
+    buffer = max(64 * 1024, io.DEFAULT_BUFFER_SIZE)
+    first = buffer - 8 - 60 - 20  # the magic, this header, 20 bytes of the next one
+    source = FailsOnce(_ar((b"a", bytes(first)), (b"b", b"next")))
+    with open_archive(source, streaming=streaming) as reader:
+        source.arm(at=buffer)
+        with pytest.raises(OSError, match=FAILED_ONCE):
+            for _member, stream in reader.stream_members():
+                assert stream is not None
+                stream.read(1000)

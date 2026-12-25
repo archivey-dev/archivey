@@ -122,7 +122,7 @@ name handling, limits, partial reads and resource cleanup through public imports
 Have one author wrap an existing parser and another write one directly. Measure time
 to first usable plugin, how much glue it took, and how many private imports it needed.
 Re-run the unchanged packages against the next host minor before promising stability.
-[Plugin spec](../../../openspec/specs/format-plugins/spec.md) · [Corpus contract](../../../openspec/specs/testing-contract/spec.md)
+[Plugin spec](../../../openspec/specs/format-plugins/spec.md) · Corpus contract
 
 Keep explicit opt-in. Installed packages contain executable code, and a plugin's probe
 and parser can run on untrusted input. Host checks can constrain member records and
@@ -157,7 +157,7 @@ byte accounting to the point where decoded member streams become public streams.
 Measure duplicate rule implementations and the modules touched for the next policy
 change. Retain a fast path if the shared version costs a second decode or breaks a
 remote I/O budget. Use the existing cost and corpus checks for that decision.
-[Reader contract](../../../openspec/specs/archive-reading/spec.md) · [Cost contract](../../../openspec/specs/access-mode-and-cost/spec.md) · [Engineering rules](../../../dev-docs/design-rules.md)
+[Reader contract](../../../openspec/specs/archive-reading/spec.md) · Cost contract · [Engineering rules](../../../dev-docs/design-rules.md)
 
 The physical distinctions are worth keeping. A ZIP central directory, a forward TAR
 walk and a solid 7z block imply different costs. Link policy and destination writes
@@ -268,7 +268,7 @@ Give the sequential example a pipe test. Keep tests for detection, link policy a
 resource limits in one shared harness so plugin authors do not have to learn
 Archivey's test internals. A clean virtual environment should be able to install
 an example wheel and run its tests without an Archivey checkout.
-[Format guide](../../../docs/adding-a-format.md) · [Corpus contract](../../../openspec/specs/testing-contract/spec.md)
+[Format guide](../../../docs/adding-a-format.md) · Corpus contract
 
 #### 5. Cut the cost of listing small ZIP members
 

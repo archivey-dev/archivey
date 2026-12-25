@@ -1214,6 +1214,12 @@ def _add_missing(missing: list[MissingComponent], part: MissingComponent) -> Non
     missing.append(part)
 
 
+def registration_lock() -> threading.RLock:
+    """The lock a call that registers a format, a codec or a package holds: the one core
+    registers under, which a fork waits for (:func:`_hold_core_lock_for_fork`)."""
+    return _core_lock
+
+
 def _core_lock_holds() -> int:
     """How many times this thread holds ``_core_lock`` (0 when another thread does).
     ``RLock._recursion_count`` is in CPython and PyPy from 3.11, but not typed."""

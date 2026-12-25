@@ -172,8 +172,7 @@ def _huge_size_tar() -> bytes:
 def test_random_access_tar_huge_declared_size_is_typed(
     source_kind: str, tmp_path: Path
 ) -> None:
-    """error-handling: 'Single rooted archive exception hierarchy' — archive content
-    must not surface as a builtin exception."""
+    """Archive content must not surface as a builtin exception."""
     import lzma
 
     data = _huge_size_tar()
@@ -208,7 +207,7 @@ def test_random_access_tar_huge_declared_size_is_typed(
 def test_gnu_sparse_pax_record_not_an_integer_is_corruption(
     pax: dict[str, str], streaming: bool
 ) -> None:
-    """error-handling: a malformed header value is CorruptionError, not ValueError."""
+    """A malformed header value is CorruptionError, not ValueError."""
     data = _member("a", b"x" * 10, pax_headers=pax) + _TRAILER
     with (
         pytest.raises(CorruptionError),
@@ -219,7 +218,7 @@ def test_gnu_sparse_pax_record_not_an_integer_is_corruption(
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_gnu_sparse_1_0_map_without_newline_is_corruption(streaming: bool) -> None:
-    """error-handling: a malformed sparse map is CorruptionError, not ValueError."""
+    """A malformed sparse map is CorruptionError, not ValueError."""
     pax = {
         "GNU.sparse.major": "1",
         "GNU.sparse.minor": "0",
@@ -242,7 +241,7 @@ def test_gnu_sparse_1_0_map_without_newline_is_corruption(streaming: bool) -> No
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("mode", [-1, 2**40], ids=["negative", "over-32-bit"])
 def test_tar_mode_out_of_range_does_not_escape(mode: int, streaming: bool) -> None:
-    """error-handling: listing never raises a builtin for a header value; the
+    """Listing never raises a builtin for a header value; the
     mtime field already degrades a hostile value (MEMBER_TIMESTAMP_INVALID)."""
     data = _patched(_member("a", b"x"), 100, _base256(mode, 8)) + _TRAILER
     try:
@@ -262,7 +261,7 @@ def test_tar_mode_out_of_range_does_not_escape(mode: int, streaming: bool) -> No
     ["negative-numbytes", "map-past-packed-data"],
 )
 def test_streaming_sparse_map_backward_seek_is_typed(case: str) -> None:
-    """error-handling: tarfile.StreamError is a tarfile error about the archive's
+    """``tarfile.StreamError`` is a tarfile error about the archive's
     layout and must surface as an ArchiveyError (TarReader._translate_exception maps
     only ReadError and EOFError)."""
     if case == "negative-numbytes":
@@ -683,7 +682,7 @@ def _extended_header_chain(kind: bytes, count: int) -> bytes:
 def test_extended_header_chain_does_not_raise_recursion_error(
     kind: bytes, streaming: bool
 ) -> None:
-    """error-handling: archive content must not surface as a builtin exception. A
+    """Archive content must not surface as a builtin exception. A
     1 000-header chain is 1 MB of tar and about 3 KB as .tar.gz."""
     data = _extended_header_chain(kind, 1000)
     escaped: str | None = None
@@ -739,7 +738,9 @@ _CODEC_FORMATS = {
 
 
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("padding", [64 * 1024, 2 * 2**20], ids=["64KiB", "2MiB"])
+@pytest.mark.parametrize(
+    "padding", [64 * 1024, 2 * 2**20, 5 * 2**20], ids=["64KiB", "2MiB", "5MiB"]
+)
 @pytest.mark.parametrize(
     "codec",
     [
@@ -756,7 +757,8 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
     checksum can see it. With a ``tar -b128`` record (64 KiB of zero padding after
     the trailer) the checksum is reached inside the trailing scan, which must raise
     it (StreamChecksumError) rather than take it for a tail that failed to decode.
-    Past the scan's 1 MiB bound it is never reached, and DIGEST_UNVERIFIABLE says so;
+    2 MiB is a ``tar -b 4096`` record, as tape writers use.
+    Past the scan's 4 MiB bound it is never reached, and DIGEST_UNVERIFIABLE says so;
     the same archive without the flipped byte reports the same, and raises nothing."""
     import random
 
@@ -779,7 +781,7 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
                     reasons.append(d.context.reason)
             return reasons
 
-    if padding <= 1 * 2**20:
+    if padding <= 4 * 2**20:
         with pytest.raises(CorruptionError):
             _drained(bytes(compressed))
         assert _drained(clean) == []
@@ -854,7 +856,7 @@ def test_concatenated_tar_gz_claims_nothing_about_the_checksum(
     over the listed members, was checked on the way into it, so a
     ``DIGEST_UNVERIFIABLE`` here would be false; and the second member's checksum
     covers no listed member. The scan stops at the first non-zero byte, so a second
-    archive larger than the 1 MiB bound adds no ``trailing_scan_limit`` report, and
+    archive larger than a 1 MiB bound adds no ``trailing_scan_limit`` report, and
     random access does not rewind across a megabyte of it either. The second archive
     is intact here; a damaged one is the next test.
     """

@@ -635,7 +635,8 @@ What the ten readers import from `archivey.internal` today, and how each is reso
   package and without it, and the entry in the hint table is where they are declared.
   Two copies would have to agree on every candidate, or one file would be two things on
   two installs; a manifest key has no user then, and can still be added for an outside
-  plugin. LHA's check is core's too: the names alone find the usage text of a stub that
+  plugin. CAB, found inside installers since #2285, has its check here in the same way.
+  LHA's check is core's too: the names alone find the usage text of a stub that
   lists them.
 - AES and key-derivation primitives and the password error, used by makeself, DMG, ARJ:
   no crypto facade (ruling R29). A package checks for `cryptography` with the generic

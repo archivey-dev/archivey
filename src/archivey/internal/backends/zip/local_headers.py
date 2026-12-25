@@ -33,6 +33,7 @@ from archivey.internal.backends.zip.parser import (
     CentralEntry,
     EndRecord,
     LocalHeader,
+    _local_sizes,
 )
 
 if TYPE_CHECKING:
@@ -83,10 +84,32 @@ def _local_header_confirms(
     return True
 
 
+def _local_sizes_differ(
+    header: LocalHeader, loc: _ZipLocator
+) -> tuple[int, int] | None:
+    """The sizes the local ``header`` gives, compressed first, when they differ from
+    the directory's and no data descriptor holds them (bit 3 clear); else ``None``.
+
+    Compared modulo 2**32, as :func:`_local_header_confirms` does: Archive Utility
+    stores a size past 4 GiB so, and the directory walk corrects its own copy."""
+    if header.flags & _ZIP_MASK_USE_DATA_DESCRIPTOR:
+        return None
+    local = _local_sizes(header.extra, header.compressed_size, header.file_size)
+    for local_size, central_size in zip(
+        local, (loc.compressed_size, loc.file_size), strict=True
+    ):
+        if local_size not in (central_size, central_size & 0xFFFFFFFF):
+            return local
+    return None
+
+
 def _shifted_bound(bounds: _DataBounds, listed: int, index: int, end: EndRecord) -> int:
     """Where the data of the entry at directory position ``index`` must end when it is
     read from its stored offset, ``listed`` less ``end.base``: before the next stored
     offset above it, or the directory (``ZipReader._shifted_local_header``)."""
+    if bounds.moved is not None:
+        # The bounds are where the headers are, stored offsets included.
+        return bounds.end_after(listed - end.base, index)
     return min(bounds.end_after(listed, index) - end.base, end.cd_start)
 
 
@@ -109,11 +132,12 @@ class _PastDamage:
     (``ZipReader._past_damage``)."""
 
     walked: _WalkedMembers
-    #: The directory's offsets, then those of the members past the damage.
+    #: The directory's offsets (a moved member's stored one, ``_DataBounds.moved``),
+    #: then those of the members past the damage.
     offsets: array[int]
-    #: The overlap guard's offsets, one per member as ``offsets`` is: -1, which bounds
+    #: The overlap guard's, one per member as ``offsets`` is, but -1, which bounds
     #: nothing, for a directory entry that points at no local header.
-    bounds: array[int]
+    bounds: _DataBounds
     #: Each member past the damage's position in ``walked``.
     positions: list[int]
     #: The id of the member whose data the walk could not get past, if listed.
@@ -142,11 +166,29 @@ class _DataBounds:
     give the same bounds.
     """
 
-    __slots__ = ("_cd_start", "_first_at", "_sorted")
+    __slots__ = ("_cd_start", "_first_at", "_sorted", "_walked", "moved")
 
-    def __init__(self, offsets: array[int], *, cd_start: int) -> None:
+    def __init__(
+        self,
+        offsets: array[int],
+        *,
+        cd_start: int,
+        moved: frozenset[int] | None = None,
+        walked: tuple[int, int] | None = None,
+    ) -> None:
+        #: Set past a damaged directory that does not sit at its stored offset: the
+        #: positions of the entries whose local header is at their stored offset. The
+        #: offsets are then where each header was found, so each entry reads from
+        #: there and nowhere else: read from the other place, one that did not count
+        #: there could share another member's bytes. ``None``: the offsets are the
+        #: directory's own, and an entry's read finds out which place holds its header
+        #: (``ZipReader._checked_local_header``).
+        self.moved = moved
         self._sorted = array("q", sorted(offsets))
         self._cd_start = cd_start
+        # Past a damaged directory: the position of the first member the walk over the
+        # local headers added, and where that walk saw the members end (``last_end``).
+        self._walked = walked
         ordered = self._sorted
         shared = {
             ordered[i] for i in range(1, len(ordered)) if ordered[i] == ordered[i - 1]
@@ -173,7 +215,21 @@ class _DataBounds:
             return offset
         ordered = self._sorted
         above = bisect_right(ordered, offset)
-        return ordered[above] if above < len(ordered) else self._cd_start
+        return ordered[above] if above < len(ordered) else self.last_end(index)
+
+    def last_end(self, index: int) -> int:
+        """The offset the local header of the member at position ``index`` is before,
+        and that its data must not run past: the directory's start.
+
+        A directory that lost its first bytes, or whose stated size is wrong, is
+        computed to start over the last members. So one the walk added past the damage
+        ends where the walk saw the members end, when that is later: the walk passes
+        each byte once, so no two of those share one. A directory entry can point
+        anywhere, inside another member's data too, and keeps the directory's start."""
+        walked = self._walked
+        if walked is not None and index >= walked[0]:
+            return max(self._cd_start, walked[1])
+        return self._cd_start
 
 
 class _WalkedMembers:

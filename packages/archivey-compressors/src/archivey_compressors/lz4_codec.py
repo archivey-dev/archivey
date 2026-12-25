@@ -228,6 +228,8 @@ class Lz4Decompressor:
         self._native = native
         self._head = b""
         self._inner: Any = None
+        # The last call returned all it was asked for, so more may wait inside.
+        self._filled = False
         if restart is not None:
             # Only a legacy stream's blocks are reported, so a restart is inside one.
             self._inner = self._legacy(restart)
@@ -254,7 +256,9 @@ class Lz4Decompressor:
             data = self._pick(data)
             if self._inner is None:
                 return b""
-        return self._inner.decompress(data, max_length)
+        out = self._inner.decompress(data, max_length)
+        self._filled = 0 <= max_length <= len(out)
+        return out
 
     @property
     def eof(self) -> bool:
@@ -270,7 +274,9 @@ class Lz4Decompressor:
     def needs_input(self) -> bool:
         if self._inner is None:
             return True
-        return bool(self._inner.needs_input)
+        # ``lz4.frame`` asks for input once it has taken what it was given, also while
+        # it holds output past ``max_length``: a call with no input gives that first.
+        return not self._filled and bool(self._inner.needs_input)
 
     def end_input(self) -> None:
         if isinstance(self._inner, Lz4LegacyDecompressor):

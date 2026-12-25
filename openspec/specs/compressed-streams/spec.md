@@ -159,7 +159,7 @@ The system SHALL decompress supported codecs through these default backends:
 | Copy/STORED | pass-through | core |
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
 | lz4 | `lz4` | optional `[recommended]` |
-| Brotli | `brotli` | optional `[recommended]` |
+| Brotli | `archivey-speedups` when it can run, else `brotli` | optional (`brotli`: `[recommended]`) |
 | unix-compress `.Z` | native LZW `DecompressorStream` | `archivey-legacy-formats`, in `[recommended]` |
 | PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |
@@ -727,7 +727,8 @@ index is built from and the checks that end a stream. The native code that does 
 decode compressed data SHALL stay in the caller's process under every value: checksums
 (`zlib.crc32`, `hashlib`) and AES decryption through `cryptography`. Snappy's CRC-32C
 package is the exception: under `NATIVE_DECODERS` it runs in the Snappy child with the
-raw-block decoder, so each chunk crosses the pipe once. The external
+raw-block decoder, so each chunk crosses the pipe once. archivey-speedups' CRC-32C is
+not one of those packages, and runs in the caller's process. The external
 programs (`unrar`, `unar`, `7z`) are separate processes under every value.
 
 #### Scenario: where decoding runs
@@ -769,14 +770,16 @@ decoder at once, since an earlier member may have left damage that surfaces only
 the decoder SHALL re-run what it sent in a fresh child, once, and only a crash or error
 there SHALL be its verdict. A decoder SHALL keep what it sent while in a reused child up
 to 1 MiB of input, and past that SHALL move to a fresh child at once, so a re-run is
-always possible. Output already returned to the caller SHALL be checked during the
-re-run: when the fresh child's output for those requests differs, the call SHALL raise
-`ReadError`, which is not a verdict on the data. A PPMd read abandoned before the
-member's end SHALL retire its child, since closing it sends the one-symbol decode. Idle
-children SHALL be ended when the interpreter exits, MUST NOT outlive it, and a process
-created by `fork` MUST NOT use its parent's children: idle ones are dropped, closing an
-inherited decoder leaves the parent's child alone, and a call on one SHALL raise
-`ArchiveyUsageError`.
+always possible. A decoder whose calls each stand alone (a block kernel) SHALL record
+nothing: it SHALL re-run only the failed call in a fresh child, and MAY stay in the
+reused child past 1 MiB, since no call needs an earlier one. Output already returned to
+the caller SHALL be checked during a re-run of the record: when the fresh child's output
+for those requests differs, the call SHALL raise `ReadError`, which is not a verdict on
+the data. A PPMd read abandoned before the member's end SHALL retire its child, since
+closing it sends the one-symbol decode. Idle children SHALL be ended when the
+interpreter exits, MUST NOT outlive it, and a process created by `fork` MUST NOT use its
+parent's children: idle ones are dropped, closing an inherited decoder leaves the
+parent's child alone, and a call on one SHALL raise `ArchiveyUsageError`.
 
 #### Scenario: child per decoder and reuse
 
@@ -784,6 +787,7 @@ inherited decoder leaves the parent's child alone, and a call on one SHALL raise
 | --- | --- |
 | Two members of one archive read on two threads under `NATIVE_DECODERS` | Two children, decoding at the same time |
 | A ZIP of 1,000 small deflate members read one after another under `NATIVE_DECODERS` | Children reused; far fewer than 1,000 started |
+| A block kernel decodes 2 MiB of blocks in a reused child | One child, one request a block; a refused block runs again alone in a fresh child |
 | A two-stream `.xz`, two-member gzip or two-frame zstd or lz4 file read under `NATIVE_DECODERS`, every finished decoder kept referenced | The first stream's child is back in the pool before the next stream's decoder takes one; at most one child is leased at a time |
 | 1,000 small valid PPMd members read one after another under `KNOWN_CRASHES`, decoded by `pyppmd` | Each in a child process; children reused |
 | A PPMd member that ends early (corrupt or cut) | Child process; that child is not reused |
@@ -840,7 +844,7 @@ The system SHALL NOT bound the time a decoder takes under any value.
 | 7z PPMd member of 1 KB, default config, no `archivey-speedups`, no child process can be started | `ResourceUnavailableError` naming `process_isolation` on the first read |
 | A decoder needs a fresh child part-way through a member, and none can start / the fresh child cannot allocate the PPMd model | `ResourceUnavailableError` naming `process_isolation` / `ResourceUnavailableError` saying the decoder process could not allocate the model |
 | The system refuses the memory of a PPMd member's declared model (within `max_decoder_memory`), any `process_isolation`, `archivey-speedups` or `pyppmd` | `ResourceUnavailableError` naming the `mem_size` |
-| PPMd member, `NATIVE_DECODERS`, `archivey-speedups` installed, `pyppmd` installed or not, no child process can be started | `ResourceUnavailableError` naming `process_isolation` and `KNOWN_CRASHES`, under which `archivey-speedups` decodes in-process |
+| PPMd or Brotli data, `NATIVE_DECODERS`, `archivey-speedups` installed, `pyppmd` / `brotli` installed or not, no child process can be started | `ResourceUnavailableError` naming `process_isolation` and `KNOWN_CRASHES`, under which `archivey-speedups` decodes in-process |
 | 7z PPMd member of 200 KB compressed, `max_ppmd_held_input=1024`, `NONE` | Decoded in-process |
 | gzip stream opened seekable, `use_rapidgzip=AUTO`, `NONE` | Standard library decoder; no warning |
 
@@ -853,8 +857,9 @@ the nearest seek point, and then read on. A seek that a later seek replaces, or 
 read follows, SHALL decode nothing. `tell()` SHALL return the target at once, and
 `SEEK_CUR` SHALL count from it. A seek within the buffered output, to the decoder's
 position, or at or past a size already known SHALL move at once, since it decodes
-nothing. `SEEK_END` needs the size: a seek to it SHALL find the size as before, and an
-error it meets SHALL raise from that seek.
+nothing. A seek to offset 0 SHALL NOT end the stream on a size of 0 that came from the
+file's own index: the read after it decodes. `SEEK_END` needs the size: a seek to it
+SHALL find the size as before, and an error it meets SHALL raise from that seek.
 
 An error in the bytes before the target (a truncation, damage, a report the collector
 escalates) SHALL raise from the read that decodes them, before it returns any byte,
@@ -862,6 +867,23 @@ and leave `tell()` at the target. After a decode error the stream keeps it, as a
 any read that raised: later reads raise it again, and a seek restarts the decoder at
 the next read. Any other error (the source's own seek failing) SHALL keep the target,
 so the next read tries again.
+
+After any call that raised, the next read SHALL return the bytes at `tell()` or raise:
+never other bytes, and never a verdict on data that is intact. After a failed source
+read the next feed SHALL start at the first byte the decoder was not fed. A decoder
+stopped by an interrupt (a `KeyboardInterrupt`, or any exception a signal handler raises
+that is not an `Exception`) SHALL NOT be called again: the next read SHALL restart from
+a seek point when the source can seek, and otherwise every later read SHALL raise
+`ArchiveyUsageError`. A source that cannot seek SHALL NOT be read again after a read of
+it raised, since that read may have taken bytes: a later read that needs more of it
+SHALL raise `ArchiveyUsageError`, or raise that error again when it is an
+`ArchiveyError` (a nested archive's data that ends early). Two cases SHALL be read on:
+after a read that returned `None` (nothing was ready, which archivey raises as
+`BlockingIOError`), and over archivey's own stream. A `BlockingIOError` that the source
+itself raises is not the first case: a buffer over a pipe drops what it had gathered. A
+decoder that no stream restarts (LZX and LZH in this process, rapidgzip's child) SHALL
+refuse the same way until the member is opened again or its reader restarts it for a
+seek back.
 
 #### Scenario: lazy decoder seeks
 
@@ -873,6 +895,12 @@ so the next read tries again.
 | Seek past damage in the gap | `seek` returns the target; the next read raises `CorruptionError`; `tell()` is still the target |
 | Forward seek past the last seek point on an index the decoder builds (BGZF walk) | The seek walks nothing; the read after it walks to the target |
 | `seek(0, SEEK_END)` with no known size | Decodes to the end at the seek, from the last seek point past the decoder; a cut stream raises there |
+| A source that can seek fails once, on any of the source reads of a read | That read raises the source's error; the next read returns the bytes at `tell()` |
+| An interrupt on any line of a read, source can seek | The next read returns the bytes at `tell()` |
+| A read of a pipe raises an error, a `BlockingIOError` included | That read raises it; later reads return only bytes that were decoded before it, then raise `ArchiveyUsageError` |
+| A read of a pipe returns `None` | `BlockingIOError`; the next read returns the bytes at `tell()` |
+| An interrupt during a read of a pipe | Every later read raises `ArchiveyUsageError`; `tell()` does not move |
+| An index whose sizes add up to 0 over a file with content; seek forward, read, `seek(0)`, read | The content, or the error a read with no seek raises |
 
 ### Requirement: A stream reports the verification it has reached and can reach
 

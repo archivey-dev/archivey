@@ -74,9 +74,13 @@ on:
       # PPMd has no twin: its codec picks the kernel or pyppmd.
       - src/archivey/internal/streams/codecs/ppmd_codec.py
       - src/archivey/internal/streams/codecs/ppmd_decoder.py
+      # Nor has Brotli: its codec asks for the kernel, else the brotli package.
+      - packages/archivey-compressors/src/archivey_compressors/brotli_codec.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - packages/archivey-dmg/src/archivey_dmg/lzfse_decoder.py
       - packages/archivey-compressors/src/archivey_compressors/lzo_decoder.py
+      - packages/archivey-compressors/src/archivey_compressors/snappy_codec.py
+      - packages/archivey-compressors/src/archivey_compressors/snappy_framed.py
       # archivey's tests of the code that uses the kernels (the job archivey-tests).
       - tests/test_kernels.py
       - tests/test_format_api_speedups.py
@@ -92,6 +96,10 @@ on:
       - tests/test_ppmd_raw_streams.py
       - tests/test_zip_native_codecs.py
       - tests/test_zip_walk_codec_end.py
+      - packages/archivey-compressors/tests/test_brotli_chain_decode.py
+      - packages/archivey-compressors/tests/test_brotli_framing_gate.py
+      - tests/test_stream_trailing_data.py
+      - packages/archivey-compressors/tests/test_snappy_framed.py
   workflow_dispatch:
     inputs:
       target:
@@ -367,6 +375,8 @@ jobs:
           packages/archivey-compressors/tests/test_lzo.py packages/archivey-compressors/tests/test_lzop.py
           tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
           tests/test_zip_walk_codec_end.py tests/test_zip_native_codecs.py
+          packages/archivey-compressors/tests/test_brotli_chain_decode.py packages/archivey-compressors/tests/test_brotli_framing_gate.py
+          tests/test_stream_trailing_data.py packages/archivey-compressors/tests/test_snappy_framed.py
   check:
     name: distribution metadata${{ github.event.unset }}
     needs: [wheels, sdist]

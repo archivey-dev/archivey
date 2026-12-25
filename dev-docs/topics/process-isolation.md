@@ -144,6 +144,12 @@ the call raises `ReadError`: the reused child gave wrong bytes, and they cannot 
 back. Past `REPLAY_LIMIT` the decoder moves to a fresh child before it sends more, so a
 long member never depends on a reused child.
 
+A `stateless` decoder (archivey-speedups' block decoders, `ChildBlockDecompress`)
+records nothing, since no call needs an earlier one. It re-runs only the failed call,
+and stays in the reused child for the whole stream. Output it already returned is not
+checked again: what covers it is the format's own checksum, where it has one (Snappy's
+CRC-32C).
+
 **A digest mismatch retires the child.** When a member's CRC or hash fails above the
 decoder, `retire_decoder_children` (`decompressor_stream.py`) walks down the member's
 wrappers (`_inner`, and a solid slice's `_stream`) and tells each decoder. Only PPMd acts
@@ -168,7 +174,15 @@ test right after a child-death test on the same worker.
 
 **Interrupts.** A `KeyboardInterrupt` part-way through a request or reply leaves the pipe
 out of step. Every later call on that decoder raises `ArchiveyUsageError`, and the child is
-ended at close, not inside the interrupt.
+ended at close, not inside the interrupt. One that lands after the reply, before the
+position is updated, does the same to a rapidgzip stream.
+
+The rule is the same for a decoder in this process, whose state an interrupt can leave
+half written: it is never called again. `DecompressorStream` owns the seek points, so it
+replaces such a decoder at the next read and decodes back to the position, when its
+source can seek. On a pipe the bytes are gone, and every later read raises
+`ArchiveyUsageError`. A decoder used without that stream (LZX, LZH) refuses, and so does
+the rapidgzip stream itself.
 
 ### 2.3 The rapidgzip child
 

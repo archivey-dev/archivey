@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import pytest
 
+from archivey import ArchiveyConfig, FormatPolicy
 from archivey.formats import CodecHandler
 from archivey.internal.codec_adapter import PackagedCodec
+from archivey.internal.config import stream_config_from_archivey
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams.codecs.codec_hints import CODEC_HINTS
 from archivey.internal.streams.codecs.registry import stream_codecs
@@ -39,7 +41,12 @@ def test_a_hint_repeats_what_the_handler_declares(entry: PackagedCodec) -> None:
 def test_a_decode_lists_the_handler_and_its_library(entry: PackagedCodec) -> None:
     """``backends_used`` names the package's code for every codec, with or without a
     library, and the library by archivey's name for it."""
-    codec, *libraries = entry.backend_uses()
+    # Without archivey-speedups, which decodes Brotli in place of its library.
+    formats = FormatPolicy(exclude_libraries={"archivey-speedups"})
+    config = stream_config_from_archivey(
+        ArchiveyConfig(formats=formats), streaming=False
+    )
+    codec, *libraries = entry.backend_uses(config)
     assert codec == ("codec", handler_name(entry.handler))
     assert codec[1].startswith("archivey_compressors.")
     requirement = entry.requirement

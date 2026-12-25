@@ -25,7 +25,7 @@ import pytest
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import codecs
-from tests.conftest import has_package, importorskip
+from tests.conftest import has_package, importorskip, requires_for
 
 _GIL_REENABLING = ("pyppmd", "inflate64", "brotli", "rapidgzip")
 
@@ -242,6 +242,7 @@ def test_bzip2_auto_falls_back_when_the_child_cannot_import_rapidgzip(
         )
 
 
+@requires_for("archivey_dmg", "dmg")
 @pytest.mark.parametrize(
     ("package", "code", "expected"),
     [

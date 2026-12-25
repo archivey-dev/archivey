@@ -62,16 +62,25 @@ Topics:
   are found, and whose code runs.
 - [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
   at byte 0.
+- [`access-modes.md`](../topics/access-modes.md) — the three ways to read, what archivey
+  does with a source, and the cost receipt.
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its
   inner.
+- [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
 - [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
   caller's own functions.
 - [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
   in a child process, how the children are reused, and what a caller sees when one dies.
+- [`testing.md`](../topics/testing.md) — what the test suite must cover, layer by layer.
+- [`docs-site.md`](../topics/docs-site.md) — the rules and checks of the user docs site.
 - [`verification.md`](../topics/verification.md) — what `verified` and `verifiable` mean,
   which check raises them in each format, and how `verify()` and `verify_all()` behave.
+- [`remote-archives.md`](../topics/remote-archives.md) — archives read by range through
+  fsspec, and an archive shown as an fsspec file system.
+- [`logging.md`](../topics/logging.md) — the `archivey` loggers, and how a diagnostic
+  becomes a log record.
 - [`codec-kernels.md`](../topics/codec-kernels.md) — the archivey-speedups Rust kernels,
   their Python twins with the same API, and the one switch that picks between them.
 - [`member-model.md`](../topics/member-model.md) — `ArchiveMember`, `ArchiveInfo` and

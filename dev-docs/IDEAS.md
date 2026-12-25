@@ -39,15 +39,6 @@ Each idea carries a status:
   (not `zlib.crc32`), so checking it in Python costs about as much as reading; an
   accelerator or opt-in flag would be the shape. Other dump formats
   (`.ccd`/`.img`/`.sub`, `.mds`/`.mdf`, `.toc`) could map onto the same `DiscSource`.
-- **Opt-in legacy name-encoding detection.** *Needs design (post-1.0).* Names with no
-  Unicode marker that are not valid UTF-8 decode via `surrogateescape` today: honest and
-  lossless, but garbled. Codepages have no oracle and filenames are too short for a
-  statistical detector, so a wrong guess would be plausible and silently wrong. If built:
-  off by default, behind an extra, one guess per archive over all such names, with a
-  diagnostic. **The first step is a good first contribution**: a way for users to report
-  names archivey could not decode (a docs note, a one-line CLI hint, or a helper that
-  prints the raw-name samples), with no guessing. That is how we would collect the corpus
-  a detector needs.
 - **`unar` for formats archivey does not decode.** *Open idea.* `unar` reads StuffIt,
   ACE, old Mac archives and codecs that have no Python library. (CAB is read natively,
   and native LHA and ARJ readers are in progress.) The process
@@ -156,19 +147,14 @@ Each idea carries a status:
   by its own sizes when the next header confirms them, and its member is listed with
   `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
   `ArchiveyConfig(salvage=SalvageLimits())` searches for the next valid header in TAR,
-  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In bzip2 and xz streams
-  it also restarts the decoder past a damaged block: a TAR, CPIO or ar walk goes on in
-  the segments after it, and a single-file stream lists each as a member
-  (`data.txt.segment-0002`). Not built yet: segments for other compressed streams, and
-  the later steps.
+  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In gzip, lzip, zstd,
+  LZ4, bzip2 and xz streams it also restarts the decoder past a damaged member or block:
+  a TAR, CPIO or ar walk goes on in the segments after it, and a single-file stream
+  lists each as a member (`data.txt.segment-0002`). Not built yet: segments for other
+  compressed streams, and the later steps.
 
 ## Performance
 
-- **Batch small members into one `unrar` call.** *Open idea.* A non-solid
-  `stream_members()` pass spawns one `unrar` per member, about 5 ms each. Small adjacent
-  members could share a process and be split by size, as the solid path already does.
-  This needs a measured threshold and a spec change, because `format-rar` forbids
-  multiple member paths per call today.
 - **zstd frame index from frame headers.** *Open idea.* zstd seeks from frame starts a
   forward read has reached, and from the seekable format's seek table. A multi-frame file
   with no table (`pzstd`) could have its frames found by walking frame and block headers,
@@ -195,9 +181,12 @@ Each idea carries a status:
   `benchmarks/archive_workloads.py`; the 2026-12 numbers are in
   [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md).
 - **Parallel extraction.** *Open idea.* Extract independent members, or independent
-  solid blocks of a 7z, in parallel. The concurrent member stream seam exists; any speed
-  claim needs measurement. Pairs with independent file handles per view (below) and with
-  a position on free-threaded Python.
+  solid blocks of a 7z, in parallel. Measured on 2026-12-24 with a prototype: 2.4 to 3
+  times faster on 4 cores for large members and 7z archives, nothing for many small
+  files. Shapes and open questions:
+  [`investigations/parallel-extraction-2026-12.md`](investigations/parallel-extraction-2026-12.md).
+  Pairs with independent file handles per view (below) and with a position on
+  free-threaded Python.
 - **Independent handles for a file source.** *Open idea.* A path source reaches the codecs
   by being turned back into a path in three places, because a path is what gives a fresh
   descriptor. `ArchiveSource.open_independent()` would remove those branches and let
