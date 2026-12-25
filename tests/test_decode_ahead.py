@@ -3,6 +3,7 @@ gives what the pass without threads gives, its errors included."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import io
 import lzma
@@ -393,18 +394,23 @@ def test_a_skipped_unit_narrows_the_window_and_reading_widens_it() -> None:
 
         return AheadUnit(key, open_packed, base.packed_size, base.size, InflateAhead)
 
-    ahead = DecodeAhead(map(unit, range(40)), 3)
-    ahead.read(0, 10)
-    assert opened == [0, 1, 2, 3]
-    ahead.read(10, 10)  # Nothing beside it.
-    assert opened == [0, 1, 2, 3, 10]
-    _drain(ahead, 10)
-    ahead.read(11, 10)
-    assert opened[5:] == [11, 12]
-    _drain(ahead, 11)
-    ahead.read(12, 10)
-    assert opened[7:] == [13, 14, 15]
-    ahead.close()
+    def start(key: int) -> None:
+        # A read can return the first bytes before it has opened the units beside its
+        # own, when a worker is quick. The next read opens them.
+        for _ in range(2):
+            ahead.read(key, 10)
+
+    with contextlib.closing(DecodeAhead(map(unit, range(40)), 3)) as ahead:
+        start(0)
+        assert opened == [0, 1, 2, 3]
+        start(10)  # Nothing beside it.
+        assert opened == [0, 1, 2, 3, 10]
+        _drain(ahead, 10)
+        start(11)
+        assert opened[5:] == [11, 12]
+        _drain(ahead, 11)
+        start(12)
+        assert opened[7:] == [13, 14, 15]
 
 
 def test_a_platform_without_threads_goes_serial(
