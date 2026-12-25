@@ -100,16 +100,16 @@ that ends without its 4-byte end header (`format="arj"`, `observed_kind="absent"
 `expected_bytes` 4, `observed_bytes` 0); `"zeros_to_eof"` for the trailing-bytes check
 after an archive's end (a TAR trailer, a 7z next header or last packed stream, whichever
 is later, a RAR end-of-archive block, an ISO image's volume space and partitions, a ZIP
-end record and its declared comment, or an LHA end byte or ARJ end header, after either
-of which 0x1A also counts as padding), whose `format` names the archive format and whose
-`observed_bytes` is the offset of the first non-zero byte past that end;
-`"end_of_stream"` for bytes after a compressed stream's end, whose `format` is the codec
-name, such as `"gzip"`, and whose `observed_bytes` is the offset of the first non-zero
-byte after that end). `member_id` MAY be `None` only before registration. `controls`
-SHALL be the comma-joined `U+XXXX` spellings of the bidi codepoints found, in the order
-they occur, so a caller can tell an override from a mark without re-scanning the name.
-`chosen_by` ∈ `{"argument","extension","content_probe"}`; `detected_format` is `None`
-when detection refuses the bytes outright.
+end record and its declared comment, the furthest byte a Zoo directory uses, or an LHA
+end byte or ARJ end header, after either of which 0x1A also counts as padding), whose
+`format` names the archive format and whose `observed_bytes` is the offset of the first
+non-zero byte past that end; `"end_of_stream"` for bytes after a compressed stream's
+end, whose `format` is the codec name, such as `"gzip"`, and whose `observed_bytes` is
+the offset of the first non-zero byte after that end). `member_id` MAY be `None` only
+before registration. `controls` SHALL be the comma-joined `U+XXXX` spellings of the bidi
+codepoints found, in the order they occur, so a caller can tell an override from a mark
+without re-scanning the name. `chosen_by` ∈ `{"argument","extension","content_probe"}`;
+`detected_format` is `None` when detection refuses the bytes outright.
 
 `PROBE_FORMAT_UNCONFIRMED` is a **separate code**, not a widening of
 `EXTENSION_FORMAT_UNCONFIRMED`. The two describe different provenance and fire on

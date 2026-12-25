@@ -24,6 +24,8 @@ wherever the format leaves a choice, so that it reads what that tool reads:
   library `cabextract` uses.
 - **ARJ:** Robert Jung's UNARJ, for the headers and method 4. Methods 1 to 3 are LHA's format
   and use the LHA decoder.
+- **Zoo:** Rahul Dhesi's `zoo` 2.10, for the directory and LZW. LZH is LHA's `-lh5-` and uses
+  the LHA decoder.
 - **Shrink, Implode and Reduce in ZIP:** [Info-ZIP](https://infozip.sourceforge.net/)'s
   `unzip`. DCL Implode follows Mark Adler's `blast`, in [zlib](https://github.com/madler/zlib)'s
   `contrib/`.
@@ -113,7 +115,7 @@ Info-ZIP's `unzip` on the same archives, and with liblzo2, through
 [python-lzo](https://github.com/jd-boyd/python-lzo), on LZO data.
 
 7-Zip, RARLAB's `rar`, Info-ZIP's `zip`, `lzop`, the `bzip3` tool, libarchive's `bsdtar` and
-`bsdcpio`, GNU `ar` and `cpio`, LLVM's `llvm-ar`, ARJ for Unix, makeself, CMake's CPack,
+`bsdcpio`, GNU `ar` and `cpio`, LLVM's `llvm-ar`, ARJ for Unix, `zoo`, makeself, CMake's CPack,
 squashfs-tools, `rpmbuild`, `dpkg-deb`, xorriso, [ncompress](https://github.com/valgur/ncompress),
 [pyzipper](https://github.com/danifus/pyzipper) and several of the libraries above write
 archivey's test archives. Some archives come from other projects, because no tool at hand writes

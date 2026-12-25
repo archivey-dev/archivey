@@ -979,6 +979,7 @@ def test_the_containers_a_plugin_can_replace() -> None:
         C("cab"),
         C("lha"),
         C("arj"),
+        C("zoo"),
         C("dmg"),
     }
 

@@ -84,6 +84,7 @@ from tests.atheris_fuzz.seeds import (
     xz_seeds,
     zip_seeds,
     zlib_seeds,
+    zoo_seeds,
     zstd_seeds,
 )
 from tests.detection_cost_util import within_budget
@@ -353,6 +354,20 @@ def arj_open_one(data: bytes) -> None:
     try:
         with open_archive(
             io.BytesIO(data), format=ArchiveFormat("arj"), config=_FUZZ_CONFIG
+        ) as arc:
+            _sample_seekable(
+                arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
+            )
+    except ArchiveyError:
+        return
+
+
+def zoo_open_one(data: bytes) -> None:
+    """List a Zoo archive and read the first members: the chain of directory entries
+    and their CRC-16s, then stored, LZW or LZH data and its CRC-16."""
+    try:
+        with open_archive(
+            io.BytesIO(data), format=ArchiveFormat("zoo"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -985,6 +1000,13 @@ def iter_target_specs() -> list[dict]:
             "name": "arj",
             "fn": arj_open_one,
             "seeds": arj_seeds,
+            "fixup": None,
+            "per_input_timeout": stream_timeout,
+        },
+        {
+            "name": "zoo",
+            "fn": zoo_open_one,
+            "seeds": zoo_seeds,
             "fixup": None,
             "per_input_timeout": stream_timeout,
         },

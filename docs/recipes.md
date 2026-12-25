@@ -92,7 +92,7 @@ with urllib.request.urlopen(URL) as response:
 ```
 
 This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. 7z,
-RAR, ISO, SquashFS, CAB, XAR, LHA and ARJ archives need a source that can seek, so for them
+RAR, ISO, SquashFS, CAB, XAR, LHA, ARJ and Zoo archives need a source that can seek, so for them
 `open_archive` raises `StreamNotSeekableError`, and the download needs to be saved first, as in the
 previous recipe.
 

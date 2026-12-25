@@ -13,14 +13,14 @@ build-backend = "hatchling.build"
 [project]
 name = "archivey-legacy-formats"
 version = "0.6.3.dev0"
-description = "Old formats for archivey: LHA, ARJ, Unix compress (.Z) and the DOS-era ZIP methods"
+description = "Old formats for archivey: LHA, ARJ, Zoo, Unix compress (.Z) and the DOS-era ZIP methods"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 authors = [
     { name = "Davi Figueiredo", email = "archivey@davitf.com" }
 ]
-keywords = ["archive", "lha", "lzh", "arj", "compress", "uncompress", "lzw", "zip", "implode", "extract", "archivey"]
+keywords = ["archive", "lha", "lzh", "arj", "zoo", "compress", "uncompress", "lzw", "zip", "implode", "extract", "archivey"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

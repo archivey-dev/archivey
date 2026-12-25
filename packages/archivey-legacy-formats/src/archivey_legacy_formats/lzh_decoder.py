@@ -33,13 +33,19 @@ underfills its code space, or a match distance past the window.
 
 from __future__ import annotations
 
+import io
 import typing
 from collections import deque
 from collections.abc import Callable
 from itertools import compress
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
+
+    from archivey.speedups import LzhFactory
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -729,3 +735,52 @@ class LzhReads:
                 if out:
                     return out
         return b""
+
+
+class LzhStream(io.RawIOBase):
+    """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
+    ``view``. ``make`` is :func:`decompressor`, or the ``lzh`` kernel's factory."""
+
+    # close() reads these, even after a failed __init__.
+    _view: BinaryIO | None = None
+    _closer: Callable[[], None] | None = None
+
+    def __init__(
+        self, view: BinaryIO, method: str, size: int, make: LzhFactory
+    ) -> None:
+        self._view = view
+        decoder = make(method, size)
+        self._closer = decoder.close
+        self._decoder = LzhReads(decoder, self._more)
+
+    def _more(self) -> bytes | None:
+        assert self._view is not None
+        data = self._view.read(_CHUNK)
+        return data or None
+
+    def read_head(self, n: int) -> bytes:
+        """Up to ``n`` bytes, decoding no more than they need."""
+        return self._decoder.read_head(n)
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        with memoryview(b) as outer, outer.cast("B") as view:
+            if not len(view):
+                return 0
+            data = self._decoder.read(len(view))
+            view[: len(data)] = data
+            return len(data)
+
+    @override
+    def close(self) -> None:
+        if self._closer is not None:
+            # Gives back the decoder child an archivey-speedups decompressor runs in.
+            closer, self._closer = self._closer, None
+            closer()
+        if self._view is not None:
+            self._view.close()
+        super().close()

@@ -740,7 +740,9 @@ def test_the_manifest_may_say_more_than_the_handler(site: Path) -> None:
 def test_a_file_nothing_reads_points_at_a_package_with_a_problem(site: Path) -> None:
     install(site, "archivey-ace", ace_package(None), points=POINT)
     _load()
-    with pytest.raises(FormatDetectionError, match=r"archivey-ace\b.* ha.*list_providers"):
+    with pytest.raises(
+        FormatDetectionError, match=r"archivey-ace\b.* ha.*list_providers"
+    ):
         open_archive(io.BytesIO(DATA))
 
 

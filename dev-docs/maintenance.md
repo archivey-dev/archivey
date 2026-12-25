@@ -137,7 +137,7 @@ What to do per package if its upstream stops for good:
 | `brotli` | recommended | Brotli single files and 7z Brotli, where archivey-speedups does not decode them | Brotli members raise `PackageNotInstalledError` without archivey-speedups | Marker fix; `brotlicffi` has the same API and could replace it |
 | `lz4` | recommended | LZ4 single files and 7z LZ4 | LZ4 members raise | Marker fix |
 | `archivey-package-formats` | recommended, free-threaded | RPM, Debian and macOS installer packages, ar, CPIO, XAR, CAB, makeself | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
-| `archivey-legacy-formats` | recommended, free-threaded | LHA, ARJ, `.Z`, and Shrink, Reduce, Implode and DCL Implode in ZIP | reading one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-legacy-formats` | recommended, free-threaded | LHA, ARJ, Zoo, `.Z`, and Shrink, Reduce, Implode and DCL Implode in ZIP | reading one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `archivey-disk-images` | recommended, free-threaded | ISO 9660, UDF and CD images, SquashFS | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `archivey-dmg` | recommended, free-threaded | Apple disk images (`.dmg`) | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `archivey-compressors` | recommended, bzip3, free-threaded | LZ4, mozlz4, Brotli, lzop, LZO, bzip3 and Snappy, alone and inside 7z and SquashFS | reading one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |

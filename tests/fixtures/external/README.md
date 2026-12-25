@@ -335,6 +335,24 @@ open-source continuation of Robert Jung's ARJ. Nothing on the CI image writes AR
 
 See [`dev-docs/formats/arj.md`](../../../dev-docs/formats/arj.md).
 
+## `zoo_210/`
+
+Zoo archives written 2026-12-24 by `zoo` 2.10, built from Debian's source package `zoo`
+2.10-28 (`make linux64`), with `TZ=UTC`. Nothing on the CI image writes Zoo.
+
+- `methods.zoo`: `stored.txt` (`zoo af`, with a member comment), `lzw.txt` (`zoo a`),
+  `lzh.txt` (`zoo ah`), `empty.txt` and a long name in a folder, with an archive
+  comment.
+- `multiblock.zoo`: `lzw_13bit.dat`, 56 000 bytes, whose LZW codes reach 13 bits and
+  clear the table, and `lzh_multi.dat`, 26 615 bytes in several LZH blocks.
+- `generations_deleted.zoo`: `notes.txt` added once, then three times more with
+  generations on (`zoo gA+`), `removed.txt`, deleted with `zoo D`, and `kept.txt`.
+- `empty.zoo`: one member, deleted with `zoo D`. It was meant to be packed with `zoo P`
+  too, but the deleted entry is still there.
+
+`packages/archivey-legacy-formats/tests/test_zoo.py` holds what each member reads as.
+See [`dev-docs/formats/zoo.md`](../../../dev-docs/formats/zoo.md).
+
 ## `reduce_pkzip092/`
 
 Two raw ZIP Reduce streams (method 5, compression factor 4) that PKZIP 0.92 wrote under

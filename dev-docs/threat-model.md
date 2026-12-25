@@ -54,7 +54,7 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 
 | Boundary | What crosses it | What holds there |
 | --- | --- | --- |
-| Source bytes to parsers | Archive structure | Pure-Python parsers for ZIP, 7z, RAR, TAR, SquashFS, XAR, CAB, LHA, ARJ, ar, deb, CPIO, RPM and makeself headers, the ISO 9660, Joliet, Rock Ridge and UDF trees, and DMG's encryption header, UDIF run tables, partition maps, HFS+ B-trees and APFS checkpoints, object maps and B-trees; every read a header field sizes goes through a bounded source ([resource use](#resource-use-is-bounded)) |
+| Source bytes to parsers | Archive structure | Pure-Python parsers for ZIP, 7z, RAR, TAR, SquashFS, XAR, CAB, LHA, ARJ, Zoo, ar, deb, CPIO, RPM and makeself headers, the ISO 9660, Joliet, Rock Ridge and UDF trees, and DMG's encryption header, UDIF run tables, partition maps, HFS+ B-trees and APFS checkpoints, object maps and B-trees; every read a header field sizes goes through a bounded source ([resource use](#resource-use-is-bounded)) |
 | Parsers to decoders | Compressed streams, declared decoder parameters; on POSIX, a read-only descriptor of the archive file for a rapidgzip child that reads a member's byte range itself (the child's copy outlives the parent's handle, so the parent checks before each call that its own source is still open) | `DecoderLimits` checked before allocation; crash-prone native decoders in a child process ([errors](#errors-are-typed-and-honest)) |
 | archivey to external programs | Archive path, member selection, password | RARLAB `unrar` / `rar`, or `unar` under `"auto"`; fixed argv; a member name only inside an include-mask switch, or an entry index ([external programs](#external-programs-get-a-fixed-command-line)) |
 | archivey to the destination | Names, link targets, modes, data | `check_universal` and the extraction coordinator ([extraction](#extraction-stays-in-the-destination), [names](#names-are-safe-on-the-target-filesystem)) |
@@ -1107,10 +1107,10 @@ writes itself) is exercised against mutated and coverage-guided input.
    (`tests/sample_archives.py` `CORPUS`: ZIP, 7z, RAR, TAR plain and compressed, ISO and
    the single-file compression formats) and committed solid, header-encrypted and
    first-volume RAR fixtures (truncations, bit flips, zeroed blocks, garbage prefixes
-   and suffixes). The corpus has no SquashFS, XAR, CAB, LHA, ARJ, ar, deb, CPIO, RPM or
-   makeself archive; the Atheris targets below cover all of those except deb, which has
-   no fuzz layer. It drives open, list, read, extract and detection, asserting a typed
-   error or success, no hang, and a destination that is still a directory.
+   and suffixes). The corpus has no SquashFS, XAR, CAB, LHA, ARJ, Zoo, ar, deb, CPIO,
+   RPM or makeself archive; the Atheris targets below cover all of those except deb,
+   which has no fuzz layer. It drives open, list, read, extract and detection, asserting
+   a typed error or success, no hang, and a destination that is still a directory.
    `ARCHIVEY_FUZZ_MUTATIONS` deepens it; `ARCHIVEY_FUZZ=1` enables
    `tests/fuzz_sevenzip_parser.py` for local runs.
 2. `tests/test_property_safety.py` (Hypothesis) over the pure safety logic.
@@ -1118,8 +1118,8 @@ writes itself) is exercised against mutated and coverage-guided input.
    fix-up, 7z/RAR/ISO open with a bounded member read, `detect_format` with a
    cost-within-budget assertion and the ZIP/RAR/7z hit validators, ZIP open and bounded
    member read on a seekable source and on a pipe, TAR open with header-checksum fix-up
-   and a bounded member read, SquashFS, XAR, CAB, LHA and ARJ open with a bounded member
-   read, ar, CPIO, RPM and makeself walks (plain or inside a compression stream),
+   and a bounded member read, SquashFS, XAR, CAB, LHA, ARJ and Zoo open with a bounded
+   member read, ar, CPIO, RPM and makeself walks (plain or inside a compression stream),
    auto-detect open (SFX payload offset, single-file readers, compressed tar, UDIF
    refusal), the BCJ2/ARM64/RISC-V/Delta/branch-filter decoders, and the
    standalone codecs.

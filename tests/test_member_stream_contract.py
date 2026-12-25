@@ -1206,6 +1206,13 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
         "no corpus builder (needs an ARJ writer); tests/test_arj.py reads in small pieces",
     ),
     (
+        "zoo",
+        (
+            "no corpus builder (needs a Zoo writer that compresses); the package's "
+            "test_zoo.py seeks inside members"
+        ),
+    ),
+    (
         "rpm",
         (
             "no corpus builder (needs rpmbuild); the package's own tests seek inside "
@@ -1253,6 +1260,7 @@ _UNTESTED_FORMATS = {
     ArchiveFormat("cab"): "cab",
     ArchiveFormat("lha"): "lha",
     ArchiveFormat("arj"): "arj",
+    ArchiveFormat("zoo"): "zoo",
     **{ArchiveFormat("rpm", s): "rpm" for s in _STREAMS},
     **{ArchiveFormat("makeself", s): "makeself" for s in _STREAMS},
 }

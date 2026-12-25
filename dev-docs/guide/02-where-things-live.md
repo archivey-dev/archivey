@@ -25,7 +25,7 @@ archivey/
 │   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS:
 │                        another
 │   ├── archivey-dmg/    Apple disk images, with HFS+, APFS and encryption: another
-│   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
+│   ├── archivey-legacy-formats/   LHA, ARJ, Zoo, Unix compress (.Z) and ZIP's old
 │                        methods: another
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
 │                        CAB and makeself: another

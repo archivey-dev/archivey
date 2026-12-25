@@ -122,6 +122,9 @@ line. How to write the entry: see
   or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
   that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
   the format.
+- Zoo archives (`.zoo`) are read by `archivey-legacy-formats`: stored, LZW and LZH
+  members, generations, comments and time zones. Files marked deleted are counted, and
+  listed with `ZooOptions(include_deleted=True)`.
 
 ### Changed
 

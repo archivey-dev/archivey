@@ -38,6 +38,14 @@ password = true
 encoding = true
 non_seekable_reason = "archivey finds each member by seeking past the one before"
 
+[[format]]
+name = "zoo"
+extensions = [".zoo"]
+signatures = [{ offset = 20, hex = "dca7c4fd" }]
+handler = "archivey_legacy_formats.zoo:ZooHandler"
+encoding = true
+non_seekable_reason = "its directory entries and comments can be anywhere in the file"
+
 [[codec]]
 name = "Z"
 signatures = [{ offset = 0, hex = "1f9d" }]

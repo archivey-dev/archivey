@@ -982,7 +982,7 @@ class CompressionAlgorithm(OpenValue):
     of 32 KiB to 2 MiB."""
     LZH: ClassVar[CompressionAlgorithm] = core_name("lzh")
     """LHA's LZ77 methods: with Huffman codes, ``-lh1-`` to ``-lh7-`` and their kin,
-    and without, LArc's ``-lzs-`` and ``-lz5-``; and ARJ's methods 1 to 3.
+    and without, LArc's ``-lzs-`` and ``-lz5-``; ARJ's methods 1 to 3; and Zoo's LZH.
     ``ArchiveMember.extra["lha.method"]`` or ``["arj.method"]`` names the exact
     method."""
     ARJ_FAST: ClassVar[CompressionAlgorithm] = core_name("arj_fast")

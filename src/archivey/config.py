@@ -1313,7 +1313,7 @@ class ArchiveyConfig:
     fallback_encoding: str | None = None
     """Encoding for a member name that declares none and whose bytes are not valid
     UTF-8, in every format whose names can lack a declared encoding: ZIP, TAR, ISO,
-    RAR 1.5-4, CPIO, ar, RPM, makeself, SquashFS, CAB, XAR, LHA and ARJ.
+    RAR 1.5-4, CPIO, ar, RPM, makeself, SquashFS, CAB, XAR, LHA, ARJ and Zoo.
 
     A name whose bytes are valid UTF-8 is decoded as UTF-8 whatever this says, and a
     name whose archive declares its encoding (a ZIP name with the UTF-8 flag, a RAR5
