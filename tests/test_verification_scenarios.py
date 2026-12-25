@@ -3,8 +3,8 @@
 Most rows of the three scenario tables already have a test where their format's
 checks are tested: ``test_verification_level.py`` and ``test_codec_frame_checks.py``
 (the levels in ``dev-docs/topics/verification.md``), ``test_stream_verify.py`` (its
-verify matrix), ``test_verify_all.py`` (``verify_all()``), and the 7z, TAR and CPIO/ar files for
-checks that span members. This module holds the rows that had none.
+verify matrix), ``test_verify_all.py`` (``verify_all()``), and the 7z, TAR and
+CPIO/ar files for checks that span members. This module holds the rows that had none.
 """
 
 from __future__ import annotations

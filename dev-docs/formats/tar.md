@@ -424,16 +424,19 @@ otherwise. Without `fallback_encoding` the fallback is UTF-8 with `surrogateesca
 the process locale's codec, so a listing does not depend on the locale. A name that
 went through the fallback emits `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used
 (`"surrogateescape"` when none was given), as every format does: a different
-`fallback_encoding` could change that name and no other. A PAX record is decoded
-strictly as UTF-8 first and falls back to the archive codec (with `surrogateescape`)
-only when that fails, so `fallback_encoding` changes a PAX name only when its bytes are
-not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header or in a global
-header before it that no later global header reset, declares no encoding and is read
-as a ustar field is. UTF-8 is
-tried before the codec for ASCII too, so an ASCII name never reaches it: `cp037` read
-`abc` as `/ÂÄ`, and `utf-16` failed the open. A codec that fails on bytes that are not
-UTF-8 (`utf-16` on an odd byte count, `utf-7` on a bad `+` shift, `idna`) gives way to
-the UTF-8 escape decode, as in ZIP, RAR and ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same rule.
+`fallback_encoding` could change that name and no other. With `fallback_encoding="auto"`
+the codec is guessed from the names and link targets so far
+(`internal/name_encoding.py`); `uname` and `gname` are neither guessed nor evidence. A
+PAX record is decoded strictly as UTF-8 first and falls back to the archive codec (with
+`surrogateescape`) only when that fails, so `fallback_encoding` changes a PAX name only
+when its bytes are not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header
+or in a global header before it that no later global header reset, declares no encoding
+and is read as a ustar field is. UTF-8 is tried before the codec for ASCII too, so an
+ASCII name never reaches it: `cp037` read `abc` as `/ÂÄ`, and `utf-16` failed the open.
+A codec that fails on bytes that are not UTF-8 (`utf-16` on an odd byte count, `utf-7`
+on a bad `+` shift, `idna`) gives way to the UTF-8 escape decode, as in ZIP, RAR and
+ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same
+rule.
 
 PAX records combine as GNU tar 1.35 combines them, which is not quite what POSIX says or
 what `tarfile` does; each difference below would frame or name a member differently from

@@ -4046,9 +4046,9 @@ class BaseArchiveReader(ArchiveReader):
     ) -> None:
         """Report one ``MEMBER_NAME_FALLBACK_ENCODING`` finding, attached to ``member``:
         its name declares no encoding usable for its bytes and is not valid UTF-8, so
-        ``codec`` (the caller's ``fallback_encoding``, the format's own fallback, or
-        ``"surrogateescape"``) decoded it, and a different fallback could change it.
-        ``why`` says why the name reached the fallback, for the message.
+        ``codec`` (the caller's ``fallback_encoding``, a guess, the format's own
+        fallback, or ``"surrogateescape"``) decoded it, and a different fallback could
+        change it. ``why`` says why the name reached the fallback, for the message.
         ``member_id`` is the walk position, as for :meth:`_emit_timestamp_invalid`.
         """
         how = (

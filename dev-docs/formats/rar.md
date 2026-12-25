@@ -18,7 +18,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | Core dependencies | None to list an unencrypted archive. Compressed member data needs RARLAB `unrar` or `rar` **6.0 or later** on `PATH` (§1), or, by default, `unar` 1.10+ when no RARLAB binary is found (§3). Stored encrypted members need `cryptography` instead |
 | Optional | `[recommended]` (`cryptography`): header decryption, RAR3/RAR4 and RAR5 alike. BLAKE2sp needs nothing — stdlib `hashlib` |
 | Refuses | Non-seekable sources without RARLAB `unrar` 7.00 or later, and a volume set from one (§2.6) · a non-RARLAB `unrar`/`rar` (no fallback to `7z` / `bsdtar` / `unrar-free`; `unar` when no RARLAB binary is found, unless `RarOptions(decompressor="unrar")`) · with `unar`: encrypted RAR 2.x-4.x data and, in a solid archive, compressed members after it in the same solid stream, a non-ASCII password, a header-encrypted RAR5 volume set, RAR5 solid members after an empty entry, RAR 1.5 compression, a prefixed multi-volume set · a RARLAB binary older than 6.0, or one whose banner version cannot be parsed · a later volume opened without its first · a member that can only be read in place in the original archive (a RAR4 member past 4 GiB, a solid chain with unreachable data) when its name is not plain enough to select it alone (§2.3); a large member on a path source whose name is not plain is copied instead, and refused (`ResourceLimitError`) only when that copy is over `SpoolLimits.max_bytes` · a member whose dictionary, as the chosen program allocates it, is over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`, §7) · writing |
-| Contract | Everything except how the names and comments of RAR 1.5-4 are decoded: [Guarantees](#guarantees) below. That: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
+| Contract | [Guarantees](#guarantees) below. RAR has no OpenSpec spec of its own |
 
 **Two things a reader might expect and will not find.** Nothing amortizes repeated
 random reads of a solid archive: there is no `unrar x` anywhere in `src/`, so every
@@ -36,15 +36,14 @@ skips it.
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
 keeping. The contract is these rows, and the numbered rules they link to by name:
+[Name rules](#name-rules), [Comment text rules](#comment-text-rules),
 [Link target rules](#link-target-rules), [File copy rules](#file-copy-rules), [Missing
 volume rules](#missing-volume-rules), [Temporary file rules](#temporary-file-rules),
 [Pipe rules](#pipe-rules), [Program password rules](#program-password-rules),
 [`unar` rules](#unar-rules), [Dictionary rules](#dictionary-rules), [Compression version
 rules](#compression-version-rules), [Cut rules](#cut-rules), [End block
 rules](#end-block-rules), [Damaged header rules](#damaged-header-rules) and [Extra
-record rules](#extra-record-rules). One topic is not in the tables yet: how the names
-and comments of RAR 1.5-4, and RAR5 names that are not UTF-8, are decoded is in the
-[`format-rar`](../../openspec/specs/format-rar/spec.md) spec. Rows also
+record rules](#extra-record-rules). Rows also
 promised in the public docs (`docs/formats.md`, RAR) change only together with them.
 Anything else on this page describes how the reader behaves today and may change.
 Behaviour every reader shares (detection behind a program, listing limits, the order in
@@ -68,6 +67,8 @@ and RAR5, in random access and in a streaming pass.
 
 | Guarantee | Why |
 | --- | --- |
+| A name lists as the text that the archive declares for it. Where it declares none, or the bytes do not fit, the [Name rules](#name-rules) say how it is read. `raw_name` is the stored bytes | RAR 1.5-4 can store a name as bytes of an unnamed code page. A caller can decode those again |
+| How a name is decoded never changes which member a read returns | Two names can look the same once decoded, and `unrar` decodes them in its own way (§2.3) |
 | RAR5 times are aware, in UTC. RAR 1.5-4 times are naive, in local time. This holds for `modified`, `accessed`, `created` and `ctime`, and one that the archive does not store is `None` | That is what each version stores. RAR 1.5-4 records no time zone |
 | The creation time that RAR stores is in `created` when the member comes from Windows, and in RAR 1.5-4 also from DOS, OS/2, Mac OS or BeOS. From Unix or a system that archivey does not know, it is in `ctime` | On Unix `rar` stores the time of the last inode change there, and `created` is never that (`archive-data-model`) |
 | The owner that `rar -ow` stores is in `uname`, `gname`, `uid` and `gid`, each only when the archive has it: RAR5 stores names or numbers, RAR 1.5-4 only names. An owner record that cannot be read gives no owner, and is reported with `MEMBER_HEADER_RECORD_SKIPPED` | `rar` 7.00 stores numbers only for an owner with no name. A missing owner is no reason to refuse the member (DR-2) |
@@ -92,6 +93,7 @@ and RAR5, in random access and in a streaming pass.
 
 | Guarantee | Why |
 | --- | --- |
+| A comment is decoded as [Comment text rules](#comment-text-rules) say. A byte that does not decode stays as a lone surrogate. Decoding a comment reports nothing, through a fallback or not | No byte is lost (DR-1). A comment is not a name, so no file depends on it |
 | `comment` is set only when the text matches the checksum that the archive stores for it. Otherwise it is `None`, as in `unrar`, and the archive opens | A wrong comment is worse than none (DR-1), and nothing else depends on it (DR-2) |
 | A compressed RAR 1.5-4 comment is decoded by the program that reads the members. It is `None` when there is no program, and when it declares more than 256 KiB, the most that `rar` writes | It is compressed with RAR's own method. A comment is no reason to refuse the archive |
 | A comment that archivey would use (whole in the file, in one part, and within the 256 KiB above when compressed) raises `ResourceLimitError` when it is over `ListingLimits.max_metadata_bytes`, before it is read or decoded. A compressed one counts as the larger of its declared size and its packed size | A small archive can declare a large comment, and each one is decoded by its own process (DR-9) |
@@ -1074,92 +1076,103 @@ decrypts at most one garbage-sized header (then CRC fails and the walk
 rewrites that as `EncryptionError`); that is strictly less work than the
 unencrypted walk already allows.
 
-**Names, and `fallback_encoding`.** A RAR5 name is UTF-8, and a RAR 1.5-4 name usually
-has a UTF-16 field beside its 8-bit bytes; both decode as stored. A RAR5 name, or a RAR5
-redirect target, that is not valid UTF-8 decodes with `surrogateescape`, as a TAR name
-does: each bad byte is one U+DC80–U+DCFF character, and extraction handles it the
-shared way (refused under `STRICT`, `a%FFq.txt` under `STANDARD`, the raw byte under
-`TRUSTED`). It
-used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed as
-`a\ufffdq.txt` and the second superseded the first. `unrar` 7.00 reads both names as
-`a` (it stops at the first bad byte), and each still reads its own bytes, because no
-stored name reaches `unrar` (§2.3). Such a RAR5 name also reports
-`MEMBER_NAME_ENCODING_MISMATCH`, so `STRICT` refuses it: the format declares UTF-8 and
-no RARLAB writer stores these bytes (RAR for Unix maps bytes its locale refuses to
-U+E000 plus the byte), so `fallback_encoding` has no code page to recover and does not apply. What
-RARLAB's `WideToUtf` writes is not reported (`_rar5_name_is_utf8`): one shortest-form
-sequence of one to four bytes per value below 0x200000. Beyond strict UTF-8 that admits
-a lone surrogate in three bytes (`ED A0..BF xx`), which WinRAR stores for an NTFS name
-that holds one, and a value above U+10FFFF in four bytes (`F4 90 80 80` up to
-`F7 BF BF BF`), which RAR 7.30 for Linux keeps when glibc's UTF-8 locale decodes a
-name's bytes that way. A surrogate pair written as two 3-byte sequences is reported,
-since `WideToUtf` writes a pair as one 4-byte sequence, and so are overlong forms and
-lead bytes from `F8`. Either way the
-name has `name_encoding == "surrogateescape"`. Evidence:
+#### Name rules
+
+These rules are part of the guarantee about names: each numbered rule is a promise. How
+`fallback_encoding="auto"` guesses is in `archive-reading`, and how extraction writes a
+lone surrogate is in `safe-extraction`.
+
+1. A RAR5 name is UTF-8. Bytes that are not stay as lone surrogates (`surrogateescape`),
+   in a link's target too. Two names that differ only in such bytes stay two members.
+   `name_encoding` is then `"surrogateescape"`, and `fallback_encoding` does not apply.
+2. Such a RAR5 name reports `MEMBER_NAME_ENCODING_MISMATCH`, which `STRICT` refuses. Two
+   forms that RAR itself writes are not reported: a lone surrogate in three bytes
+   (`ED A0..BF xx`), and a value from U+110000 to 0x1FFFFF in four bytes. A surrogate
+   pair in two times three bytes, an overlong form and a lead byte from `F8` are.
+3. A RAR 1.5-4 name with a UTF-16 field is that text. A surrogate without its partner
+   stays in the name, and the member still reads.
+4. A RAR 1.5-4 name with only 8-bit bytes reads as UTF-8 when the bytes are valid UTF-8,
+   whatever the Unicode flag says. If not, it is decoded with `fallback_encoding`, or
+   under `"auto"` with the guessed codec when it decodes the name. Otherwise it is cp437
+   when the member comes from DOS, OS/2 or Windows, and windows-1252 from any other
+   system. A byte that the codec leaves undefined stays as a lone surrogate.
+5. A name that went through that fallback reports `MEMBER_NAME_FALLBACK_ENCODING` with
+   the codec.
+6. 8-bit bytes are never read as UTF-16.
+
+#### Comment text rules
+
+These rules are part of the guarantee about comments: each numbered rule is a promise.
+
+1. A RAR5 comment is UTF-8, and `fallback_encoding` does not apply.
+2. A RAR 2.9-4 comment with the Unicode flag is UTF-16LE. A surrogate without its
+   partner stays.
+3. Any other RAR 1.5-4 comment ends at its first NUL. It reads as UTF-8 when the bytes
+   are valid UTF-8, else with `fallback_encoding`, else as windows-1252. It is never
+   guessed: under `"auto"` it is windows-1252. It is never read as UTF-16 either.
+
+#### How names and comments are decoded
+
+`_rar5_name_is_utf8` decides what rule 2 of the names reports. RARLAB's `WideToUtf`
+writes one shortest-form sequence of one to four bytes for each value below 0x200000.
+WinRAR stores a lone surrogate for an NTFS name that holds one. RAR 7.30 for Linux keeps
+a value above U+10FFFF (`F4 90 80 80` up to `F7 BF BF BF`) when glibc's UTF-8 locale
+decodes a name's bytes that way. No RARLAB writer stores the other bytes: RAR for Unix
+maps bytes that its locale refuses to U+E000 plus the byte. So `fallback_encoding` has
+no code page to recover in RAR5. Evidence:
 [`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
-A RAR 1.5-4 name with only the 8-bit bytes records no code page, so it is decoded like an
-unflagged ZIP name: strict UTF-8 first, with or without the Unicode flag, then
-`fallback_encoding` when the caller passed one, otherwise cp437 for a member whose host
-is MS-DOS, OS/2 or Win32 and windows-1252 for any other host (§7 has the evidence). So
-`fallback_encoding` applies only to bytes that are not valid UTF-8, as in every format
-(design rules, ruled 2026-10-07), and a name that took one of those fallbacks emits
-`MEMBER_NAME_FALLBACK_ENCODING` naming the codec, as in ZIP and TAR. The five bytes
-windows-1252 leaves undefined decode with `surrogateescape` too, so `b\x81.txt` and
-`b\x8d.txt` stay two names. The 8-bit field is never tried as UTF-16LE:
-almost any even-length byte string decodes that way, so `caf\xe9.txt` used to list as
-`慣琮瑸`. The UTF-16 field decodes with `surrogatepass`, as 7z names do (7z.md §2): a
-lone surrogate stays in `name`, and extraction writes it by the cross-format rule in
-`safe-extraction` ("Lone surrogates in a member name"). It used to decode with
-`replace`, which also left the U+D800–U+DFFF arm of `_fix_rar3_astral_truncation`
-unreachable. 7-Zip 23.01 writes such a name as 7z's. `unrar` 7.00 holds the field as
-UTF-16 code units, one `wchar_t` each, so a valid pair is two characters to its `-n`
-matcher (`-n./pair??.txt` selects `pair` U+1F600 `.txt`, `-n./pair?.txt` does not), and
-`unrar x` on Linux writes the name cut at its first surrogate unit (`hi\ud800.txt` →
-`hi`); both measured. None of that matters to a read, which gives `unrar` a placeholder
-name (§2.3). `raw_name` is always the stored bytes, and how archivey decodes a name never
-changes which member a read returns. `USES_ENCODING` is true,
-so RAR no longer emits `ENCODING_ARGUMENT_UNUSED`. Comments follow `unrar`: a RAR 2.9-4
-`CMT` SERVICE header whose attribute field has bit 0 set (`SUBHEAD_FLAGS_CMT_UNICODE`)
-is UTF-16LE, read in whole 2-byte units (an odd trailing byte is dropped, as `unrar`
-reads `CmtSize / 2` units) and cut at the first U+0000. Every other RAR 1.5-4 comment
-(an unflagged `CMT`, or an old-style COMMENT subblock, stored or compressed) is
-8-bit text cut at the first NUL, decoded as strict UTF-8, then with the caller's
-`fallback_encoding` when one was passed, then windows-1252. A byte the code page leaves undefined
-(five in windows-1252) survives as a lone surrogate (`surrogateescape`). That is the
-order and the error handler an 8-bit name uses, and the ones a ZIP comment uses, because
-a comment records its code page no more than a name does; only the last fallback differs
-from a name's (`unrar`'s windows-1252 rather than the host's OEM code page). It is never
-guessed as UTF-16LE, for the reason names are not: an even-length `caf\xe9 ok!` used to
-list as CJK. A compressed `CMT` SERVICE header (what `rar` 2.9-6.x writes for a comment
-that shrinks, so most real ones) is decoded the way a compressed old-style comment is:
-the parser keeps its packed bytes as a `_Rar3Comment` with the header's CRC32 and
-unicode bit, the listing budget weighs the larger of its declared size and its packed
-bytes, and `_resolve_rar3_comment` wraps the bytes in a one-file archive for the selected
-program. The decoded bytes are used only when their CRC32 matches, and then decoded as a
-stored `CMT` is. One that declares more than 256 KiB (`RAR3_MAX_COMMENT_SIZE`, the most
-`rar` writes), or whose packed data is larger than that, is dropped by the walk without
-its bytes being read or weighed; a split `CMT` is skipped, stored or compressed. A
-stored `CMT` is used only when its header's digest matches (CRC32, or a RAR5 BLAKE2sp);
-there is no diagnostic for a comment dropped so, compressed or stored. `rar a -hp -z`
-encrypts the `CMT` data under the header password with a salt of its own, so the walk
-decrypts it with the password that read the headers. With `-p` alone `rar` leaves the
-comment plain; an encrypted `CMT` behind plain headers is crafted, and is skipped with
-no password asked. A `CMT` is read from the span the walk skips after its header, which
-is its PACK_SIZE whether or not LONG_BLOCK is set, as `unrar` reads it. So no byte is
-read both as comment data and as a later header; a read that could overlap the next
-headers would let a stack of 35-byte `CMT` headers each re-read the rest of the archive
-(DR-9a). A `CMT` whose PACK_SIZE runs past the end of the file is a cut, with LONG_BLOCK
-set or clear, and so is a RAR5 `CMT` whose data does: the comment is not read and stays
-`None`, the walk skips its span as it skips any packed data, and the members before it
-list, then `TruncatedError` (DR-2). `unrar` 7.00 lists those members and reports
-"Unexpected end of archive". Until this was fixed the comment read raised
-`CorruptionError` out of the walk at open, which discarded the members already listed.
-The comment gets no diagnostic of its own: the archive-level `TruncatedError` already
-says the file is damaged, and a withheld comment is one of the things a cut file lacks.
-That differs from a damaged service header on an otherwise clean archive, which has no
-archive-level error and so carries a diagnostic of its own (§6). A comment the walk
-reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or
-under encrypted headers) whose packed bytes alone are over
+Such names used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed
+as `a\ufffdq.txt` and the second superseded the first. `unrar` 7.00 reads both as `a`
+(it stops at the first bad byte), and each still reads its own bytes, because no stored
+name reaches `unrar` (§2.3).
+
+UTF-8 is tried first for an undeclared name in every format (design rules, ruled
+2026-10-07). The guess of `"auto"` is made in `internal/name_encoding.py`. §7 has the
+evidence for cp437 and windows-1252. Almost any even-length byte
+string decodes as UTF-16LE: `caf\xe9.txt` used to list as `慣琮瑸`, and a comment
+`caf\xe9 ok!` as CJK. A UTF-16 name decodes with `surrogatepass`, as 7z names do (7z.md
+§2). It used to decode with `replace`, which also left the U+D800–U+DFFF arm of
+`_fix_rar3_astral_truncation` unreachable. 7-Zip 23.01 writes such a name as 7z's.
+`unrar` 7.00 holds the field as UTF-16 code units, one `wchar_t` each, so a valid pair
+is two characters to its `-n` matcher (`-n./pair??.txt` selects `pair` U+1F600 `.txt`,
+`-n./pair?.txt` does not), and `unrar x` on Linux writes the name cut at its first
+surrogate unit (`hi\ud800.txt` → `hi`); both measured. None of that matters to a read,
+which gives `unrar` a placeholder name (§2.3).
+
+Comments follow `unrar`. The Unicode flag is bit 0 of the attribute field of a `CMT`
+SERVICE header (`SUBHEAD_FLAGS_CMT_UNICODE`). The text is read in whole 2-byte units (an
+odd trailing byte is dropped, as `unrar` reads `CmtSize / 2` units) and cut at the first
+U+0000. The last fallback of an 8-bit comment is `unrar`'s windows-1252 rather than the
+host's OEM code page, which a name takes. A compressed `CMT` SERVICE header (what `rar`
+2.9-6.x writes for a comment that shrinks, so most real ones) is decoded the way a
+compressed old-style comment is: the parser keeps its packed bytes as a `_Rar3Comment`
+with the header's CRC32 and unicode bit, the listing budget weighs the larger of its
+declared size and its packed bytes, and `_resolve_rar3_comment` wraps the bytes in a
+one-file archive for the selected program. The decoded bytes are used only when their
+CRC32 matches, and then decoded as a stored `CMT` is. One that declares more than 256
+KiB (`RAR3_MAX_COMMENT_SIZE`, the most `rar` writes), or whose packed data is larger
+than that, is dropped by the walk without its bytes being read or weighed; a split `CMT`
+is skipped, stored or compressed. A stored `CMT` is used only when its header's digest
+matches (CRC32, or a RAR5 BLAKE2sp); there is no diagnostic for a comment dropped so,
+compressed or stored. `rar a -hp -z` encrypts the `CMT` data under the header password
+with a salt of its own, so the walk decrypts it with the password that read the headers.
+With `-p` alone `rar` leaves the comment plain; an encrypted `CMT` behind plain headers
+is crafted, and is skipped with no password asked. A `CMT` is read from the span the
+walk skips after its header, which is its PACK_SIZE whether or not LONG_BLOCK is set, as
+`unrar` reads it. So no byte is read both as comment data and as a later header; a read
+that could overlap the next headers would let a stack of 35-byte `CMT` headers each
+re-read the rest of the archive (DR-9a). A `CMT` whose PACK_SIZE runs past the end of
+the file is a cut, with LONG_BLOCK set or clear, and so is a RAR5 `CMT` whose data does:
+the comment is not read and stays `None`, the walk skips its span as it skips any packed
+data, and the members before it list, then `TruncatedError` (DR-2). `unrar` 7.00 lists
+those members and reports "Unexpected end of archive". Until this was fixed the comment
+read raised `CorruptionError` out of the walk at open, which discarded the members
+already listed. The comment gets no diagnostic of its own: the archive-level
+`TruncatedError` already says the file is damaged, and a withheld comment is one of the
+things a cut file lacks. That differs from a damaged service header on an otherwise
+clean archive, which has no archive-level error and so carries a diagnostic of its own
+(§6). A comment the walk reads (its bytes in the file, within the 256 KiB compressed
+cap, not split, and plain or under encrypted headers) whose packed bytes alone are over
 `listing_limits.max_metadata_bytes` is refused with `ResourceLimitError` before
 it is read (DR-9); a cut comment is a cut as above, and one the walk skips is not
 weighed: a stored comment has no size cap of its own, and the read holds every packed
@@ -1188,10 +1201,9 @@ between to blame or to defer to.
 | `comment` | RAR3 CMT SERVICE when the solid flag is set (attaches to the preceding member) and RAR 1.5 / 2.x FILE COMMENT subblocks. Stored comments decode natively; compressed ones (old-style or `CMT`) decode through RARLAB `unrar` when available | No member comment block, a RAR5 `CMT` (archive-only, below), a compressed comment without `unrar` / with an invalid CRC, an encrypted old-style comment (known limitation, §5), or an encrypted `CMT` behind plain headers |
 
 **Archive comments are `ArchiveInfo.comment`.** RAR5 `CMT` is archive-only — it never
-becomes a member comment. It is UTF-8 by the format, so `fallback_encoding` does not apply, and
-a byte that is not valid UTF-8 survives as a lone surrogate, as in a RAR5 name. `rar`
-7.00 never stores one: it writes a comment file's undecodable byte as U+FFFE followed by
-U+E000 plus the byte, which is valid UTF-8, and `unrar l` prints `??` for the pair. RAR3
+becomes a member comment. `rar` 7.00 never stores a byte in it that is not UTF-8: it
+writes a comment file's undecodable byte as U+FFFE followed by U+E000 plus the byte,
+which is valid UTF-8, and `unrar l` prints `??` for the pair. RAR3
 `CMT` without the solid flag is the archive comment; with it, the preceding member (row
 above). RAR 1.5 / 2.x COMMENT subblocks on MAIN are the archive comment. Stored archive
 comments decode natively; a compressed one (old-style or `CMT`) without `unrar` stays
@@ -2509,8 +2521,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   [`rarfile`](https://github.com/markokr/rarfile), on reading the UnRAR source, and on the
   `archivey-dev` `rar-native-metadata-reader` exploration; the RAR3 SHA-1 string-to-key and
   Unicode filename decompression are adapted from `rarfile` 4.3 under the ISC licence
-- Specs: [`format-rar`](../../openspec/specs/format-rar/spec.md) ·
-  [`access-modes.md`](../topics/access-modes.md) ·
+- Pages: [`access-modes.md`](../topics/access-modes.md) ·
   [`extraction.md`](../topics/extraction.md) ·
   [`packaging.md`](../topics/packaging.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and

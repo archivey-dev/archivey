@@ -116,6 +116,10 @@ line. How to write the entry: see
   or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
   that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
   the format.
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
+  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
+  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
+  what it guessed, and the default is unchanged.
 
 ### Changed
 
