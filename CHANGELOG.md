@@ -39,8 +39,10 @@ are under the name of the package, at the end.
   | `archivey-legacy-formats` | LHA, ARJ, `.Z`, and the old ZIP methods Shrink, Reduce, Implode and DCL Implode |
   | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, bzip3, Snappy |
 
-  Without archivey's extras, name the library of an LZ4, Brotli or bzip3 file too:
-  `pip install archivey-compressors lz4`. `archivey[bzip3]` installs both for bzip3.
+  `archivey-compressors` does not install the libraries that decode LZ4, Brotli and bzip3.
+  `archivey[recommended]` brings `lz4` and `brotli`. If you install the package by itself,
+  add the one you need: `pip install archivey-compressors lz4`. bzip3 is not in
+  `[recommended]`: `archivey[bzip3]` installs `archivey-compressors` and `bzip3`.
 - An installed package can add formats and compression methods with no call in your
   program. `archivey --version -v` and `archivey.formats.list_providers()` show what was
   found. `ARCHIVEY_PLUGIN_AUTOLOAD=0` turns this off, and
