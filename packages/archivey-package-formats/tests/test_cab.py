@@ -2146,3 +2146,12 @@ def test_a_read_after_an_interrupted_lzx_decode_refuses(
         # A seek back opens the folder again, with a new decoder.
         stream.seek(0)
         assert stream.read() == data
+
+
+def test_a_cabinet_lists_guessed_names() -> None:
+    path = LIBARCHIVE / "test_read_format_cab_filename_cp932.cab"
+    with open_archive(path, config=ArchiveyConfig(fallback_encoding="auto")) as reader:
+        assert [m.name for m in reader.members()] == [
+            "表だよ/漢字.txt",
+            "表だよ/一覧表.txt",
+        ]

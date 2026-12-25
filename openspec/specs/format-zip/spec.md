@@ -1073,19 +1073,21 @@ confirms nothing for a lone password.
 
 The ZIP backend SHALL decode a member name whose general-purpose bit 11 (UTF-8/EFS flag) is
 **clear** by first attempting UTF-8, and only when the bytes are not valid UTF-8 falling
-back to the caller's `fallback_encoding` when one is set, else to cp437, per APPNOTE. The
-caller's codec SHALL decode with `surrogateescape`; a codec that refuses that handler
-(`idna`) gives way to cp437, which decodes every byte. This sniff SHALL apply only in the
-absence of an authoritative encoding signal: a set bit 11 SHALL be honored as UTF-8 when
-the bytes are valid UTF-8. A name whose bit 11 is set over bytes that are not valid UTF-8
-SHALL decode as an unflagged name that is not valid UTF-8 does, with no Unicode Path field
-consulted. Every name that went past UTF-8 to that fallback, flagged or not, SHALL emit
-`MEMBER_NAME_FALLBACK_ENCODING` on its member, naming the codec used, so the decision is
-observable and escalatable via `DiagnosticPolicy`; a name read as UTF-8 emits none, since
-no setting could change it. A name whose bit 11 its bytes refute SHALL also emit
-`MEMBER_NAME_ENCODING_MISMATCH`, which `DiagnosticPolicy.STRICT` refuses: the header
-contradicts itself. A valid UTF-8 name with bit 11 clear SHALL NOT emit it. Decoding SHALL
-NOT raise a bare `UnicodeDecodeError`.
+back to the caller's `fallback_encoding` when one is set, else to cp437, per APPNOTE.
+Under `fallback_encoding="auto"` the guessed codec takes its place, for the names it can
+decode (`archive-reading`, "Guess an undeclared name encoding on request"). The caller's
+codec SHALL decode with `surrogateescape`; a codec that refuses that handler (`idna`)
+gives way to cp437, which decodes every byte. This sniff SHALL apply only in the absence
+of an authoritative encoding signal: a set bit 11 SHALL be honored as UTF-8 when the
+bytes are valid UTF-8. A name whose bit 11 is set over bytes that are not valid UTF-8
+SHALL decode as an unflagged name that is not valid UTF-8 does, with no Unicode Path
+field consulted. Every name that went past UTF-8 to that fallback, flagged or not, SHALL
+emit `MEMBER_NAME_FALLBACK_ENCODING` on its member, naming the codec used, so the
+decision is observable and escalatable via `DiagnosticPolicy`; a name read as UTF-8
+emits none, since no setting could change it. A name whose bit 11 its bytes refute SHALL
+also emit `MEMBER_NAME_ENCODING_MISMATCH`, which `DiagnosticPolicy.STRICT` refuses: the
+header contradicts itself. A valid UTF-8 name with bit 11 clear SHALL NOT emit it.
+Decoding SHALL NOT raise a bare `UnicodeDecodeError`.
 
 An Info-ZIP Unicode Path extra field (`0x7075`) in the central directory outranks both the
 sniff and the fallback for an unflagged name: when the field is version 1, its
@@ -1151,11 +1153,12 @@ APPNOTE puts a member comment under the same bit 11 as its name, and gives the a
 comment no flag. A member comment whose bit 11 is clear or set over a name that is not
 valid UTF-8 (a flag the name's bytes refute), and the archive comment, SHALL decode as
 an unflagged name does: UTF-8 when the bytes are valid UTF-8, else the caller's
-`fallback_encoding`, else cp437. The fallback steps SHALL be the ones a name uses. A
-byte the chosen codec leaves undefined SHALL survive as a lone surrogate, as it does in
-a name. Any other member comment whose bit 11 is set SHALL decode as UTF-8, with cp437
-for bytes that are not valid UTF-8, and SHALL ignore `fallback_encoding`. A comment is
-not a name, so decoding it SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
+`fallback_encoding`, else cp437. The fallback steps SHALL be the ones a name uses,
+except that a comment is never guessed: under `fallback_encoding="auto"` it takes cp437.
+A byte the chosen codec leaves undefined SHALL survive as a lone surrogate, as it does
+in a name. Any other member comment whose bit 11 is set SHALL decode as UTF-8, with
+cp437 for bytes that are not valid UTF-8, and SHALL ignore `fallback_encoding`. A
+comment is not a name, so decoding it SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
 
 An Info-ZIP Unicode Comment extra field (`0x6375`) in the central directory SHALL be
 read for a member comment whose bit 11 is clear, by the Unicode Path field's rules: when

@@ -169,8 +169,12 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01. LZ4
     # and LZO are compression methods too, which archivey's own formats use.
     names -= {"Z", "lz4", "lzo"}
+    # Its "ar" is Arabic.
+    languages = "_name_encoding_tables.py"
     found = []
     for path in sorted((REPO_ROOT / "src" / "archivey").rglob("*.py")):
+        if path.name == languages:
+            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.Constant) and node.value in names) or (
                 isinstance(node, ast.Attribute)

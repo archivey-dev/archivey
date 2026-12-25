@@ -114,7 +114,7 @@ from archivey.internal.pe_resources import ProgramResources
 if TYPE_CHECKING:
     from archivey.config import PasswordInput
     from archivey.diagnostics import OnDiagnostic
-    from archivey.internal.bomb_tracker import ReadRatioTally
+    from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
@@ -1477,6 +1477,9 @@ class BaseArchiveReader(ArchiveReader):
             else None
         )
         self._stage_draws = StageDraws.of(self._nest, self._listing_decode)
+        # The ratio guard on the archive's own decode, the last one of a salvage
+        # walk's (:meth:`_codec_stage`). Weak: the stream over it owns it.
+        self._codec_guard: weakref.ref[DecodeRatioGuard] | None = None
         # How close this reader came to each reader-lifetime limit (private; read by
         # the scan script and ``archivey extract --dry-run``).
         self._usage = ResourceUsageRecorder()
@@ -4064,9 +4067,9 @@ class BaseArchiveReader(ArchiveReader):
     ) -> None:
         """Report one ``MEMBER_NAME_FALLBACK_ENCODING`` finding, attached to ``member``:
         its name declares no encoding usable for its bytes and is not valid UTF-8, so
-        ``codec`` (the caller's ``fallback_encoding``, the format's own fallback, or
-        ``"surrogateescape"``) decoded it, and a different fallback could change it.
-        ``why`` says why the name reached the fallback, for the message.
+        ``codec`` (the caller's ``fallback_encoding``, a guess, the format's own
+        fallback, or ``"surrogateescape"``) decoded it, and a different fallback could
+        change it. ``why`` says why the name reached the fallback, for the message.
         ``member_id`` is the walk position, as for :meth:`_emit_timestamp_invalid`.
         """
         how = (
@@ -5351,7 +5354,7 @@ class BaseArchiveReader(ArchiveReader):
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return decoded
-        return DecodeRatioGuard(
+        guard = DecodeRatioGuard(
             decoded,
             limits=limits,
             static_size=self._trusted_source_size(),
@@ -5360,6 +5363,8 @@ class BaseArchiveReader(ArchiveReader):
             tally=tally,
             key=key,
         )
+        self._codec_guard = weakref.ref(guard)
+        return guard
 
     def _draw_stage_bytes(
         self, count: int, tally: ReadRatioTally, key: int, *, position: int
@@ -5370,12 +5375,7 @@ class BaseArchiveReader(ArchiveReader):
         which they bring to ``position``, the archive-wide ratio."""
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
 
-        budget = self._stage_draws
-        if budget is not None and not (
-            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
-        ):
-            budget._check_bytes_left()
-            budget._draw_bytes(count)
+        self._draw_listing_bytes(count)
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return
@@ -5387,6 +5387,17 @@ class BaseArchiveReader(ArchiveReader):
             counted="the archive decoded",
             owner=self._nest.refusal_stamp,
         )
+
+    def _draw_listing_bytes(self, count: int) -> None:
+        """Count ``count`` bytes a listing decode produced toward
+        ``ListingLimits.max_decoded_bytes`` alone: a salvage search decoded again what
+        the archive-wide ratio counted before."""
+        budget = self._stage_draws
+        if budget is not None and not (
+            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
+        ):
+            budget._check_bytes_left()
+            budget._draw_bytes(count)
 
     # --- Public API: listing ----------------------------------------------------------
 

@@ -432,7 +432,7 @@ the bound that holds.
 `is_solid=False`.
 
 **In salvage mode a damaged stream can list more than one member**
-(`ArchiveyConfig(salvage=SalvageLimits())`, gzip, lzip, bzip2 and xz so far;
+(`ArchiveyConfig(salvage=SalvageLimits())`, gzip, lzip, zstd, LZ4, bzip2 and xz so far;
 `backends/single_file_salvage.py`). The default member comes first, unchanged. Then each
 run of units that decode after a gap (a *segment*, `streams/codecs/segments.py`) is a
 member of its own, `data.txt.segment-0002` for the first, flagged `MEMBER_NAME_UNKNOWN`
@@ -730,7 +730,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 - **Whether to report the content size zstd and LZ4 frames declare.** It changes `size`
   from `None` to a number for most `.zst` files written from a file. A frame's declared
-  size is checked by the library on decode, but a multi-frame file needs every frame's
+  size is checked by the library on decode (libzstd skips the check when the frame ends
+  in an empty block, as `zstd -d` does), but a multi-frame file needs every frame's
   header read, and a frame written from a pipe has none.
 
 ## 8. Verify
