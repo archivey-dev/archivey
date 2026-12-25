@@ -804,6 +804,39 @@ MAX_SNAPSHOT_BYTES = 32 << 20
 # 16 MiB holds 65,536 of the largest states, or about 500,000 small ints.
 MAX_BLOCK_STATE_BYTES = 16 << 20
 
+# The most offsets a stream holds that its reader will seek to and no decode has
+# reached (:meth:`DecompressorStream.expect_seek_to`). A TAR walk reports one member
+# ahead, so it holds one or two; past this number a new one is dropped.
+MAX_EXPECTED_SEEKS = 1024
+
+
+class PlacesPoints(Protocol):
+    """A decoder that can take a seek point between any two feeds, where the stream's
+    reader will seek (:meth:`DecompressorStream.expect_seek_to`): zlib's two, through
+    ``deflate_decoder._PlacedSnapshots``. A decoder that restarts only at its own
+    blocks does not have these."""
+
+    @property
+    def places_points(self) -> bool:
+        """Whether it takes such points now: some keep none (no seek demand)."""
+        ...
+
+    def expect_point(self) -> None:
+        """A point is wanted at the next feed, or as soon after as its spacing
+        allows."""
+        ...
+
+    def expect_point_at(self, offset: int | None) -> None:
+        """The next output offset a point is wanted at, or ``None`` for no more."""
+        ...
+
+
+def _placing(decoder: object) -> PlacesPoints | None:
+    """``decoder`` when it places points now, else ``None``."""
+    if getattr(decoder, "places_points", False) is True:
+        return cast("PlacesPoints", decoder)
+    return None
+
 
 class SnapshotState(Protocol):
     """A :class:`SeekPoint` state that is a copy of a decoder's whole state.
@@ -1177,6 +1210,9 @@ class DecompressorStream(ReadOnlyIOStream):
     _source_due: int | None = None
     # The feed read raised, on its way to _after_failure: the decoder was not in it.
     _feed_failed = False
+    # Output offsets the reader will seek to and no decode has reached, sorted
+    # (:meth:`expect_seek_to`). ``None`` until the first one.
+    _expected: list[int] | None = None
 
     def __init__(
         self,
@@ -1337,6 +1373,61 @@ class DecompressorStream(ReadOnlyIOStream):
     @override
     def seekable(self) -> bool:
         return self._inner.seekable()
+
+    def expect_seek_to(self, offset: int) -> None:
+        """The reader of this stream will seek to ``offset`` (a TAR member's start):
+        make the restart there cheap, where the decoder can.
+
+        A decoder that can save its state between any two feeds (``places_points``:
+        zlib's, see ``deflate_decoder._PlacedSnapshots``) is stopped at ``offset`` by a
+        decode that reaches it in bounded steps, and told to take its snapshot at the
+        next feed, which starts there. For an offset the decoder is already past, and
+        for one a decode with no bound runs over, it is told at once: its next
+        snapshot comes sooner, and is not at the offset. Any other decoder keeps the
+        points it finds, and the call does nothing. So does a stream that keeps no
+        seek points.
+
+        Only where snapshots are taken changes. The bytes and errors of every read and
+        seek are the same with and without the call
+        (``dev-docs/topics/seeking.md``).
+        """
+        placing = _placing(self._decoder) if self._index_enabled else None
+        if placing is None:
+            return
+        if offset <= self._decoder_pos:
+            placing.expect_point()
+            return
+        expected = self._expected
+        if expected is None:
+            expected = self._expected = []
+        at = bisect.bisect_left(expected, offset)
+        if (at < len(expected) and expected[at] == offset) or (
+            len(expected) >= MAX_EXPECTED_SEEKS
+        ):
+            return
+        expected.insert(at, offset)
+
+    def _stop_at_expected(self, max_length: int) -> int:
+        """``max_length`` for the next decoder call, cut so that a bounded call ends at
+        the next offset the reader will seek to (:meth:`expect_seek_to`). The decoder
+        is told when the call starts at such an offset, or past one."""
+        expected = self._expected
+        assert expected is not None
+        position = self._decoder_pos
+        placing = _placing(self._decoder)
+        if placing is None:
+            # The decoder was replaced by one that places no points (a DEFLATE decode
+            # resumed at a bit offset).
+            expected.clear()
+            return max_length
+        reached = bisect.bisect_right(expected, position)
+        if reached:
+            del expected[:reached]
+            placing.expect_point()
+        placing.expect_point_at(expected[0] if expected else None)
+        if expected and max_length >= 0:
+            return min(max_length, expected[0] - position)
+        return max_length
 
     def add_seek_points(self, points: Sequence[SeekPoint]) -> None:
         """Merge ``points`` into the sorted index, skipping duplicates.
@@ -2093,6 +2184,8 @@ class DecompressorStream(ReadOnlyIOStream):
         bounded = max_length >= 0
         if bounded:
             max_length = min(max_length, self._call_output)
+        if self._expected:
+            max_length = self._stop_at_expected(max_length)
         if not self._decoder.needs_input:
             out = self._decoding(
                 lambda: self._decoder.feed(b"", max_length), bounded=bounded

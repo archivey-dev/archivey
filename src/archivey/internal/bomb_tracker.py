@@ -37,7 +37,7 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
 )
 from archivey.internal.streams.kept_errors import KeptError
-from archivey.internal.streams.resume import ask_resume_offset
+from archivey.internal.streams.resume import ask_resume_offset, tell_expected_seek
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
@@ -863,6 +863,9 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
 
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
+
+    def expect_seek_to(self, offset: int) -> None:
+        tell_expected_seek(self._inner, offset)
 
     @override
     def _move_to(self, step_to: int) -> bool:

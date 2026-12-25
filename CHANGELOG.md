@@ -426,6 +426,10 @@ line. How to write the entry: see
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- Files of a `.tar.gz` opened out of order after a listing open faster without the
+  `seekable` extra: a file of 256 KiB or less in about 1.5 ms instead of 2.5 to 4.5 ms.
+  archivey now keeps its restart points at the starts of files. They take up to four
+  times the memory, under the same 32 MiB limit per archive.
 - With archivey-speedups installed, PPMd members of 7z and ZIP archives decode with its
   Rust decoder instead of pyppmd, in the caller's process rather than a child: an
   archive of many small members reads in about half the time, and PPMd no longer needs

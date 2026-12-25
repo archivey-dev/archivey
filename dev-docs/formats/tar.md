@@ -874,7 +874,10 @@ ruling 2026-11-10, after a crafted xz index made a default read return another m
 bytes). xz finds its blocks from the block and LZMA2 chunk headers as it decodes, and
 keeps them once liblzma has decoded the stream to its end and the stream's index lists
 the same blocks (`_XzBlockWalker`). The gzip snapshots cost about 40 KiB of memory per
-MiB of output, capped at `MAX_SNAPSHOT_BYTES` (32 MiB). In return a member read after
+MiB of output, capped at `MAX_SNAPSHOT_BYTES` (32 MiB). The walk tells the codec stream
+where each member's header starts, one member ahead (`TarReader._expect_member_at`), and
+gzip and zlib then keep their snapshots at member starts, 256 KiB apart or more
+([`gzip.md`](gzip.md) §2.3). In return a member read after
 the listing resumes near the member instead of decoding the archive again from its first
 byte. Accelerator `AUTO` still resolves as for a stream read once, since only
 `seekable_members=True` declares seek demand. Plain bzip2 has no restart point but the

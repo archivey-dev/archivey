@@ -159,6 +159,7 @@ from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
     ask_resume_offset,
     restarts_follow_decoding,
+    tell_expected_seek,
 )
 from archivey.internal.streams.streamtools import (
     HandleLock,
@@ -1233,6 +1234,15 @@ class TarReader(BaseArchiveReader):
     def _io_guard(self) -> AbstractContextManager[object]:
         return self._handle_lock if self._handle_lock is not None else nullcontext()
 
+    def _expect_member_at(self, offset: int) -> None:
+        """Tell a compressed tar's codec stream that the next member starts at
+        ``offset``, before the walk decodes to it: a read of that member after the
+        listing seeks there (``DecompressorStream.expect_seek_to``). A streaming walk
+        never seeks back, and a plain tar has no decoder."""
+        if self._compressed and not self._streaming:
+            with self._io_guard():
+                tell_expected_seek(self._stream, offset)
+
     def _walk_guard(self) -> AbstractContextManager[object]:
         """Held around the walker's own reads. A streaming walker reads the shared
         stream directly; a random-access one reads through a locked view."""
@@ -1491,6 +1501,7 @@ class TarReader(BaseArchiveReader):
             # archive order.
             try:
                 if isinstance(entry, TarEntry):
+                    self._expect_member_at(entry.data_end)
                     if salvage.trusted is not None:
                         # The block after a trusted member's data made this entry, and
                         # passed the checks a confirmation makes
