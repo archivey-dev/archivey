@@ -90,10 +90,9 @@ from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
     MemberType,
-    RpmExtra,
     StreamFormat,
 )
-from archivey_package_formats import RPM
+from archivey_package_formats import RPM, RpmExtra
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.

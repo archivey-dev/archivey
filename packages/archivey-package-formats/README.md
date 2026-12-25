@@ -31,6 +31,8 @@ Before Python 3.14, a package compressed with Zstandard, as Fedora's and Ubuntu'
 also needs `pip install backports.zstd`. `pip install "archivey[recommended]"` brings
 that, this package and archivey's other optional parts. Where a call takes a format, use
 `archivey_package_formats.RPM`, `AR`, `CAB`, `CPIO`, `DEB`, `MAKESELF`, `PKG` or `XAR`.
+`RpmExtra`, `DebExtra` and the other classes beside them have the keys the readers add
+to the archive's `extra`.
 
 It is released together with archivey, under the same version number. The [formats
 page](https://archivey-dev.github.io/archivey/formats/#packages-and-installers) says

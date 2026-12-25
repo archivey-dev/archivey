@@ -1050,9 +1050,9 @@ def decmpfs_reader(
             f"HFS+ transparent compression type {kind} is not supported"
         )
     method = (
-        CompressionAlgorithm.LZVN
+        CompressionAlgorithm("lzvn")
         if kind in _LZVN_KINDS
-        else CompressionAlgorithm.LZFSE
+        else CompressionAlgorithm("lzfse")
         if kind in _LZFSE_KINDS
         else None
     )

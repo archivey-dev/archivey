@@ -95,11 +95,11 @@ def test_methods_sample_metadata_comments_and_contents(tmp_path: Path) -> None:
         assert by_name["stored.txt"].verifiable is Verification.CHECKSUM
         assert by_name["stored.txt"].verified is Verification.UNLOCKED
 
-        assert by_name["lzw.txt"].compression[0].algo == CompressionAlgorithm.LZW
+        assert by_name["lzw.txt"].compression[0].algo == CompressionAlgorithm("lzw")
         assert by_name["lzw.txt"].mode == 0o640
         assert by_name["lzw.txt"].compressed_size < by_name["lzw.txt"].size
 
-        assert by_name["lzh.txt"].compression[0].algo == CompressionAlgorithm.LZH
+        assert by_name["lzh.txt"].compression[0].algo == CompressionAlgorithm("lzh")
         assert by_name["lzh.txt"].mode == 0o755
         assert by_name["lzh.txt"].compressed_size < by_name["lzh.txt"].size
 
@@ -108,7 +108,7 @@ def test_methods_sample_metadata_comments_and_contents(tmp_path: Path) -> None:
 
         long_m = by_name["sub/nested/very_long_filename_beyond_dos_8_3_limit.txt"]
         assert long_m.mode == 0o600
-        assert long_m.compression[0].algo == CompressionAlgorithm.LZH
+        assert long_m.compression[0].algo == CompressionAlgorithm("lzh")
 
         assert reader.read("stored.txt") == b"Hello stored world!\n"
         assert (
@@ -244,7 +244,7 @@ def test_format_policies() -> None:
 
     # exclude compression algorithms per member
     no_lzw = archivey.ArchiveyConfig(
-        formats=archivey.FormatPolicy(exclude={CompressionAlgorithm.LZW})
+        formats=archivey.FormatPolicy(exclude={CompressionAlgorithm("lzw")})
     )
     with archivey.open_archive(arc, config=no_lzw) as reader:
         assert reader.read("stored.txt") == b"Hello stored world!\n"
@@ -252,7 +252,7 @@ def test_format_policies() -> None:
             reader.read("lzw.txt")
 
     no_lzh = archivey.ArchiveyConfig(
-        formats=archivey.FormatPolicy(exclude={CompressionAlgorithm.LZH})
+        formats=archivey.FormatPolicy(exclude={CompressionAlgorithm("lzh")})
     )
     with archivey.open_archive(arc, config=no_lzh) as reader:
         assert reader.read("stored.txt") == b"Hello stored world!\n"

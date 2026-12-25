@@ -19,7 +19,16 @@ from typing import Final
 from archivey import ArchiveFormat, ContainerFormat, StreamFormat
 from archivey.types import ExtraKey
 
-__all__ = ["ARJ", "LHA", "ZOO", "Z", "ZooExtra", "ZooOptions"]
+__all__ = [
+    "ARJ",
+    "LHA",
+    "ZOO",
+    "ArjExtra",
+    "LhaExtra",
+    "Z",
+    "ZooExtra",
+    "ZooOptions",
+]
 
 LHA = ArchiveFormat("lha")
 """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs. Header
@@ -38,6 +47,35 @@ Stored, LZW and LZH members are read. Needs a source that can seek."""
 Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 """A Unix ``compress`` file (``.Z``): one file, or the stream around another archive,
 as in ``.tar.Z``."""
+
+
+class LhaExtra:
+    """The keys of ``ArchiveMember.extra`` for an LHA archive."""
+
+    METHOD: Final = ExtraKey[str]("lha.method")
+    """The LHA method id as stored (``"-lh5-"``), or ``"-lk7-"`` for LHARK's own
+    ``-lh7-``."""
+    HEADER_LEVEL: Final = ExtraKey[int]("lha.header_level")
+    """The LHA header level, 0 to 3."""
+    OS_ID: Final = ExtraKey[str]("lha.os_id")
+    """The one-character OS id an LHA header names (``"U"`` for LHa for UNIX, ``"M"``
+    for DOS), when it has one."""
+    MAC_TYPE: Final = ExtraKey[bytes]("lha.mac_type")
+    """The Mac file type code (``b"TEXT"``) of a MacLHA member whose MacBinary wrapper
+    archivey strips; the member then reads as its data fork, or as its resource fork
+    when the data fork is empty."""
+    MAC_CREATOR: Final = ExtraKey[bytes]("lha.mac_creator")
+    """That member's Mac creator code (``b"ttxt"``)."""
+
+
+class ArjExtra:
+    """The keys of ``ArchiveMember.extra`` for an ARJ archive."""
+
+    METHOD: Final = ExtraKey[int]("arj.method")
+    """The ARJ method, 0 (stored) to 4."""
+    FILE_TYPE: Final = ExtraKey[int]("arj.file_type")
+    """The ARJ file type: 0 binary, 1 text, 3 directory, 4 volume label, 5 chapter
+    label, 6 Unix special file."""
 
 
 class ZooExtra:

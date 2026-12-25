@@ -395,7 +395,8 @@ rule is a promise.
    `SYMLINK_TARGET_UNAVAILABLE`. A name cut this way gives way to the ISO 9660
    identifier.
 4. An entry of an unknown type is skipped, as SUSP says. The skip count in the root's
-   `SP` entry applies to every other area.
+   `SP` entry applies to every other area, from its start, so in a CD-ROM XA image it
+   covers the XA record there (`genisoimage -R -xa` writes 14, that record's size).
 
 #### zisofs rules
 

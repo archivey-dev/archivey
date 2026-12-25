@@ -34,6 +34,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from archivey.internal.open_names import is_core_name
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import (
     ArchiveFormat,
@@ -96,7 +97,9 @@ class HandlerEntry:
     need a package and that the reader decodes its members or payload with, for
     ``FormatAvailability.support``: ``PARTIAL`` while one is missing. ``also_decodes``
     is for a method the reader decodes itself, with no :class:`CodecEntry`:
-    ``(method, methods its data may hold too)`` pairs. ``options`` is as on
+    ``(method, methods its data may hold too)`` pairs. ``methods`` names every such
+    method of a package's reader, so that ``FormatPolicy(exclude=)`` takes the name on
+    every install (:func:`packaged_methods`). ``options`` is as on
     :class:`ModuleEntry`.
     """
 
@@ -124,6 +127,7 @@ class HandlerEntry:
     also_decodes: tuple[
         tuple[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]], ...
     ] = ()
+    methods: tuple[CompressionAlgorithm, ...] = ()
     options: tuple[str, str] | None = None
 
 
@@ -243,6 +247,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         stub_validator="archivey.internal.hint_checks:cabinet_header",
         stub_parser_scans=True,
         replaceable=True,
+        methods=(CompressionAlgorithm("lzx"), CompressionAlgorithm("quantum")),
     ),
     HandlerEntry(
         "archivey-package-formats",
@@ -307,6 +312,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         stub_validator="archivey.internal.hint_checks:lha_member",
         stub_parser_scans=True,
         replaceable=True,
+        methods=(CompressionAlgorithm("lzh"),),
     ),
     HandlerEntry(
         "archivey-legacy-formats",
@@ -320,6 +326,7 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         stub_validator="archivey.internal.hint_checks:arj_main_header",
         stub_parser_scans=True,
         replaceable=True,
+        methods=(CompressionAlgorithm("lzh"), CompressionAlgorithm("arj_fast")),
     ),
     HandlerEntry(
         "archivey-legacy-formats",
@@ -382,8 +389,15 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
             TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat("dmg")),
         ),
         replaceable=True,
+        methods=(
+            CompressionAlgorithm("adc"),
+            CompressionAlgorithm("lzfse"),
+            CompressionAlgorithm("lzvn"),
+        ),
         # An LZFSE stream may hold LZVN blocks, so turning LZVN off turns LZFSE off too.
-        also_decodes=((CompressionAlgorithm.LZFSE, (CompressionAlgorithm.LZVN,)),),
+        also_decodes=(
+            (CompressionAlgorithm("lzfse"), (CompressionAlgorithm("lzvn"),)),
+        ),
     ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
@@ -479,57 +493,57 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
     CodecEntry(Codec.ZSTD, _M.ZSTD, _S.ZSTD, magic=((0, b"(\xb5/\xfd"),)),
     CodecEntry(
         Codec.LZ4,
-        _M.LZ4,
+        _M("lz4"),
         _S("lz4"),
         magic=((0, b'\x04"M\x18'), (0, b"\x02!L\x18")),
         package="archivey-compressors",
     ),
     CodecEntry(
         Codec.BROTLI,
-        _M.BROTLI,
+        _M("brotli"),
         _S("br"),
         extensions=(".brotli",),
         package="archivey-compressors",
     ),
     CodecEntry(
         Codec.UNIX_COMPRESS,
-        _M.LZW,
+        _M("lzw"),
         _S("Z"),
         magic=((0, b"\x1f\x9d"),),
         package="archivey-legacy-formats",
     ),
     CodecEntry(Codec.PPMD, _M.PPMD),
     CodecEntry(Codec.DEFLATE64, _M.DEFLATE64),
-    CodecEntry(Codec.SHRINK, _M.SHRINK, package="archivey-legacy-formats"),
-    CodecEntry(Codec.IMPLODE, _M.IMPLODE, package="archivey-legacy-formats"),
-    CodecEntry(Codec.REDUCE, _M.REDUCE, package="archivey-legacy-formats"),
-    CodecEntry(Codec.DCL_IMPLODE, _M.DCL_IMPLODE, package="archivey-legacy-formats"),
+    CodecEntry(Codec.SHRINK, _M("shrink"), package="archivey-legacy-formats"),
+    CodecEntry(Codec.IMPLODE, _M("implode"), package="archivey-legacy-formats"),
+    CodecEntry(Codec.REDUCE, _M("reduce"), package="archivey-legacy-formats"),
+    CodecEntry(Codec.DCL_IMPLODE, _M("dcl_implode"), package="archivey-legacy-formats"),
     CodecEntry(
         Codec.LZOP,
-        _M.LZO,
+        _M("lzo"),
         _S("lzo"),
         magic=((0, b"\x89LZO\x00\r\n\x1a\n"),),
         package="archivey-compressors",
     ),
     CodecEntry(
         Codec.MOZLZ4,
-        _M.LZ4,
+        _M("lz4"),
         _S("mozlz4"),
         extensions=(".jsonlz4", ".baklz4"),
         magic=((0, b"mozLz40\x00"),),
         package="archivey-compressors",
     ),
-    CodecEntry(Codec.LZ4_BLOCK, _M.LZ4, package="archivey-compressors"),
+    CodecEntry(Codec.LZ4_BLOCK, _M("lz4"), package="archivey-compressors"),
     CodecEntry(
         Codec.BZIP3,
-        _M.BZIP3,
+        _M("bzip3"),
         _S("bz3"),
         magic=((0, b"BZ3v1"),),
         package="archivey-compressors",
     ),
     CodecEntry(
         Codec.SNAPPY,
-        _M.SNAPPY,
+        _M("snappy"),
         _S("sz"),
         magic=((0, b"\xff\x06\x00\x00sNaPpY"),),
         package="archivey-compressors",
@@ -542,7 +556,7 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
         also_decodes=(_M.LZMA2,),
         package="archivey-package-formats",
     ),
-    CodecEntry(Codec.LZO, _M.LZO, package="archivey-compressors"),
+    CodecEntry(Codec.LZO, _M("lzo"), package="archivey-compressors"),
     CodecEntry(Codec.UU, None, _S.UU, extensions=(".uue",)),
     CodecEntry(Codec.BASE64, None, _S.BASE64, extensions=(".base64",)),
 )
@@ -582,6 +596,15 @@ def decodes_with(method: CompressionAlgorithm) -> tuple[CompressionAlgorithm, ..
     so turning LZMA2 off turns xz off. Not the reverse: 7z's LZMA2 has no xz container
     around it."""
     return _decodes_with().get(method, (method,))
+
+
+@functools.cache
+def packaged_methods() -> frozenset[CompressionAlgorithm]:
+    """The methods only a package of archivey's decodes. ``CompressionAlgorithm`` has no
+    constants for them, only names (its deprecated ones warn)."""
+    codecs = {c.method for c in CORE_CODECS if c.package and c.method is not None}
+    read = {m for e in HINTED_FORMATS for m in e.methods}
+    return frozenset(m for m in codecs | read if not is_core_name(m))
 
 
 @functools.cache

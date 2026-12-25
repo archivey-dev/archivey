@@ -1601,14 +1601,14 @@ _DEFLATE = (CompressionMethod(CompressionAlgorithm.DEFLATE),)
         pytest.param(
             lambda: make_unix_compress(b"x"),
             None,
-            CompressionAlgorithm.LZW,
+            CompressionAlgorithm("lzw"),
             id="Z",
             marks=requires("ncompress"),
         ),
         pytest.param(
             lambda: _bzip3_compress(b"x"),
             None,
-            CompressionAlgorithm.BZIP3,
+            CompressionAlgorithm("bzip3"),
             id="bz3",
             marks=requires("bz3"),
         ),

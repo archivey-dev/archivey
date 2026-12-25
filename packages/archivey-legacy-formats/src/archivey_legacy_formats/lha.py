@@ -80,10 +80,9 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
-    LhaExtra,
     MemberType,
 )
-from archivey_legacy_formats import LHA
+from archivey_legacy_formats import LHA, LhaExtra
 from archivey_legacy_formats.lharc_decoder import DECODERS as _OLD_DECODERS
 from archivey_legacy_formats.lzh_decoder import (
     METHODS as _LZH_METHODS,
@@ -807,7 +806,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         elif method in _STORED:
             compression = (CompressionMethod(CompressionAlgorithm.STORED),)
         elif method in _LZH_METHODS or method[:3] == "-lh" or method[:3] == "-lz":
-            compression = (CompressionMethod(CompressionAlgorithm.LZH),)
+            compression = (CompressionMethod(CompressionAlgorithm("lzh")),)
         else:
             compression = (CompressionMethod(CompressionAlgorithm.UNKNOWN),)
         member = ArchiveMember(

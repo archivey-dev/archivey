@@ -263,6 +263,10 @@ def _reads_full(stream: object) -> bool:
     return _type_reads_full(type(stream))
 
 
+# Methods that a package decodes, by name: they have no constant.
+_LZ4 = CompressionAlgorithm("lz4")
+_LZO = CompressionAlgorithm("lzo")
+
 # The walk steps ``ReaderContext.hold()`` tells apart (``_PluginAdapter._walk_step``).
 _LISTING = "listing"
 _REWALK = "rewalk"
@@ -688,7 +692,7 @@ class _PluginAdapter(BaseArchiveReader):
                 codec = codec_for_stream_format(method)
             except KeyError:
                 codec = None
-        elif block and method is CompressionAlgorithm.LZ4:
+        elif block and method == _LZ4:
             codec = Codec.LZ4_BLOCK
         else:
             codec = _PLUGIN_CODECS.get(method)
@@ -737,7 +741,7 @@ class _PluginAdapter(BaseArchiveReader):
         asks at open, then decodes blocks); a frame decode also needs ``lz4.frame``,
         which ``decompress()`` itself asks for."""
         codec: CodecId | None
-        if method is CompressionAlgorithm.LZ4:
+        if method == _LZ4:
             codec = Codec.LZ4_BLOCK
         else:
             codec = _PLUGIN_CODECS.get(method)
@@ -780,7 +784,7 @@ class _PluginAdapter(BaseArchiveReader):
         )
         # Only raw LZO1X and a raw LZ4 block take the size, as the most they decode
         # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
-        sized = method in (CompressionAlgorithm.LZO, CompressionAlgorithm.LZ4)
+        sized = method in (_LZO, _LZ4)
         with self._decompress(
             io.BytesIO(data),
             method,
@@ -827,7 +831,7 @@ class _PluginAdapter(BaseArchiveReader):
         params = CodecParams(
             single_stream=not is_stream and codec in (Codec.BZIP2, Codec.LZMA_ALONE)
         )
-        if is_plugin_name(method):
+        if isinstance(method, StreamFormat) and is_plugin_name(method):
             # A registered codec parses its own properties (``CodecCall``).
             params = CodecParams(unpack_size=size, properties=properties)
         if codec is Codec.LZMA or codec is Codec.LZMA2:
@@ -4665,14 +4669,14 @@ _PLUGIN_CODECS: dict[CompressionAlgorithm, Codec] = {
     CompressionAlgorithm.DEFLATE64: Codec.DEFLATE64,
     CompressionAlgorithm.BZIP2: Codec.BZIP2,
     CompressionAlgorithm.ZSTD: Codec.ZSTD,
-    CompressionAlgorithm.LZ4: Codec.LZ4,
-    CompressionAlgorithm.BROTLI: Codec.BROTLI,
+    CompressionAlgorithm("lz4"): Codec.LZ4,
+    CompressionAlgorithm("brotli"): Codec.BROTLI,
     CompressionAlgorithm.LZMA: Codec.LZMA,
     CompressionAlgorithm.LZMA2: Codec.LZMA2,
     CompressionAlgorithm.XZ: Codec.XZ,
-    CompressionAlgorithm.LZO: Codec.LZO,
-    CompressionAlgorithm.LZW: Codec.UNIX_COMPRESS,
-    CompressionAlgorithm.BZIP3: Codec.BZIP3,
+    CompressionAlgorithm("lzo"): Codec.LZO,
+    CompressionAlgorithm("lzw"): Codec.UNIX_COMPRESS,
+    CompressionAlgorithm("bzip3"): Codec.BZIP3,
 }
 
 
@@ -5320,7 +5324,14 @@ def _backend_class(
         "MAGIC": magic,
         "INNER_MAGIC": magic if sequential else (),
         "CONTENT_PROBES": (
-            ((fmt, prefix_probe(_lazy(entry.probe, load))),)
+            (
+                (
+                    fmt,
+                    prefix_probe(
+                        _lazy(entry.probe, functools.partial(load_probe, load=load))
+                    ),
+                ),
+            )
             if entry.probe is not None
             else ()
         ),
@@ -5373,6 +5384,17 @@ def _lazy(
 
     call.__name__ = call.__qualname__ = f"lazy {path}"
     return call
+
+
+def load_probe(probe: str, load: Callable[[str], object] = load) -> object:
+    """The probe that ``probe`` (``"module:name"``) names. A module that fails to load
+    with an ``OSError`` (a shared library it needs is not there) raises ``ImportError``:
+    :func:`prefix_probe` lets an ``OSError`` through as the source's, and this one is
+    the package's."""
+    try:
+        return load(probe)
+    except OSError as exc:
+        raise ImportError(f"importing {probe} failed: {exc}") from exc
 
 
 def _refinement_check(

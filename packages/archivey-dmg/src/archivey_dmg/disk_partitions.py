@@ -254,6 +254,10 @@ def _apm(image: UdifImage, report: Report) -> list[Candidate] | None:
             block_size,
         )
 
+    if not count:
+        # The map lists itself, so a valid one has an entry.
+        refuse("it declares no entries")
+        return None
     if count > _APM_MAX_ENTRIES:
         refuse(f"it declares {count} entries, more than the {_APM_MAX_ENTRIES} read")
         return None

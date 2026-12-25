@@ -5,7 +5,9 @@ test sees which code of a package ran."""
 
 from __future__ import annotations
 
+import csv
 import importlib
+import io
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -89,9 +91,12 @@ def install(
     for name, text in metadata.items():
         everything[f"{info}/{name}"] = text
     listed = [name for name in everything if name not in unlisted]
-    everything[f"{info}/RECORD"] = "".join(
-        f"{name},,\n" for name in (*listed, f"{info}/RECORD")
+    record = io.StringIO()
+    # As installers write it: a name with a comma in it goes in quotes.
+    csv.writer(record, lineterminator="\n").writerows(
+        (name, "", "") for name in (*listed, f"{info}/RECORD")
     )
+    everything[f"{info}/RECORD"] = record.getvalue()
     for name, text in everything.items():
         path = site / name
         path.parent.mkdir(parents=True, exist_ok=True)

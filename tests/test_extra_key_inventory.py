@@ -6,7 +6,8 @@ ones and each format's class) must equal the keys written under ``src/archivey/`
 Deleting one constant (the check used ``zip.compress_type``) turns it red. Test-only
 keys (``synthetic.header_len``) stay on an allowlist. A format handler's
 ``extra_keys`` must equal the keys its module writes, and cover every key the fixtures
-read with.
+read with. The keys of a format that a package reads are in that package's classes
+(``archivey_dmg.DmgExtra``), each with its documentation, and never in archivey.
 
 Matching is by constructor, not local name, including constructors nested in
 ``if`` / ``for`` / ``with`` / ``try`` and functions defined inside those
@@ -27,14 +28,13 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import importlib
 import io
+import itertools
 import re
 import sys
 import tomllib
 import typing
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
@@ -67,41 +67,56 @@ PACKAGES_SRC = [
         "archivey-dmg",
     )
 ]
-"""The formats that archivey's own packages read. Core declares the keys of some, and
-a package may declare its own, as an outside plugin does."""
+"""The packages, each with the key classes of its formats in its top-level module."""
 REPO_TESTS = Path(__file__).resolve().parents[0]
 
-
-def _class_keys(module: ModuleType) -> dict[str, str]:
-    return {
-        f"{owner.__name__}.{name}": str(value)
-        for owner in vars(module).values()
-        if isinstance(owner, type) and owner.__name__.endswith("Extra")
-        for name, value in vars(owner).items()
-        if name.isupper()
-    }
+# Where key constants are: core's module, and each package's own top-level module.
+_KEY_MODULES = [
+    REPO_SRC / "types.py",
+    *(init for source in PACKAGES_SRC for init in source.glob("*/__init__.py")),
+]
 
 
-# The keys a package's own top-level module declares (``ZooExtra``). They are not in
-# core's published lists.
-_PACKAGE_CONST_KEYS: dict[str, str] = {
-    name: key
-    for source in PACKAGES_SRC
-    for manifest in source.glob("*/archivey-manifest.toml")
-    if has_package(manifest.parent.name)
-    for name, key in _class_keys(importlib.import_module(manifest.parent.name)).items()
-}
-_PACKAGE_KEYS = frozenset(_PACKAGE_CONST_KEYS.values())
+def _packaged_keys() -> dict[str, tuple[str, str | None]]:
+    """``DmgExtra.XATTRS`` to its key and its documentation, for every package: read
+    from the source, as a package may not be installed."""
+    found: dict[str, tuple[str, str | None]] = {}
+    for path in _KEY_MODULES[1:]:
+        for owner in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(owner, ast.ClassDef) or not owner.name.endswith("Extra"):
+                continue
+            for node, after in itertools.zip_longest(owner.body, owner.body[1:]):
+                if not isinstance(node, ast.AnnAssign):
+                    continue
+                call = node.value
+                assert isinstance(call, ast.Call) and isinstance(
+                    call.args[0], ast.Constant
+                )
+                doc = after.value if isinstance(after, ast.Expr) else None
+                found[f"{owner.name}.{ast.unparse(node.target)}"] = (
+                    str(call.args[0].value),
+                    str(doc.value) if isinstance(doc, ast.Constant) else None,
+                )
+    return found
+
+
+_PACKAGED = _packaged_keys()
+_PACKAGED_KEYS = {key for key, _ in _PACKAGED.values()}
+
 # ``EXTRA_IS_JUNCTION`` or ``ZipExtra.COMPRESS_TYPE`` to its key.
 _CONST_KEYS: dict[str, str] = {
-    **{
-        name: str(value)
-        for name, value in vars(archivey_types).items()
-        if name.startswith("EXTRA_")
-    },
-    **_class_keys(archivey_types),
-    **_PACKAGE_CONST_KEYS,
+    name: str(value)
+    for name, value in vars(archivey_types).items()
+    if name.startswith("EXTRA_")
+} | {
+    f"{owner.__name__}.{name}": str(value)
+    for owner in vars(archivey_types).values()
+    if isinstance(owner, type) and owner.__name__.endswith("Extra")
+    for name, value in vars(owner).items()
+    if name.isupper()
 }
+_CORE_KEYS = set(_CONST_KEYS.values())
+_CONST_KEYS |= {name: key for name, (key, _) in _PACKAGED.items()}
 
 # Written by tests, not by the library. See tests/test_codec_descriptor.py
 # (`synthetic.header_len`), tests/test_data_model.py (open-bag example) and
@@ -422,7 +437,7 @@ def _assert_keys_match_writes(
     mapping_cls: type, written: set[str], either: set[str]
 ) -> None:
     declared = _bag_keys(mapping_cls)
-    unlisted = written - declared - _PACKAGE_KEYS
+    unlisted = written - declared - _PACKAGED_KEYS
     unused = declared - written - (either & declared)
     if unlisted or unused:
         raise AssertionError(
@@ -441,29 +456,30 @@ def test_archive_info_extra_keys_match_src_writers() -> None:
     _assert_keys_match_writes(ArchiveInfoExtra, written, either)
 
 
-def test_a_package_writes_each_key_it_declares_and_none_is_cores() -> None:
-    written = set().union(*_written_keys(*PACKAGES_SRC))
-    unused = _PACKAGE_KEYS - written
-    assert not unused, f"declared by a package, never written: {sorted(unused)}"
-    core = {str(key) for key in _class_keys(archivey_types).values()}
-    core |= _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
-    assert not _PACKAGE_KEYS & core
-
-
 def test_unannotated_extra_keys_are_in_some_register() -> None:
-    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra) | _PACKAGED_KEYS
     _, _, either = _written_keys(REPO_SRC, *PACKAGES_SRC)
-    unknown = either - declared - _PACKAGE_KEYS
+    unknown = either - declared
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
 
+def test_a_packages_keys_are_its_own() -> None:
+    """A format that a package reads declares its keys there, as one from anybody else
+    does, and archivey says nothing about them."""
+    core = _CORE_KEYS | _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    assert _PACKAGED_KEYS
+    assert not core & _PACKAGED_KEYS
+    assert [name for name, (_, doc) in _PACKAGED.items() if not doc] == []
+    written = set().union(*_written_keys(*PACKAGES_SRC))
+    assert written >= _PACKAGED_KEYS, _PACKAGED_KEYS - written
+
+
 def test_tests_do_not_invent_undeclared_extra_keys() -> None:
-    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra) | _PACKAGED_KEYS
     written_member, written_info, written_either = _written_keys(REPO_TESTS)
     unexpected = (
         (written_member | written_info | written_either)
         - declared
-        - _PACKAGE_KEYS
         - _TEST_ONLY_EXTRA_KEYS
     )
     assert not unexpected, (
@@ -472,13 +488,13 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
 
 
 def test_the_readers_name_each_key_by_its_constant() -> None:
-    """A key's text is written once, in its ``ExtraKey``: a literal elsewhere would keep its
+    """A key's text is written once, by its constant: a literal elsewhere would keep its
     spelling when the constant's changes."""
     literals = [
         f"{path.name}:{line}: {key}"
         for root in (REPO_SRC, *PACKAGES_SRC)
         for path in sorted(root.rglob("*.py"))
-        if path.name != "types.py"
+        if path not in _KEY_MODULES
         for line, key in _literal_keys(path.read_text(encoding="utf-8"))
     ]
     assert not literals
@@ -489,19 +505,8 @@ def _literal_keys(source: str) -> list[tuple[int, str]]:
     and any text used as the key of an ``extra`` map. A shared key has no dot, so
     elsewhere the same word may be something else (the attribute ``is_junction``)."""
     own = {key for key in _CONST_KEYS.values() if "." in key}
-    tree = ast.parse(source)
-    declared = {
-        id(arg)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Subscript)
-        and _name_or_attr(node.func.value) == "ExtraKey"
-        for arg in node.args
-    }
     found: list[ast.expr | None] = []
-    for node in ast.walk(tree):
-        if id(node) in declared:
-            continue
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Constant) and node.value in own:
             found.append(node)
         elif isinstance(node, ast.Subscript) and _is_extra(node.value):
@@ -537,7 +542,6 @@ def _is_extra(node: ast.AST) -> bool:
         ('MemberExtra({"is_file_copy": True})', ["is_file_copy"]),
         ('KEY = "zip.compress_type"', ["zip.compress_type"]),
         ("member.extra[EXTRA_SPECIAL_FILE_TYPE] = kind", []),
-        ('KEY: Final = ExtraKey[int]("zip.compress_type")', []),
         ('getattr(entry, "is_junction", None)', []),
     ],
 )
@@ -547,10 +551,10 @@ def test_a_key_written_as_text_is_found(source: str, keys: list[str]) -> None:
 
 def test_a_key_constant_is_final() -> None:
     """A key is a public constant: ``Final`` has a checker refuse assigning to it."""
-    source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
     not_final = [
         ast.unparse(node)
-        for node in ast.walk(ast.parse(source))
+        for path in _KEY_MODULES
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, (ast.Assign, ast.AnnAssign))
         and node.value is not None
         and ast.unparse(node.value).startswith("ExtraKey[")

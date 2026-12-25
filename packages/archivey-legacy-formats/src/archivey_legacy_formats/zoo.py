@@ -106,8 +106,8 @@ _LZW = 1
 _LZH = 2
 _ALGORITHMS = {
     _STORED: CompressionAlgorithm.STORED,
-    _LZW: CompressionAlgorithm.LZW,
-    _LZH: CompressionAlgorithm.LZH,
+    _LZW: CompressionAlgorithm("lzw"),
+    _LZH: CompressionAlgorithm("lzh"),
 }
 
 _SYSTEM_DOS = 1

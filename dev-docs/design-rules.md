@@ -1005,9 +1005,7 @@ over keeping only the two base errors at the root (23 names) and over keeping al
 (43 names). `tests/test_root_tiers.py` pins the list. A packaged format's names live in its
 package (maintainer, 2026-12-25: "shouldn't all the objects and keys for the package
 formats be defined in the packages themselves? we should make them work like third
-party packages will"). Zoo is the first to follow it; the key classes of the formats
-packaged earlier (`LhaExtra`, `ArjExtra`, `RpmExtra` and others) are still in
-`archivey.types` as a leftover to move, not as an exception.
+party packages will"; PR 2383).
 
 ### DR-14. One obvious way, and one mechanism per job
 

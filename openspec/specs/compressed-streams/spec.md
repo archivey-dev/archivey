@@ -1252,11 +1252,11 @@ chunks.
 
 archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat("lzo")`) as a
 single compressed file and around a TAR (`.tar.lzo`, `.tzo`), and SHALL decode raw
-LZO1X (`CompressionAlgorithm.LZO`) through `ReaderContext.decompress` with `size` as the
-most it may decode to. LZO1X SHALL decode with `compress-utils` when it is installed and
-not excluded (`OptionalLibrary.COMPRESS_UTILS`), and otherwise in Python, with the same
-results; neither is a requirement, so the formats are available in a core install. An
-LZO1X end marker whose length is not 3 SHALL raise `CorruptionError`, as the kernel's
+LZO1X (`CompressionAlgorithm("lzo")`) through `ReaderContext.decompress` with `size` as
+the most it may decode to. LZO1X SHALL decode with `compress-utils` when it is installed
+and not excluded (`OptionalLibrary.COMPRESS_UTILS`), and otherwise in Python, with the
+same results; neither is a requirement, so the formats are available in a core install.
+An LZO1X end marker whose length is not 3 SHALL raise `CorruptionError`, as the kernel's
 decoder does; no writer produces one. An lzop header's checksum, and each block checksum
 its flags ask for, SHALL be checked. An lzop method other than LZO1X (1 to 3), or a
 filter, SHALL raise `UnsupportedFeatureError`.
@@ -1270,7 +1270,7 @@ filter, SHALL raise `UnsupportedFeatureError`.
 | A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat("lzo"))` by the inner probe |
 | The file cut short | `TruncatedError` |
 | A changed byte under the header checksum | `CorruptionError` |
-| `ReaderContext.decompress(data, CompressionAlgorithm.LZO)` with no `size` | `UnsupportedFeatureError` |
+| `ReaderContext.decompress(data, CompressionAlgorithm("lzo"))` with no `size` | `UnsupportedFeatureError` |
 | An lzop block that declares more than 64 MiB | `CorruptionError` |
 | A block ending with `12 00 00`, an end marker of length 4, with or without `compress-utils` | `CorruptionError` |
 | Raw LZO1X input longer than any LZO1X stream that decodes to `size` (`size + size // 7 + 67` bytes) | `CorruptionError`, before the input is held |

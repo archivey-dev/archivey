@@ -242,10 +242,10 @@ built-in format does:
 A time no `datetime` can hold leaves the field unset and is reported as
 `MEMBER_TIMESTAMP_INVALID` on the member.
 
-A member is current (`is_current` is `True`) unless a later one has the same name, and extraction
-writes only current members. If your format marks old versions or deleted files itself, set
-`member.is_current = False` on those before you yield them. archivey keeps that, wherever they come
-in the archive and whether or not another member has the name, and callers can still read them.
+A member is current (`is_current` is `True`) unless a later current member has the same name, and
+extraction writes only current members. If your format marks old versions or deleted files itself,
+set `member.is_current = False` on those before you yield them. archivey keeps that, wherever they
+come in the archive and whether or not another member has the name, and callers can still read them.
 
 The locator is anything your reader needs to find the member's data again: an offset, a
 tuple, or an object from the library you wrap. archivey keeps it and hands it back to
@@ -1578,7 +1578,8 @@ raises. The open then raises the exception unchanged.
 
 `extension_aliases` adds other file extensions, and `probe` recognises a format that
 has no exact signature, as a format reader's `probe` does. A missing module in
-`requires` makes each format the codec is part of report `FormatSupport.NONE`.
+`requires` makes each format the codec is part of report `FormatSupport.NONE`, and the
+`probe` of an installed package's codec does not run.
 Registration refuses a `stream_format` that is not a `StreamFormat`, a name that a
 built-in format or another plugin uses (another case, or `-` for `_`, does not make it free), and
 an extension that is already claimed, `.tar.<value>` included.

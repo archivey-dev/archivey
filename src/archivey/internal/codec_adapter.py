@@ -43,6 +43,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.format_adapter import (
     check_requires,
+    load_probe,
     prefix_probe,
     source_errors_out,
     source_read,
@@ -939,6 +940,7 @@ def probe_context(
     charge_decode: ProbeChargeDecode | None,
     isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
+    excluded: LibrariesOff,
 ) -> ProbeContext:
     """The :class:`~archivey.formats.ProbeContext` for one call of ``codec``'s probe
     on ``prefix``, from what detection hands :meth:`StreamCodec.content_probe`."""
@@ -968,6 +970,7 @@ def probe_context(
                     source_length=source_length,
                     isolation=isolation,
                     decoder_limits=decoder_limits,
+                    excluded=excluded,
                 )
             return window
         if isinstance(end, bool) or not isinstance(end, int) or end < 0:
@@ -989,6 +992,7 @@ def probe_context(
             charge_decode=charge_decode,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
 
     return _DetectionProbeContext(source_length, read, read_available, decodes)
@@ -1005,6 +1009,7 @@ def _decodes_to(
     charge_decode: ProbeChargeDecode | None,
     isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
+    excluded: LibrariesOff,
 ) -> bool | None:
     """``ProbeContext.decodes(end)``: whether the source's first ``end`` bytes decode
     as ``codec``, the stream free to run past them; ``None`` when the budget or the
@@ -1028,6 +1033,7 @@ def _decodes_to(
                 out_budget=end,
                 isolation=isolation,
                 decoder_limits=decoder_limits,
+                excluded=excluded,
             )
     if charge_decode is None:
         if end > PROBE_DECODE_MAX_END:
@@ -1045,6 +1051,7 @@ def _decodes_to(
         sample_bytes=len(data),
         isolation=isolation,
         decoder_limits=decoder_limits,
+        excluded=excluded,
     )
 
 
@@ -1056,7 +1063,8 @@ def handler_content_probe(
     A format plugin's probe wrapper (``format_adapter.prefix_probe``) does the work:
     one that raises or answers no verdict is no match, logged. A probe without a
     ``context`` parameter gets the peeked prefix only; one with it gets a
-    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`).
+    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`), whose decodes
+    use none of the packages in ``excluded``.
     """
     # Called with ``context=`` too, which ``ContentProbe`` (the registry's shape)
     # does not name.
@@ -1072,6 +1080,7 @@ def handler_content_probe(
         charge_decode: ProbeChargeDecode | None = None,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> DetectionConfidence:
         if not with_context:
             return check(prefix)
@@ -1090,6 +1099,7 @@ def handler_content_probe(
             charge_decode=charge_decode,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
         with source_errors_out():
             return check(prefix, context=context)
@@ -1429,6 +1439,16 @@ class PackagedCodec(PluginCodec):
         return super()._backend_present()
 
     @override
+    def _library_loads(self, config: StreamConfig) -> bool:
+        if self.hint is None or self.hint.loads is None:
+            return True
+        isolated = config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+        excluded = config.excluded_libraries
+        if self._speedup_runs(excluded, isolated=isolated):
+            return True
+        return self.hint.loads(isolated)
+
+    @override
     def _has_module(self, name: str) -> bool:
         # Not imported, as for a format (``registry._missing_dependency``): it may be
         # the package's own. A module that is there and fails to import is reported when
@@ -1544,23 +1564,35 @@ def packaged_codec(
 def _lazy_content_probe(
     path: str, load: Callable[[str], object]
 ) -> Callable[..., DetectionConfidence]:
-    """:func:`handler_content_probe` for a probe that is imported at its first call."""
+    """:func:`handler_content_probe` for a probe that is imported at its first call. An
+    import that fails is no match, logged as a probe that raises is, and the next call
+    tries again. While a library the codec needs is missing, the probe is no match and
+    nothing of the package runs."""
     made: list[Callable[..., DetectionConfidence]] = []
 
+    def import_probe(prefix: bytes) -> DetectionConfidence:
+        probe = cast("Callable[..., DetectionConfidence]", load_probe(path, load))
+        made.append(handler_content_probe(probe))
+        return DetectionConfidence.REJECTED
+
+    import_probe.__name__ = import_probe.__qualname__ = f"lazy {path}"
+    # One for all the attempts, so that only the first failure is logged as a warning.
+    importing = prefix_probe(import_probe)
+
     def content_probe(
-        self: StreamCodec, prefix: bytes, **kwargs: Any
+        self: StreamCodec,
+        prefix: bytes,
+        *,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
+        **kwargs: Any,
     ) -> DetectionConfidence:
+        if not self.available(excluded):
+            return DetectionConfidence.REJECTED
         if not made:
-            try:
-                probe = cast("Callable[..., DetectionConfidence]", load(path))
-            except Exception as exc:  # noqa: BLE001 - as a probe that raises
-                failed = exc
-
-                def probe(prefix: bytes) -> DetectionConfidence:
-                    raise failed
-
-            made.append(handler_content_probe(probe))
-        return made[0](self, prefix, **kwargs)
+            importing(prefix)
+        if not made:
+            return DetectionConfidence.REJECTED
+        return made[0](self, prefix, excluded=excluded, **kwargs)
 
     return content_probe
 

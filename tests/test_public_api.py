@@ -225,7 +225,6 @@ from archivey import ArchiveInfo, ArchiveMember
 from archivey.types import (
     EXTRA_IS_JUNCTION,
     EXTRA_SPECIAL_FILE_TYPE,
-    DebExtra,
     ExtraKey,
     SpecialFileType,
     TarExtra,
@@ -235,6 +234,7 @@ from archivey.types import (
 
 class AceExtra:
     GENERATION = ExtraKey[int]("ace.generation")
+    LABEL = ExtraKey[str]("ace.label")
 
 
 def check(member: ArchiveMember, info: ArchiveInfo) -> None:
@@ -243,9 +243,9 @@ def check(member: ArchiveMember, info: ArchiveInfo) -> None:
     assert_type(member.extra[EXTRA_IS_JUNCTION], bool)
     assert_type(member.extra[EXTRA_SPECIAL_FILE_TYPE], SpecialFileType)
     assert_type(member.extra[AceExtra.GENERATION], int)
-    assert_type(info.extra[DebExtra.PACKAGE], str)
-    assert_type(info.extra.get(DebExtra.PACKAGE), str | None)
-    name: str = info.extra.get(DebExtra.PACKAGE, "")
+    assert_type(info.extra[AceExtra.LABEL], str)
+    assert_type(info.extra.get(AceExtra.LABEL), str | None)
+    name: str = info.extra.get(AceExtra.LABEL, "")
     either: int | str = member.extra.get(ZipExtra.COMPRESS_TYPE, name)
     assert_type(member.extra["zip.compress_type"], object)
     assert_type(member.extra.get("zip.compress_type"), object)

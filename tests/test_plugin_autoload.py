@@ -29,6 +29,7 @@ from archivey import (
     FormatDetectionError,
     FormatPolicy,
     PackageNotInstalledError,
+    UnsupportedFeatureError,
     detect_format,
     format_availability,
     open_archive,
@@ -327,6 +328,17 @@ def test_a_probe_does_not_run_when_a_library_it_needs_is_barred(site: Path) -> N
         assert "ace_plugin" not in sys.modules
         assert "ace_library" not in sys.modules
     assert _format(guess, _config()) == ACE
+
+
+@pytest.mark.parametrize("error", ["ImportError", "OSError"])
+def test_a_probe_whose_module_does_not_load_is_no_match(site: Path, error: str) -> None:
+    # An ``OSError`` is what ``ctypes`` raises for a shared library that is not there.
+    # A probe that runs may let one through from the source; this one is the package's.
+    files = {"ace_plugin/probe.py": f"raise {error}('no such library')\n"}
+    manifest = ACE_MANIFEST + 'probe = "ace_plugin.probe:is_ace"\n'
+    install(site, "archivey-ace", ace_package(manifest, files), points=POINT)
+    _load()
+    assert _format(b"some other file" * 9, _config()) is None
 
 
 # -- a plugin adds, and takes nothing over ---------------------------------------------
@@ -670,6 +682,38 @@ def test_a_package_whose_name_another_has_is_refused_at_the_open(site: Path) -> 
     # The query says it without an open.
     assert _provider().status is ProviderStatus.REFUSED
     assert "rival" in _provider().problems[-1]
+
+
+def test_a_format_of_two_plugins_with_one_import_name_is_known_by_name(
+    site: Path,
+) -> None:
+    other = site.parent / "other"
+    other.mkdir()
+    sys.path.append(str(other))
+    install(site, "ace-alpha", ace_package(), points=POINT)
+    install(other, "ace-beta", ace_package(), points=POINT)
+    _load()
+    with pytest.raises(PackageNotInstalledError, match="ace-beta has a package"):
+        open_archive(io.BytesIO(DATA), format="ace")
+
+
+def test_the_policy_knows_the_package_of_a_format_that_cannot_be_used(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(site, "archivey-ace", ace_package(), points=POINT)
+    monkeypatch.setenv(autoload.SWITCH, "0")
+    _load()
+    # The policy is checked first, then the package.
+    with pytest.raises(PackageNotInstalledError, match="load_provider"):
+        open_archive(
+            io.BytesIO(DATA),
+            format="ace",
+            config=_config(providers={"archivey", "archivey-ace"}),
+        )
+    with pytest.raises(UnsupportedFeatureError, match="does not list 'archivey-ace'"):
+        open_archive(
+            io.BytesIO(DATA), format="ace", config=_config(providers={"archivey"})
+        )
 
 
 def test_a_reader_whose_module_registers_it_too_is_told_so(site: Path) -> None:

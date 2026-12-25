@@ -2393,8 +2393,8 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
         | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
     ):
         """Yield every member once, in archive order. The order must be the same on a
-        second call. The last member of a name is its current version. A reader whose
-        format marks old versions or deleted files itself sets ``is_current = False``
+        second call. The last current member of a name is its current version. A reader
+        whose format marks old versions or deleted files itself sets ``is_current = False``
         on them before yielding them, and archivey keeps that.
         Where the listing itself is encrypted, yield a :class:`NeedsPassword` (with no
         ``then``) and take its winner back from the
