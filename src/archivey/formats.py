@@ -403,7 +403,8 @@ class MemberData(NamedTuple):
 
     bounded: bool = False
     """The stream never returns more than ``ArchiveMember.size`` bytes: a decoder
-    that stops at the size, or a library stream with the same promise. archivey sets
+    that stops at the size, or a library stream with the same promise, with nothing
+    left to check after the last byte (an end marker, say). archivey sets
     it itself for a :meth:`ReaderSource.view` or a :func:`block_stream` no longer than
     the member. archivey then skips the
     one-byte read past the end that looks for extra data, which is a measurable part
@@ -726,7 +727,9 @@ class ReaderSource:
         For a format whose structure says where the archive ends: bytes after that
         end that are not zero padding are reported as
         ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
-        archivey's own readers report them. The scan reads in bounded chunks.
+        archivey's own readers report them, with an
+        :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
+        ``"zeros_to_eof"``. The scan reads in bounded chunks.
         """
         from archivey.internal.trailing_scan import first_nonzero_offset
 
@@ -2051,7 +2054,8 @@ class ReaderContext:
     def mark_checked(self, member: ArchiveMember) -> None:
         """Say, while listing, that a read of ``member`` to its end checks every byte,
         though ``member.hashes`` holds no checksum: the reader checks a checksum per
-        block itself, or returns a stream with :attr:`MemberData.checked`. Its
+        block itself, returns a stream with :attr:`MemberData.checked`, or gives a
+        checksum of its own kind in :attr:`MemberData.digests`. Its
         ``verifiable`` is then ``CHECKSUM`` from the listing on.
 
         Call it before yielding the member. A member with a checksum in ``hashes``
@@ -2389,8 +2393,11 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
         | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
     ):
         """Yield every member once, in archive order. The order must be the same on a
-        second call. Where the listing itself is encrypted, yield a
-        :class:`NeedsPassword` (with no ``then``) and take its winner back from the
+        second call. The last member of a name is its current version. A reader whose
+        format marks old versions or deleted files itself sets ``is_current = False``
+        on them before yielding them, and archivey keeps that.
+        Where the listing itself is encrypted, yield a :class:`NeedsPassword` (with no
+        ``then``) and take its winner back from the
         yield: ``unlocked, verdict = yield NeedsPassword(...)``."""
 
     @abstractmethod
