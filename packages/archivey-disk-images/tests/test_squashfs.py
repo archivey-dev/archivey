@@ -1178,6 +1178,29 @@ def test_a_fragment_block_past_the_declared_end_is_refused(tmp_path: Path) -> No
         archive.read("a.txt")
 
 
+@pytest.mark.parametrize(
+    ("back", "error", "match"),
+    [
+        (0, CorruptionError, "a metadata header at .* starts past the image end"),
+        (1, TruncatedError, "a metadata header at .* runs past the image end"),
+    ],
+)
+def test_a_metadata_block_at_the_declared_end(
+    tmp_path: Path, back: int, error: type[Exception], match: str
+) -> None:
+    """One that starts at the image's last byte is a cut, not a wrong offset."""
+    data = _uncompressed()
+    used = _superblock_field(data, 40, "<Q")
+    table = _superblock_field(data, 80, "<Q")  # the fragment table index
+    data[table : table + 8] = struct.pack("<Q", used - back)
+    with (
+        open_archive(_image(tmp_path, bytes(data[:used]) + b"OUTSIDE!")) as archive,
+        pytest.raises(error, match=match) as caught,
+    ):
+        archive.read("a.txt")
+    assert type(caught.value) is error
+
+
 def test_a_damaged_inode_block_header_costs_only_the_files_in_it(
     tmp_path: Path,
 ) -> None:

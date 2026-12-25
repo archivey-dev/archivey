@@ -475,10 +475,6 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         if cached is not None:
             self._metadata.move_to_end(pos)
             return cached
-        if pos + 2 > self._sb.bytes_used:
-            raise CorruptionError(
-                f"a metadata block at {pos} starts past the image end"
-            )
         (header,) = self._read_struct(pos, "<H", "a metadata header")
         length = header & ~_METADATA_UNCOMPRESSED
         if not 0 < length <= _METADATA_SIZE:
