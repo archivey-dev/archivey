@@ -511,7 +511,7 @@ def test_an_interrupted_read_without_seeks_is_not_read_past(
         layer.read(10)
 
 
-@pytest.mark.parametrize("before", [0, 5000])
+@pytest.mark.parametrize("before", [0, 5000, 10**7])
 @pytest.mark.parametrize("kind", ["base64", "openssl", "openssl over base64"])
 @_needs_crypto
 def test_the_end_of_damaged_data_is_where_reads_end(kind: str, before: int) -> None:
@@ -555,6 +555,19 @@ def test_a_seek_that_raised_moved_nothing() -> None:
     with pytest.raises(CorruptionError):
         layer.seek(0, io.SEEK_END)
     assert layer.read(150_000) == plain[1000:151_000]
+
+
+def test_a_failed_seek_past_the_end_moves_nothing() -> None:
+    plain = _RANDOM.randbytes(300_000)
+    layer = makeself._Base64Reader(io.BytesIO(base64.b64encode(plain)), 0)
+    assert layer.seek(400_000) == 400_000
+    with pytest.raises(ValueError, match="negative"):
+        layer.seek(-1)
+    assert layer.tell() == 400_000
+    assert layer.read(10) == b""
+    assert layer.tell() == 400_000
+    assert layer.seek(1000) == 1000
+    assert layer.read(10) == plain[1000:1010]
 
 
 def test_a_jump_past_skipped_text_does_not_read_it_again() -> None:

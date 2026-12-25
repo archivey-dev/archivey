@@ -1360,9 +1360,9 @@ class _DecodeLayer(io.RawIOBase):
         if whence == io.SEEK_END:
             self._move(self._go_near_end)
             if self.damage is not None and self._ends_at_damage:
-                # The end was not reached, so decode on from here to where the damage
-                # ends the data.
-                self._move(functools.partial(self._go_near, self._pos))
+                # The end was not reached, so decode to where the damage ends the data:
+                # from the start, since ``_pos`` may be past that place.
+                self._move(functools.partial(self._go_near, 0))
             while self._fill():
                 self._drop(len(self._out))
             offset += self._pos
@@ -1416,6 +1416,8 @@ class _DecodeLayer(io.RawIOBase):
         except BaseException:
             self._resume_at = at
             raise
+        # Past the end when that came first, as in ``_seek``.
+        self._pos = at
 
     def _fill(self) -> bool:
         """Decode on until there is output; ``False`` at the end."""
