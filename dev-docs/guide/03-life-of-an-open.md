@@ -109,7 +109,7 @@ Before any backend code runs, `_open_resolved` checks, in this order:
 2. **Volumes.** A multi-volume set is accepted only for 7z, RAR and ZIP (7-Zip's
    `.zip.001` slices).
 3. **Raw CD sector images** claimed as ISO are refused by name.
-4. **Recognized-only formats** (DMG) are refused with an explanation.
+4. **A format whose package is missing** is refused with the `pip install` command.
 5. **Read-once capability.** If the source cannot seek and the format needs seeking *in
    either mode* (7z, ISO, SquashFS, CAB, XAR), it is refused with a message naming
    the only fix: buffer it. The backend's `NON_SEEKABLE_REASON` supplies the "because".
@@ -118,9 +118,9 @@ Before any backend code runs, `_open_resolved` checks, in this order:
    first.
 6. **The backend lookup** (`registry.reader_for_format`), which raises
    `PackageNotInstalledError` with an install hint when an optional package is missing.
-7. **Unused arguments.** A password given for a format that has no encryption, or
-   `encoding=` for a format that does not use it, is recorded as a diagnostic, not refused:
-   a batch job can pass one keyring to every archive.
+7. **Unused arguments.** A password given for a format that has no encryption is
+   recorded as a diagnostic, not refused: a batch job can pass one keyring to every
+   archive.
 8. **Access mode.** A pipe without `pipe=True` is refused, in both access modes: reading
    a pipe is a mode the caller chooses, and archivey never buffers a pipe silently (ADR
    [0010](../decisions/0010-no-silent-buffer-nonseekable.md)).

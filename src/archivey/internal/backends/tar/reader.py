@@ -115,6 +115,7 @@ from archivey.internal.backends.tar.parser import (
     TarWalker,
     shown_value,
     starts_with_header,
+    tar_header_search,
     validate_sparse_map,
 )
 from archivey.internal.base_reader import (
@@ -230,7 +231,7 @@ _STREAMS_WITH_CHECKSUM = frozenset(
         StreamFormat.BZIP2,
         StreamFormat.XZ,
         StreamFormat.ZSTD,
-        StreamFormat.LZ4,
+        StreamFormat("lz4"),
         StreamFormat.LZIP,
         StreamFormat.ZLIB,
     )
@@ -721,6 +722,12 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
+    def remembers(self, target: int) -> bool:
+        """Whether a salvage walk's segment search read the bytes at ``target`` ahead
+        (``tar.parser.RestartPoints``)."""
+        inner = self._inner
+        return isinstance(inner, SegmentedStream) and inner.remembers(target)
+
 
 def _text_weight(raw: bytes) -> int:
     """At least what the text decoded from ``raw`` weighs in the listing limits
@@ -1049,9 +1056,9 @@ class TarReader(BaseArchiveReader):
         # (TarWalker.open_data, ``quiet_end``).
         self._trusted_spans: set[int] = set()
         # Salvage over a damaged compressed stream's segments (design §5 of
-        # ``openspec/changes/salvage-stream-segments``): the segment search and the
-        # streams it mounts (``internal.salvage_segments``), the decoded stream's
-        # segments in one offset space, and per later segment the phase of its
+        # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``): the segment
+        # search and the streams it mounts (``internal.salvage_segments``), the decoded
+        # stream's segments in one offset space, and per later segment the phase of its
         # 512-byte blocks once a header there proves it.
         self._salvage_segments: SalvageSegments | None = None
         self._segments: SegmentedStream | None = None
@@ -1722,7 +1729,7 @@ class TarReader(BaseArchiveReader):
                     raise
                 if not self._codec_damage(exc, salvage):
                     return None
-                origin = self._next_segment(exc, salvage)
+                origin = self._next_segment(exc, salvage, expected)
                 if origin is None:
                     return None
                 jumped = self._segment_jump(walker, expected, origin, salvage, end)
@@ -1739,7 +1746,7 @@ class TarReader(BaseArchiveReader):
                     and self._codec_damage(damage, salvage)
                 ):
                     # The segment ends on damage after the bytes searched.
-                    origin = self._next_segment(damage, salvage)
+                    origin = self._next_segment(damage, salvage, expected)
                     if origin is not None:
                         jumped = self._segment_jump(
                             walker, expected, origin, salvage, end
@@ -1841,19 +1848,26 @@ class TarReader(BaseArchiveReader):
             and segments.failed(exc) is not None
         )
 
-    def _next_segment(self, exc: BaseException, salvage: _SalvageWalk) -> int | None:
+    def _next_segment(
+        self, exc: BaseException, salvage: _SalvageWalk, expected: int | None
+    ) -> int | None:
         """The origin of the segment after the one whose codec damage raised ``exc``,
         found by the codec's segment search and mounted on the walk's stream
         (:meth:`SalvageSegments.next_origin`); ``None`` when no unit passes before
         the input ends, or a limit stopped the search. Unless the segment's decoded
         start is known, its phase is not proven: the next search in it runs at every
-        byte offset."""
+        byte offset. The header the walk expected at ``expected`` can make a start that
+        was only hinted known (:meth:`SalvageSegments.confirm_hint`)."""
         found = self._salvage_segments
         assert found is not None
         origin = found.next_origin(exc)
         if origin is None and found.codec_limit:
             salvage.limit_reached = True
             salvage.codec_limit = True
+        if origin is not None and expected is not None:
+            found.confirm_hint(
+                expected, origin, tar_header_search(), self._salvage_mode
+            )
         return origin
 
     def _realign(self, walker: TarWalker, found: int) -> None:

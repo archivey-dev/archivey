@@ -109,11 +109,11 @@ def test_colliding_wrong_candidate_does_not_hide_the_right_password() -> None:
 
 def test_colliding_lone_wrong_password_is_a_noted_resource_limit() -> None:
     blob = _zipcrypto_lzma_with_colliding_wrong_password()
-    # format-zip (maintainer decision 2026-09-28): the decrypted LZMA properties ask
-    # for a dictionary over max_decoder_memory. With one password nothing tells a
-    # wrong key's garbage from a real size, so the open raises ResourceLimitError
-    # (raising the cap is what a right password needs) and says the ZipCrypto
-    # password may be wrong.
+    # ``dev-docs/formats/zip.md``, Password rules (maintainer decision 2026-09-28): the
+    # decrypted LZMA properties ask for a dictionary over max_decoder_memory. With one
+    # password nothing tells a wrong key's garbage from a real size, so the open raises
+    # ResourceLimitError (raising the cap is what a right password needs) and says the
+    # ZipCrypto password may be wrong.
     with archivey.open_archive(io.BytesIO(blob), password="wrong") as ar:
         member = ar.members()[0]
         with pytest.raises(ResourceLimitError) as excinfo:
@@ -210,7 +210,7 @@ def test_idna_encoding_on_a_legacy_name_keeps_the_fallback() -> None:
 
 
 def test_idna_unflagged_fallback_keeps_the_cp437_name() -> None:
-    # A non-UTF-8 unflagged name goes to zip_unflagged_fallback_encoding, decoded
+    # A non-UTF-8 unflagged name goes to fallback_encoding, decoded
     # with surrogateescape; idna refuses that handler, so the cp437 name is kept.
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -230,7 +230,7 @@ def test_no_decoder_child_under_zipcrypto_is_not_a_noted_limit(
 ) -> None:
     """A decoder child that cannot start is the system running short, not settings a
     wrong key decrypted: it stays ``ResourceUnavailableError``, with no password note
-    (format-zip, "Read ZipCrypto-encrypted members")."""
+    (``dev-docs/formats/zip.md``, Password rules)."""
     blob = build_zipcrypto_zip(
         b"right", b"a.txt", _LZMA_COLLISION_PAYLOAD, compression=zipfile.ZIP_LZMA
     )

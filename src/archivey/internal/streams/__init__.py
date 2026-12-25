@@ -1,7 +1,7 @@
 """Compressed + seekable stream layer used by format backends.
 
 Backends never import codec libraries directly; they compose the pieces below
-(see the ``compressed-streams`` spec and ``dev-docs/topics/seeking.md``).
+(see ``dev-docs/topics/member-streams.md`` and ``dev-docs/topics/seeking.md``).
 
 How a member stream is stacked, from the archive's bytes up to the object the caller
 reads (a typical ZIP member; other formats leave out or reorder layers):

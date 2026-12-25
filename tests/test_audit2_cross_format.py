@@ -1920,9 +1920,10 @@ def test_cli_test_fails_when_the_stream_digest_went_unchecked(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("stream", ["LZIP", "ZLIB", "BROTLI"])
+@pytest.mark.parametrize("stream", ["lz", "zz", "br"])
 def test_every_readable_tar_combination_has_a_display_name(stream: str) -> None:
     from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
-    fmt = ArchiveFormat(ContainerFormat.TAR, getattr(StreamFormat, stream))
-    assert fmt.display_name == f"TAR_{stream}"
+    fmt = ArchiveFormat(ContainerFormat.TAR, StreamFormat(stream))
+    name = {"lz": "LZIP", "zz": "ZLIB", "br": "BR"}[stream]
+    assert fmt.display_name == f"TAR_{name}"

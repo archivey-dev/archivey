@@ -67,6 +67,7 @@ import lzma
 import stat
 import struct
 import threading
+import unicodedata
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -135,10 +136,13 @@ from archivey.internal.backends.zip.detect import (
 from archivey.internal.backends.zip.extras import (
     _NO_OWNER,
     _NO_UNICODE_PATH,
+    _UNICODE_PATH_TAG,
     _ZIP_EXTRA_UNICODE_COMMENT,
     _ZIP_EXTRA_UNICODE_PATH,
     _ZIP_EXTRA_ZIP64,
     ExtraField,
+    _local_field_renames,
+    _rival_unicode_path,
     _unicode_comment_text,
     _unicode_path_name,
     _UnicodePath,
@@ -156,11 +160,13 @@ from archivey.internal.backends.zip.local_headers import (
     _DataBounds,
     _local_crc_stands_in,
     _local_header_confirms,
+    _local_sizes_differ,
     _PastDamage,
     _shifted_bound,
     _WalkedMembers,
 )
 from archivey.internal.backends.zip.local_walk import (
+    DataDescriptor,
     LocalEntry,
     LocalHeaderWalk,
     local_entry_at,
@@ -184,6 +190,7 @@ from archivey.internal.backends.zip.methods import (
     inflate_whole,
 )
 from archivey.internal.backends.zip.parser import (
+    CENTRAL_HEADER_SIGNATURE,
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
     EOCD_SIZE,
@@ -196,7 +203,9 @@ from archivey.internal.backends.zip.parser import (
     DirectoryOffsetWrapped,
     EndRecord,
     EntryCountMismatch,
+    HeaderNoEntryStartsAt,
     LocalHeader,
+    ReadAt,
     SpannedPartsError,
     WalkFinding,
     local_header_at,
@@ -436,6 +445,7 @@ _LOCAL_HEADER_CODES: dict[str, DiagnosticCode] = {
     "method": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
     "crc32": DiagnosticCode.MEMBER_LOCAL_CRC_USED,
     "offset": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
+    "size": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
 }
 
 
@@ -632,6 +642,18 @@ class _FoundMembers:
             or held >= self.first_index
             or held in self.unreadable
         )
+
+
+class _EntryClaim(NamedTuple):
+    """What a directory entry accounts for (``ZipReader._entry_claim``)."""
+
+    #: The bytes of its local header, data and data descriptor; ``None`` when it points
+    #: at no local header.
+    span: tuple[int, int] | None = None
+    #: Whether a read gets past its local header.
+    reads: bool = False
+    #: Where its data must end, for the local header's own account of the member.
+    bound: int = 0
 
 
 class _UnknownSize(NamedTuple):
@@ -917,6 +939,9 @@ class ZipReader(BaseArchiveReader):
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
     _origin = 0
+    # A header signature at the end record's stored offset, inside the directory used:
+    # where in it (``_report_end_record_conflicts``), for the walk to settle.
+    _stored_header_at: int | None = None
 
     def __init__(
         self,
@@ -997,6 +1022,8 @@ class ZipReader(BaseArchiveReader):
         self._local_methods_reported: set[int] = set()
         # The same for a local header found at its stored offset (``_report_local_offset``).
         self._local_offsets_reported: set[int] = set()
+        # The same for a local header giving other sizes (``_report_local_sizes``).
+        self._local_sizes_reported: set[int] = set()
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
@@ -1033,7 +1060,7 @@ class ZipReader(BaseArchiveReader):
             )
         # The counter and the slice over the source close nothing of the caller's;
         # the base closes the source itself after ``_close_archive``.
-        handle = self._track_source_seeks(source)
+        handle = whole = self._track_source_seeks(source)
         # A self-extractor's stub starts the region and a signed executable's
         # certificate table ends it (``_region``).
         if start_offset or end_offset is not None:
@@ -1119,6 +1146,16 @@ class ZipReader(BaseArchiveReader):
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
         self._report_other_end_record()
+
+        def read_file_at(offset: int, n: int) -> bytes:
+            with self._lock:
+                whole.seek(offset)
+                data = read_exact(whole, n)
+                # The region shares this handle, and a view over it trusts ``tell()``.
+                handle.seek(handle.tell())
+                return data
+
+        self._report_end_record_conflicts(read_file_at)
         self._report_trailing_data()
 
     @staticmethod
@@ -1385,18 +1422,73 @@ class ZipReader(BaseArchiveReader):
         if end.other_offset is None:
             return
         used, other = self._at(end.eocd_offset), self._at(end.other_offset)
+        self._emit_structure(
+            "end_record",
+            other,
+            "ZIP archive holds two end of central directory records, one inside "
+            f"the other's comment. The one at offset {used} is used; another tool "
+            f"may use the one at offset {other} and list other members.",
+        )
+
+    def _report_end_record_conflicts(self, read_file_at: ReadAt) -> None:
+        """Report end records that lead to two directories: the stored offset points at
+        one and another ends at the records, or the ZIP64 record differs from values
+        the classic one stores (``EndRecord.zip64_differs``).
+        ``DiagnosticPolicy.STRICT`` refuses both.
+
+        ``read_file_at`` reads at an offset in the file, a stub included: that is where
+        a tool that trusts the stored offset looks. A stub or lost bytes move the
+        directory, so the stored offset no longer points at it. A central header there
+        anyway was put there on purpose, or belongs to another archive in the stub.
+
+        Not the start of a later entry of the directory used: an archive that lost its
+        first bytes has an offset too large by as many, which can meet one. A tool that
+        starts there meets fewer entries than the end record declares. Only the entries
+        show that, so for an offset inside the directory its walk decides
+        (``HeaderNoEntryStartsAt``), and the report comes with the listing (DR-15b)."""
+        end = self._end
+        used, other = self._at(end.cd_start), end.cd_offset
+        if other != used and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE:
+            if used < other < used + end.cd_size:
+                self._stored_header_at = other - used
+            else:
+                self._report_other_directory()
+        if end.zip64_differs:
+            values = "; ".join(
+                f"{name} {value} where the end record stores {stored}"
+                for name, stored, value in end.zip64_differs
+            )
+            self._emit_structure(
+                "zip64_end_record",
+                self._at(end.eocd_offset),
+                f"The ZIP64 end record gives {values}. The end record does not defer "
+                "to it there; the ZIP64 values are used, and a tool that uses the end "
+                "record's may list other members.",
+            )
+
+    def _report_other_directory(self) -> None:
+        """Report the directory at the offset the end record stores, not the one
+        used."""
+        used, other = self._at(self._end.cd_start), self._end.cd_offset
+        self._emit_structure(
+            "directory",
+            other,
+            "ZIP archive has two central directories: the one before the end "
+            f"record, at offset {used}, is used, as unzip uses it; another tool "
+            f"may use the one at offset {other}, which the end record names, and "
+            "list other members.",
+        )
+
+    def _emit_structure(self, structure: str, offset: int, message: str) -> None:
+        """Report ``ARCHIVE_STRUCTURE_INCONSISTENT`` for ``structure`` at ``offset``."""
         self._diagnostics_collector.emit(
             code=DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT,
-            message=(
-                "ZIP archive holds two end of central directory records, one inside "
-                f"the other's comment. The one at offset {used} is used; another tool "
-                f"may use the one at offset {other} and list other members."
-            ),
+            message=message,
             context=ArchiveStructureContext(
                 archive_name=self._archive_name,
                 format="zip",
-                structure="end_record",
-                offset=other,
+                structure=structure,
+                offset=offset,
             ),
             logger=logger,
         )
@@ -1657,12 +1749,18 @@ class ZipReader(BaseArchiveReader):
         end = self._end
         claims: list[tuple[int, int]] = []
         unreadable: set[int] = set()
+        # The entries' local headers that disagree with them, by offset; ``None`` for
+        # one that agrees with some entry over it.
+        copies: dict[int, FoundHeader | None] = {}
         for slot, entry in enumerate(entries):
             assert entry is not None
-            claim, reads = self._entry_claim(entry, slot)
-            if claim is not None:
-                claims.append(claim)
-            if not reads:
+            claim = self._entry_claim(entry, slot)
+            if claim.span is not None:
+                claims.append(claim.span)
+                offset = claim.span[0]
+                if copies.get(offset, True) is not None:
+                    copies[offset] = self._second_copy(entry, slot, claim)
+            if not claim.reads:
                 unreadable.add(slot)
         damaged = failure is not None or bool(unreadable)
         if past is not None:
@@ -1682,15 +1780,19 @@ class ZipReader(BaseArchiveReader):
             (end.eocd_offset, end.eocd_offset + EOCD_SIZE + end.comment_declared)
         )
         return self._search_unclaimed(
-            salvage, claims, listed, unreadable, damaged=damaged
+            salvage,
+            claims,
+            listed,
+            unreadable,
+            copies=[copy for copy in copies.values() if copy is not None],
+            damaged=damaged,
         )
 
-    def _entry_claim(
-        self, entry: CentralEntry, slot: int
-    ) -> tuple[tuple[int, int] | None, bool]:
-        """The bytes the directory's ``entry`` accounts for, its local header, data and
-        data descriptor, and whether a read gets past its local header. ``None`` when
-        it points at no local header: whatever is there, no listed member reads it.
+    def _entry_claim(self, entry: CentralEntry, slot: int) -> _EntryClaim:
+        """The bytes the directory's ``entry`` accounts for, whether a read gets past its
+        local header, and where that header's own account of the data must end
+        (``bound``). ``span`` is ``None`` when the entry points at no local header:
+        whatever is there, no listed member reads it.
 
         Takes the header a read takes (``_checked_local_header``): the one at the
         listed offset, or at the stored offset when that one confirms the entry and
@@ -1700,22 +1802,21 @@ class ZipReader(BaseArchiveReader):
         bounds = self._data_bounds()
         listed = entry.header_offset
         header = self._local_header_or_none(listed)
+        bound = bounds.end_after(listed, slot)
         fits = header is not None and (
-            header.data_start + entry.compressed_size <= bounds.end_after(listed, slot)
+            header.data_start + entry.compressed_size <= bound
         )
         if end.base and not (header is not None and fits and header.name == entry.name):
             stored = self._local_header_or_none(listed - end.base)
-            if (
-                stored is not None
-                and _local_header_confirms(stored, entry)
-                and stored.data_start + entry.compressed_size
-                <= _shifted_bound(bounds, listed, slot, end)
-            ):
-                header, listed, fits = stored, listed - end.base, True
+            if stored is not None and _local_header_confirms(stored, entry):
+                shifted_bound = _shifted_bound(bounds, listed, slot, end)
+                if stored.data_start + entry.compressed_size <= shifted_bound:
+                    header, listed, fits = stored, listed - end.base, True
+                    bound = shifted_bound
         if header is None:
-            return None, False
+            return _EntryClaim()
         if not fits:
-            return (listed, header.data_start), False
+            return _EntryClaim((listed, header.data_start), False, bound)
         member_end = header.data_start + entry.compressed_size
         if (header.flags | entry.flags) & _ZIP_MASK_USE_DATA_DESCRIPTOR:
             member_end += descriptor_length(
@@ -1725,7 +1826,82 @@ class ZipReader(BaseArchiveReader):
                 compressed_size=entry.compressed_size,
                 file_size=entry.file_size,
             )
-        return (listed, member_end), True
+        return _EntryClaim((listed, member_end), True, bound)
+
+    def _second_copy(
+        self, entry: CentralEntry, slot: int, claim: _EntryClaim
+    ) -> FoundHeader | None:
+        """The local header of ``entry`` as a member of its own, when it really
+        disagrees with the directory; ``None`` when the two say the same.
+
+        The directory decides the listed member, and either copy may be the damaged or
+        the planted one, so salvage lists both. Not a disagreement: the same name in
+        another encoding, separator or Unicode form; fields a writer left zero in one
+        copy (the CRC-32 and sizes of a bit-3 local header, whose data descriptor is not
+        compared); sizes that differ by a multiple of 2³²; a method other than WinZip
+        AES, since a read already goes by the local one; and anything in a member both
+        headers mark with
+        strong encryption, which can mask the local one's fields."""
+        assert claim.span is not None
+        offset = claim.span[0]
+        try:
+            local = local_entry_at(self._read_at, slot, offset)
+        except CorruptionError as exc:
+            if from_source_callback(exc):
+                raise
+            return None
+        header = local.header
+        local_strong = _uses_strong_encryption(header.flags, header.extra)
+        strong = _uses_strong_encryption(entry.flags, entry.extra)
+        if local_strong and strong:
+            return None
+        differs: list[str] = []
+        if header.name and header.name != entry.name:
+            texts = {
+                unicodedata.normalize(
+                    "NFC", self._decode_member_name(copy).text.replace("\\", "/")
+                )
+                for copy in (_central_from_local(local), entry)
+            }
+            if len(texts) > 1:
+                differs.append("name")
+        descriptor: DataDescriptor | None = None
+        if local.deferred:
+            descriptor = DataDescriptor(
+                entry.crc,
+                entry.compressed_size,
+                entry.file_size,
+                length=0,
+                measured=entry.compressed_size,
+            )
+        else:
+            if header.crc and entry.crc and header.crc != entry.crc:
+                differs.append("CRC-32")
+            # A writer that never went back to fill its local header left them zero.
+            if (header.crc or header.compressed_size or header.file_size) and (
+                (header.compressed_size - entry.compressed_size) % OFFSET_WRAP
+                or (header.file_size - entry.file_size) % OFFSET_WRAP
+            ):
+                differs.append("sizes")
+        # What a read refuses as two encryptions (``_with_local_method``).
+        if local_strong != strong or encryption_differences(
+            header.flags,
+            header.method,
+            parse_winzip_aes_extra(header.extra)
+            if header.method == _WINZIP_AES_METHOD
+            else None,
+            entry.flags,
+            entry.method,
+            parse_winzip_aes_extra(entry.extra)
+            if entry.method == _WINZIP_AES_METHOD
+            else None,
+        ):
+            differs.append("encryption")
+        if not differs:
+            return None
+        return FoundHeader(
+            offset, True, "", descriptor, False, claim.bound, tuple(differs)
+        )
 
     def _local_header_or_none(self, offset: int) -> LocalHeader | None:
         """The local header at ``offset``, or ``None`` when none is there."""
@@ -1778,14 +1954,19 @@ class ZipReader(BaseArchiveReader):
         unreadable: set[int],
         *,
         damaged: bool,
+        copies: Sequence[FoundHeader] = (),
     ) -> _FoundMembers:
         """Salvage: search the bytes that ``claims`` leaves for members the default does
         not list (``zip.salvage``).
 
         A member found is flagged ``MEMBER_FOUND_BY_SCAN`` when the archive is
-        ``damaged``, and ``MEMBER_HIDDEN`` in one the default reads whole.
-        ``unreadable`` holds the positions in ``listed`` of members that cannot be read
-        (``_FoundMembers.replaces``)."""
+        ``damaged``, and ``MEMBER_HIDDEN`` otherwise: ``damaged`` is that the default's
+        listing raises, or an entry's local header cannot be read. ``unreadable`` holds
+        the positions in ``listed`` of members that cannot be read
+        (``_FoundMembers.replaces``). ``copies`` are the local headers that disagree
+        with their directory entries (:meth:`_second_copy`): listed too, and counted
+        against
+        the limits first."""
         origin = self._origin
         if self._read_at(0, 4) in _SEGMENT_MARKERS:
             claims.append((0, 4))
@@ -1795,13 +1976,17 @@ class ZipReader(BaseArchiveReader):
         ]
         limits = self._config.listing_limits
         max_members = limits.max_members
-        headers = salvage.search(
-            gaps,
-            max_found=(
-                None if max_members is None else max(0, max_members - len(listed))
-            ),
-            max_text=limits.max_metadata_bytes,
+        room = None if max_members is None else max(0, max_members - len(listed))
+        kept = salvage.admit(
+            copies, self._read_at, max_found=room, max_text=limits.max_metadata_bytes
         )
+        headers: list[FoundHeader] = []
+        if salvage.stopped_by is None:
+            headers = salvage.search(
+                gaps,
+                max_found=None if room is None else room - len(kept),
+                max_text=limits.max_metadata_bytes,
+            )
         stop: ResourceLimitError | None = None
         if salvage.stopped_by == "members":
             assert max_members is not None
@@ -1817,6 +2002,9 @@ class ZipReader(BaseArchiveReader):
             header.offset -= origin
             if header.bound is not None:
                 header.bound -= origin
+        # The copies last: of several found under one name, the entry's own local header
+        # is current (``_FoundMembers.replaces``).
+        headers += kept
         return _FoundMembers(
             headers, len(listed), frozenset(unreadable), not damaged, stop
         )
@@ -1848,24 +2036,39 @@ class ZipReader(BaseArchiveReader):
         if self._salvage_mode.repeat:
             return member
         offset = self._at(header.offset)
-        if found.hidden:
-            code = DiagnosticCode.MEMBER_HIDDEN
-            why = "is not listed by the archive's directory; salvage found"
+        code = (
+            DiagnosticCode.MEMBER_HIDDEN
+            if found.hidden
+            else DiagnosticCode.MEMBER_FOUND_BY_SCAN
+        )
+        if header.differs:
+            method = "second_copy"
+            text = (
+                f"is what the local header at offset {offset} says; the directory "
+                "entry for the same data says otherwise "
+                f"({', '.join(header.differs)}), so salvage lists both"
+            )
+        elif found.hidden:
+            method = "unlisted_header"
+            text = (
+                "is not listed by the archive's directory; salvage found its local "
+                f"header at offset {offset}: {header.how}"
+            )
         else:
-            code = DiagnosticCode.MEMBER_FOUND_BY_SCAN
-            why = "was found by a salvage search past damage, which found"
+            method = "header_search"
+            text = (
+                "was found by a salvage search past damage, which found its local "
+                f"header at offset {offset}: {header.how}"
+            )
         self._diagnostics_collector.emit(
             code=code,
-            message=(
-                f"ZIP member {quoted(member.name)} {why} its local header at offset "
-                f"{offset}: {header.how}."
-            ),
+            message=f"ZIP member {quoted(member.name)} {text}.",
             context=SalvageScanContext(
                 archive_name=self._archive_name,
                 member_name=member.name,
                 member_id=member_id,
                 format=self._format.display_name,
-                method="unlisted_header" if found.hidden else "header_search",
+                method=method,
                 offset=offset,
                 confirmed=header.confirmed,
             ),
@@ -2247,12 +2450,16 @@ class ZipReader(BaseArchiveReader):
             self._end,
             local_name_at=name_at,
             local_data_start_at=data_start_at,
+            stored_header_at=self._stored_header_at,
         )
 
     def _emit_walk_finding(self, finding: WalkFinding) -> None:
         """One disagreement between the end record and the central directory."""
         end = self._end
         archive_name = self._archive_name
+        if isinstance(finding, HeaderNoEntryStartsAt):
+            self._report_other_directory()
+            return
         if isinstance(finding, DirectoryOffsetWrapped):
             self._diagnostics_collector.emit(
                 code=DiagnosticCode.ARCHIVE_OFFSET_WRAPPED,
@@ -2548,8 +2755,8 @@ class ZipReader(BaseArchiveReader):
             except UnicodeDecodeError:
                 # The flag says UTF-8 and the bytes are not (a code-page name under a
                 # wrong flag): decoded the way an unflagged name that is not UTF-8 is,
-                # and reported (format-zip spec). The Unicode Path field stays unread,
-                # as for any flagged name.
+                # and reported (zip.md, "Name rules" 4). The Unicode Path field stays
+                # unread, as for any flagged name.
                 text, codec = self._names.decode_path(raw_name) or (
                     raw_name.decode("cp437"),
                     "cp437",
@@ -2888,6 +3095,8 @@ class ZipReader(BaseArchiveReader):
             self._emit_size_wrapped(member, entry, index)
         if directory_by_attribute:
             self._report_directory_by_attribute(member, index, name_source)
+        if entry.extra and _UNICODE_PATH_TAG in entry.extra:
+            self._check_unicode_path(member, index, entry, fields, raw_name)
         if entry.undeferred_offset >= 0:
             self._check_undeferred_zip64(member, index, entry, fields)
         if member.type is MemberType.DIRECTORY and _zip_directory_stores_data(entry):
@@ -3074,6 +3283,39 @@ class ZipReader(BaseArchiveReader):
             logger=integrity_logger,
         )
 
+    def _check_unicode_path(
+        self,
+        member: ArchiveMember,
+        index: int,
+        entry: CentralEntry,
+        fields: Sequence[ExtraField],
+        raw_name: bytes,
+    ) -> None:
+        """Report a Unicode Path extra field that makes readers name the entry
+        differently (``_rival_unicode_path``); ``raw_name`` is the name used. In
+        ``ARCHIVE_INTEGRITY_CODES``: ``STRICT`` refuses it."""
+        rival = _rival_unicode_path(fields, entry.name, raw_name)
+        if rival is None:
+            return
+        self._diagnostics_collector.emit(
+            code=DiagnosticCode.MEMBER_HEADER_AMBIGUOUS,
+            message=(
+                f"ZIP central directory entry {quoted(member.name)} has a Unicode "
+                "Path extra field in a shape no known writer stores; another reader "
+                f"may name the entry {quoted(_stored_text(rival))}."
+            ),
+            context=HeaderAmbiguityContext(
+                archive_name=self._archive_name,
+                member_name=member.name,
+                member_id=index,
+                ambiguity="unicode_path",
+                field="name",
+            ),
+            member=member,
+            attach_to_member=True,
+            logger=integrity_logger,
+        )
+
     def _check_undeferred_zip64(
         self,
         member: ArchiveMember,
@@ -3182,7 +3424,7 @@ class ZipReader(BaseArchiveReader):
         member: ArchiveMember,
         member_id: int | None,
         *,
-        field: Literal["name", "method", "crc32", "offset"],
+        field: Literal["name", "method", "crc32", "offset", "size"],
         message: str,
         member_name: str | None = None,
         local_name: bytes | None = None,
@@ -3298,6 +3540,36 @@ class ZipReader(BaseArchiveReader):
                 f"method {local_method} and its central directory entry method "
                 f"{loc.method}; the local header's method is used, as a read from a "
                 "pipe uses it."
+            ),
+        )
+
+    def _report_local_sizes(
+        self, loc: _ZipLocator, member: ArchiveMember, sizes: tuple[int, int]
+    ) -> None:
+        """Report that the local header of ``member`` gives other ``sizes`` than the
+        directory (``_local_sizes_differ``), whose sizes the read uses.
+
+        A read from a pipe has only the local header's sizes, so it refuses the
+        member. Reported on the member's first open only, and by a file or link only,
+        as :meth:`_report_local_name` is and for the same reasons.
+        """
+        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
+            return
+        code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
+        with self._lock:
+            first = loc.index not in self._local_sizes_reported
+            self._local_sizes_reported.add(loc.index)
+        if not first and code not in self._diagnostics_collector.policy.raise_on:
+            return
+        self._emit_local_header_differs(
+            member,
+            member._member_id,
+            field="size",
+            message=(
+                f"ZIP member {quoted(member.name)}: its local header gives {sizes[0]} "
+                f"bytes stored and {sizes[1]} bytes of data, and its central directory "
+                f"entry {loc.compressed_size} and {loc.file_size}; the central "
+                "directory's sizes are used, as 7-Zip uses them."
             ),
         )
 
@@ -3516,6 +3788,19 @@ class ZipReader(BaseArchiveReader):
             if shifted is not None:
                 return shifted
             self._report_local_name(loc, member, header.name)
+        elif _UNICODE_PATH_TAG in header.extra:
+            local = _unicode_path_name(split_extra_fields(header.extra), header.name)
+            central_name = member.raw_name
+            if (
+                local.name is not None
+                and not header.flags & _ZIP_MASK_UTF8
+                and central_name is not None
+                and _local_field_renames(header.name, local.name, central_name)
+            ):
+                self._report_local_name(loc, member, local.name)
+        sizes = _local_sizes_differ(header, loc)
+        if sizes is not None:
+            self._report_local_sizes(loc, member, sizes)
         return header
 
     def _found_local_header(
@@ -4843,7 +5128,11 @@ class ZipReader(BaseArchiveReader):
             # says it is missing (DR-11): only the codec layer selects it.
             or (
                 loc.method == _METHOD_DEFLATE
-                and self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+                and (
+                    self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+                    # The codec layer decodes in a child process.
+                    or self._member_decoder_config.natives.isolated
+                )
             )
         ):
             return None
@@ -4931,8 +5220,8 @@ def _crc_is_digest(
     The pipe pass (``zip.forward_reader``) keeps its own rule for a bit-3 member:
     it verifies as it lists, so it lists a descriptor's CRC only once the CRC it
     computed matched, and a directory gets none until the central directory
-    arrives (``format-zip`` spec, "Two shapes read differently from a pipe"). A
-    pass that reads a directory's data checks it by this rule all the same
+    arrives (``zip.md``, "Pipe rules" 10). A pass that reads a
+    directory's data checks it by this rule all the same
     (``_PassData._crc_is_digest``)."""
     if aes is not None and aes.is_ae2:
         return False

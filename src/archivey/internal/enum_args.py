@@ -17,7 +17,7 @@ of two that drift.
 ExtractionPolicy.TRUSTED``), and a string is never any member, so an unconverted string
 would silently take the other branch. ``overwrite="skip"`` would match neither ``ERROR``
 nor ``SKIP`` and fall through to REPLACE, deleting the file the caller asked to keep;
-``on_error="stop"`` would behave as ``CONTINUE``. Converting at the entry point is what
+``on_problem="stop"`` would behave as ``CONTINUE``. Converting at the entry point is what
 makes those unreachable.
 
 **The cost, stated plainly.** Accepting a string makes the enum **values** public API.
@@ -29,10 +29,10 @@ price of the CLI-friendliness this buys, and it is deliberate.
 Spellings accepted for a member, all verified non-colliding by
 ``tests/test_enum_arguments.py``:
 
-* its ``value`` (``"skip"``, ``"blocked_member"``, ``"auto"``)
-* its member **name** (``"SKIP"``, ``"BLOCKED_MEMBER"``)
-* either of those with any case, and with ``-`` and ``_`` used interchangeably — so the
-  ``--abort-on blocked-member`` spelling from ``--help`` also works in a script
+* its ``value`` (``"skip"``, ``"keep_partial"``, ``"auto"``)
+* its member **name** (``"SKIP"``, ``"KEEP_PARTIAL"``)
+* either of those with any case, and with ``-`` and ``_`` used interchangeably — so a
+  spelling from the command line's ``--help`` also works in a script
 * any of the above with surrounding whitespace
 
 ``format=`` is not an ``Enum`` (an :class:`~archivey.ArchiveFormat` is a ``(container,
@@ -144,7 +144,7 @@ def coerce_enum(
         return value
     if isinstance(value, Enum):
         # Checked ahead of the string branch on purpose: several of our enums are
-        # ``StrEnum`` (``AbortOn``, ``OnProblem``, …), so a member of the *wrong*
+        # ``StrEnum`` (``OnProblem``, ``DiagnosticCode``, …), so a member of the *wrong*
         # class is a string too, and would otherwise be reported as a bad spelling
         # rather than as the wrong type — which is what it is.
         raise _UsageTypeError(
@@ -155,12 +155,6 @@ def coerce_enum(
     if isinstance(value, str):
         member = _lookup(enum_cls).get(normalize_spelling(value))
         if member is not None:
-            return member
-        # A value the enum still converts with a deprecation warning, such as a
-        # diagnostic code merged in 0.6.0, in any of the spellings above.
-        # ``Enum._missing_`` returns ``None``.
-        member = enum_cls._missing_(normalize_spelling(value))
-        if isinstance(member, enum_cls):
             return member
         raise _UsageValueError(
             f"{call} got {value!r} for {param}, which is not a valid "
@@ -183,8 +177,8 @@ def coerce_enum_collection(
     """Return a collection argument as a ``frozenset`` of ``enum_cls`` members.
 
     ``None`` and an empty collection both mean "none of them". A bare string is refused
-    rather than treated as an iterable of characters: ``abort_on="blocked_member"`` is a
-    plausible typo for ``abort_on=["blocked_member"]``, and iterating it would silently
+    rather than treated as an iterable of characters: ``raise_on="empty_archive"`` is a
+    plausible typo for ``raise_on=["empty_archive"]``, and iterating it would silently
     produce a nonsense set.
     """
     if values is None:

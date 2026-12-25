@@ -281,10 +281,10 @@ Whether a release can be a patch follows
   third-party packages. Everything else is an optional extra (see
   `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the
   core.
-- **Format packages.** A format under `packages/` (RPM) is a plugin of archivey's own:
-  it imports archivey's public names only. `uv sync --extra all` installs it in place,
-  and its tests run with the others. `python scripts/ci/check_format_packages.py` tries
-  it as users install it.
+- **Format packages.** A format under `packages/` (RPM, CAB and others) is a plugin of
+  archivey's own: it imports archivey's public names only. `uv sync --extra all`
+  installs it in place, and its tests run with the others.
+  `python scripts/ci/check_format_packages.py` tries it as users install it.
 
 ## Coding standards
 
@@ -473,8 +473,9 @@ maintainer.
     exception is unrecognized, let it propagate (return `None` from the translator) so we
     learn about it and can map it deliberately.
   - Genuine `OSError` / `KeyboardInterrupt` / `MemoryError` propagate unchanged, except
-    where a spec says otherwise (e.g. safe-extraction catches a per-member filesystem
-    `OSError` under `OnError.CONTINUE` — see `openspec/specs/safe-extraction/spec.md`).
+    where the handbook says otherwise (e.g. extraction records a per-member filesystem
+    `OSError` as that member's failure unless `on_problem="stop"`; see
+    `dev-docs/topics/extraction.md`).
 
 ## Testing standards
 

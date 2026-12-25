@@ -353,11 +353,11 @@ class FormatPolicy:
       changelog line. To add a format, build on it, which keeps every other setting::
 
           common = FormatPolicy.COMMON
-          dataclasses.replace(common, only=common.only | {S.LZ4})
+          dataclasses.replace(common, only=common.only | {S.LZIP})
 
-      For a plugin's format, add its provider to ``providers`` too. ``COMMON`` bounds
-      which code runs, not how long it runs: a 7z member's BCJ2 filter and ZipCrypto
-      still decode in Python.
+      For a format of a plugin or of one of archivey's packages, add its provider to
+      ``providers`` too. ``COMMON`` bounds which code runs, not how long it runs: a 7z
+      member's BCJ2 filter and ZipCrypto still decode in Python.
     """
 
     COMMON: ClassVar[FormatPolicy]
@@ -391,16 +391,15 @@ class FormatPolicy:
     format that compresses data inside itself without listing the method on its
     members (a ``.deb``'s ``data.tar.xz``, an RPM payload, SquashFS blocks, a
     makeself payload) is refused when it opens, with ``UnsupportedFeatureError``.
-    ``.Z`` and bzip3 have no method member, so only ``S.UNIX_COMPRESS`` and
-    ``S.BZIP3`` refuse them. ``STORED`` and ``UNKNOWN`` cannot be listed: the first
-    decodes nothing, and the second names no method. ``only`` takes no methods.
+    ``.Z`` and bzip3 have no method member, so only ``S("Z")`` and ``S("bz3")`` refuse
+    them. ``STORED`` and ``UNKNOWN`` cannot be listed: the first decodes nothing, and
+    the second names no method. ``only`` takes no methods.
 
     Use it to keep slow or rarely used decoders from running on files you did not
-    make: ``{CompressionAlgorithm.SHRINK, CompressionAlgorithm.IMPLODE,
-    CompressionAlgorithm.REDUCE, CompressionAlgorithm.DCL_IMPLODE}`` turns off the ZIP
-    methods only PKZIP 1.x and earlier wrote, which archivey decodes in pure Python.
-    To turn off a package wherever it decodes, use ``exclude_libraries`` or
-    ``only_libraries``."""
+    make: ``{CompressionAlgorithm("shrink")}`` turns off a ZIP method only PKZIP 1.x and
+    earlier wrote. ``FormatPolicy.COMMON`` turns off all four such methods, which are
+    decoded in pure Python. To turn off a package wherever it decodes, use
+    ``exclude_libraries`` or ``only_libraries``."""
 
     providers: frozenset[str] | None
     """The distributions whose code may run in this call, by name, or ``None`` for any.
@@ -897,10 +896,10 @@ FormatPolicy.COMMON = FormatPolicy(
         StreamFormat.ZSTD,
     },
     exclude={
-        CompressionAlgorithm.SHRINK,
-        CompressionAlgorithm.IMPLODE,
-        CompressionAlgorithm.REDUCE,
-        CompressionAlgorithm.DCL_IMPLODE,
+        CompressionAlgorithm("shrink"),
+        CompressionAlgorithm("implode"),
+        CompressionAlgorithm("reduce"),
+        CompressionAlgorithm("dcl_implode"),
     },
     providers={CORE_PROVIDER},
 )

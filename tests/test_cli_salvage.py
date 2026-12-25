@@ -14,13 +14,11 @@ import io
 import json
 import os
 import sys
-import warnings
 from pathlib import Path
 
 import pytest
 
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
-from archivey.cli.extract_cmd import _problem_handling
 from archivey.cli.main import main
 from tests.sevenzip_salvage_util import source_files, write_7z
 from tests.test_tar_salvage import _build, _zeroed
@@ -167,35 +165,24 @@ def test_extract_salvage_writes_found_members(
     assert Path(names[-1]).name in salvaged
 
 
-@pytest.mark.parametrize(
-    "abort_on", [[], ["--abort-on", "name-collision"]], ids=["default", "abort-on"]
-)
-def test_extract_salvage_keeps_a_partial_file(
-    abort_on: list[str], tmp_path: Path
-) -> None:
+def test_extract_salvage_keeps_a_partial_file(tmp_path: Path) -> None:
     """A TAR cut 100 bytes into its last member's data: ``extract --salvage`` keeps
-    those 100 bytes on disk; without the flag the file is removed. The deprecated
-    ``--abort-on name-*`` path keeps it too (``OnError.KEEP_PARTIAL``)."""
+    those 100 bytes on disk; without the flag the file is removed,
+    and so it is under ``--stop-on-error``, which stops the run there."""
     tar = _build(12)
     name = tar.names[-1]
     path = tmp_path / "cut.tar"
     path.write_bytes(tar.data[: tar.offsets[-1] + 512 + 100])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        salvaged_code, _, _ = _run(
-            ["extract", str(path), "--salvage", *abort_on, "-d", str(tmp_path / "a")]
-        )
-        plain_code, _, _ = _run(
-            ["extract", str(path), *abort_on, "-d", str(tmp_path / "b")]
-        )
+    salvaged_code, _, _ = _run(
+        ["extract", str(path), "--salvage", "-d", str(tmp_path / "a")]
+    )
+    plain_code, _, _ = _run(["extract", str(path), "-d", str(tmp_path / "b")])
+    stopped = ["--salvage", "--stop-on-error", "-d", str(tmp_path / "c")]
+    assert _run(["extract", str(path), *stopped])[0] == EXIT_FAIL
+    assert not (tmp_path / "c" / name).exists()
     assert salvaged_code == plain_code != EXIT_OK
     assert (tmp_path / "a" / name).read_bytes() == tar.contents[name][:100]
     assert not (tmp_path / "b" / name).exists()
-
-
-def test_stop_on_error_still_stops_under_salvage() -> None:
-    err = io.StringIO()
-    assert _problem_handling(True, None, err=err, keep_partial=True)[0] == "stop"
 
 
 def test_test_salvage_tests_found_members(

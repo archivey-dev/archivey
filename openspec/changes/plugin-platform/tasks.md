@@ -10,21 +10,20 @@
   refinement, the LHA and ARJ stub scans) is data in the table entry, as in step 1's
   entries; `override` is a shim in each ported module. The test of 0.1 then drops its
   two allowed names
-- [ ] 0.2 For each of the other ten readers, one pull request: the reader still lives
-  in core, the public interface gains what it needs (tasks 0.4 to 0.9, the probe
-  context), and its module joins the list of 0.1. What each
-  still takes from `archivey.internal` is listed in design.md §5. LHA is done: its
-  reader and its two decoders on the list as one package, the CRC-16 from
-  `context.speedup("crc16_arc")` with the Python twin in the reader, LZH with its own
-  copy of the Huffman table builder (LZX keeps core's for CAB), and the stub scan's
-  names (`internal.sfx`) allowed by the test until core runs the scan from the
-  entry (task 4.8). ARJ is done: its reader joins LHA's package on the list (it
-  decodes with LHA's LZH and ARJ fast decoders), its times through `set_unix_time`
-  and `set_dos_time`, its password full check drawn through `skip_decoded`, a
-  member a garbled password fails to decode raising a plain `EncryptionError`
-  (ARJ keeps no link target in member data, so core's private mark for that case
-  changes nothing), and the same stub-scan names allowed
-- [ ] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
+- [x] 0.2 For each of the other ten readers, one pull request: the reader still lives in
+  core, the public interface gains what it needs (tasks 0.4 to 0.9, the probe context),
+  and its module joins the list of 0.1. What each still takes from `archivey.internal`
+  is listed in design.md §5. LHA is done: its reader and its two decoders on the list as
+  one package, the CRC-16 from `context.speedup("crc16_arc")` with the Python twin in
+  the reader, LZH with its own copy of the Huffman table builder (LZX keeps core's for
+  CAB), and the stub scan's names (`internal.sfx`) allowed by the test (core runs the
+  scan from the entry since 4.8; what the messages still take from it is in 5.1b). ARJ
+  is done: its reader joins LHA's package on the list (it decodes with LHA's LZH and ARJ
+  fast decoders), its times through `set_unix_time` and `set_dos_time`, its password
+  full check drawn through `skip_decoded`, a member a garbled password fails to decode
+  raising a plain `EncryptionError` (ARJ keeps no link target in member data, so core's
+  private mark for that case changes nothing), and the same stub-scan names allowed
+- [x] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
   whose xz chunks come from `CodecCall` as capped core decoders), onto `CodecHandler`
   with the hooks of R15; `.Z` goes first among those that need the richer decoder (its
   public shape is settled: Open Question 11). The header-metadata hook of R28 is public
@@ -32,10 +31,10 @@
   core puts on the member), for lzop and mozlz4. `.Z` is done: `UnixCompressHandler`,
   with `restart_points` and `end_input()`, its two modules on the list of 0.1, and
   core's codec table naming the handler and loading it on the first decode
-  (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
-  with no restart points (a SquashFS LZO image and a direct block decode that ends at
-  end of input; the size check before any allocation; a short last block). pbzx is done:
-  `PbzxHandler`, its module on the list of 0.1, each xz chunk from
+  (`codecs/core_handler.py`, removed by 5.3b, the codec side of 0.3a's registration);
+  raw LZO1X uses it with no restart points (a SquashFS LZO image and a direct block
+  decode that ends at end of input; the size check before any allocation; a short last
+  block). pbzx is done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
   `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
   translated), and core's codec table naming the handler. mozlz4 is done:
   `MozLz4Handler` with `stored_metadata` for the size, its block decoded by
@@ -44,26 +43,26 @@
   `CodecCall.check_decoder_memory`, and core's table giving the extension aliases and
   the lz4 requirement. The seek-point hooks of the 12-14 ruling are public
   (`CodecHandler.further_stream_restarts` for lz4's further frames,
-  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is done:
-  `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
+  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is
+  done: `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
   `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
-  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the content
-  checksum as the public `StreamChecksumError` (davi 12-14); core's table gives the
-  requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
+  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the
+  content checksum as the public `StreamChecksumError` (davi 12-14); core's table gives
+  the requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
   `seek_index` for its header walk, its decoder from `call.native()`
   (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
   `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
-  it still sets the decoder's `checks_output`, which no public name documents yet.
-  `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi 12-14):
-  `None` when no speed-up module can run, else the object built with `libraries=`; a
-  missing one is listed in `faster_with`; core's table entries keep their own
-  `missing_speedups` reports. Snappy is done: `SnappyHandler` with four `speedups`
-  (`compress_utils`, `cramjam` for blocks; `google_crc32c`, `crc32c` for the CRC)
-  built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which reports
-  the ones it uses (`libraries_used`); a block a package refuses is decided in Python. lzop is
-  done for `.lzo` files: `LzopHandler` with `stored_metadata` (name, time, mode),
-  archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils from
-  `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
+  it still sets the decoder's `checks_output`, which no public name documents yet
+  (5.1b). `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi
+  12-14): `None` when no speed-up module can run, else the object built with
+  `libraries=`; a missing one is listed in `faster_with`; core's table entries keep
+  their own `missing_speedups` reports. Snappy is done: `SnappyHandler` with three
+  `speedups` (`compress_utils` for blocks; `google_crc32c`, `crc32c` for the
+  CRC) built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which
+  reports the ones it uses (`libraries_used`); a block a package refuses is decided in
+  Python. lzop is done for `.lzo` files: `LzopHandler` with `stored_metadata` (name,
+  time, mode), archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils
+  from `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
   (SquashFS blocks) is done: `Lzo1xHandler` in `lzo_codec`, on lzop's package of the
   list, with no restart points; its decompressor holds the input (bounded by the most
   LZO1X takes to store `call.size` bytes) and decodes at `end_input()`, after
@@ -91,15 +90,15 @@
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
   `archivey.speedups`
-- [ ] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
-  block call (SquashFS, DMG). The block call is done:
+- [x] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
+  block call (SquashFS, DMG). Both are done: xar's by-name call with `one_stream=`, and
   `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)`, bytes in
   and at most `max_size` bytes out, `LZ4` as one raw block
   (`lz4_block_codec.Lz4BlockHandler`, on mozlz4's package of the list, through
   `mozlz4_worker.Lz4Block`). SquashFS is ported on it: its module on the list, every
   block through the call, its own lz4 handling (`Natives`, `deps`, the policy's private
   attributes) gone
-- [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
+- [x] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
   LHA, ARJ). DMG's are public (its first step):
   `ReaderContext.charge_retained_metadata`, `charge_listing_decoded`,
   `check_compression_allowed`, `check_archive_ratio` and `register_spanning_pass`, and
@@ -117,19 +116,20 @@
   helpers public (deb, pkg). Done as `open_nested(under=, keep_out=)` and
   `read_nested`, with `collision_key` and `extracted_segments` public for pkg's
   check of its own XAR members
-- [ ] 0.8a Public calls for each private attribute listed in design.md §5 (spanning
+- [x] 0.8a Public calls for each private attribute listed in design.md §5 (spanning
   checks under 0.7, decoded-byte and decoder-use accounting, listing budgets, source origin,
   range hints and progress), each with the reader that needs it. CAB's are done,
   its module on the list of 0.1: `ReaderContext.check_decoder_memory`,
   `metadata_limit_error` (its kept block tables), `skip_decoded` (its folder skip) and
   `mark_checked` (its block checksums); its LZX decoder, Python twin and Huffman
   tables are in its package
-- [ ] 0.9 `ReaderSource` source helpers (ISO, DMG). ISO's are done, its six modules on
+- [x] 0.9 `ReaderSource` source helpers (ISO, DMG). ISO's are done, its six modules on
   the list of 0.1: `view_spans` (in place of `JoinedViews`), `first_nonzero` with
   `formats.DEFAULT_TRAILING_SCAN` (the trailing scan; CPIO and makeself use it too),
   `will_read` and `max_read_hints` (range hints), `read_progress` and
   `ReadProgress.report` (a cue sheet's track files); zisofs blocks decode through
-  `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG waits for its own port
+  `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG's came with its port
+  (0.6)
 - [x] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
 - [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass
@@ -171,7 +171,7 @@
   refused at load
 - [x] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
   format, and a binary `initrd.cpio.gz` is `(CPIO, GZIP)`, named and unnamed
-  (`tests/test_cpio.py`, the binary-probe tests)
+  (`test_cpio.py`, the binary-probe tests)
 - [x] 1.8 Spec deltas: `format-manifest` (new), `backend-registry`, `format-detection`
   (`backend-registry`'s "Backends self-register at import time" and its example's
   `register_reader(...)` call: registration now happens on the registry's first use,
@@ -339,7 +339,7 @@
   `FORMAT_PACKAGES` in `scripts/ci/ci_scope.py`. The edges, and an environment with
   core, one package and its test group alone, come with the second package; the pull
   request set installs them all)
-- [ ] 3.9d Before the wheel is first published, check that its name is free on PyPI
+- [x] 3.9d Before the wheel is first published, check that its name is free on PyPI
   (R20); the same check opens each step that publishes a package
 - [x] 3.9e `docs/security.md` and the threat model, in the step where discovery
   lands: an installed package's probe runs by default, a plugin is trusted code like
@@ -349,7 +349,9 @@
   example from the guide alone; its unchanged wheel is tried against the next minor.
   Written 12-22: the plugin works, and the guide's gaps it found are filled. Left: the
   same wheel against the next minor
-- [ ] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
+- [x] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
+  (no delta: the handbook pages in `dev-docs/topics/` and `dev-docs/formats/` hold these
+  rules now, and each move changed its page)
 
 ## 4. Services, pulled by the reader that needs them
 
@@ -364,15 +366,15 @@
 - [ ] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
-- [ ] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
+- [x] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
   window sizes, Reduce at each factor, and a password list on an encrypted legacy
-  member stay as fast as before. *Done so far:* the four methods are
-  `CodecHandler` classes on public names (`zip_legacy_codec.py`), and `CodecCall` has
+  member stay as fast as before. The four methods are
+  `CodecHandler` classes on public names (`zip_methods.py`), and `CodecCall` has
   `method_id`, `method_flags` and `input_runs_on`. `[[method]]` binds them from a
-  package (4.1); they move with 5.2
-- [ ] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
+  package (4.1), and they are in `archivey-legacy-formats`
+- [x] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
 - [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part
   of an allowed dotted path from the origin the parent checked and sent, the error mapping; a
@@ -386,26 +388,49 @@
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core
-- [ ] 4.8 SFX stub scan declared on the entry (LHA, ARJ): needles, whether the
-  parser scans, and a required validator by dotted path, gated like a probe; a 2 MiB
-  program with chance `60 EA` bytes is not ARJ; on a core-only install an LHA stub
-  and an ARJ stub are both refused with the hint, ARJ by core's size and CRC-32
-  check (R16), which the package's validator reuses
-- [ ] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
+- [x] 4.8 SFX stub scan (LHA, ARJ, CAB) run by core: needles, whether an open scans too,
+  and the check of a candidate are data in the hint table, and the checks are core's
+  (`internal/hint_checks.py`), so there is one copy and a manifest key is not needed
+  (design.md §5); a 2 MiB program with chance `60 EA` bytes is not ARJ; on a core-only
+  install an LHA stub and an ARJ stub are both refused with the hint
+  (`tests/test_hint_checks.py`)
+- [x] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
+  (as 3.11, except `compressed-streams`, which is still a spec and was changed directly)
 
 ## 5. The other moves, one pack at a time
 
-- [ ] 5.0 Each move is the files, the manifest entry and the hint line, with no
+- [x] 5.0 Each move is the files, the manifest entry and the hint line, with no
   change to the code: the port was group 0
-- [ ] 5.1 The rest of `archivey-package-formats`: ar with deb, cpio and xar with pkg and the
-  pbzx codec, makeself, CAB; a base and its refinements in one pull request
-- [ ] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and with the
-  provider barred: detected the same in all three, read with the package and refused
-  with the hint without it; the package's handler reuses core's check
-- [ ] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
-- [ ] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS
-- [ ] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption
-- [ ] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
+- [x] 5.1 The rest of `archivey-package-formats`: ar with deb, cpio and xar with pkg and
+  the pbzx codec, makeself, CAB; a base and its refinements in one pull request
+  - [x] xar with pkg and the pbzx codec, makeself, CAB
+  - [x] ar with deb, cpio. Their readers use core's salvage search, which has no public
+    names: in 0.7 archivey's own packages may import `archivey.internal.salvage`
+    (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
+    oldest 0.7 package against the newest archivey 0.7
+    (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
+- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
+  behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
+  for whether a byte after it is the program's (CAB), for a taken range whose bytes the
+  reader also follows (`internal.watched_take`, makeself's digests), for a codec to say
+  that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`), and for
+  a decoder to say it checks every byte it returns (bzip3's `checks_output`, which core
+  reads by `getattr`), then archivey's own packages use public names only, and the list
+  of 5.1 goes (maintainer ruling, 2026-12-23)
+- [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
+  with the provider barred: detected the same in all three, read with the package and
+  refused with the hint without it (`tests/test_hint_checks.py`). The package names no
+  probe: core runs its own check on every install, so there is one copy and no public
+  name for it
+- [x] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
+  - [x] the legacy ZIP methods, `.Z`
+  - [x] LHA, ARJ, with 4.8
+- [x] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS. No
+  `open_check` in the manifest: the package's reader refuses the raw CD images it cannot
+  read, and archivey keeps one check of its own, for a replacement reader
+- [x] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption. archivey keeps
+  the trailers an image is found by, so the manifest has no key for them
+- [x] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
   bzip3, Snappy as codec entries with stream facets; the 7z LZ4 and Brotli bindings;
   their libraries stay in core's extras as today (`brotli` out of `[free-threaded]`,
   `bzip3` in `[bzip3]` only); the wheel resolves on macOS and 3.13t, and LZ4 is read in
@@ -413,19 +438,23 @@
   SquashFS with LZ4 or LZO, and a 7z with those methods, refused with the hint when
   the package is missing; the hint for LZ4, mozlz4 and Brotli names the package and
   the library in one command, and a core-only install that runs it reads the file
-- [ ] 5.3c `VISION.md`: ISO comes with `[recommended]`, not with the bare install
+- [x] 5.3c `VISION.md` never said that ISO comes with the bare install: nothing to
+  change
 - [ ] 5.4 For each pack: the pilot checks, the public-imports test, and a corpus run on
   a core-only install (refused with the hint) and a full install (same results as
   before the move)
-- [ ] 5.5 `[recommended]`, `[all]`, `[free-threaded]` and `archivey-cli` include the
+- [x] 5.5 `[recommended]`, `[all]`, `[free-threaded]` and `archivey-cli` include the
   five; `[bzip3]` requires `archivey-compressors` beside the library, and a clean
   install of that extra alone opens `.bz3` and `.tar.bz3` on a supported platform;
   no extra named after a package; publish matrix rows; type checkers, fuzz
   targets and `--all-configs` cover each moved package
-- [ ] 5.6 The moved constants as deprecated aliases (13 containers, eight
+- [x] 5.6 The moved constants as deprecated aliases (13 containers, eight
   streams, their `ArchiveFormat` constants, the moved methods), clean under both type
-  checkers; importing archivey warns nothing
-- [ ] 5.7 Spec deltas: `packaging-and-extras`, the moved format specs
+  checkers; importing archivey warns nothing. *The 17 methods went last, together with
+  the classes of `extra` keys (`DmgExtra` and ten more), which no release had, so those
+  moved with no alias.*
+- [x] 5.7 Spec deltas: `packaging-and-extras`, the moved format specs
+  (as 3.11)
 - [x] 5.8 Remove `openspec/changes/plugin-api`, which this change replaces, only
   after its requirements that survive are in `openspec/specs/` (review AG10): the
   reader contract, `hold()`, `data_on_demand`, inner-stream detection and

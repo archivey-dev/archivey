@@ -34,6 +34,7 @@ in place of the registered one and is never registered itself.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import importlib
 import os
@@ -55,11 +56,12 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.arg_checks import check_bool, check_config
-from archivey.internal.base_reader import ReadBackend
+from archivey.internal.base_reader import ReadBackend, RefinementCheck
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     LibrariesOff,
+    any_provider,
     as_excluded,
     is_excluded_module,
     is_stdlib,
@@ -301,6 +303,12 @@ class BackendRegistry:
             return None
         return self._providers[name]
 
+    def core_probes(self, name: ContainerFormat) -> bool:
+        """Whether the content probe of ``name``, a format archivey does not read
+        itself, is archivey's own check (``ReadBackend.CORE_PROBES``)."""
+        held = self._hinted.get(name)
+        return held is not None and held.CORE_PROBES
+
     def method_package(self, method: CompressionAlgorithm) -> str | None:
         """The distribution whose code decodes ``method``, or ``None`` for a method that
         archivey decodes."""
@@ -420,8 +428,16 @@ class BackendRegistry:
 
     def provider_of(self, name: OpenName) -> str | None:
         """Who ships the container or stream ``name``: ``"archivey"``, the
-        ``provider=`` a plugin was registered with, or ``None`` without one."""
-        return CORE_PROVIDER if is_core_name(name) else self._providers.get(name)
+        ``provider=`` a plugin was registered with, or ``None`` without one. For a name
+        of an installed package that cannot be used, that package."""
+        if is_core_name(name):
+            return CORE_PROVIDER
+        if name in self._providers:
+            return self._providers[name]
+        if not isinstance(name, (ContainerFormat, StreamFormat)):
+            return None
+        unusable = self._unusable(name)
+        return None if unusable is None else unusable.name
 
     def set_provider(self, name: OpenName, provider: str | None) -> None:
         self._providers[name] = provider
@@ -606,12 +622,14 @@ class BackendRegistry:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
 
         Built-in backends first, so TAR's ``ustar`` is tried before any plugin's magic.
-        The plugins' are in the order of :meth:`magic_entries`, so that a file and its
-        compressed copy are detected as the same format.
+        Each group is in the order of :meth:`magic_entries` (a longer signature ahead of
+        what it starts with), so that a file and its compressed copy are detected as the
+        same format.
         """
-        entries: list[MagicSignature] = []
+        builtin: list[MagicSignature] = []
         for cls in self._reader_classes:
-            entries.extend(cls.INNER_MAGIC)
+            builtin.extend(cls.INNER_MAGIC)
+        entries = _order_longer_first(builtin)
         entries.extend(
             self._plugins_in_order(
                 [
@@ -722,23 +740,13 @@ class BackendRegistry:
 
     def magic_refinements(
         self,
-    ) -> dict[
-        ArchiveFormat,
-        list[
-            tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]]
-        ],
-    ]:
+    ) -> dict[ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]]:
         """For a format whose magic matched, the narrower formats that may claim the
         file instead, with each one's check (``ReadBackend.MAGIC_REFINEMENTS``)."""
         refinements: dict[
-            ArchiveFormat,
-            list[
-                tuple[
-                    ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]
-                ]
-            ],
+            ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]
         ] = {}
-        for cls in self._reader_classes:
+        for cls in (*self._reader_classes, *self._plugin_classes):
             for base, check in cls.MAGIC_REFINEMENTS:
                 refinements.setdefault(base, []).append((cls.FORMATS[0], check))
         return refinements
@@ -768,7 +776,7 @@ class BackendRegistry:
         format's place, so installing one changes no format archivey recognises.
         """
         probes: list[tuple[ArchiveFormat, ContentProbe]] = []
-        packaged = tuple(self._hinted.values())
+        packaged = [cls for cls in self._hinted.values() if not cls.CORE_PROBES]
         for cls in self._reader_classes:
             if cls not in packaged:
                 probes.extend(cls.CONTENT_PROBES)
@@ -989,7 +997,7 @@ class BackendRegistry:
             if not is_codec_available(codec, excluded):
                 requirement = codec_requirement(codec, excluded)
                 assert requirement is not None  # an optional codec always declares one
-                missing.append(requirement)
+                _add_missing(missing, requirement)
         if check_programs:
             missing.extend(backend_cls.missing_programs(config))
 
@@ -1159,7 +1167,7 @@ class BackendRegistry:
             for fmt in self._known_formats()
             if self.format_availability(
                 fmt,
-                excluded=policy._libraries_off,
+                excluded=any_provider(policy._libraries_off),
                 replacement=policy._replacement_for(fmt),
             ).support
             is not FormatSupport.NONE
@@ -1187,6 +1195,23 @@ _core_lock = threading.RLock()
 _before_core: tuple[tuple[Callable[[], None], ...], dict[str, ArchiveFormat]] | None = (
     None
 )
+
+
+def _add_missing(missing: list[MissingComponent], part: MissingComponent) -> None:
+    """Add ``part`` to ``missing``, or to the entry already there for the same package:
+    one package can bring several of a container's codecs. The one entry names all that
+    they unlock. When the commands differ, as when each codec needs a library of its own
+    besides the package, the entry's command installs the words of both."""
+    for index, entry in enumerate(missing):
+        if (entry.name, entry.reason) == (part.name, part.reason):
+            words = [*entry.install_hint.split(), *part.install_hint.split()]
+            missing[index] = dataclasses.replace(
+                entry,
+                install_hint=" ".join(dict.fromkeys(words)),
+                unlocks=entry.unlocks + part.unlocks,
+            )
+            return
+    missing.append(part)
 
 
 def registration_lock() -> threading.RLock:
@@ -1270,6 +1295,7 @@ def _register_core_formats() -> None:
             return
         from archivey.internal import autoload, format_args
         from archivey.internal.format_table import register_core_backends
+        from archivey.internal.streams.codecs.registry import save_codec_state
 
         loaded = False
         try:
@@ -1280,6 +1306,7 @@ def _register_core_formats() -> None:
                         # In this order: the first writes ``_readers`` whole too.
                         _registry.save_plugin_state(),
                         _registry.save_builtin_state(),
+                        save_codec_state(),
                         autoload.save(switch=False),
                     ),
                     dict(format_args._plugin_spellings),
@@ -1363,7 +1390,7 @@ def format_availability(
     return get_registry().format_availability(
         resolved,
         check_programs=check_programs,
-        excluded=policy._libraries_off,
+        excluded=any_provider(policy._libraries_off),
         replacement=policy._replacement_for(resolved),
         config=config,
     )

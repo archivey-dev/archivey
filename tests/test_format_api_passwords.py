@@ -1,4 +1,4 @@
-"""Passwords through the plugin API: ``NeedsPassword`` (``format-plugins``).
+"""Passwords through the plugin API: ``NeedsPassword``.
 
 The test format, TOYX, is an indexed format whose members may be XORed with a key made
 from the password. An archive is in one of two modes: ``checked`` stores a 4-byte check
@@ -38,6 +38,7 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, DecoderLimits, PasswordRequest
 from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
     IndexedFormatHandler,
@@ -588,7 +589,9 @@ def test_bad_check_result_is_a_plugin_bug(tmp_path: Path) -> None:
         register_format(Handler)
         with (
             open_archive(_one(tmp_path), password="right") as reader,
-            pytest.raises(TypeError, match="not a \\(data, PasswordConfirmVerdict\\)"),
+            pytest.raises(
+                PluginError, match="not a \\(data, PasswordConfirmVerdict\\)"
+            ),
         ):
             reader.read("a.txt")
 
@@ -641,7 +644,7 @@ def test_handler_without_supports_password(tmp_path: Path) -> None:
         with open_archive(_one(tmp_path), password="right") as reader:
             codes = [d.code for d in reader.diagnostics.retained]
             assert DiagnosticCode.PASSWORD_ARGUMENT_UNUSED in codes
-            with pytest.raises(ArchiveyUsageError, match="supports_password is False"):
+            with pytest.raises(PluginError, match="supports_password is False"):
                 reader.read("a.txt")
 
 
@@ -683,7 +686,7 @@ def test_key_derivation_rejects_a_bad_count(
     toyx.rounds = -1
     with (
         open_archive(_one(tmp_path), password="right") as reader,
-        pytest.raises(ArchiveyUsageError, match="int of 0 or more"),
+        pytest.raises(PluginError, match="int of 0 or more"),
     ):
         reader.read("a.txt")
 
@@ -832,6 +835,8 @@ class ToyWHandler(SequentialFormatHandler):
 
 @pytest.fixture
 def toyw() -> Iterator[None]:
+    # A test with a subclass of its own leaves its walks counted.
+    ToyWReader.walks = 0
     with registration_scope():
         register_format(ToyWHandler)
         yield
@@ -1528,7 +1533,7 @@ def test_an_indexed_respawn_must_describe_its_checks_the_same(
     ):
         assert stream.read() == _SECRET
         toyx.then_checked = True
-        with pytest.raises(ValueError, match="different checked when opened again"):
+        with pytest.raises(PluginError, match="different checked when opened again"):
             stream.seek(0)
             stream.read()
 
@@ -1542,7 +1547,7 @@ def test_a_rewalk_must_state_the_same_digests(
     path = _write(tmp_path, build_toyw([("a", b"alpha")], b"pw"), "t.toyw")
     with open_archive(path, password="pw", seekable_members=seek_back) as reader:
         reader.members()
-        with pytest.raises(ValueError, match="different digests when walked again"):
+        with pytest.raises(PluginError, match="different digests when walked again"):
             if seek_back:
                 with reader.open("a") as stream:
                     assert stream.read() == b"alpha"
@@ -1576,7 +1581,7 @@ def test_a_rewalk_must_describe_its_checks_the_same(
     monkeypatch.setattr(ToyWReader, "walk", walk)
     with open_archive(path, password="pw") as reader:
         reader.members()
-        with pytest.raises(ValueError, match="checked=True when walked again"):
+        with pytest.raises(PluginError, match="checked=True when walked again"):
             reader.read("a")
 
 

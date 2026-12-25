@@ -134,12 +134,11 @@ and the files already written stay on disk.
     let a caller that never looks at the report miss that something was left out. GNU tar, `unrar
     x` and `7z x` do the same: they extract what they can, then exit with an error.
 
-Until 0.6.0, three arguments did this job: `on_error`, `on_blocked` and `abort_on`. They still work
-in the 0.6 releases, with a `DeprecationWarning`, and 0.7.0 removes them. Two `abort_on` events
-have no `on_problem` value. Instead of `"name_collision"`, keep the default `overwrite="error"`: a
-member whose name lands on a file already written under another spelling then fails. A name stored
-twice is not one (the later copy replaces the earlier, which is `SUPERSEDED`), and two directories
-at one path merge. Instead of `"name_sanitized"`, read `ExtractionResult.rewrites` in the report.
+To notice when two members land on one name, keep the default `overwrite="error"`: a member whose
+name lands on a file already written under another spelling then fails. A name stored twice is not
+one (the later copy replaces the earlier, which is `SUPERSEDED`), and two directories at one path
+merge. To notice a name that was changed to be written, read `ExtractionResult.rewrites` in the
+report.
 
 Each of these strings is also an enum value, so `policy=archivey.ExtractionPolicy.STRICT` works as
 well as `policy="strict"`. The enums are `ExtractionPolicy`, `OverwritePolicy` and `OnProblem`. The

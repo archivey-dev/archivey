@@ -2,7 +2,7 @@
 
 Programs behind [the comparison
 report](../../../dev-docs/investigations/snappy-framing-backends.md). They exercise
-archivey's own Snappy framing (`src/archivey/internal/streams/codecs/snappy_framed.py`)
+archivey's own Snappy framing (`archivey_compressors.snappy_framed`)
 with each raw-block backend.
 
 Install the candidates and the fuzzer into the development environment; the system

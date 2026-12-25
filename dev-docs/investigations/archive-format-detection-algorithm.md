@@ -276,7 +276,7 @@ API change and migration, not an incidental type widening in this design.
 > default (never turn unknown into zero), which holds whichever way the question resolves. The related question of whether `payload_offset > 0` should keep
 > meaning "self-extracting archive" is a naming one and is taken up under *The public
 > surface* below; whether a caller should care what is *inside* a given archive is a
-> separate post-1.0 idea, in [`dev-docs/IDEAS.md`](../IDEAS.md).
+> separate question, and not planned.
 
 ### The public surface: who sees the ledger, and in what form
 
@@ -368,10 +368,9 @@ directly, per §6 and §9.
 > archive *is* the program and is meant to be run, not extracted), and junk prepended to a
 > tar. `detected_by="sfx_scan"` is simply wrong for three of those four. Nothing here needs
 > to classify the stub — `PrefixKind` already reports what the prefix *is*, and whether a
-> caller should care about the payload is a separate post-1.0 question in
-> [`dev-docs/IDEAS.md`](../IDEAS.md) — but the *name* should stop asserting intent.
-> `prefixed_scan` or `embedded_scan` costs nothing now and is a public-value migration once
-> this redesign ships.
+> caller should care about the payload is a separate question — but the *name* should
+> stop asserting intent. `prefixed_scan` or `embedded_scan` costs nothing now and is a
+> public-value migration once this redesign ships.
 >
 > Two measurements bear on the tier itself, from 3,320 ELF/PE files under `/usr/bin`,
 > `/usr/lib`, `/usr/local` and `/opt`: **zero** carry a real appended ZIP, and all **six**
@@ -1030,8 +1029,7 @@ subclass carrying the tied candidates. This preserves existing broad
 
 A future candidate-reporting API can return all interpretations without raising; its name
 is deliberately left open. Default exhaustive try-open behavior is also deferred because
-it must define validation depth, replay/cost limits, and aggregate failure semantics
-(`dev-docs/IDEAS.md`).
+it must define validation depth, replay/cost limits, and aggregate failure semantics.
 
 For `open_archive`, a tentative raw-stream result must not silently expose a synthetic
 member as though the format were confirmed. Either:
@@ -1414,8 +1412,7 @@ at all) while leaving the filename rule in place via confidence.
 
 The 98.9% figure — of 1,303 files under `/usr` carrying an extension archivey knows,
 1,289 were already answered by near magic at step 2, leaving 2 where an extension and a
-content probe agree (recorded in `dev-docs/IDEAS.md`, *Extension-first detection,
-and stopping early on agreement*) — argues **against** an extension-agreement shortcut as a
+content probe agree — argues **against** an extension-agreement shortcut as a
 default optimization: near evidence has already captured almost the entire population
 where agreement is cheap. The two residual files are too small a sample to justify a new
 control-flow rule.

@@ -139,7 +139,7 @@ jobs:
         env:
           PYTHONFAULTHANDLER: "1"
         run: >-
-          uv run --no-sync pytest tests/ packages/archivey-package-formats/tests
+          uv run --no-sync pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-compressors/tests packages/archivey-dmg/tests
           -q -n auto --no-cov
           --deselect tests/test_benchmark_gate.py::test_benchmark_structural_gate
           --ignore=tests/test_property_safety.py
@@ -234,7 +234,7 @@ jobs:
         env:
           PYTHONFAULTHANDLER: "1"
         run: >-
-          uv run --no-sync pytest tests/ packages/archivey-package-formats/tests
+          uv run --no-sync pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-compressors/tests packages/archivey-dmg/tests
           -q -n auto --no-cov
           --deselect tests/test_benchmark_gate.py::test_benchmark_structural_gate
           --ignore=tests/test_property_safety.py

@@ -6,8 +6,8 @@ recreate / index discovery) — not by subclassing the stream.
 
 The decoders live next to their codec in :mod:`archivey.internal.streams.codecs`, as
 ``<name>_decoder.py`` (``deflate_decoder``, ``ppmd_decoder``,
-``xz_decoder``, ``lzip_decoder``, ``unix_compress_decoder``, …), with
-``framed_decoder`` for the one-shot decompressors (bzip2, zstd, LZ4).
+``xz_decoder``, ``lzip_decoder``, …), with ``framed_decoder`` for the one-shot
+decompressors (bzip2, zstd, LZ4).
 
 ``codecs.StreamCodec.open`` wires those into an ``ArchiveStream``; this module is
 only the shared engine underneath. One exception: above :class:`SeekPoint` sit the
@@ -637,7 +637,7 @@ class BaseDecoder:
 
 
 # How the decoder is fed. Each feed is the compressed input up to the next multiple of
-# ``_FEED_SLICE`` counted from where the decoder started, and each bounded call asks
+# ``FEED_SLICE`` counted from where the decoder started, and each bounded call asks
 # for what the read asks, at most ``_FEED_OUTPUT`` bytes on a pipe and
 # ``_SEEKABLE_FEED_OUTPUT`` on a source that can seek. CPython's zlib, bz2, lzma and
 # zstd wrappers drop a call's output when the call raises, so a call loses at most what
@@ -647,11 +647,12 @@ class BaseDecoder:
 # size gets every byte before the error, and a call there can be as large as 1 MiB:
 # fewer calls keep a clean ``read(1 MiB)`` within a few percent of one call per read,
 # where 64 KiB calls cost about 10% more (gzip, measured). On a pipe a read can get up
-# to ``_FEED_OUTPUT`` fewer bytes before an error (spec ``compressed-streams``).
+# to ``_FEED_OUTPUT`` fewer bytes before an error (``dev-docs/topics/member-streams.md``
+# §2).
 #
 # 64 KiB of input is also the measured plateau for per-call overhead on ZIP members
 # (``review/archive/2026-07-28-performance/residual-gap.md``).
-_FEED_SLICE = 65536
+FEED_SLICE = 65536
 _FEED_OUTPUT = 65536
 _SEEKABLE_FEED_OUTPUT = 1 << 20
 # Set while a probe opens its codec stream (:func:`probe_streams`).
@@ -764,6 +765,9 @@ def _redecode_probe(done: int, hi: int, met: bool, behind: int) -> int:
 
 
 MakeDecoder = Callable[[SeekPoint, BinaryIO], Decoder]
+# The last seek point of a source at or before a decoded offset, found without decoding
+# (``DecompressorStream``'s ``find_point``).
+FindPoint = Callable[[BinaryIO, int], SeekPoint | None]
 
 
 # What ``_deferring_raises`` enters without a collector: nothing is ever held.
@@ -1125,7 +1129,13 @@ class DecompressorStream(ReadOnlyIOStream):
     ``seekable=False`` skips index/seek-point work (forward-only cheap path).
     ``file_index=False`` keeps the seek points a decode finds but never reads the file's
     own index (restart points without declared seek demand).
-    ``readable``/``writable``/``write``/``readinto`` come from :class:`ReadOnlyIOStream`.
+    ``find_point(source, target)`` finds the last seek point at or before a decoded
+    offset without decoding, for data whose own framing shows them and has no index (raw
+    LZMA2's chunk headers). It is asked before a seek the decoder does not already
+    reach, may move the source, and may return a point the table holds already. Its
+    points are as good as decoded ones: where the framing lies, a decode through it
+    raises. ``readable``/``writable``/``write``/``readinto`` come from
+    :class:`ReadOnlyIOStream`.
 
     A stream ``path`` is borrowed by default (``owns_inner=False``): the archive
     handle / ``SharedView`` stays with the caller. Pipeline stages that wrap a
@@ -1183,8 +1193,10 @@ class DecompressorStream(ReadOnlyIOStream):
         initial_index: PrebuiltIndex | None = None,
         file_index: bool = True,
         source_origin: int = 0,
+        find_point: FindPoint | None = None,
     ) -> None:
         super().__init__()
+        self._find_point = find_point
         self._owned_inner: BinaryIO | None = None
         # Where the source starts in the file (StreamConfig.source_origin): added to
         # each compressed offset a message names.
@@ -1212,7 +1224,7 @@ class DecompressorStream(ReadOnlyIOStream):
         # trailing data on a source that cannot tell() (a seek resets it).
         self._compressed_read = 0
         # Where the current decoder started, in compressed bytes: feeds end at
-        # multiples of ``_FEED_SLICE`` counted from here.
+        # multiples of ``FEED_SLICE`` counted from here.
         self._feed_origin = 0
         # Declared seek demand: without it, skip seek-point tables / index scans, but
         # still allow O(n) seeks from the origin (compressed TAR needs that for random
@@ -1825,7 +1837,24 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         if planning_seek():
             self._build_index_for_seek(target)
+        # Not an index: the seek would find the same point, for a few header reads.
+        self._find_point_for(target)
         return self._find_best_seek_point(target).decompressed_offset
+
+    def _find_point_for(self, target: int) -> None:
+        """Add the seek point ``find_point`` gives for ``target``, and no other: a stream
+        that seeks once must not pay for every point there is. The source is put back
+        where the decoder reads it."""
+        find = self._find_point
+        if find is None or not self._inner.seekable():
+            return
+        position = self._inner.tell()
+        try:
+            found = find(self._inner, target)
+        finally:
+            self._inner.seek(position)
+        if found is not None:
+            self.add_seek_points((found,))
 
     def _build_index_for_seek(self, target: int) -> None:
         """Build the index now when a forward seek to ``target`` would (see ``_seek_to``).
@@ -2028,7 +2057,7 @@ class DecompressorStream(ReadOnlyIOStream):
         self._spent = KeptError.of(refusal)
 
     def _read_feed_slice(self) -> bytes:
-        """The compressed bytes up to the next ``_FEED_SLICE`` boundary from the
+        """The compressed bytes up to the next ``FEED_SLICE`` boundary from the
         decoder's start, or what the source has now: a short source read is fed as it
         is, since a pipe held open must not wait for bytes nobody asked for
         (:meth:`read_ahead`). The next feed ends at the same boundary.
@@ -2038,7 +2067,7 @@ class DecompressorStream(ReadOnlyIOStream):
         if self._source_due is not None:
             self._inner.seek(self._source_due)
             self._source_due = None
-        want = _FEED_SLICE - (self._compressed_read - self._feed_origin) % _FEED_SLICE
+        want = FEED_SLICE - (self._compressed_read - self._feed_origin) % FEED_SLICE
         try:
             return self._inner.read(want)
         except BaseException as exc:
@@ -3027,6 +3056,9 @@ class DecompressorStream(ReadOnlyIOStream):
             and new_pos > self._seek_points[-1].decompressed_offset
         ):
             self._ensure_index_built()
+
+        if not self._pos <= new_pos <= self._pos + len(self._buffer):
+            self._find_point_for(new_pos)
 
         restarted = self._spent is not None or self._restart_due
         if restarted:

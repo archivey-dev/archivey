@@ -187,6 +187,7 @@ Registering a plugin must never change the answer for a file a built-in format a
 reads. Plugin magic counts only when no built-in signature matched
 ([page 5](05-formats-and-plugins.md#plugins-from-outside)).
 
-**Why do ISO, CPIO and ar use the "plugin" interface though they are built in?**
-To keep that interface honest: if something is missing from it, a built-in format notices
-first ([page 5](05-formats-and-plugins.md#why-some-built-in-formats-use-the-public-interface)).
+**Why do archivey's own ISO, CPIO and ar readers use the "plugin" interface?** To keep
+that interface honest: if something is missing from it, one of archivey's own formats
+notices first ([page
+5](05-formats-and-plugins.md#why-archiveys-own-formats-use-the-public-interface)).

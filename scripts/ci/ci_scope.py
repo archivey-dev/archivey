@@ -73,7 +73,13 @@ FULL = (
 #: The packages of formats whose readers left the library. Another package that needs
 #: one of these in its tests would be tested with it: the pull request set installs all
 #: of them.
-FORMAT_PACKAGES = ("packages/archivey-package-formats/",)
+FORMAT_PACKAGES = (
+    "packages/archivey-dmg/",
+    "packages/archivey-compressors/",
+    "packages/archivey-disk-images/",
+    "packages/archivey-legacy-formats/",
+    "packages/archivey-package-formats/",
+)
 
 #: Paths whose change runs the minimum-versions leg in the merge queue: the files that
 #: declare or lock the dependencies, and the CI that installs them. Each is on `FULL`

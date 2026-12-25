@@ -23,12 +23,14 @@ from archivey_speedups import (
     adc,
     bcj2,
     crc16_arc,
+    crc32c,
     filters,
     lzfse,
     lzo1x,
     lzvn,
     lzw,
     lzx,
+    snappy,
     zipcrypto,
 )
 
@@ -48,6 +50,7 @@ def test_kernels_table() -> None:
         "bcj2": 1,
         "brotli": 1,
         "crc16_arc": 1,
+        "crc32c": 1,
         "lzfse": 1,
         "lzh": 2,
         "lzo1x": 1,
@@ -56,6 +59,7 @@ def test_kernels_table() -> None:
         "lzx": 2,
         "ppmd": 1,
         "riscv": 1,
+        "snappy": 1,
         "zip_legacy": 2,
         "zipcrypto": 1,
     }
@@ -94,6 +98,70 @@ def test_crc16_reads_any_buffer() -> None:
 
     words = array.array("I", [1, 2])
     assert crc16_arc(words) == crc16_arc(words.tobytes())
+
+
+# ── CRC-32C ───────────────────────────────────────────────────────────────────────
+
+
+def test_crc32c_check_value() -> None:
+    # The CRC catalogue's check value, for CRC-32/ISCSI.
+    assert crc32c(b"123456789") == 0xE3069283
+
+
+def test_crc32c_goes_on_from_a_value() -> None:
+    a, b = b"hello ", b"world" * 50_000
+    assert crc32c(b, crc32c(a)) == crc32c(a + b)
+    assert crc32c(bytearray(b), crc32c(a)) == crc32c(a + b)
+    for value in (0x1_0000_0000, -1, 2**64):
+        with pytest.raises(
+            ValueError, match="^CRC-32C value is outside 0 to 0xFFFFFFFF$"
+        ):
+            crc32c(b"", value)
+
+
+# ── Snappy ─────────────────────────────────────────────────────────────────────────
+
+# A raw Snappy block for b"abcabcab": its size, a 3-byte literal, then 5 bytes copied
+# from 3 back.
+_SNAPPY = bytes([8, 2 << 2]) + b"abc" + bytes([(5 - 4) << 2 | 1, 3])
+
+
+def test_snappy_sizes() -> None:
+    assert snappy.decompress(_SNAPPY, out_size=8) == b"abcabcab"
+    assert snappy.decompress(bytearray(_SNAPPY), max_size=65536) == b"abcabcab"
+    with pytest.raises(CorruptDataError, match="decodes to 8 bytes, not 9"):
+        snappy.decompress(_SNAPPY, out_size=9)
+    for size in ("out_size", "max_size"):
+        with pytest.raises(CorruptDataError, match="declares 8 .* more than 7"):
+            snappy.decompress(_SNAPPY, **{size: 7})
+    for kwargs in ({}, {"out_size": 8, "max_size": 8}):
+        with pytest.raises(TypeError, match="exactly one of out_size= and max_size="):
+            snappy.decompress(_SNAPPY, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        (b"", "no valid decoded-length varint"),
+        (b"\x80" * 6, "no valid decoded-length varint"),
+        (_SNAPPY[:4], "ends inside a literal"),
+        (_SNAPPY[:-1], "ends inside a copy"),
+        (b"\x08\xf4\x00", "ends inside a literal length"),
+        (b"\x07" + _SNAPPY[1:], "decodes past its declared length"),
+        (b"\x09" + _SNAPPY[1:], "decodes to 8 bytes, not the 9 it declares"),
+        (_SNAPPY[:-1] + b"\x04", "copy offset 4 is outside the 3 bytes"),
+        (_SNAPPY[:-1] + b"\x00", "copy offset 0 is outside the 3 bytes"),
+    ],
+)
+def test_snappy_damage(block: bytes, error: str) -> None:
+    with pytest.raises(CorruptDataError, match=error):
+        snappy.decompress(block, max_size=65536)
+
+
+def test_snappy_allocates_by_its_input_not_its_declared_size() -> None:
+    """Seven bytes that declare 4 GiB are refused without allocating that."""
+    with pytest.raises(CorruptDataError, match="not the 4294967295 it declares"):
+        snappy.decompress(b"\xff\xff\xff\xff\x0f\x00a", max_size=2**64 - 1)
 
 
 # ── LZO1X ──────────────────────────────────────────────────────────────────────────

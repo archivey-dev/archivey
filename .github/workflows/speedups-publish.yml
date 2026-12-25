@@ -29,8 +29,11 @@ name: archivey-speedups wheels
 # 0.29 and later refuse free-threaded CPython below 3.14, where free threading was
 # still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
 # `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
-# Each wheel, on every platform, is installed in a clean environment with archivey from
-# this checkout and runs the package's own tests (test_api.py, test_parity.py) with
+# Each wheel, on every platform, is installed in a clean environment with archivey and
+# its packages archivey-compressors, archivey-dmg, archivey-legacy-formats and
+# archivey-package-formats (they have the Python twins of some kernels) from this
+# checkout, and runs the package's own tests
+# (test_api.py, test_parity.py) with
 # SPEEDUPS_REQUIRED=1, so a wheel that does not import fails instead of skipping. The abi3
 # wheel runs them on 3.11 (its floor) and on 3.14. A free-threaded wheel must also leave
 # the GIL off after import (`-W error` turns CPython's re-enable warning into a
@@ -58,43 +61,45 @@ on:
       # The Python twins and the decoders they wrap: the parity tests compare them
       # with the kernels, so a change to either side runs them.
       - src/archivey/internal/kernels/**
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/arj_fast_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/lha.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/lharc_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/lzh_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/unix_compress_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/zip_methods_decoder.py
+      - packages/archivey-package-formats/src/archivey_package_formats/huffman_table.py
+      - packages/archivey-package-formats/src/archivey_package_formats/lzx_decoder.py
       - src/archivey/internal/streams/codecs/arm64_filter.py
-      - src/archivey/internal/streams/codecs/adc_decoder.py
-      - src/archivey/internal/streams/codecs/arj_fast_decoder.py
-      - src/archivey/internal/streams/codecs/huffman_table.py
-      - src/archivey/internal/streams/codecs/lharc_decoder.py
-      - src/archivey/internal/streams/codecs/lzh_decoder.py
-      - src/archivey/internal/streams/codecs/zip_legacy_decoder.py
+      - packages/archivey-dmg/src/archivey_dmg/adc_decoder.py
       # PPMd has no twin: its codec picks the kernel or pyppmd.
       - src/archivey/internal/streams/codecs/ppmd_codec.py
       - src/archivey/internal/streams/codecs/ppmd_decoder.py
       # Nor has Brotli: its codec asks for the kernel, else the brotli package.
-      - src/archivey/internal/streams/codecs/brotli_codec.py
-      - src/archivey/internal/streams/codecs/core_handler.py
+      - packages/archivey-compressors/src/archivey_compressors/brotli_codec.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
-      - src/archivey/internal/streams/codecs/lzfse_decoder.py
-      - src/archivey/internal/streams/codecs/lzo_decoder.py
-      - src/archivey/internal/streams/codecs/lzx_decoder.py
-      - src/archivey/internal/streams/codecs/unix_compress_decoder.py
+      - packages/archivey-dmg/src/archivey_dmg/lzfse_decoder.py
+      - packages/archivey-compressors/src/archivey_compressors/lzo_decoder.py
+      - packages/archivey-compressors/src/archivey_compressors/snappy_codec.py
+      - packages/archivey-compressors/src/archivey_compressors/snappy_framed.py
       # archivey's tests of the code that uses the kernels (the job archivey-tests).
       - tests/test_kernels.py
       - tests/test_format_api_speedups.py
-      - tests/test_cab.py
-      - tests/test_lzfse_decoder.py
+      - packages/archivey-legacy-formats/tests/**
+      - packages/archivey-package-formats/tests/test_cab.py
+      - packages/archivey-compressors/tests/test_lzo.py
+      - packages/archivey-compressors/tests/test_lzop.py
+      - packages/archivey-dmg/tests/test_lzfse_decoder.py
       - tests/test_sevenzip_arm64.py
       - tests/test_sevenzip_bcj2.py
       - tests/test_sevenzip_riscv.py
-      - tests/test_lha.py
-      - tests/test_arj.py
-      - tests/test_zip_reduce_dcl.py
-      - tests/test_zip_legacy_methods.py
       - tests/test_ppmd_crash_isolation.py
       - tests/test_ppmd_raw_streams.py
       - tests/test_zip_native_codecs.py
       - tests/test_zip_walk_codec_end.py
-      - tests/test_brotli_chain_decode.py
-      - tests/test_brotli_framing_gate.py
+      - packages/archivey-compressors/tests/test_brotli_chain_decode.py
+      - packages/archivey-compressors/tests/test_brotli_framing_gate.py
       - tests/test_stream_trailing_data.py
+      - packages/archivey-compressors/tests/test_snappy_framed.py
   workflow_dispatch:
     inputs:
       target:
@@ -255,7 +260,7 @@ jobs:
             echo "::group::$py: $wheel"
             rm -rf "$RUNNER_TEMP/venv"
             uv venv --python "$py" "$RUNNER_TEMP/venv"
-            VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . pytest
+            VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
             py_exe="$RUNNER_TEMP/venv/bin/python"
             [ -x "$py_exe" ] || py_exe="$RUNNER_TEMP/venv/Scripts/python.exe"
             sh scripts/ci/speedups_test_installed.sh "$py_exe"
@@ -275,7 +280,7 @@ jobs:
               rm -rf /tmp/venv
               py="/opt/python/$tag/bin/python"
               "$py" -m venv /tmp/venv
-              /tmp/venv/bin/pip install -q "$wheel" . pytest
+              /tmp/venv/bin/pip install -q "$wheel" . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
               sh scripts/ci/speedups_test_installed.sh /tmp/venv/bin/python
             done
           '
@@ -327,7 +332,7 @@ jobs:
       - name: The sdist builds and passes the tests
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/venv"
-          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . pytest
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
           sh scripts/ci/speedups_test_installed.sh "$RUNNER_TEMP/venv/bin/python"
       - name: Upload sdist
         uses: actions/upload-artifact@v4
@@ -363,14 +368,15 @@ jobs:
         # import, so the tests that need it fail instead of skipping.
         run: >-
           SPEEDUPS_REQUIRED=1 uv run --no-sync pytest -q -n auto --no-cov
-          tests/test_kernels.py tests/test_format_api_speedups.py tests/test_cab.py
-          tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
-          tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
-          tests/test_zip_reduce_dcl.py tests/test_zip_legacy_methods.py
+          tests/test_kernels.py tests/test_format_api_speedups.py
+          packages/archivey-package-formats/tests/test_cab.py
+          packages/archivey-legacy-formats/tests tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
+          tests/test_sevenzip_riscv.py packages/archivey-dmg/tests/test_lzfse_decoder.py
+          packages/archivey-compressors/tests/test_lzo.py packages/archivey-compressors/tests/test_lzop.py
           tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
           tests/test_zip_walk_codec_end.py tests/test_zip_native_codecs.py
-          tests/test_brotli_chain_decode.py tests/test_brotli_framing_gate.py
-          tests/test_stream_trailing_data.py
+          packages/archivey-compressors/tests/test_brotli_chain_decode.py packages/archivey-compressors/tests/test_brotli_framing_gate.py
+          tests/test_stream_trailing_data.py packages/archivey-compressors/tests/test_snappy_framed.py
   check:
     name: distribution metadata${{ github.event.unset }}
     needs: [wheels, sdist]
@@ -525,7 +531,7 @@ jobs:
             echo "::group::$py"
             venv="$RUNNER_TEMP/venv-$py"
             uv venv --python "$py" "$venv"
-            VIRTUAL_ENV="$venv" uv pip install . pytest
+            VIRTUAL_ENV="$venv" uv pip install . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
             # The simple index can lag the upload by a few minutes.
             for attempt in $(seq 1 20); do
               VIRTUAL_ENV="$venv" uv pip install --no-deps --only-binary :all: --no-cache \
@@ -547,7 +553,7 @@ jobs:
               echo "$tag"
               rm -rf /tmp/venv
               "/opt/python/$tag/bin/python" -m venv /tmp/venv
-              /tmp/venv/bin/pip install -q . pytest
+              /tmp/venv/bin/pip install -q . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
               attempt=1
               until /tmp/venv/bin/pip install -q --no-deps --only-binary=:all: --no-cache-dir \
                   --index-url "$INDEX" "archivey-speedups==$VERSION"; do

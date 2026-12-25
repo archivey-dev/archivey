@@ -20,7 +20,7 @@ and links the row.
 | Stream capability | `SEEKABLE` in the receipt. A member stream is still forward-only and exclusive unless the caller declares `MemberStreams.SEEKABLE` / `CONCURRENT`, as for every format |
 | Core dependencies | None |
 | Encryption | None. `password=` is accepted and dropped with `PASSWORD_ARGUMENT_UNUSED` |
-| Name encoding | The filesystem's own. `encoding=` is dropped with `ENCODING_ARGUMENT_UNUSED` |
+| Name encoding | The filesystem's own. `fallback_encoding` never applies |
 | Refuses | A `format=` other than `DIRECTORY` on a directory path (`ArchiveyUsageError`) · opening a directory or an `OTHER` member (FIFO, socket, device) · writing. `OTHER` members list, and the shared filter skips them at extraction |
 | Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
 
@@ -361,7 +361,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | Hardlinked files list as separate `FILE`s | **format** | The filesystem reports `st_ino` 0, or the other names are outside the root (§2.2) |
 | `created` is `None` on Linux | **library** | `os.stat` has no birth time on Linux |
 | `seek()` fails on a real file, or a second open raises `ArchiveyUsageError` | **archivey** | By design: the archive contract, until `MemberStreams.SEEKABLE` / `CONCURRENT` is declared (§6) |
-| `password=` or `encoding=` is accepted and has no effect | **archivey** | Dropped with `PASSWORD_ARGUMENT_UNUSED` / `ENCODING_ARGUMENT_UNUSED`; shared behaviour, not the directory's own |
+| `password=` is accepted and has no effect | **archivey** | Dropped with `PASSWORD_ARGUMENT_UNUSED`; shared behaviour, not the directory's own |
 
 ## 6. Decisions
 
@@ -423,8 +423,8 @@ the `_identity_stat` seam rather than by timing. A junction needs Windows: `cmd 
 - Windows reparse points: `FILE_ATTRIBUTE_REPARSE_POINT`, `IO_REPARSE_TAG_MOUNT_POINT`,
   `IO_REPARSE_TAG_SYMLINK` (winnt.h); the archive-side parser is
   `internal/windows_reparse.py`
-- Specs: [`archive-reading`](../../openspec/specs/archive-reading/spec.md) (the uniform
-  stream contract)
+- Reading: [`reading-members.md`](../topics/reading-members.md) (the uniform stream
+  contract)
 - Code: `internal/backends/directory_reader.py` · `internal/source.py` (`for_path`) ·
   `internal/detection.py` (`directory_format_info`) · `core.py` (the `format=` refusal)
 - Registers: [`threat-model.md`](../threat-model.md) O21 (the tree changing between listing

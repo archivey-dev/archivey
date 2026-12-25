@@ -225,7 +225,6 @@ from archivey import ArchiveInfo, ArchiveMember
 from archivey.types import (
     EXTRA_IS_JUNCTION,
     EXTRA_SPECIAL_FILE_TYPE,
-    DebExtra,
     ExtraKey,
     SpecialFileType,
     TarExtra,
@@ -235,6 +234,7 @@ from archivey.types import (
 
 class ZooExtra:
     GENERATION = ExtraKey[int]("zoo.generation")
+    LABEL = ExtraKey[str]("zoo.label")
 
 
 def check(member: ArchiveMember, info: ArchiveInfo) -> None:
@@ -243,9 +243,9 @@ def check(member: ArchiveMember, info: ArchiveInfo) -> None:
     assert_type(member.extra[EXTRA_IS_JUNCTION], bool)
     assert_type(member.extra[EXTRA_SPECIAL_FILE_TYPE], SpecialFileType)
     assert_type(member.extra[ZooExtra.GENERATION], int)
-    assert_type(info.extra[DebExtra.PACKAGE], str)
-    assert_type(info.extra.get(DebExtra.PACKAGE), str | None)
-    name: str = info.extra.get(DebExtra.PACKAGE, "")
+    assert_type(info.extra[ZooExtra.LABEL], str)
+    assert_type(info.extra.get(ZooExtra.LABEL), str | None)
+    name: str = info.extra.get(ZooExtra.LABEL, "")
     either: int | str = member.extra.get(ZipExtra.COMPRESS_TYPE, name)
     assert_type(member.extra["zip.compress_type"], object)
     assert_type(member.extra.get("zip.compress_type"), object)
@@ -327,8 +327,9 @@ def test_type_checker_takes_the_documented_string_spellings(
 def test_member_streams_is_demoted_from_the_surface(tmp_path) -> None:
     """The flag type behind ``seekable_members`` / ``concurrent_operations`` stays internal.
 
-    Pins the archive-reading spec: not re-exported, not in ``__all__``, still importable
-    from ``archivey.types``, and no reader attribute exposes the declared flags.
+    Two booleans are the whole API (ADR 0003): not re-exported, not in ``__all__``,
+    still importable from ``archivey.types``, and no reader attribute exposes the
+    declared flags.
     """
     from archivey.types import MemberStreams
 

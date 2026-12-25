@@ -51,6 +51,7 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
 from tests.caller_stop_util import carried, raises_carried
+from tests.conftest import requires
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
 
@@ -1061,26 +1062,6 @@ def test_a_link_target_refused_by_policy_is_reported_once(
         assert [d.code for d in report.members[0].diagnostics] == [code]
 
 
-@pytest.mark.parametrize("kind", ["directory", "gzip"])
-def test_auto_detected_open_without_encoding_is_not_reported_unused(
-    kind: str, tmp_path: Path
-) -> None:
-    """Only the *caller's* explicit encoding counts; an ordinary open passes none.
-
-    Both backends ignore ``encoding=``, so the guard's ``encoding is not None`` clause
-    is the only thing keeping this open silent.
-    """
-    if kind == "directory":
-        (tmp_path / "a.txt").write_bytes(b"hello")
-        source: Path | io.BytesIO = tmp_path
-    else:
-        source = io.BytesIO(gzip.compress(b"hello"))
-
-    with open_archive(source) as reader:
-        reader.members()
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in reader.diagnostics.counts
-
-
 def test_unused_argument_context_carries_no_password_material() -> None:
     """Diagnostics page: no diagnostic surface may contain passwords or candidate counts."""
     buf = io.BytesIO()
@@ -1279,7 +1260,6 @@ def test_archive_integrity_codes_are_all_real_codes() -> None:
     assert excluded == {
         DiagnosticCode.EMPTY_ARCHIVE,
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY,
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
         DiagnosticCode.PASSWORD_ARGUMENT_UNUSED,
         DiagnosticCode.STREAM_REWIND_REDECOMPRESSES,
         # The caller's access pattern, like the rewind code above.
@@ -2027,6 +2007,7 @@ def test_a_checksum_error_out_of_a_listing_diagnostic_delivery_stops_verify_all(
     assert caught.value is stop
 
 
+@requires("archivey_package_formats")
 def test_an_error_out_of_a_diagnostic_delivery_inside_a_package_payload_stops() -> None:
     """S79-C15 (Antigravity A2): a stop raised by a diagnostic reported while a
     ``.pkg`` payload is listed stops the listing as itself, not taken for a payload

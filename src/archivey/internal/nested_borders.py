@@ -30,7 +30,11 @@ import re
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING
 
-from archivey.exceptions import ArchiveyUsageError, CorruptionError, ResourceLimitError
+from archivey.exceptions import (
+    CorruptionError,
+    PluginError,
+    ResourceLimitError,
+)
 from archivey.internal.dependency_index import DependencyIndex, IndexNode
 from archivey.internal.filters import (
     collision_key,
@@ -400,13 +404,13 @@ class LinkTree:
 def _folder(folder: str, what: str) -> list[str]:
     """The segments of a folder ``under`` or ``keep_out`` names, as stored."""
     if not isinstance(folder, str):
-        raise ArchiveyUsageError(
+        raise PluginError(
             f"ReaderContext.open_nested({what}=) takes folder names as str, not "
             f"{type(folder).__name__}"
         )
     segments = [s for s in _SEPARATORS.split(folder) if s not in ("", ".")]
     if not segments or is_rooted(folder) or ".." in segments:
-        raise ArchiveyUsageError(
+        raise PluginError(
             f"ReaderContext.open_nested({what}=) takes a folder relative to the "
             f"listing's root, with no '..', not {quoted(folder)}"
         )
@@ -428,7 +432,7 @@ class Borders:
         self._prefix = "" if self._under is None else "/".join(self._under) + "/"
         if isinstance(keep_out, str):
             # A str is iterable too, a character at a time.
-            raise ArchiveyUsageError(
+            raise PluginError(
                 "ReaderContext.open_nested(keep_out=) takes a collection of folder "
                 "names, not one str"
             )

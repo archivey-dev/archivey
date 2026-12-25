@@ -17,8 +17,8 @@ any other archive.
 
 The backend is codec-agnostic; adding a standalone codec is "add codec + enum +
 detection" — no new backend class (see ``dev-docs/formats/single-file.md``). Basic
-ZST/LZ4 read is already here; remaining seekable-index / accelerator work for those
-codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native frame index").
+ZST/LZ4 read is already here, with the seek points ``dev-docs/formats/zstd-lz4.md``
+lists.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ _TAIL_PEEK = 64 * 1024
 def _compression_exts() -> frozenset[str]:
     """Lowercased standalone-compression extensions, for the "strip vs append
     .uncompressed" rule in member-name inference. Read from the codecs registered now.
-    (The combined ``tar.gz``/``.tgz`` names are a format-detection concern, not
+    (The combined ``tar.gz``/``.tgz`` names are detection's concern, not
     single-file naming.)"""
     return frozenset(ext.lower() for c in single_file_codecs() for ext in c.extensions)
 
@@ -315,7 +315,7 @@ class SingleFileReader(BaseArchiveReader):
         self._seek_index: PrebuiltIndex | None = None
         self._member = self._build_member(archive_name)
 
-        # Concurrent/re-entrant member open (no ``_first_stream`` scratch):
+        # Concurrent/re-entrant member open:
         # - Path source: each open hands the path to the codec (independent FD).
         #   Concurrent opens are naturally isolated — same shape as ZIP path.
         # - Seekable stream: SharedSource.view(0) + a fresh codec per open, so interleaved
@@ -596,8 +596,7 @@ class SingleFileReader(BaseArchiveReader):
         member stream answers it from the same declared length. A ZIP member that holds
         fewer bytes than it declares is refused with ``TruncatedError`` only after its
         payload is decoded, so for a nested archive ``max_extracted_bytes`` is the bound
-        that holds (spec ``safe-extraction``, "Archive-wide decompression ratio for
-        solid containers").
+        that holds (``dev-docs/topics/extraction.md`` §6).
 
         The absolute ``SEEK_END`` is the member's length, not the handle's, because the
         source reaching a reader is already normalized to begin at offset 0 — a caller
@@ -963,7 +962,7 @@ class SingleFileBackend(ReadBackend):
     each single-file codec when asked (``RAW_STREAMS``), and the detector reads the
     magic, extensions and content probes from the codecs too, so adding a standalone
     codec is a single ``StreamCodec`` subclass, or a ``register_codec()`` call (see
-    ``compressed-streams`` / ``format-detection``).
+    ``dev-docs/formats/single-file.md`` and ``dev-docs/topics/detection.md``).
     """
 
     FORMATS: tuple[ArchiveFormat, ...] = ()

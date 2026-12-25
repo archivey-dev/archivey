@@ -3,7 +3,7 @@ its own code (DMG's runs, APFS's trees, the partition checksums):
 ``charge_retained_metadata``, ``charge_listing_decoded``,
 ``check_compression_allowed``, ``check_archive_ratio``, ``register_spanning_pass`` and
 ``is_callback_error``, each on a context built by hand.
-``tests/test_dmg.py`` runs them through the DMG reader (the ratio,
+``packages/archivey-dmg/tests/test_dmg.py`` runs them through the DMG reader (the ratio,
 ``max_metadata_bytes`` and close-during-pass tests)."""
 
 from __future__ import annotations
@@ -16,13 +16,13 @@ import pytest
 
 from archivey import (
     ArchiveyConfig,
-    ArchiveyUsageError,
     FormatPolicy,
     ResourceLimitError,
     UnsupportedFeatureError,
     open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.exceptions import PluginError
 from archivey.formats import (
     MemberData,
     MemberRecord,
@@ -37,6 +37,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import ArchiveMember, CompressionAlgorithm, MemberType
+from tests.conftest import requires
 from tests.test_format_api import ToyHandler, ToyReader, build_toya
 from tests.test_format_api_sequential import ToysHandler, build_toys
 
@@ -90,9 +91,7 @@ def test_no_metadata_limit_keeps_any_amount() -> None:
 
 @pytest.mark.parametrize("n", [-1, 1.5, True, "3"])
 def test_a_kept_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(
-        ArchiveyUsageError, match=r"charge_retained_metadata\(\) takes an int"
-    ):
+    with pytest.raises(PluginError, match=r"charge_retained_metadata\(\) takes an int"):
         _context().charge_retained_metadata(n, what="x")  # type: ignore[arg-type]
 
 
@@ -167,9 +166,7 @@ def test_what_a_one_pass_open_decodes_counts_too() -> None:
 
 @pytest.mark.parametrize("n", [-1, 1.5, False])
 def test_a_decoded_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(
-        ArchiveyUsageError, match=r"charge_listing_decoded\(\) takes an int"
-    ):
+    with pytest.raises(PluginError, match=r"charge_listing_decoded\(\) takes an int"):
         _context().charge_listing_decoded(n)  # type: ignore[arg-type]
 
 
@@ -177,20 +174,24 @@ def test_a_decoded_count_must_be_an_int_of_0_or_more(n: object) -> None:
 
 
 def test_a_method_the_policy_allows_passes() -> None:
-    _context().check_compression_allowed(CompressionAlgorithm.LZFSE)
+    _context().check_compression_allowed(CompressionAlgorithm("lzfse"))
 
 
 def test_a_method_the_policy_excludes_is_refused() -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZFSE}))
-    with pytest.raises(UnsupportedFeatureError, match=r"LZFSE.*\.$"):
-        _context(config).check_compression_allowed(CompressionAlgorithm.LZFSE)
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude={CompressionAlgorithm("lzfse")})
+    )
+    with pytest.raises(UnsupportedFeatureError, match=r"'lzfse'.*\.$"):
+        _context(config).check_compression_allowed(CompressionAlgorithm("lzfse"))
 
 
 def test_a_method_decoded_by_an_excluded_one_is_refused() -> None:
     # LZFSE data holds LZVN blocks, so excluding LZVN turns LZFSE off too.
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZVN}))
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude={CompressionAlgorithm("lzvn")})
+    )
     with pytest.raises(UnsupportedFeatureError, match="decodes with"):
-        _context(config).check_compression_allowed(CompressionAlgorithm.LZFSE)
+        _context(config).check_compression_allowed(CompressionAlgorithm("lzfse"))
 
 
 # --- check_archive_ratio --------------------------------------------------------------
@@ -234,7 +235,7 @@ def test_the_ratio_refusal_carries_the_readers_refusal_stamp() -> None:
 
 @pytest.mark.parametrize("n", [-1, 2.0, True])
 def test_a_ratio_total_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(ArchiveyUsageError, match=r"check_archive_ratio\(\) takes"):
+    with pytest.raises(PluginError, match=r"check_archive_ratio\(\) takes"):
         _context().check_archive_ratio(n, archive_size=1, what="x")  # type: ignore[arg-type]
 
 
@@ -272,14 +273,16 @@ def test_register_spanning_pass_says_whether_archivey_will_run_the_pass() -> Non
     assert context.register_spanning_pass(_unused) is True
 
 
+@requires("archivey_dmg")
 def test_a_dmg_reader_lists_a_checked_image_on_a_hand_built_context() -> None:
     """Its partition checks are made only when archivey runs the pass: a context built
     by hand runs no ``verify_all()``, and ``spanning_check`` refuses there."""
     import io
     from pathlib import Path
 
+    from archivey_dmg.dmg import DmgHandler, DmgReader
+
     from archivey.formats import ReaderSource
-    from archivey.internal.backends.dmg_reader import DmgHandler, DmgReader
 
     path = Path(__file__).parent / "fixtures/external/dmg_hdiutil/apfs-UDRO.dmg"
     data = path.read_bytes()

@@ -29,14 +29,13 @@ import base64
 import dataclasses
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import EnumType, StrEnum
+from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeVar, overload
+from typing import ClassVar, Literal, NoReturn, TypeVar, overload
 
 from archivey.exceptions import ArchiveyError, _UsageTypeError, _UsageValueError
 from archivey.internal.enum_args import coerce_enum_collection
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsage
 from archivey.terminal import escape_control_chars
@@ -68,66 +67,6 @@ class _JsonSafeContext:
             name: list(value) if isinstance(value, tuple) else value
             for name, value in dataclasses.asdict(self).items()
         }
-
-
-#: The codes merged in 0.6.0 (DR-13): each old member name, and the member it became.
-#: Through the 0.6 series the old name and its value still convert to the new member,
-#: with a ``DeprecationWarning`` at the caller's line (DR-12a). 0.7.0 deletes this table.
-_MERGED_IN_0_6: Mapping[str, str] = MappingProxyType(
-    {
-        "SCAN_DIRECTORY_VANISHED": "SCAN_ENTRY_VANISHED",
-        "MEMBER_LOCAL_NAME_DIFFERS": "MEMBER_LOCAL_HEADER_DIFFERS",
-        "MEMBER_LOCAL_METHOD_DIFFERS": "MEMBER_LOCAL_HEADER_DIFFERS",
-        "MEMBER_LOCAL_OFFSET_SHIFTED": "MEMBER_LOCAL_HEADER_DIFFERS",
-        "MEMBER_DIRECTORY_DATA_IGNORED": "MEMBER_DATA_IGNORED",
-        "MEMBER_LINK_DATA_IGNORED": "MEMBER_DATA_IGNORED",
-    }
-)
-
-
-# The old values, mapped to the old names: a value converts only as it was spelled.
-# ``str.upper`` would also take near matches such as a long s for ``s``.
-_MERGED_BY_OLD_VALUE: Mapping[str, str] = MappingProxyType(
-    {old.lower(): old for old in _MERGED_IN_0_6}
-)
-
-
-def _warn_merged(old: str, new: str) -> None:
-    import warnings
-
-    warnings.warn(
-        f"DiagnosticCode.{old} ({old.lower()!r}) is deprecated: it merged into "
-        f"DiagnosticCode.{new} in archivey 0.6.0, whose context tells the cases "
-        "apart, so a policy that names it covers every case merged with it. "
-        "Diagnostics carry the new code. The old spelling is removed in 0.7.0.",
-        DeprecationWarning,
-        stacklevel=caller_stacklevel(),
-    )
-
-
-class _DiagnosticCodeType(EnumType):
-    """Serves the member names merged in 0.6.0, with a ``DeprecationWarning``.
-
-    ``__getattr__`` runs only when the normal lookup fails, so a current member never
-    reaches it.
-    """
-
-    def __getattr__(cls, name: str) -> Any:
-        new = _MERGED_IN_0_6.get(name)
-        if new is None:
-            raise AttributeError(
-                f"type object {cls.__name__!r} has no attribute {name!r}"
-            )
-        _warn_merged(name, new)
-        return cls._member_map_[new]
-
-    @override
-    def __getitem__(cls, name: str) -> Any:
-        new = _MERGED_IN_0_6.get(name)
-        if new is not None:
-            _warn_merged(name, new)
-            name = new
-        return cls._member_map_[name]
 
 
 class DiagnosticGroup(StrEnum):
@@ -166,7 +105,7 @@ class DiagnosticGroup(StrEnum):
     """Recorded only when the caller turned salvage on: what salvage found or skipped."""
 
 
-class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
+class DiagnosticCode(StrEnum):
     """Stable machine codes for advisory events.
 
     The codes in :data:`ARCHIVE_INTEGRITY_CODES` report the archive's own bytes or
@@ -229,12 +168,6 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     refuses the same decoder."""
     EMPTY_ARCHIVE = "empty_archive"
     """The listing finished without error and found no members."""
-    ENCODING_ARGUMENT_UNUSED = "encoding_argument_unused"
-    """The deprecated ``open_archive(encoding=)`` was passed for a format that decodes
-    member names without it (7z, a directory, a single-file format), or for a format
-    whose replacement reader (``FormatPolicy(replace=)``) does not apply one. An
-    ``ArchiveyConfig.fallback_encoding`` applies to every format, so it is never
-    reported."""
     PASSWORD_ARGUMENT_UNUSED = "password_argument_unused"
     """A password was passed for a format with no encryption (TAR, ISO, a directory,
     a single-file format), or for a format whose replacement reader
@@ -433,14 +366,23 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     listing, in place of ``MEMBER_FOUND_BY_SCAN``. Salvage only."""
     MEMBER_HIDDEN = "member_hidden"
     """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member of an
-    archive that reads whole without it: its header is in the file, but the archive's
-    own index leaves it out, so the format's usual tools do not show it. For a ZIP, a
-    local header no entry of the central directory points at: an archive with another
-    one appended to it, or an entry a tool deleted from the directory alone. The
-    context (``SalvageScanContext``, ``method="unlisted_header"``) says where the
-    header is. In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since
-    the damage may be why nothing lists the member. Reported once per member, at
-    listing. Salvage only."""
+    archive whose listing is whole without it: its header is in the file, but the
+    archive's own index does not give it, so the format's usual tools do not show it.
+    The context (``SalvageScanContext``) says where the header is, and its ``method``
+    which kind this is. For a ZIP:
+
+    - ``"unlisted_header"``: a local header no entry of the central directory points
+      at, as in an archive with another one appended to it, or after a tool deleted an
+      entry from the directory alone;
+    - ``"second_copy"``: the local header of a listed member, which disagrees with the
+      member's directory entry.
+
+    In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since the damage
+    may be why the index does not give the member. Damaged means that the listing
+    without salvage raises, or that a listed member's own header cannot be read. A
+    CRC-32 or size that only a read of the data checks does not count, so this code
+    does not say that every listed member reads. Reported once per member, at listing.
+    Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
     # "When to add a code" in ``dev-docs/topics/diagnostics.md``.
@@ -449,31 +391,6 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     def group(self) -> DiagnosticGroup:
         """What the code tells the caller (:class:`DiagnosticGroup`)."""
         return _CODE_GROUPS[self]
-
-    if TYPE_CHECKING:
-        # The names merged in 0.6.0, for type checkers; ``_MERGED_IN_0_6`` serves them
-        # at run time, with a warning. They come after the members, so a type checker
-        # takes them as the aliases and the current names as the members.
-        SCAN_DIRECTORY_VANISHED = "scan_entry_vanished"
-        MEMBER_LOCAL_NAME_DIFFERS = "member_local_header_differs"
-        MEMBER_LOCAL_METHOD_DIFFERS = "member_local_header_differs"
-        MEMBER_LOCAL_OFFSET_SHIFTED = "member_local_header_differs"
-        MEMBER_DIRECTORY_DATA_IGNORED = "member_data_ignored"
-        MEMBER_LINK_DATA_IGNORED = "member_data_ignored"
-
-    @classmethod
-    @override
-    def _missing_(cls, value: object) -> DiagnosticCode | None:
-        """Convert a merged code's old value, spelled exactly; ``coerce_enum`` folds the
-        other spellings a policy takes before it asks."""
-        if not isinstance(value, str):
-            return None
-        old = _MERGED_BY_OLD_VALUE.get(value)
-        if old is None:
-            return None
-        new = _MERGED_IN_0_6[old]
-        _warn_merged(old, new)
-        return cls[new]
 
 
 #: The string spellings of :class:`DiagnosticCode` a type checker accepts: each value, and
@@ -501,8 +418,6 @@ DiagnosticCodeStr = Literal[
     "probe-format-unconfirmed",
     "empty_archive",
     "empty-archive",
-    "encoding_argument_unused",
-    "encoding-argument-unused",
     "password_argument_unused",
     "password-argument-unused",
     "scan_entry_vanished",
@@ -577,20 +492,6 @@ DiagnosticCodeStr = Literal[
     "member-name-unknown",
     "member_hidden",
     "member-hidden",
-    # The codes merged in 0.6.0 (``_MERGED_IN_0_6``), which convert with a warning
-    # through the 0.6 series; 0.7.0 drops them.
-    "scan_directory_vanished",
-    "scan-directory-vanished",
-    "member_local_name_differs",
-    "member-local-name-differs",
-    "member_local_method_differs",
-    "member-local-method-differs",
-    "member_local_offset_shifted",
-    "member-local-offset-shifted",
-    "member_directory_data_ignored",
-    "member-directory-data-ignored",
-    "member_link_data_ignored",
-    "member-link-data-ignored",
 ]
 
 
@@ -692,7 +593,7 @@ class UnusedArgumentContext(_JsonSafeContext):
 
     kind: Literal["unused_argument"] = "unused_argument"
     archive_name: str | None = None
-    argument: Literal["encoding", "password"] = "encoding"
+    argument: Literal["password"] = "password"
     format: str = ""
     reason: str = ""
 
@@ -957,6 +858,12 @@ class ArchiveStructureContext(_JsonSafeContext):
     - ``"end_record"`` (ZIP): the file holds two usable end of central directory
       records, one inside the other's archive comment, so two tools can list
       different members. ``offset`` is the one not used.
+    - ``"directory"`` (ZIP): the end record's offset points at one central directory,
+      and another ends right before the end record. The second is used, as ``unzip``
+      uses it; ``offset`` is the first.
+    - ``"zip64_end_record"`` (ZIP): the ZIP64 end record and the end record give
+      different directories or entry counts, although the end record does not defer to
+      the ZIP64 one. The ZIP64 values are used; ``offset`` is the end record.
     - ``"start_header"`` (7z): the start header is zero, as 7-Zip leaves it when a
       write stops before it fills it in, so the end header was found by its position,
       as 7-Zip finds it: from the last pair of its first two bytes in the file's last
@@ -1186,6 +1093,11 @@ class HeaderAmbiguityContext(_JsonSafeContext):
       field anyway lists another size or reads other bytes. ``field`` is the first
       value that differs: ``"uncompressed size"``, ``"compressed size"`` or
       ``"local header offset"``.
+    - ``"unicode_path"`` (ZIP): a central directory entry has an Info-ZIP Unicode Path
+      extra field that readers resolve to different names: it has an unknown version,
+      comes twice with two names, sits beside the UTF-8 flag with another name, or
+      gives an ASCII name other than the stored one. A writer adds one, for a name
+      that is not ASCII. ``field`` is ``"name"``.
 
     ``field`` is the PAX keyword (the header field's name for ``"field_tail"``,
     ``"size"`` for ``"size_on_no_data"``, ``"chksum"`` for ``"signed_checksum"`` and
@@ -1220,6 +1132,7 @@ class HeaderAmbiguityContext(_JsonSafeContext):
         "newline_in_value",
         "copies_differ",
         "zip64_unused",
+        "unicode_path",
     ] = "repeated"
     field: str = ""
     more_fields: int = 0
@@ -1236,13 +1149,12 @@ class EncryptedVerificationContext(_JsonSafeContext):
     no password check at all, as RAR3/4 data does, so nothing accepted the password
     before decoding). ``reason`` names why the digest was not reached:
     ``"partial_read"`` (closed before the end) or ``"seek"`` (a seek that jumped past
-    the bytes read so far gave up a CRC; a WinZip AES HMAC survives seeks, so for an
-    AES member it means only that a failed seek left the position unknown). No
-    password or key material is ever carried.
+    the bytes read so far gave up a CRC; a ZIP member's CRC-32 or WinZip AES HMAC
+    survives seeks, so for a ZIP member it means only that a failed seek left the
+    position unknown). No password or key material is ever carried.
 
-    The code answers a question a member stream cannot answer for itself yet. Retire it
-    when member streams report their verification state (``dev-docs/IDEAS.md``,
-    "Verification state as data").
+    ``member.verified`` answers the same question for a caller who asks. The code is for
+    one who does not.
     """
 
     kind: Literal["encrypted_verification"] = "encrypted_verification"
@@ -1364,8 +1276,8 @@ class LocalHeaderContext(_JsonSafeContext):
     """A ZIP member's local header disagrees with its central directory entry, and the
     member is read anyway.
 
-    ``field`` says on what. ``"name"``, ``"method"`` and ``"offset"`` come with
-    ``MEMBER_LOCAL_HEADER_DIFFERS``, ``"crc32"`` with ``MEMBER_LOCAL_CRC_USED``.
+    ``field`` says on what. ``"name"``, ``"method"``, ``"offset"`` and ``"size"`` come
+    with ``MEMBER_LOCAL_HEADER_DIFFERS``, ``"crc32"`` with ``MEMBER_LOCAL_CRC_USED``.
 
     ``"name"``: the local header stores other name bytes (``local_raw_name_base64``),
     such as another code page or ``\\`` for ``/``. The member keeps the central
@@ -1386,6 +1298,11 @@ class LocalHeaderContext(_JsonSafeContext):
     checked as for any member (by its CRC-32, or by its HMAC for a WinZip AE-2
     member). ``STRICT`` refuses the member.
 
+    ``"size"``: the local header gives other sizes than the directory, and no data
+    descriptor defers them. The directory's sizes are used, so a tool that trusts the
+    local header reads more or fewer bytes; ``STRICT`` refuses the member. A read from
+    a pipe has only the local sizes, and fails.
+
     ``"crc32"``: the central directory stores CRC-32 0 and the local header a non-zero
     value (``local_crc32``). The data is checked against the local value, as unzip
     checks it, and ``hashes`` holds it. Every Adobe AIR package stores
@@ -1396,7 +1313,7 @@ class LocalHeaderContext(_JsonSafeContext):
     archive_name: str | None = None
     member_name: str = ""
     member_id: int | None = None
-    field: Literal["name", "method", "crc32", "offset"] = "name"
+    field: Literal["name", "method", "crc32", "offset", "size"] = "name"
     local_raw_name_base64: str | None = None
     local_crc32: int | None = None
     local_method: int | None = None
@@ -1665,7 +1582,12 @@ class SalvageScanContext(_JsonSafeContext):
       decode (``RegionSkippedContext`` with ``reason="undecodable"``);
     - ``"unlisted_header"`` (``MEMBER_HIDDEN``): the same search as
       ``"header_search"``, over the bytes of an undamaged archive that nothing it lists
-      accounts for (for ZIP, a local header the central directory leaves out).
+      accounts for (for ZIP, a local header the central directory leaves out);
+    - ``"second_copy"``: the archive describes the member's data twice, and the copy
+      that decides the listed member disagrees with this one (for ZIP, a local header
+      whose name, sizes, CRC-32 or encryption differ from its central directory
+      entry's). Both are listed. ``MEMBER_HIDDEN``, or
+      ``MEMBER_FOUND_BY_SCAN`` in a damaged archive (as ``MEMBER_HIDDEN`` defines it).
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1682,7 +1604,8 @@ class SalvageScanContext(_JsonSafeContext):
     then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end. For ZIP, whose headers carry no check, it is
+    checks, or is the format's clean end, and for a ``"second_copy"``, whose data the
+    listed copy places. For ZIP, whose headers carry no check, it is
     ``True`` when a ZIP record follows the member's data, when the data ends exactly
     where the searched bytes do, or when stored data matches its CRC-32. A format whose
     headers carry a 32-bit check confirms a header by that check alone: RAR5 by its
@@ -1717,6 +1640,7 @@ class SalvageScanContext(_JsonSafeContext):
         "next_volume",
         "stream_segment",
         "unlisted_header",
+        "second_copy",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
@@ -1847,7 +1771,6 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.PROBE_FORMAT_UNCONFIRMED: "unconfirmed_format",
         DiagnosticCode.DETECTION_DECODER_LIMITED: "detection_decoder_limit",
         DiagnosticCode.EMPTY_ARCHIVE: "empty_archive",
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED: "unused_argument",
         DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: "unused_argument",
         DiagnosticCode.SCAN_ENTRY_VANISHED: "scan_race",
         DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING: "archive_eof",
@@ -1922,7 +1845,6 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.MEMBER_TYPE_UNKNOWN: DiagnosticGroup.TOLERATED_SHAPE,
         DiagnosticCode.MEMBER_NAME_DUPLICATE: DiagnosticGroup.TOLERATED_SHAPE,
         DiagnosticCode.MEMBER_READERS_DISAGREE: DiagnosticGroup.TOLERATED_SHAPE,
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
         DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: DiagnosticGroup.CALLER,
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: DiagnosticGroup.CALLER,
         DiagnosticCode.MEMBER_SELECTOR_UNMATCHED: DiagnosticGroup.CALLER,
@@ -1972,12 +1894,12 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 )
 """Codes reporting the archive's own bytes or metadata as anomalous.
 
-The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
+The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-six codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
 - ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and no check can tell an empty
   TAR from a file of zeros (ADR 0015).
-- ``ENCODING_ARGUMENT_UNUSED`` / ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
+- ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
   pipeline that speculatively passes a password to every call would otherwise raise on
   every unencrypted archive.
 - ``EXPLICIT_FORMAT_LISTED_EMPTY`` — ``format=`` is an override, and an override that
@@ -1992,8 +1914,7 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
 - ``ENCRYPTED_MEMBER_UNVERIFIED`` — fires only when the caller abandons a member stream
   before EOF (extraction reads every member to EOF and never fires it). In ``STRICT`` it
   would turn a peek at a ZipCrypto or RAR3/4 encrypted member into
-  ``DiagnosticRaisedError``. Revisit when member streams report their verification
-  state (``dev-docs/IDEAS.md``, "Verification state as data") and retire this code.
+  ``DiagnosticRaisedError``.
 - ``PROBE_FORMAT_UNCONFIRMED`` — a probe-only identification is an advisory about
   what the file *is* (its bytes passed that format's content check), not a finding
   about the archive's own bytes, and it only accompanies a read that already failed
@@ -2130,18 +2051,14 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                         "header_repair",
                         "next_volume",
                         "stream_segment",
+                        "second_copy",
                     }
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
-            DiagnosticCode.MEMBER_HIDDEN: ("method", frozenset({"unlisted_header"})),
-            DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
-                "argument",
-                frozenset({"encoding"}),
-            ),
-            DiagnosticCode.PASSWORD_ARGUMENT_UNUSED: (
-                "argument",
-                frozenset({"password"}),
+            DiagnosticCode.MEMBER_HIDDEN: (
+                "method",
+                frozenset({"unlisted_header", "second_copy"}),
             ),
             DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: (
                 "chosen_by",
@@ -2176,7 +2093,7 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             ),
             DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS: (
                 "field",
-                frozenset({"name", "method", "offset"}),
+                frozenset({"name", "method", "offset", "size"}),
             ),
             DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING: (
                 "declared_encoding",
@@ -2364,12 +2281,9 @@ class DiagnosticSummary:
         object.__setattr__(self, "counts", _freeze_mapping(self.counts))
         counted = sum(self.counts.values())
         if counted != self.total_count:
-            # Also how a summary pickled before 0.6.0 that counted two codes since
-            # merged into one arrives: pickle builds its counts with one key for both.
             raise _UsageValueError(
                 f"DiagnosticSummary counts add up to {counted}, not total_count="
-                f"{self.total_count}. A summary pickled before 0.6.0 that counted two "
-                "codes 0.6.0 merged cannot be restored."
+                f"{self.total_count}."
             )
         if len(self.retained) > self.total_count:
             raise _UsageValueError(

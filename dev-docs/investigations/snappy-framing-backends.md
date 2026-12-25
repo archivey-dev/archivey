@@ -9,6 +9,12 @@ unusual raw encodings that Google Snappy and compress-utils accept. No standard 
 writes them. The real speed question is CRC-32C, not the backend: with the Python CRC a
 read runs at about 20 MB/s, with `google-crc32c` at 480 to 930 MB/s.
 
+**Later ruling (maintainer, 2026-12-25): archivey no longer uses cramjam.** It is slower
+than compress-utils (964 against 1,483 MB/s on text blocks), it refuses the three
+encodings below, and archivey-speedups decodes Snappy wherever it has a wheel. The
+platforms that only cramjam has wheels for (32-bit, ppc64le, s390x, riscv64, PyPy and
+Pyodide) decode in Python. The rest of this page is as it was written.
+
 **Ruling (maintainer, 2026-11-17): keep both, selectable.** Later (2026-11-18) the
 maintainer chose to ship Snappy in 0.5.0 as a built-in format (`StreamFormat.SNAPPY`,
 `.sz`). The codec picks the first installed backend in the order compress-utils,

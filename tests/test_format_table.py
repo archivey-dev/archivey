@@ -22,9 +22,11 @@ from archivey.internal.format_table import (
     decodes_with,
     handler_entry,
     load,
+    packaged_methods,
     stream_methods,
 )
 from archivey.internal.open_names import core_names
+from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import (
     ArchiveFormat,
@@ -36,7 +38,9 @@ from archivey.types import (
 _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
 
 
-@pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: e.handler.rpartition(":")[2])
+@pytest.mark.parametrize(
+    "entry", _ENTRIES, ids=[e.handler.rpartition(":")[2] for e in _ENTRIES]
+)
 def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
     # Core's table names code by path, so that registering imports no reader.
     assert isinstance(entry.handler, str)
@@ -53,7 +57,7 @@ def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
 
 
 _TABLE_ONLY = {
-    "before_open",
+    "refused_for_replacement",
     "trailers",
     "refines",
     "behind_stub",
@@ -80,7 +84,7 @@ def test_a_named_check_is_importable() -> None:
     for entry in _ENTRIES:
         refinement_checks = tuple(check for _, check in entry.refines)
         for path in (
-            entry.before_open,
+            entry.refused_for_replacement,
             entry.stub_validator,
             entry.probe,
             *refinement_checks,
@@ -92,7 +96,7 @@ def test_a_named_check_is_importable() -> None:
 def test_a_lazy_check_names_the_function_it_stands_for() -> None:
     from archivey.internal.format_adapter import _lazy
 
-    path = "archivey.internal.backends.cpio_reader:_binary_probe"
+    path = "archivey.internal.hint_checks:binary_cpio"
     wrapper = _lazy(path)
     assert path in repr(wrapper)
 
@@ -100,6 +104,7 @@ def test_a_lazy_check_names_the_function_it_stands_for() -> None:
 def test_every_core_codec_has_one_entry_in_its_order() -> None:
     from archivey.internal.streams.codecs.registry import stream_codecs
 
+    get_registry()
     assert [e.codec for e in CORE_CODECS] == [c.codec for c in stream_codecs()]
 
 
@@ -107,6 +112,7 @@ def test_every_core_codec_has_one_entry_in_its_order() -> None:
 def test_a_codec_entry_says_what_its_codec_declares(entry: CodecEntry) -> None:
     from archivey.internal.streams.codecs.registry import stream_codec
 
+    get_registry()  # a codec that a package decodes has its place from then on
     codec = stream_codec(entry.codec)
     assert entry.stream == codec.stream_format
     assert entry.extensions == codec.extension_aliases
@@ -126,14 +132,14 @@ def test_the_method_each_whole_file_compression_runs() -> None:
         s.LZMA_ALONE: m.LZMA,
         s.LZIP: m.LZMA,
         s.ZSTD: m.ZSTD,
-        s.LZ4: m.LZ4,
-        s.MOZLZ4: m.LZ4,
-        s.BROTLI: m.BROTLI,
-        s.LZOP: m.LZO,
-        s.UNIX_COMPRESS: m.LZW,
-        s.BZIP3: m.BZIP3,
-        s.SNAPPY: m.SNAPPY,
-        s.PBZX: m.XZ,
+        s("lz4"): m("lz4"),
+        s("mozlz4"): m("lz4"),
+        s("br"): m("brotli"),
+        s("lzo"): m("lzo"),
+        s("Z"): m("lzw"),
+        s("bz3"): m("bzip3"),
+        s("sz"): m("snappy"),
+        s("pbzx"): m.XZ,
     }
 
 
@@ -141,8 +147,10 @@ def test_the_methods_a_method_s_data_runs_too() -> None:
     """xz data is LZMA2 inside, and an LZFSE stream (decoded by the DMG reader) may hold
     LZVN blocks. Every other method runs only itself."""
     m = CompressionAlgorithm
-    expected = {m.XZ: (m.XZ, m.LZMA2), m.LZFSE: (m.LZFSE, m.LZVN)}
-    for method in core_names(m):
+    expected = {m.XZ: (m.XZ, m.LZMA2), m("lzfse"): (m("lzfse"), m("lzvn"))}
+    methods = {*core_names(m), *packaged_methods()}
+    assert methods >= expected.keys()
+    for method in methods:
         assert decodes_with(method) == expected.get(method, (method,))
     # Entries that share a method (xz and pbzx) say the same.
     for entry in CORE_CODECS:
@@ -156,16 +164,20 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
     expected = {
         c.SEVEN_Z: (Codec.DEFLATE, Codec.BZIP2),
         c.ZIP: (Codec.DEFLATE, Codec.BZIP2),
-        c.SQUASHFS: (Codec.LZO,),
-        c.XAR: (Codec.ZLIB, Codec.BZIP2),
-        c.PKG: (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
-        c.DEB: (Codec.GZIP, Codec.BZIP2),
-        c.MAKESELF: (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
+        c("squashfs"): (Codec.LZO,),
     }
     for container in core_names(c):
         assert container_speedup_codecs(container) == expected.get(container, ())
-    # A format that a package of archivey's reads: the hint table has them.
-    assert container_speedup_codecs(c("rpm")) == (Codec.GZIP, Codec.BZIP2)
+    # Formats that a package of archivey's reads: the hint table has them.
+    hinted = {
+        "deb": (Codec.GZIP, Codec.BZIP2),
+        "rpm": (Codec.GZIP, Codec.BZIP2),
+        "makeself": (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
+        "xar": (Codec.ZLIB, Codec.BZIP2),
+        "pkg": (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
+    }
+    for name, codecs in hinted.items():
+        assert container_speedup_codecs(c(name)) == codecs
 
 
 def test_a_module_entry_s_format_is_the_one_its_backend_reads() -> None:
@@ -199,7 +211,7 @@ def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:
     }
     pairs |= {(m.algorithm, m.codec) for m in _METHODS if m.codec is not None}
     pairs |= set(_PLUGIN_CODECS.items())
-    pairs.add((CompressionAlgorithm.LZ4, Codec.LZ4_BLOCK))
+    pairs.add((CompressionAlgorithm("lz4"), Codec.LZ4_BLOCK))
     return pairs
 
 

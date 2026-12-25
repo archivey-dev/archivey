@@ -61,9 +61,9 @@ from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import AbortOn, OverwritePolicy
+from archivey.types import OverwritePolicy
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
@@ -191,7 +191,7 @@ def _grammar() -> _Grammar:
 
 
 class _ArchiveyArgumentParser(argparse.ArgumentParser):
-    """argparse tweaks for product-facing error messages (P12 / P13)."""
+    """argparse tweaks for product-facing error messages."""
 
     def error(self, message: str) -> NoReturn:
         # bpo-26240: nargs='*' positionals are wrongly listed as required. argparse
@@ -326,7 +326,7 @@ def _cli_spelling(enum_cls: type[Enum]) -> Callable[[str], str]:
     """Build the ``type=`` fold that lets this CLI accept the library's spellings.
 
     argparse applies ``type=`` before checking ``choices=``, so this is what lets
-    ``--abort-on blocked_member`` through: the library takes either separator and any
+    ``--policy Standard`` through: the library takes either separator and any
     case, and the CLI should not be the narrower of the two.
 
     The fold applies **only when it lands on a real choice**. argparse quotes the
@@ -442,7 +442,6 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         policy=args.policy,
         overwrite=args.overwrite,
         stop_on_error=bool(args.stop_on_error),
-        abort_on=list(args.abort_on or ()),
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
     )
@@ -631,20 +630,6 @@ def _add_extract_verb(
         help=(
             "stop at the first member that fails or is refused "
             "(default: try every member, then report and exit non-zero)"
-        ),
-    )
-    p_extract.add_argument(
-        "--abort-on",
-        action="append",
-        choices=cli_choices(AbortOn),
-        type=_cli_spelling(AbortOn),
-        default=None,
-        metavar="EVENT",
-        dest="abort_on",
-        help=(
-            "deprecated, removed in 0.7.0: blocked-member is now --stop-on-error. "
-            "name-collision and name-sanitized still abort the extraction the first "
-            "time EVENT occurs; repeatable"
         ),
     )
     p_extract.add_argument(
@@ -859,7 +844,7 @@ def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:
 
 
 def _format_os_error(exc: OSError) -> str:
-    """Human prose for missing paths / I/O errors (cli-product P6).
+    """Human prose for missing paths / I/O errors.
 
     Returned **unescaped**: the caller escapes it once, at the print site. The filename
     is therefore delimited with :func:`~archivey.terminal.quoted`, not ``!r`` — ``repr``
@@ -1070,6 +1055,10 @@ def _parse_and_dispatch(
         hint = probe_content_hint(exc)
         if hint is not None:
             print(hint, file=err)
+        return EXIT_FAIL
+    except PluginError as exc:
+        # No ArchiveyError, since the archive may be fine; the message names the plugin.
+        print(f"archivey: {format_error_detail(exc)}", file=err)
         return EXIT_FAIL
     except BrokenPipeError:
         # BrokenPipeError ⊂ OSError — must precede the OSError handler, which

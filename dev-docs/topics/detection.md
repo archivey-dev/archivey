@@ -63,11 +63,40 @@ Three other pages own parts of this, and this page links them rather than repeat
 
 ## Guarantees
 
-What callers may rely on about **what detection costs and what it left out**, with why
-each rule is worth keeping. The other rules of detection (which evidence wins, the tie
-rule, provenance) are in the
-[`format-detection`](../../openspec/specs/format-detection/spec.md) spec until they move
-here. Everything else on this page describes how detection works today and may change.
+What callers may rely on, with why each rule is worth keeping. The rest of this page
+describes how detection works today and may change. Which signatures, extensions and
+probes each format has is on the format pages. What an error or a diagnostic promises is
+on the errors and diagnostics pages.
+
+### Which format wins
+
+| Guarantee | Why |
+| --- | --- |
+| **The bytes win over the name.** When the name says another format, the answer is what the bytes show, and `FORMAT_EXTENSION_CONFLICT` reports the disagreement (§3.3) | Wrong extensions are common: a `.cbr` that is a ZIP, a `.tar.gz` that is a ZIP. A caller who trusted the name would report a good file as damaged |
+| **`detect_format` and `open_archive` give one format** for the same source under the same config, also for a directory and for a path to one volume of a set. The one difference is a lone first volume: `detect_format` names its format, and `open_archive` refuses the incomplete set | A caller checks a file with one and reads it with the other |
+| **A file that is two formats at once gets one answer, always the same.** The earlier step wins (§2), then the earlier entry in archivey's table. `format=` skips detection and reads the file as the other format | An upload check must not see one format today and another tomorrow. An error instead would refuse files that open |
+| **Installing a plugin does not change the answer for a file that a built-in signature identifies**, at the start, behind a program or at the end of the file. One exception: a compressed file may be reported as holding the plugin's format | A new package in the environment must not redirect files that already read correctly |
+| **The name alone decides only when no check of the bytes matched.** `detected_by` is then `extension`. A read that fails has `format_unconfirmed=True`, and an archive that lists as empty reports `EXTENSION_FORMAT_UNCONFIRMED` | A zero-filled `backup.gz` is a lost file, not a damaged gzip, and 32 KiB of zeros named `z.tar` opens as an empty TAR. The caller has to be able to tell |
+| **LZMA Alone, zlib and Brotli are recognised only under a name that claims them**, with `always_probe_content=True`, or by `open_stream`. Without a name that claims it, such a match also fails with `format_unconfirmed=True`, unless a TAR was found inside; it is never refused at open | These three have no signature, and ordinary binary files pass the only test there is (§2.6). A raw stream that was recognised rightly must still be readable |
+| **A program with no archive inside is not taken for a compressed stream**, and neither is an OLE document (`.doc`, `.msi`), unless its name claims a compressed format. The two bytes `MZ` alone do not count as a program: a real compressed stream can start with them | The wrong answer here is a success: an open that lists one invented member |
+| **An archive behind a program, a script or other bytes is found when it starts within the scan window** (2 MiB by default). Behind bytes that are neither a program nor a script, only for a source whose name has no known extension, and on a pipe only within the bytes already read. When detection under the default budget and `format=` name the same container, both open the same archive in the file | Self-extractors carry decoys and embedded archives. Two ways to open one file must not list different members |
+| **The checks against false matches do not cost real files.** A complete, valid LZMA Alone, zlib or Brotli stream that archivey can decode is detected when its name claims the format. Without that name, and with the trial decodes on, only two kinds of LZMA Alone stream are turned away: an empty one (a declared size of zero, or nothing after the header), and one with a run of 16 zero bytes that starts in the first 32 bytes of its data, which no measured encoder writes. No size or entropy threshold is used | A threshold trades wrong claims for real files that no longer open, about one for one when measured |
+
+### What the answer says
+
+| Guarantee | Why |
+| --- | --- |
+| **Detection does not take bytes from the reader.** A path is opened separately. A seekable stream is put back where it was, and the archive is taken to start there. `open_archive` and `open_stream` keep what they read from a pipe. The exception is a raw pipe passed to `detect_format`, which loses the bytes read | A caller detects and then opens the same object |
+| Detection does not wait for a pipe's writer to close when the bytes that have arrived settle the answer. §4.3 lists the sources that do wait, such as a very short one, bzip2 and xz | A program that reads from a socket would hang on a peer that keeps the connection open |
+| `prefixed=True` means that detection found and skipped bytes before the archive. `False` is not proof that there are none: detection searches only where §2 says, and a source identified by its name may not have been searched | A caller that refuses self-extractors tests this field. `payload_offset > 0` would miss a ZIP whose offsets count from the start of the file |
+| `payload_offset` is where to start reading the archive, never after its first member. `payload_end` is where a signed Windows program's certificate starts, or `None` when the archive's region runs to the end of the source or the source's length is unknown | Another tool can be given the same region archivey reads |
+| **`confidence` and `detected_by` are for people and logs.** The grades may change between releases, and `detected_by` may get new values. `confidence` is never `REJECTED`. `corroborated` is for archivey's own use | Finer grading must not break a caller. Branch on `format`, and on `format_unconfirmed` after a failure |
+| **A directory is `DIRECTORY`**, decided without reading it. `""` raises `ValueError`, so an empty setting does not mean the current directory | An unset variable must not list the working directory |
+| A path to any part of a numbered set, or to a later RAR volume, is detected as the whole set. A numbered set with a missing part raises `TruncatedError` | Only the first part has a signature. Refusing the others would refuse a path that opens |
+| A source that no step matches raises `FormatDetectionError`. A non-blocking stream with no data yet raises `BlockingIOError` | "Not an archive" is a final answer, and "no data yet" is not |
+| **`FormatPolicy.providers` keeps a barred plugin's code from running** during detection, and its format is not reported. A format that `only=` or `exclude=` refuses is still reported, and the open refuses it | A service lists whose code may run. A caller who refuses a format still wants to be told what the file is |
+
+### What it costs and what it left out
 
 | Guarantee | Why |
 | --- | --- |
@@ -75,8 +104,10 @@ here. Everything else on this page describes how detection works today and may c
 | **Each field is an upper limit on the work it names**, plus the small fixed reads §4.1 names. `max_decode_output` bounds only the search for a TAR inside a compressed file; what another trial decode produces is bounded by fixed sizes (§4.1). When a call follows a self-extractor to its split volume, both files are detected, each under the full budget | A caller sizes the budget for its slowest store or its most hostile input. A limit that some step ignored would be no limit |
 | `BALANCED` is the default. `FAST` scans and decodes less, and `THOROUGH` checks a decoder's answer against more of the source. No preset searches a whole source, and detection never copies a pipe to disk | The three names cover the choice callers have without setting seven numbers. The cost of asking "what is this?" must not grow with the size of the file |
 | **A smaller budget can give a weaker answer, and the answer says so.** `FormatInfo.unavailable_tiers` lists each step that was skipped or cut short, with a reason. `BUDGET_EXHAUSTED`: a larger budget may change the answer. `CAPABILITY_UNAVAILABLE`: the step could not run here. A source that can seek, or a missing optional package, may change that; some inputs no decoder here can try, and then nothing does. `NOT_ENABLED_BY_POLICY`: a setting turns the step off, and the search is complete for what the settings ask. An empty list means nothing was skipped | This is what a caller branches on: whether to try again with more budget or a local copy, or to take the answer as final. Example: a `.tar.bz2` whose first block is larger than `FAST` decodes is reported as plain bzip2, with the budget named as the reason |
+| When no step matches, `FormatDetectionError.unavailable_tiers` holds the same list, from `detect_format`, `open_archive` and `open_stream`. It is empty when a format was detected and the call cannot use it. A content probe whose package is missing or turned off is not on it: that probe answers no | "This is no archive" and "the search stopped early" call for different next steps |
 | Branch on the `reason`, not on the `tier` name: the set of steps is open | A new detection step must not break a caller |
 | Two `FormatInfo` that differ only in `cost_receipt` and `unavailable_tiers` compare equal, and neither field shows in `repr` | Equality is about what the file is, not what it took to find out |
+| **A trial decode stays within `DecoderLimits.max_decoder_memory`.** When the limit stops one, the answer is "cannot tell", not "not this format": `DETECTION_DECODER_LIMITED` names the limit, and `unavailable_tiers` lists the step | Otherwise a file could make detection reserve the memory that the caller forbade for reading |
 | A budget field that is not a non-negative `int` raises `ArchiveyUsageError` naming the field | A wrong limit found at construction is cheaper than one that silently bounds nothing |
 
 `FormatInfo.cost_receipt` is always filled by detection and covers the whole call. Its
@@ -157,6 +188,16 @@ A near match is final, with one exception. A bzip2 or xz header can be the first
 a UDIF image, and the trailer step outranks those two hits (§2.4). Everything else the
 later steps could offer is weaker evidence than an exact magic at its specified offset.
 
+**A longer signature is tried before a shorter one it starts with.** So a `.deb`
+(`!<arch>\n`, then `debian-binary`) is DEB and not AR, whatever order the table lists
+the two in. That reordering covers the built-in signatures only.
+
+**A plugin's signature is tried later**, after the trailer step and before the
+self-checking headers. Every built-in signature, self-extractor and end-of-file marker
+has declined by then, which is what keeps a plugin from taking over a file archivey
+already reads. The cost is that a plugin's format is decided only after the far window
+and the trailer have been read.
+
 The weak point is length: some magics are two bytes (gzip `1f 8b`, unix-compress `1f 9d`).
 Two bytes at offset 0 are reported `CERTAIN`, and a file that is only those two bytes fails
 at open with `TruncatedError`. §5 lists it.
@@ -166,10 +207,11 @@ at open with `TruncatedError`. §5 lists it.
 This step runs only when the first bytes carry a cue (`MZ`, ELF, a Mach-O header that
 parses, or `#!`). It searches up to 2 MiB for a ZIP, 7z or RAR needle, and a hit counts
 only once that format's validator passes it. The validator judges the candidate's whole
-header, which may run past the window end (§4.1). RAR and 7z may each have 256 candidates
-rejected, the cap their parsers' own scans stop at. Past that, the scan stops searching for
-that format's needles, so its later candidates are not judged, and it records `sfx_scan` as
-*budget exhausted* even when it answers. ZIP has no cap: the ZIP reader finds the end of
+header, which may run past the window end (§4.1). Each format whose own parser scans
+(RAR, 7z, LHA, ARJ and CAB; `stub_parser_scans`) may have 256 candidates rejected, the cap
+its parser stops at. Past that, the scan stops searching for that format's needles, so
+its later candidates are not judged, and it records `sfx_scan` as *budget exhausted*
+even when it answers. ZIP has no cap: the ZIP reader finds the end of
 central directory from the tail and runs no scan, so a cap would refuse a file that
 `format=ZIP` opens. A window carpeted with ZIP decoys therefore pays one validation per
 decoy ([`prefixed-archives.md`](prefixed-archives.md) §7). The cue decides only whether to
@@ -187,8 +229,7 @@ scan cannot stop at the short hit's own end: a decoy inside the stub ends before
 payload starts, so that bound would open the decoy. A 7z SFX with data after the archive
 (an Authenticode signature, for example) therefore reads the whole window to detect, the
 same as a miss. The cost stays inside `max_scan_bytes` plus the validator allowance of
-§4.1. A tighter bound for PE stubs, the end of the stub's last section, is in
-[`IDEAS.md`](../IDEAS.md).
+§4.1.
 
 ### 2.3 Far magic
 
@@ -230,13 +271,14 @@ the source is 512 bytes or more, the receipt records `trailer` as
 `CAPABILITY_UNAVAILABLE`; a shorter source records nothing, as it has no block to
 miss. When the length is unknown the
 far-magic step has already read its window, so an image that fits in that window is
-refused: the block is in the prefix. A longer zlib-first image still opens as zlib. A
+detected as `DMG`, since the block is in the prefix, and the open then refuses the pipe
+(`StreamNotSeekableError`). A longer zlib-first image still opens as zlib. A
 source shorter than 512 bytes skips the read too.
 
-A hit is `DMG` / `CERTAIN` / `magic`. Nothing reads the image. `open_archive` raises
-`UnsupportedFeatureError` naming UDIF. `format_availability` reports `NONE` with an
-empty `missing`: there is nothing to install. The `.dmg` suffix is not registered, so a
-zip with that name stays a zip.
+A hit is `DMG` / `CERTAIN` / `magic`, and [`formats/dmg.md`](../formats/dmg.md) is the
+reader. Encrypted images have signatures of their own (`encrcdsa` at the start,
+`cdsaencr` at the end). The `.dmg` suffix is not registered, so a ZIP with that name
+stays a ZIP, and a raw disk image with that name is judged by its own bytes.
 
 The step is not the ZIP tail probe, which runs only behind a PE and is part of the SFX
 step. It looks at one fixed block for one signature. A ZIP
@@ -317,12 +359,12 @@ guard is on [`formats/single-file.md`](../formats/single-file.md) §2.1.
   both accept. A scan of a backup drive found 437 files claimed as Brotli, all but two of
   which failed to decode. OLE files were among them, but they were not counted separately,
   and the scan did not record what the two that decoded were. Brotli's own framing cannot
-  reject these files, and the spec forbids a threshold there; the LZMA Alone probe now
-  refuses a zero run after its header, so for it the signature is defence in depth. An
-  eight-byte signature is as
-  specific as archive magic. The signature also turns off the SFX scan (§2.2): an OLE file
-  is not a stub, and a ZIP stored inside a document is not the document's payload. With no
-  extension, the error names the signature, as it names a `STRONG` cue.
+  reject these files, and a threshold there would cost real streams (Guarantees); the
+  LZMA Alone probe now refuses a zero run after its header, so for it the signature is
+  defence in depth. An eight-byte signature is as specific as archive magic. The
+  signature also turns off the SFX scan (§2.2): an OLE file is not a stub, and a ZIP
+  stored inside a document is not the document's payload. With no extension, the error
+  names the signature, as it names a `STRONG` cue.
 - **Framing that the source cannot hold is rejected** when the source length is known.
   This check is the Brotli probe's own, on [`formats/brotli.md`](../formats/brotli.md).
 
@@ -423,9 +465,11 @@ reported as `GZ` because no `ustar` was found) is agreement, not a conflict, and
 
 An explicit `format=` skips detection, so it never produces a conflict. The detection
 inside `format=` stub checks and inside the empty-listing rescan runs under
-`probe_config(config)`: the library default config with the caller's budget. Those
-detections are internal, so their diagnostics must not reach the caller's `on_diagnostic`,
-and a `STRICT` policy must not raise inside them.
+`probe_config(config)`: the library default config with the caller's detection settings
+(`detection_budget`, `always_probe_content`, `process_isolation`, `formats`,
+`discover_volumes` and `decoder_limits`). So a plugin that the caller turned off runs no
+code there either. Those detections are internal, so their diagnostics must not reach
+the caller's `on_diagnostic`, and a `STRICT` policy must not raise inside them.
 
 ## 4. Cost and source kinds
 
@@ -441,6 +485,7 @@ name common settings:
 | `max_scan_bytes` | 2 MiB | 256 KiB | 2 MiB |
 | `max_decode_input` / `max_decode_output` | 1 MiB | 64 KiB | 1 MiB |
 | `completion_window_bytes` | 64 KiB | off | 1 MiB |
+| `max_probe_forward_bytes` | 0 | 0 | 1 MiB |
 
 **The budget is set in one place, `ArchiveyConfig.detection_budget`.** `detect_format`,
 `open_archive` and `open_stream` read it from there. With a second way to set it, such as a
@@ -650,7 +695,7 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 | `confidence` grades evidence only; `format_unconfirmed` keys on corroboration | A grade chosen to steer an exception stops being a grade (§3.2) | Stamping on `GUESS` |
 | Extension-only read failures are stamped too | A filename is weaker evidence than a probe, so it gets at least the same warning | Stamping probe hits only |
 | `confidence` provisional, `detected_by` an open set | Lets a later release grade more finely or add a step without breaking callers | Freezing the grades and values in 0.2.0; renaming `sfx_scan` to `prefixed_scan` |
-| A short 7z hit keeps the scan going to the end of the window | The short hit's own end would stop before a real payload that follows a decoy | Stopping at the first hit; bounding at the PE overlay now (an idea in [`IDEAS.md`](../IDEAS.md)) |
+| A short 7z hit keeps the scan going to the end of the window | The short hit's own end would stop before a real payload that follows a decoy | Stopping at the first hit; a tighter bound when the overlay start holds no archive (a `7zS` config block before it, or a stub whose layout does not parse), for which nobody has shown a need |
 | The reader keeps the `FormatInfo` its open detected (`reader.format_info`) | `archivey info` prints it instead of detecting a second time, and a second detection could differ from the first | Detecting again in the CLI |
 | Content probes run only for a name that claims the format, unless `always_probe_content` is set; `open_stream` always probes | On a nameless source a probe is the only evidence, and the backup scan found it wrong more often than right outside git objects (§2.6). Fixing one false-positive shape at a time (an OLE veto, the libmagic sweep) does not end the class | Probes on by default with more vetoes; probes off with no extension exception, which would lose the `.br`-holds-a-tar check |
 | Internal detections run under `probe_config(config)` | They spend what the caller allowed, but their diagnostics are not the caller's | Passing the caller's config through |
@@ -668,9 +713,9 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 
 ```bash
 ./scripts/test.sh tests/test_detection.py tests/test_detection_workspace.py \
-    tests/test_probe_completeness_gate.py tests/test_probe_provenance_unconfirmed.py \
-    tests/test_sfx.py tests/test_sfx_scan.py tests/test_brotli_framing_gate.py \
-    tests/test_udif.py tests/test_cli.py::test_info_detects_once \
+    packages/archivey-compressors/tests/test_probe_completeness_gate.py tests/test_probe_provenance_unconfirmed.py \
+    tests/test_sfx.py tests/test_sfx_scan.py packages/archivey-compressors/tests/test_brotli_framing_gate.py \
+    packages/archivey-dmg/tests/test_udif.py tests/test_cli.py::test_info_detects_once \
     tests/test_tar_header_check.py
 ```
 
@@ -703,8 +748,6 @@ To see what a detection spent, print `info.cost_receipt` and `info.unavailable_t
 
 ## 9. References
 
-- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) (the step
-  order, the tie rule, the probe guards, provenance)
 - User docs: `docs/formats.md` §Detection
 - Decided against: `openspec/changes/archive/2026-09-25-detection-evidence-ledger/`
 - Related pages: [`prefixed-archives.md`](prefixed-archives.md) ·

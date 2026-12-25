@@ -242,7 +242,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A backward seek re-decodes from the start | **format** | No restart points |
 | From a pipe, bytes after a Brotli stream are `CorruptionError` with the `brotli` package | **library** | Telling them from damage needs a second read of the source (§2.3). archivey-speedups' kernel finds the end |
 | A flip near the end can read as a shorter stream plus trailing data | **format** | No checksum, and the damaged bytes may form a valid end (§2.3) |
-| No Brotli support without `[recommended]` or archivey-speedups, and no detection either | **archivey** | The probe needs the decoder |
+| No Brotli support without `archivey-compressors` and one of `brotli` and archivey-speedups, and no detection by content either | **archivey** | The probe needs the decoder |
 
 ## 6. Decisions
 
@@ -282,7 +282,7 @@ the correction. Revisit this policy only with measured work and accuracy costs.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_brotli_framing_gate.py tests/test_probe_completeness_gate.py \
+./scripts/test.sh packages/archivey-compressors/tests/test_brotli_framing_gate.py packages/archivey-compressors/tests/test_probe_completeness_gate.py \
     tests/test_codecs.py tests/test_detection.py tests/test_single_file.py -k "brotli or br_ or chain or completeness or guess"
 ```
 
@@ -310,9 +310,9 @@ the reference for the meta-block header parser.
 - Investigation: [`brotli-content-probe-results.md`](../investigations/brotli-content-probe-results.md)
 - Registers: [`threat-model.md`](../threat-model.md) O10, O11
 - Decisions: [`library-analysis.md`](../library-analysis.md) §brotli
-- Code: `internal/streams/codecs/` (`brotli_codec.py`: `BrotliHandler`,
-  `BrotliDecompressor`, `probe_brotli`; `brotli_framing.py`; `brotli_worker.py`), on
-  public names only (it leaves core with the compressors package); `ProbeContext` in
-  `internal/codec_adapter.py` (`probe_context`)
+- Code: `packages/archivey-compressors/src/archivey_compressors/` (`brotli_codec.py`:
+  `BrotliHandler`, `BrotliDecompressor`, `probe_brotli`; `brotli_framing.py`;
+  `brotli_worker.py`), on public names only (it leaves core with the compressors
+  package); `ProbeContext` in `internal/codec_adapter.py` (`probe_context`)
 - Handbook: [`single-file.md`](single-file.md) · [`xz.md`](xz.md) (the LZMA Alone probe) ·
   [`tar.md`](tar.md)

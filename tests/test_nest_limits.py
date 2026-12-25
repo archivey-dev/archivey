@@ -38,7 +38,7 @@ from archivey.internal.nesting import (
     NestAccount,
     NestDraws,
 )
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_for
 from tests.streams_util import NonSeekableBytesIO
 
 _MEMBER = 100_000
@@ -648,6 +648,7 @@ def _open_pipe(data: bytes, budget: _Nest) -> archivey.ArchiveReader:
     return budget.open(NonSeekableBytesIO(data), pipe=True)
 
 
+@requires("archivey_package_formats")
 def test_a_cab_folder_draws_the_members_it_decodes_past() -> None:
     from tests.cab_util import CabFile, CabFolder, write_cab
 
@@ -693,8 +694,9 @@ def test_a_plugin_layer_draws_the_members_it_decodes_past(
     assert 3 * _MEMBER <= budget.decoded_bytes < 4 * _MEMBER
 
 
+@requires("archivey_package_formats")
 def test_an_outer_compressed_cpio_draws_the_members_it_decodes_past() -> None:
-    from tests.test_cpio import _newc
+    from tests.cpio_samples import newc as _newc
 
     raw = _newc(
         *((f"f{i}".encode(), 0o100644, i + 1, 1, b"c" * _MEMBER) for i in range(3))
@@ -736,11 +738,12 @@ def test_a_tar_gz_on_a_pipe_stops_one_byte_past_the_budget(pipe: bool) -> None:
     assert budget.decoded_bytes == 20_001
 
 
+@requires("archivey_package_formats")
 def test_members_held_before_they_are_listed_draw_as_they_are_held() -> None:
     """A newc archive holds each hard-link placeholder until the trailer: the nest
     refuses the one past its cap when it is held, not after all are. The child's own
     config lifts its per-reader cap, which cannot loosen the nest's."""
-    from tests.test_cpio import _newc
+    from tests.cpio_samples import newc as _newc
 
     raw = _newc(*((f"f{i}".encode(), 0o100644, i + 1, 2, b"") for i in range(40)))
     budget = _Nest(max_members=5)
@@ -816,7 +819,7 @@ def test_a_reader_opened_without_parent_starts_its_own_nest() -> None:
     assert budget.decoded_bytes == _MEMBER
 
 
-# --- Joining a nest (archive-reading, "A reader opened inside another joins its nest")
+# --- Joining a nest (`dev-docs/topics/nested-archives.md`, "Opening")
 
 
 def _payload(size: int, zeros_per_byte: int, seed: int = 1) -> bytes:
@@ -983,7 +986,7 @@ def test_extraction_limits_stay_per_call(tmp_path) -> None:
             child.extract_all(tmp_path / "c2", limits=ok)
 
 
-# --- The nest ratio (archive-reading, "Limits apply per nest", Ratio) ---------------
+# --- The nest ratio (`dev-docs/topics/nested-archives.md`, "Limits") ---------------
 
 _RATIO = ArchiveyConfig(
     decoder_limits=DecoderLimits(max_ratio=100, ratio_activation_threshold=64 * 1024)
@@ -1104,8 +1107,9 @@ def test_rereads_add_nothing_to_the_nest_ratio() -> None:
         assert parent._nest._mark == mark  # type: ignore[attr-defined]
 
 
+@requires("archivey_package_formats")
 def test_a_deb_inner_tar_adds_nothing_to_the_nest_ratio() -> None:
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     payload = _payload(8 << 20, 9000)
     deb = _deb(data=[("./", None), ("./big", payload)], data_kind="gz")
@@ -1190,7 +1194,7 @@ def _pkg_of(payloads: int, size: int) -> bytes:
 def _deb_of(size: int) -> bytes:
     """A ``.deb`` whose control and data tars are gzip-compressed, each holding one
     file of ``size`` zero bytes."""
-    from tests.test_deb import _ar, _tar
+    from tests.deb_samples import ar as _ar, tar_of as _tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
@@ -1202,7 +1206,7 @@ def _deb_of(size: int) -> bytes:
 def _deb_of_headers(count: int) -> bytes:
     """A ``.deb`` whose control and data tars each hold ``count`` empty files: what
     their listings decode is the tar headers, which the inner readers decode."""
-    from tests.test_deb import CONTROL, _ar, _tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _tar
 
     control = [("./control", CONTROL)] + [(f"./c{i}", b"") for i in range(count)]
     data = [(f"./usr/f{i}", b"") for i in range(count)]
@@ -1217,9 +1221,13 @@ def _decode_capped(cap: int) -> ArchiveyConfig:
     return ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     "data",
-    [_pkg_of(4, 400_000), _deb_of_headers(1_200)],
+    [
+        pytest.param(_pkg_of(4, 400_000), marks=requires("archivey_package_formats")),
+        _deb_of_headers(1_200),
+    ],
     ids=["pkg", "deb"],
 )
 def test_one_listing_charges_what_its_nested_readers_decode(data: bytes) -> None:
@@ -1236,10 +1244,15 @@ def test_one_listing_charges_what_its_nested_readers_decode(data: bytes) -> None
         r.members()
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     ("data", "names"),
     [
-        (_pkg_of(2, 400_000), ["a0.pkg/Payload/f0", "a1.pkg/Payload/f1"]),
+        pytest.param(
+            _pkg_of(2, 400_000),
+            ["a0.pkg/Payload/f0", "a1.pkg/Payload/f1"],
+            marks=requires("archivey_package_formats"),
+        ),
         (_deb_of(400_000), ["DEBIAN/control", "usr/f"]),
     ],
     ids=["pkg", "deb"],
@@ -1260,6 +1273,7 @@ def test_reading_members_again_after_the_listing_does_not_charge_it(
                 assert reader.read(name) == bytes(400_000)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("size", [1_000, 400_000], ids=["small", "large"])
 def test_a_nested_member_drained_by_the_outer_walk_is_charged_once(size: int) -> None:
     """A ``.deb``'s tars decode their files' data once: inside the inner listing step
@@ -1270,7 +1284,7 @@ def test_a_nested_member_drained_by_the_outer_walk_is_charged_once(size: int) ->
     with archivey.open_archive(io.BytesIO(data)) as reader:
         tars = [m for m in reader.members() if m.is_file]
     assert len(tars) == 2
-    from tests.test_deb import _tar
+    from tests.deb_samples import tar_of as _tar
 
     decoded = 2 * len(_tar([("./usr/f", bytes(size))]))
     with archivey.open_archive(

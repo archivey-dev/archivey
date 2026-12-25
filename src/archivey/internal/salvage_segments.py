@@ -1,5 +1,5 @@
 """The later stream segments of a salvage walk over a damaged compressed archive
-(salvage step 6, ``openspec/changes/salvage-stream-segments``).
+(salvage step 6, ``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
 
 A random-access walk over an archive inside a compression stream (a ``.tar.bz2``, a
 ``.cpio.xz``) reads the decoded stream through a :class:`SegmentedStream`: segment 1
@@ -25,7 +25,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.internal.salvage import ARCHIVE_LAYER
+from archivey.config import SalvageLimits
+from archivey.exceptions import CorruptionError
+from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+from archivey.internal.salvage import (
+    ARCHIVE_LAYER,
+    QuietSalvageState,
+    search_forward,
+)
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.segmented import (
     SEGMENT_SPAN,
     SegmentedStream,
@@ -46,6 +54,7 @@ if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.bomb_tracker import ReadRatioTally
     from archivey.internal.config import StreamConfig
+    from archivey.internal.salvage import HeaderSearch, SalvageState
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.codecs.segments import StreamSegment
     from archivey.types import MemberStreams
@@ -56,6 +65,15 @@ if TYPE_CHECKING:
 # about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
 # of many tiny segments cannot grow memory the listing limits do not see.
 SEGMENT_BYTES = 32 << 10
+# The most one read of :meth:`SalvageSegments.confirm_hint` decodes on the way to a
+# header.
+_PROBE_STEP = 1 << 20
+# And the most it keeps of what follows the first header: a format's walk reads up
+# to 64 KiB at once. Each hint replaces what the one before kept.
+_KEPT_BYTES = 64 << 10
+# And of what precedes the second one: the padding after the member's data, which a
+# walk reads on its own (CPIO's 3 bytes at most, AR's 1).
+_KEPT_PADDING = 16
 
 
 # The compression formats whose decoders hand out bytes before the check of the unit
@@ -70,9 +88,9 @@ _INEXACT_COUNTS = frozenset(
         StreamFormat.LZIP,
         StreamFormat.LZMA_ALONE,
         StreamFormat.ZSTD,
-        StreamFormat.LZ4,
-        StreamFormat.BROTLI,
-        StreamFormat.UNIX_COMPRESS,
+        StreamFormat("lz4"),
+        StreamFormat("br"),
+        StreamFormat("Z"),
     }
 )
 
@@ -81,7 +99,8 @@ def counts_exactly(stream_format: object) -> bool:
     """Whether every byte ``stream_format``'s decoder hands out stands at its own
     offset in the decoded stream, whatever the damage. Where it does not, a container's
     headers after damage may lie at any offset, so a salvage walk searches every byte
-    (design §5 of ``openspec/changes/salvage-stream-segments``, "the phase")."""
+    (design §5 of ``openspec/changes/archive/2026-12-23-salvage-stream-segments``,
+    "the phase")."""
     return stream_format not in _INEXACT_COUNTS
 
 
@@ -220,8 +239,7 @@ class SalvageSegments:
         """The segments of ``stream``, the decoded bytes of ``reader``'s own codec
         stream, in salvage mode on a seekable source whose codec has a segment search
         (gzip, lzip, zstd, LZ4, bzip2, xz). ``None`` otherwise: the walk reads
-        ``stream`` as without
-        segments."""
+        ``stream`` as without segments."""
         from archivey.internal.streams.codecs import codec_for_stream_format
 
         if not reader._salvage_mode.enabled or not source.seekable():
@@ -320,6 +338,126 @@ class SalvageSegments:
         decoded = open_segment(self._codec, view, segment, config, repeat_verdict=False)
         stream = reader._codec_stage(decoded, tally=tally, key=segment.number)
         return segments.mount(segment, stream)
+
+    def confirm_hint(
+        self, expected: int, origin: int, search: HeaderSearch, state: SalvageState
+    ) -> None:
+        """Make the decoded start of the segment just mounted at ``origin`` known, when
+        the search only had a hint of it and the archive's headers bear the hint out
+        (design §4): the header the walk expected at ``expected`` when codec damage
+        ended the segment before passes ``search``'s check where the hint puts it, and
+        so does the one after its data, or the archive's end mark. A header at the
+        hinted place alone may lie inside a member's data. And no header passes before
+        it in the segment: a hint too far by whole members stands at a header too, and
+        going on there would skip the members before it (:meth:`_header_before`).
+
+        The look decodes ahead to the second header. The walk then comes back for both,
+        so they stay in memory (:meth:`SegmentedStream.remember`), with what follows the
+        first one: a long name, or the records of an extended header. Only a hint the
+        look does not confirm makes the walk decode again, from the segment's first byte
+        to where the look stopped, and so does a read of that first member's data.
+
+        Sizes in the archive say how far the look goes, so what it decodes counts
+        against ``SalvageLimits.max_search_bytes`` in ``state``, the walk's search
+        state, and it goes nowhere that would take more than is left: the hint then
+        stays a hint, and the search runs with the budget it has."""
+        number, segment = self.segment(origin)
+        if (
+            segment is None
+            or segment.decoded_start is not None
+            or segment.decoded_hint is None
+            or search.next_header is None
+            or expected >= origin
+        ):
+            return
+        before = self.segment(expected)[1]
+        if before is not None and before.decoded_start is None:
+            return
+        at = expected - self.space_origin(expected) - segment.decoded_hint
+        if not 0 <= at < SEGMENT_SPAN:
+            return
+        left = state.remaining_bytes()
+        most = SEGMENT_SPAN if left is None else min(SEGMENT_SPAN, left)
+        if at + search.max_header_size > most:
+            return
+        stream = self.stream
+        position = stream.tell()
+        stream.seek(origin)
+        try:
+            if self._header_before(origin, at, search):
+                return
+            header = self._read_on(origin + at, search.max_header_size)
+            if search.find_header(header, 0, 1) != 0:
+                return
+            gap = search.next_header(header)
+            if gap is None or at + gap + search.max_header_size > most:
+                return
+            # What the walk may read after the first header, up to the second.
+            rest = min(gap, _KEPT_BYTES) - len(header)
+            header += read_view_at(stream, max(0, rest))
+            lead = min(gap, _KEPT_PADDING)
+            second = origin + at + gap - lead
+            ahead = self._read_on(second, lead + search.max_header_size)
+            after = ahead[lead:]
+        except AlwaysStopResourceLimitError:
+            return
+        except CorruptionError as exc:
+            if from_source_callback(exc) or self.failed(exc) is None:
+                raise
+            return
+        finally:
+            state.spend(stream.tell() - origin)
+            # The walk keeps its own count of where the stream stands.
+            stream.seek(position)
+        if search.find_header(after, 0, 1) == 0 or after == search.end_mark:
+            stream.set_decoded_start(number, segment.decoded_hint)
+            stream.remember([(origin + at, header), (second, ahead)])
+
+    def _header_before(self, origin: int, at: int, search: HeaderSearch) -> bool:
+        """Whether the search the walk would run from ``origin``, at every byte, finds
+        a header that ends before ``origin + at``. The header there then is not the
+        first one after the lost bytes, or it follows an archive stored in a member's
+        data, which the search lists too. It charges and records nothing: the caller
+        charges what the look decodes."""
+        reader = self._reader
+        stream = self.stream
+        quiet = QuietSalvageState(
+            requested=True,
+            enabled=True,
+            limits=SalvageLimits(),
+            collector=reader._diagnostics_collector,
+            archive_name=None,
+            format_name="",
+        )
+        # Offsets that put the hinted header at a multiple of the step: a search at
+        # every byte may look for some headers only there (``find_header_at``).
+        shift = -at % search.step
+
+        def read(offset: int, size: int) -> bytes:
+            stream.seek(origin + offset - shift)
+            return read_view_at(stream, size)
+
+        found = search_forward(
+            quiet,
+            read,
+            search.unaligned or search,
+            start=shift,
+            end=shift + at,
+            base=shift,
+        ).found
+        return found is not None
+
+    def _read_on(self, offset: int, size: int) -> bytes:
+        """``size`` bytes of the segments' stream at ``offset``, decoding up to it when
+        it lies past what the stream has read: a seek to an offset a size field gave
+        would be charged without a decode. Fewer bytes where the segment ends."""
+        stream = self.stream
+        if offset < stream.tell():
+            stream.seek(offset)
+        while (left := offset - stream.tell()) > 0:
+            if not read_blocking(stream, min(left, _PROBE_STEP)):
+                return b""
+        return read_view_at(stream, size)
 
     def forget(self) -> None:
         """Before a walk started over: unmount the later segments the last walk

@@ -23,7 +23,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from tests.conftest import has_binary
+from tests.conftest import has_binary, requires_for
 
 try:
     import pycdlib  # noqa: F401
@@ -187,6 +187,7 @@ _PARAMS.append(
 )
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(("builder", "expected"), _PARAMS)
 def test_cost_receipt_per_format(
     tmp_path: Path,

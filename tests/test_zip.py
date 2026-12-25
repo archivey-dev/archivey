@@ -1574,10 +1574,11 @@ def test_concurrent_open_members_interleaved_stream_source(simple_zip: Path) -> 
 
 
 def test_read_after_source_close_raises_typed_error() -> None:
-    # archive-reading "fail loudly" scenario: once the caller's source stream is closed,
-    # reading a still-open member stream surfaces a typed error at the reader boundary —
-    # not a raw ValueError, and not a misleading CorruptionError. The member must exceed
-    # ZipExtFile's read-ahead so the second read actually touches the closed source.
+    # `dev-docs/topics/reading-members.md`, "Opening": once the caller's source stream
+    # is closed, reading a still-open member stream surfaces a typed error at the reader
+    # boundary — not a raw ValueError, and not a misleading CorruptionError. The member
+    # must exceed ZipExtFile's read-ahead so the second read actually touches the closed
+    # source.
     payload = bytes(range(256)) * 1024  # 256 KiB, incompressible-ish and > read-ahead
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -1799,7 +1800,7 @@ def test_an_overlapping_entry_fails_alone_under_strict_and_continue(
     tmp_path: Path,
 ) -> None:
     # The overlap refusal is a per-member CorruptionError, not the always-stop
-    # DiagnosticRaisedError a STRICT name report would raise, so OnError.CONTINUE
+    # DiagnosticRaisedError a STRICT name report would raise, so OnProblem.CONTINUE
     # extracts the members around it.
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     data = _second_entry_over_the_first_header()
@@ -2552,22 +2553,6 @@ def test_a_flag_overridden_name_collides_as_a_duplicate(
     assert [d.code for d in second.diagnostics][-1:] == [
         DiagnosticCode.MEMBER_NAME_DUPLICATE
     ]
-
-
-def test_the_deprecated_encoding_argument_replaces_the_configured_fallback() -> None:
-    # 0xE9 alone is not valid UTF-8: encoding= decodes it, ahead of the config's
-    # fallback, and the report names the codec it used.
-    data = _stored_zip(b"caf\xe9.txt", utf8_flag=False)
-    cfg = ArchiveyConfig(fallback_encoding="cp437")
-    with (
-        pytest.warns(DeprecationWarning),
-        open_archive(io.BytesIO(data), config=cfg, encoding="latin-1") as ar,
-    ):
-        (member,) = ar.members()
-    assert member.name == "café.txt"
-    assert member.raw_name == b"caf\xe9.txt"
-    (diag,) = member.diagnostics
-    assert diag.context.fallback_encoding == "latin-1"
 
 
 def test_explicit_encoding_escapes_bytes_it_cannot_decode() -> None:

@@ -63,8 +63,7 @@ with ArchiveyFileSystem(fsspec.open("s3://bucket/dataset.zip", anon=True)) as fs
 
 The archive can be an `OpenFile`, a URL, a local path or a binary file object, and `format`,
 `password`, `config` and `on_diagnostic` are those of `open_archive`, so a chained URL's options
-can carry each of them. `encoding` is deprecated since 0.6.0: pass
-`config=ArchiveyConfig(fallback_encoding=...)`. The file system opens the archive once and reads
+can carry each of them. The file system opens the archive once and reads
 it as the rest of this page describes. `fs.reader` is that `ArchiveReader`, and closing the file
 system, or leaving its `with` block, closes it. The file system is read-only: `fs.open` in a
 write or append mode raises `NotImplementedError`, while `"r"` opens a member as text. A member

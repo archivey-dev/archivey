@@ -65,11 +65,12 @@ NUMBERED_ENTRY_BYTES = 72
 # What one entry of a nested dict keyed by text retains beyond its key's and value's
 # bytes: the key's ``str`` object and the dict slot. Measured 70 to 93 bytes for
 # ``extra["tar.pax_headers"]`` entries with short keywords and empty values (CPython
-# 3.11, 100 to 350,000 entries, by how full the dict's table is). The archive-reading
-# spec sets this weight. Without it a PAX entry of a short keyword would weigh about 5
-# bytes against the 90 it keeps, and TAR gives each member that has PAX records of its
-# own a copy of the global ones, so a 2 MB archive of one large global header and 100
-# small members would keep 1.5 GB under the default 64 MiB cap.
+# 3.11, 100 to 350,000 entries, by how full the dict's table is).
+# `dev-docs/topics/limits.md` lists this weight. Without it a PAX entry of a short
+# keyword would weigh about 5 bytes against the 90 it keeps, and TAR gives each member
+# that has PAX records of its own a copy of the global ones, so a 2 MB archive of one
+# large global header and 100 small members would keep 1.5 GB under the default 64 MiB
+# cap.
 TEXT_ENTRY_BYTES = 96
 
 
@@ -668,7 +669,7 @@ class ListingDecodeCount:
         if what:
             detail += f"; {what} would decode {n} more"
         # Archive-wide like the nest's totals: nothing that skips one member's failure
-        # (``OnError.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
+        # (``OnProblem.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
         return own_refusal(
             AlwaysStopResourceLimitError(
                 f"Listing limit reached: max_decoded_bytes={self._cap} ({detail})"

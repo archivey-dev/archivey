@@ -33,6 +33,7 @@ from archivey.internal.backends.zip.parser import (
     CentralEntry,
     EndRecord,
     LocalHeader,
+    _local_sizes,
 )
 
 if TYPE_CHECKING:
@@ -81,6 +82,25 @@ def _local_header_confirms(
         ):
             return False
     return True
+
+
+def _local_sizes_differ(
+    header: LocalHeader, loc: _ZipLocator
+) -> tuple[int, int] | None:
+    """The sizes the local ``header`` gives, compressed first, when they differ from
+    the directory's and no data descriptor holds them (bit 3 clear); else ``None``.
+
+    Compared modulo 2**32, as :func:`_local_header_confirms` does: Archive Utility
+    stores a size past 4 GiB so, and the directory walk corrects its own copy."""
+    if header.flags & _ZIP_MASK_USE_DATA_DESCRIPTOR:
+        return None
+    local = _local_sizes(header.extra, header.compressed_size, header.file_size)
+    for local_size, central_size in zip(
+        local, (loc.compressed_size, loc.file_size), strict=True
+    ):
+        if local_size not in (central_size, central_size & 0xFFFFFFFF):
+            return local
+    return None
 
 
 def _shifted_bound(bounds: _DataBounds, listed: int, index: int, end: EndRecord) -> int:

@@ -163,10 +163,14 @@ def test_a_chained_url_takes_its_options_by_protocol_name(
     URL the options under its protocol name: a policy and a config reach the file
     system, and a refusal reaches ``on_diagnostic`` and the log."""
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
+    config = ArchiveyConfig(max_retained_diagnostic_references=0)
     with fsspec.open(
         f"archivey://etc/y::{hostile}",
-        archivey={"policy": "standard", "config": config},
+        archivey={
+            "policy": "standard",
+            "config": config,
+            "on_diagnostic": lambda d: seen.append(d.code),
+        },
     ) as f:
         assert f.read() == b"absolute"  # rerooted under STANDARD, refused under STRICT
     assert DiagnosticCode.MEMBER_PATH_REFUSED in seen
@@ -1401,8 +1405,9 @@ def test_a_build_overtaken_by_close_reports_no_more_refusals(
     and the listing raises the closed error, not a diagnostic."""
     memfs.pipe("/d/late-refusal.zip", _zip_bytes([("ok", b"x"), ("../up", b"y")]))
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
-    fs = ArchiveyFileSystem("memory://d/late-refusal.zip", config=config)
+    fs = ArchiveyFileSystem(
+        "memory://d/late-refusal.zip", on_diagnostic=lambda d: seen.append(d.code)
+    )
     real_view = fs._view
 
     def close_on_first(member: Any, *args: Any) -> Any:
@@ -1425,12 +1430,15 @@ def test_a_close_at_the_refusal_reports_nothing_and_raises_the_closed_error(
     memfs.pipe("/d/at-refusal.zip", _zip_bytes([("ok", b"x"), ("../up", b"y")]))
     seen: list[DiagnosticCode] = []
     config = ArchiveyConfig(
-        on_diagnostic=lambda d: seen.append(d.code),
         diagnostic_policy=DiagnosticPolicy(
             raise_on={DiagnosticCode.MEMBER_PATH_REFUSED}
         ),
     )
-    fs = ArchiveyFileSystem("memory://d/at-refusal.zip", config=config)
+    fs = ArchiveyFileSystem(
+        "memory://d/at-refusal.zip",
+        config=config,
+        on_diagnostic=lambda d: seen.append(d.code),
+    )
     real_view = fs._view
 
     def close_inside_view(member: Any, *args: Any) -> Any:
@@ -1456,12 +1464,15 @@ def test_a_close_during_a_refusal_raises_the_closed_error(memfs: Any) -> None:
             holder[0].close()
 
     config = ArchiveyConfig(
-        on_diagnostic=close_on_refusal,
         diagnostic_policy=DiagnosticPolicy(
             raise_on={DiagnosticCode.MEMBER_PATH_REFUSED}
         ),
     )
-    holder.append(ArchiveyFileSystem("memory://d/in-refusal.zip", config=config))
+    holder.append(
+        ArchiveyFileSystem(
+            "memory://d/in-refusal.zip", config=config, on_diagnostic=close_on_refusal
+        )
+    )
     with pytest.raises(ArchiveyUsageError):
         holder[0].ls("")
 
@@ -1515,7 +1526,7 @@ def test_a_callbacks_own_error_is_not_replaced_by_the_closed_error(memfs: Any) -
     holder.append(
         ArchiveyFileSystem(
             "memory://d/outer.zip",
-            config=ArchiveyConfig(on_diagnostic=close_then_list_inner),
+            on_diagnostic=close_then_list_inner,
         )
     )
     with pytest.raises(DiagnosticRaisedError) as caught:
@@ -1542,7 +1553,7 @@ def test_a_callbacks_own_raise_of_its_diagnostic_is_not_replaced(memfs: Any) -> 
     holder.append(
         ArchiveyFileSystem(
             "memory://d/own.zip",
-            config=ArchiveyConfig(on_diagnostic=close_then_raise),
+            on_diagnostic=close_then_raise,
         )
     )
     with pytest.raises(DiagnosticRaisedError) as caught:
@@ -1563,8 +1574,7 @@ def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collecte
         # Returns the reader's state, not the reader: the reader's config holds the
         # callback, which holds the file system.
         box: dict[str, ArchiveyFileSystem] = {}
-        config = ArchiveyConfig(on_diagnostic=lambda _d: box)
-        fs = ArchiveyFileSystem("memory://d/reading.zip", config=config)
+        fs = ArchiveyFileSystem("memory://d/reading.zip", on_diagnostic=lambda _d: box)
         box["fs"] = fs  # the callback now keeps the file system alive
         stream = fs.reader.open("a")
         reading, release = threading.Event(), threading.Event()
@@ -1606,8 +1616,7 @@ def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> N
 
     def make() -> weakref.ref[ArchiveyFileSystem]:
         box: dict[str, ArchiveyFileSystem] = {}
-        config = ArchiveyConfig(on_diagnostic=lambda _d: box)
-        fs = ArchiveyFileSystem("memory://d/cycle.zip", config=config)
+        fs = ArchiveyFileSystem("memory://d/cycle.zip", on_diagnostic=lambda _d: box)
         box["fs"] = fs  # the callback now keeps the file system alive
         fs.close()
         return weakref.ref(fs)
@@ -1705,8 +1714,7 @@ def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
 
     def make() -> weakref.ref[ArchiveyFileSystem]:
         box: dict[str, ArchiveyFileSystem] = {}
-        config = ArchiveyConfig(on_diagnostic=lambda _d: box)
-        fs = ArchiveyFileSystem("memory://d/late.zip", config=config)
+        fs = ArchiveyFileSystem("memory://d/late.zip", on_diagnostic=lambda _d: box)
         box["fs"] = fs  # the callback now keeps the file system alive
 
         def interrupt() -> None:  # lands after teardown completed, before the detach
