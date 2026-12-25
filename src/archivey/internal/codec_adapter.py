@@ -940,6 +940,7 @@ def probe_context(
     charge_decode: ProbeChargeDecode | None,
     isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
+    excluded: LibrariesOff,
 ) -> ProbeContext:
     """The :class:`~archivey.formats.ProbeContext` for one call of ``codec``'s probe
     on ``prefix``, from what detection hands :meth:`StreamCodec.content_probe`."""
@@ -969,6 +970,7 @@ def probe_context(
                     source_length=source_length,
                     isolation=isolation,
                     decoder_limits=decoder_limits,
+                    excluded=excluded,
                 )
             return window
         if isinstance(end, bool) or not isinstance(end, int) or end < 0:
@@ -990,6 +992,7 @@ def probe_context(
             charge_decode=charge_decode,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
 
     return _DetectionProbeContext(source_length, read, read_available, decodes)
@@ -1006,6 +1009,7 @@ def _decodes_to(
     charge_decode: ProbeChargeDecode | None,
     isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
+    excluded: LibrariesOff,
 ) -> bool | None:
     """``ProbeContext.decodes(end)``: whether the source's first ``end`` bytes decode
     as ``codec``, the stream free to run past them; ``None`` when the budget or the
@@ -1029,6 +1033,7 @@ def _decodes_to(
                 out_budget=end,
                 isolation=isolation,
                 decoder_limits=decoder_limits,
+                excluded=excluded,
             )
     if charge_decode is None:
         if end > PROBE_DECODE_MAX_END:
@@ -1046,6 +1051,7 @@ def _decodes_to(
         sample_bytes=len(data),
         isolation=isolation,
         decoder_limits=decoder_limits,
+        excluded=excluded,
     )
 
 
@@ -1057,7 +1063,8 @@ def handler_content_probe(
     A format plugin's probe wrapper (``format_adapter.prefix_probe``) does the work:
     one that raises or answers no verdict is no match, logged. A probe without a
     ``context`` parameter gets the peeked prefix only; one with it gets a
-    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`).
+    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`), whose decodes
+    use none of the packages in ``excluded``.
     """
     # Called with ``context=`` too, which ``ContentProbe`` (the registry's shape)
     # does not name.
@@ -1073,6 +1080,7 @@ def handler_content_probe(
         charge_decode: ProbeChargeDecode | None = None,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> DetectionConfidence:
         if not with_context:
             return check(prefix)
@@ -1091,6 +1099,7 @@ def handler_content_probe(
             charge_decode=charge_decode,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
         with source_errors_out():
             return check(prefix, context=context)
@@ -1561,15 +1570,19 @@ def _lazy_content_probe(
     importing = prefix_probe(import_probe)
 
     def content_probe(
-        self: StreamCodec, prefix: bytes, **kwargs: Any
+        self: StreamCodec,
+        prefix: bytes,
+        *,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
+        **kwargs: Any,
     ) -> DetectionConfidence:
-        if not self.available():
+        if not self.available(excluded):
             return DetectionConfidence.REJECTED
         if not made:
             importing(prefix)
         if not made:
             return DetectionConfidence.REJECTED
-        return made[0](self, prefix, **kwargs)
+        return made[0](self, prefix, excluded=excluded, **kwargs)
 
     return content_probe
 

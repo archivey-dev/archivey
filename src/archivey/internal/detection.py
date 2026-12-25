@@ -90,6 +90,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, cast
 
@@ -2194,17 +2195,28 @@ def _candidate_tables(
         # recorded in ``unavailable_tiers``: an excluded package reads as absent, and
         # with it absent the probe would run and answer no, which records nothing
         # either, so the two stay alike.
+        from archivey.internal.codec_adapter import PluginCodec
         from archivey.internal.streams.codecs import stream_codec_for_format
 
-        probes = [
-            (fmt, probe)
-            for fmt, probe in probes
-            if not registry.needs_excluded_package(fmt, excluded)
-            and (
-                fmt.stream is StreamFormat.UNCOMPRESSED
-                or not stream_codec_for_format(fmt.stream).excluded_by(excluded)
-            )
-        ]
+        kept: list[tuple[ArchiveFormat, ContentProbe]] = []
+        for fmt, probe in probes:
+            if registry.needs_excluded_package(fmt, excluded):
+                continue
+            if fmt.stream is not StreamFormat.UNCOMPRESSED:
+                codec = stream_codec_for_format(fmt.stream)
+                if codec.excluded_by(excluded):
+                    continue
+                if (
+                    isinstance(codec, PluginCodec)
+                    and fmt.container is ContainerFormat.RAW_STREAM
+                ):
+                    # It may have a second decoder (archivey-speedups, for Brotli),
+                    # which the policy can turn off on its own.
+                    # ``ContentProbe`` does not name ``excluded``: only these take it.
+                    takes_excluded = cast("Callable[..., ProbeVerdict]", probe)
+                    probe = partial(takes_excluded, excluded=excluded)
+            kept.append((fmt, probe))
+        probes = kept
     off_tiers = tuple(
         tier
         for tier, left_out in (
