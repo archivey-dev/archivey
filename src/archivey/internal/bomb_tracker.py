@@ -135,7 +135,7 @@ def refuse_past_archive_ratio(
 
 
 class AlwaysStopResourceLimitError(ResourceLimitError):
-    """A cumulative/global bomb guard: halts extraction even under ``OnError.CONTINUE``.
+    """A cumulative/global bomb guard: halts extraction even under ``OnProblem.CONTINUE``.
 
     A subclass of ``ResourceLimitError`` so callers catching that type (or
     ``ArchiveyError``) still catch it; the coordinator uses the type to distinguish it
@@ -210,7 +210,7 @@ class BombTracker:
 
         The caller passes the original member, not a filter copy, so
         ``compressed_size`` and any late-bound fields are accurate. The entry-count
-        guard, like the cumulative byte guard, halts even under ``OnError.CONTINUE``.
+        guard, like the cumulative byte guard, halts even under ``OnProblem.CONTINUE``.
         ``entry=False`` counts the output only: a member that the overwrite policy can
         still keep out is counted as an entry once it is let in (``count_entry``), and
         the hard-link fill reads an excluded source into names whose links were counted
@@ -329,7 +329,7 @@ class BombTracker:
         self._member_bytes += chunk_bytes
 
         # Per-member ratio: activates on THIS member's output; a per-member failure
-        # (skippable under OnError.CONTINUE).
+        # (skippable under OnProblem.CONTINUE).
         member = self._member
         compressed_size = member.compressed_size if member is not None else None
         if (

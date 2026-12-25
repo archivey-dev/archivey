@@ -7,7 +7,7 @@ value. An enum that does not subclass ``str`` stays a plain ``Enum``, and
 later a ``(str, Enum)`` base also renders as ``Class.NAME``, so the source scan
 rejects it.
 
-The ``StrEnum`` classes are ``HashAlgorithm``, ``DiagnosticCode``, ``AbortOn``,
+The ``StrEnum`` classes are ``HashAlgorithm``, ``DiagnosticCode``, ``OnProblem``,
 ``ExtractionStatus``, ``NameRewrite`` and ``LinkTargetNotFoundReason``.
 """
 
@@ -25,11 +25,9 @@ from archivey import DiagnosticCode
 from archivey.diagnostics import DiagnosticGroup
 from archivey.exceptions import LinkTargetNotFoundReason
 from archivey.types import (
-    AbortOn,
     ExtractionStatus,
     HashAlgorithm,
     NameRewrite,
-    OnBlocked,
     OnProblem,
 )
 
@@ -41,11 +39,9 @@ STR_VALUE_ENUMS: tuple[type[StrEnum], ...] = (
     HashAlgorithm,
     DiagnosticCode,
     DiagnosticGroup,
-    AbortOn,
     ExtractionStatus,
     NameRewrite,
     LinkTargetNotFoundReason,
-    OnBlocked,
     OnProblem,
 )
 

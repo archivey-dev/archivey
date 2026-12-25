@@ -31,11 +31,11 @@ from archivey import ExtractionPolicy, ResourceLimitError, open_archive
 from archivey.cli.exit_codes import EXIT_OK, EXIT_POLICY
 from archivey.cli.main import main
 from archivey.config import ExtractionLimits
-from archivey.exceptions import ExtractionError, NameCollisionError
+from archivey.exceptions import ExtractionError
 from archivey.internal import dry_run as dry_run_module
 from archivey.internal.windows_reparse import is_junction
 from archivey.terminal import display_path
-from archivey.types import AbortOn, ExtractionStatus, OverwritePolicy
+from archivey.types import ExtractionStatus, OverwritePolicy
 from tests.conftest import CPYTHON, case_sensitive
 from tests.create_adversarial import adversarial_archives
 from tests.extract_util import lock_directories_at_once, open_and_extract
@@ -44,13 +44,6 @@ from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runna
 _POLICIES = list(ExtractionPolicy)
 _TMP_NAME = re.compile(r"\.archivey-tmp-[^'\"/]+")
 _SINGLE_FILE_KEYS = {"gz", "gz-meta", "bz2", "xz", "zst", "lz4", "lz", "zz", "br"}
-
-
-# abort_on= is deprecated (0.6.0); its name events, which on_problem= has no value
-# for, keep working until 0.7.0. These tests pin them until then.
-_ABORT_ON_DEPRECATED = (
-    r"ignore:extract_all\((on_error|on_blocked|abort_on)=:DeprecationWarning"
-)
 
 
 @pytest.fixture(autouse=True)
@@ -1586,7 +1579,6 @@ def test_scratch_is_removed_when_its_tree_is_deeper_than_path_max(
     assert not root.exists()
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
 def test_scratch_is_removed_on_abort_and_the_message_names_dest(
     tmp_path: Path,
 ) -> None:
@@ -1594,11 +1586,9 @@ def test_scratch_is_removed_on_abort_and_the_message_names_dest(
     dest = tmp_path / "out"
     with (
         open_archive(io.BytesIO(blob)) as reader,
-        pytest.raises(NameCollisionError) as caught,
+        pytest.raises(ExtractionError) as caught,
     ):
-        reader.extract_all(
-            dest, abort_on=[AbortOn.NAME_COLLISION], dry_run=True, on_blocked="skip"
-        )
+        reader.extract_all(dest, overwrite="error", on_problem="stop", dry_run=True)
     assert display_path(dest / "A") in str(caught.value)
     assert "archivey-dry-run-" not in str(caught.value)
     _assert_nothing_left(tmp_path, dest)

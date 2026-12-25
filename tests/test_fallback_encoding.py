@@ -1,17 +1,13 @@
 """``ArchiveyConfig(fallback_encoding=)``: one name-encoding fallback for every format.
 
 The maintainer ruled on 2026-11-27 that the fallback lives in the config, for every
-format, replacing both ``open_archive(encoding=)`` and the ZIP-only
-``zip_unflagged_fallback_encoding``, which keep working through 0.6 with a
-``DeprecationWarning``.
+format, and that no opening call takes an encoding of its own.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import io
 import tarfile
-import warnings
 import zipfile
 
 import pytest
@@ -99,96 +95,21 @@ def test_a_nested_open_inherits_the_parents_fallback() -> None:
         assert [m.name for m in child.members()] == [_CP1252_NAME]
 
 
-def test_the_encoding_argument_warns_and_still_decides() -> None:
-    with pytest.warns(DeprecationWarning, match="fallback_encoding") as caught:
-        names = _names(_zip_with_name(_RAW), encoding="cp1252")
-    assert names == [_CP1252_NAME]
-    assert caught[0].filename == __file__
-
-
-def test_the_encoding_argument_replaces_the_config_fallback() -> None:
-    config = ArchiveyConfig(fallback_encoding="cp866")
-    with pytest.warns(DeprecationWarning):
-        names = _names(_zip_with_name(_RAW), encoding="cp1252", config=config)
-    assert names == [_CP1252_NAME]
-
-
-def test_the_zip_field_warns_and_moves_into_fallback_encoding() -> None:
-    with pytest.warns(DeprecationWarning, match="fallback_encoding") as caught:
-        config = ArchiveyConfig(zip_unflagged_fallback_encoding="cp1252")
-    assert caught[0].filename == __file__
-    assert config.fallback_encoding == "cp1252"
-    assert config.zip_unflagged_fallback_encoding is None
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        copy = dataclasses.replace(config, fallback_encoding="cp866")
-    assert copy.fallback_encoding == "cp866"
-
-
-def test_the_zip_field_beside_a_different_fallback_is_refused() -> None:
-    with (
-        pytest.warns(DeprecationWarning),
-        pytest.raises(ArchiveyUsageError, match="fallback_encoding"),
-    ):
-        ArchiveyConfig(
-            zip_unflagged_fallback_encoding="cp1252", fallback_encoding="cp866"
-        )
-
-
 def test_an_unknown_codec_is_refused() -> None:
     with pytest.raises(ArchiveyUsageError, match="fallback_encoding"):
         ArchiveyConfig(fallback_encoding="no-such-codec")
 
 
-def test_the_file_system_encoding_argument_warns(tmp_path) -> None:
+def test_the_file_system_refuses_an_encoding_argument(tmp_path) -> None:
+    """fsspec keeps any keyword a file system does not know, so without its own check
+    ``encoding=`` would be ignored and the names would read wrong."""
     pytest.importorskip("fsspec")
     from archivey.fsspec import ArchiveyFileSystem
 
     path = tmp_path / "a.zip"
     path.write_bytes(_zip_with_name(_RAW))
-    with pytest.warns(DeprecationWarning, match="fallback_encoding") as caught:
-        fs = ArchiveyFileSystem(str(path), encoding="cp1252")
-    try:
-        assert caught[0].filename == __file__
-        assert [m.name for m in fs.reader.members()] == [_CP1252_NAME]
-    finally:
-        fs.close()
-
-
-class _FalseyConfig(ArchiveyConfig):
-    """A valid config that tests false, so a truth test would drop it."""
-
-    def __bool__(self) -> bool:
-        return False
-
-
-def test_the_file_system_encoding_argument_keeps_the_callers_config(tmp_path) -> None:
-    pytest.importorskip("fsspec")
-    from archivey.fsspec import ArchiveyFileSystem
-
-    path = tmp_path / "a.zip"
-    path.write_bytes(_zip_with_name(_RAW))
-    config = _FalseyConfig(max_retained_diagnostic_references=7)
-    with pytest.warns(DeprecationWarning, match="fallback_encoding"):
-        fs = ArchiveyFileSystem(str(path), encoding="cp1252", config=config)
-    try:
-        used = fs.reader._config  # pyright: ignore[reportAttributeAccessIssue]
-        assert used.max_retained_diagnostic_references == 7
-        assert used.fallback_encoding == "cp1252"
-    finally:
-        fs.close()
-
-
-def test_the_file_system_encoding_argument_does_not_skip_the_config_check(
-    tmp_path,
-) -> None:
-    pytest.importorskip("fsspec")
-    from archivey.fsspec import ArchiveyFileSystem
-
-    path = tmp_path / "a.zip"
-    path.write_bytes(_zip_with_name(_RAW))
-    with pytest.raises(ArchiveyUsageError, match="config"):
-        ArchiveyFileSystem(str(path), encoding="cp1252", config={})  # type: ignore[arg-type]
+    with pytest.raises(ArchiveyUsageError, match="fallback_encoding"):
+        ArchiveyFileSystem(str(path), encoding="cp1252")
 
 
 def _ar_with_name(raw: bytes) -> bytes:

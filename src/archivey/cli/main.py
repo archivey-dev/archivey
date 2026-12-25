@@ -62,7 +62,7 @@ from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
 from archivey.exceptions import ArchiveyError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import AbortOn, OverwritePolicy
+from archivey.types import OverwritePolicy
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
@@ -316,7 +316,7 @@ def _cli_spelling(enum_cls: type[Enum]) -> Callable[[str], str]:
     """Build the ``type=`` fold that lets this CLI accept the library's spellings.
 
     argparse applies ``type=`` before checking ``choices=``, so this is what lets
-    ``--abort-on blocked_member`` through: the library takes either separator and any
+    ``--policy Standard`` through: the library takes either separator and any
     case, and the CLI should not be the narrower of the two.
 
     The fold applies **only when it lands on a real choice**. argparse quotes the
@@ -412,7 +412,6 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         policy=args.policy,
         overwrite=args.overwrite,
         stop_on_error=bool(args.stop_on_error),
-        abort_on=list(args.abort_on or ()),
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
     )
@@ -579,20 +578,6 @@ def _add_extract_verb(
         help=(
             "stop at the first member that fails or is refused "
             "(default: try every member, then report and exit non-zero)"
-        ),
-    )
-    p_extract.add_argument(
-        "--abort-on",
-        action="append",
-        choices=cli_choices(AbortOn),
-        type=_cli_spelling(AbortOn),
-        default=None,
-        metavar="EVENT",
-        dest="abort_on",
-        help=(
-            "deprecated, removed in 0.7.0: blocked-member is now --stop-on-error. "
-            "name-collision and name-sanitized still abort the extraction the first "
-            "time EVENT occurs; repeatable"
         ),
     )
     p_extract.add_argument(

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveMember, ArchiveyConfig, open_archive
+from archivey import ArchiveMember, open_archive
 from archivey.exceptions import (
     ArchiveyUsageError,
     LinkTargetNotFoundError,
@@ -215,8 +215,9 @@ def test_default_reader_callback_close_during_members_cancels_the_listing() -> N
             holder[0].close()
             closed_in_callback.append(True)
 
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    reader = open_archive(io.BytesIO(_zip_with_bidi_name()), config=config)
+    reader = open_archive(
+        io.BytesIO(_zip_with_bidi_name()), on_diagnostic=on_diagnostic
+    )
     assert isinstance(reader, BaseArchiveReader)
     holder.append(reader)
     with pytest.raises(ArchiveyUsageError, match=CLOSED):
@@ -248,8 +249,9 @@ def test_default_reader_callback_close_during_index_peek_cancels_the_drain() -> 
             holder[0].close()
             closed_in_callback.append(True)
 
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    reader = open_archive(io.BytesIO(_zip_with_a_duplicate_name()), config=config)
+    reader = open_archive(
+        io.BytesIO(_zip_with_a_duplicate_name()), on_diagnostic=on_diagnostic
+    )
     assert isinstance(reader, BaseArchiveReader)
     holder.append(reader)
     with pytest.raises(ArchiveyUsageError, match=CLOSED):
@@ -269,8 +271,9 @@ def test_callback_inside_stream_members_step_names_the_callback() -> None:
         except ArchiveyUsageError as exc:
             errors.append(exc)
 
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    with open_archive(io.BytesIO(_zip_with_bidi_name()), config=config) as reader:
+    with open_archive(
+        io.BytesIO(_zip_with_bidi_name()), on_diagnostic=on_diagnostic
+    ) as reader:
         holder.append(reader)
         for _member, _stream in reader.stream_members():
             pass

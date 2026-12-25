@@ -116,21 +116,6 @@ def _bzip2_zeros() -> bytes:
     return b"".join([*parts, compressor.flush()])
 
 
-def test_a_bzip2_child_names_the_setting_it_came_from() -> None:
-    """While the deprecated ``use_indexed_bzip2`` is set, it alone turns the bzip2
-    decoder off, so that is the setting the error suggests."""
-    with RapidgzipChildStream(
-        io.BytesIO(_bzip2_zeros()),
-        label="bzip2",
-        bzip2=True,
-        max_memory=_SMALL_LIMIT,
-        setting="use_indexed_bzip2",
-    ) as child:
-        error = _read_until_stopped(child)
-        assert "use_indexed_bzip2=AcceleratorMode.OFF" in str(error)
-        assert "use_rapidgzip" not in str(error)
-
-
 # A parent whose peak resident memory is far above what the child decodes to. Run in
 # its own process, so the peak it raises is not the test worker's.
 _STOPPED_UNDER_A_LARGE_PARENT = textwrap.dedent(

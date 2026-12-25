@@ -64,13 +64,11 @@ import logging
 import sys
 import threading
 import uuid
-import warnings
 import weakref
 from abc import ABC, abstractmethod
 from bisect import bisect_left, bisect_right
 from collections.abc import (
     Callable,
-    Collection,
     Generator,
     Hashable,
     Iterable,
@@ -94,7 +92,6 @@ from typing import (
     Self,
     TypeAlias,
     TypeVar,
-    assert_never,
     cast,
     overload,
 )
@@ -107,7 +104,6 @@ from archivey.internal.caller_stop import (
     combined,
     raise_collected,
 )
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
@@ -188,7 +184,7 @@ from archivey.internal.diagnostics_collector import (
     joined_summaries,
     leave_scope,
 )
-from archivey.internal.enum_args import coerce_enum, coerce_enum_collection
+from archivey.internal.enum_args import coerce_enum
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import (
     FormatProvenance,
@@ -300,8 +296,6 @@ from archivey.types import (
     EXTRA_IS_FILE_COPY,
     EXTRA_IS_JUNCTION,
     EXTRA_SPECIAL_FILE_TYPE,
-    AbortOn,
-    AbortOnStr,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -319,10 +313,6 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
-    OnBlocked,
-    OnBlockedStr,
-    OnError,
-    OnErrorStr,
     OnProblem,
     OnProblemStr,
     OptionalLibrary,
@@ -449,85 +439,6 @@ def _settle_listing(members: list[ArchiveMember]) -> None:
         member._listing_pending = False
 
 
-def _problem_handling(
-    on_problem: object,
-    on_error: object,
-    on_blocked: object,
-    abort_on: object,
-) -> tuple[OnError, OnBlocked, frozenset[AbortOn], bool]:
-    """The coordinator's three switches for ``extract_all()``'s problem arguments.
-
-    Returns ``on_error``, ``on_blocked``, ``abort_on`` and whether the call raises its
-    first problem at the end (``OnProblem.FINISH``). The three old keywords are the
-    deprecated spellings (0.6.0): they keep their 0.5 behaviour, with the old
-    defaults for the ones left out, and warn at the caller's line; the one change is
-    that an exception raised by ``on_progress`` or ``on_source_read`` stops the run
-    under every value (``_handling``). 0.7.0 removes them,
-    and the two ``abort_on`` events that have no ``on_problem`` value with them.
-    """
-    old = [
-        name
-        for name, value in (
-            ("on_error", on_error),
-            ("on_blocked", on_blocked),
-            ("abort_on", abort_on),
-        )
-        if value is not None
-    ]
-    if old:
-        if on_problem is not None:
-            raise _UsageValueError(
-                f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
-                "spelling and cannot be combined with it"
-            )
-        warnings.warn(
-            f"extract_all({old[0]}=…) is deprecated; use on_problem= ('stop', "
-            "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
-            "on_error=, on_blocked= and abort_on=.",
-            DeprecationWarning,
-            # The caller's extract_all() line, past archivey's own frames.
-            stacklevel=caller_stacklevel(),
-        )
-        return (
-            coerce_enum(
-                OnError.STOP if on_error is None else on_error,
-                OnError,
-                call="extract_all()",
-                param="on_error=",
-            ),
-            coerce_enum(
-                OnBlocked.RAISE if on_blocked is None else on_blocked,
-                OnBlocked,
-                call="extract_all()",
-                param="on_blocked=",
-            ),
-            frozenset(
-                coerce_enum_collection(
-                    () if abort_on is None else abort_on,
-                    AbortOn,
-                    call="extract_all()",
-                    param="abort_on=",
-                )
-            ),
-            False,
-        )
-    mode = coerce_enum(
-        OnProblem.FINISH if on_problem is None else on_problem,
-        OnProblem,
-        call="extract_all()",
-        param="on_problem=",
-    )
-    if mode is OnProblem.STOP:
-        return OnError.STOP, OnBlocked.RAISE, frozenset({AbortOn.BLOCKED_MEMBER}), False
-    if mode is OnProblem.FINISH:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), True
-    if mode is OnProblem.CONTINUE:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), False
-    if mode is OnProblem.KEEP_PARTIAL:
-        return OnError.KEEP_PARTIAL, OnBlocked.SKIP, frozenset(), False
-    assert_never(mode)
-
-
 def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> None:
     """Raise once an ``OnProblem.FINISH`` extraction ended with a problem.
 
@@ -549,7 +460,7 @@ def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> 
 
 
 def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> None:
-    """Raise once an extraction ended with refused members (``OnBlocked.RAISE``).
+    """Raise once an extraction ended with refused members.
 
     The error names the first refused member and carries the whole report, so a
     caller that catches it loses nothing a returned report would have told it. The
@@ -930,9 +841,7 @@ class ReadBackend(ABC):
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
-    # the directory and single-file names come from the filesystem — so open_archive()
-    # can record ENCODING_ARGUMENT_UNUSED for the deprecated `encoding=` rather than
-    # let the argument be dropped with no signal.
+    # the directory and single-file names come from the filesystem.
     USES_ENCODING: bool = False
     # The optional package this backend needs, an ``OptionalLibrary``; the registry
     # derives availability centrally from whether it imports. ``None`` for core
@@ -5889,7 +5798,6 @@ class BaseArchiveReader(ArchiveReader):
             on_source_read=on_source_read,
             source_read_step=source_read_step,
             parent=self,
-            encoding=None,
             password=password,
         )
         if (
@@ -6897,9 +6805,6 @@ class BaseArchiveReader(ArchiveReader):
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
-        on_error: OnError | OnErrorStr | None = None,
-        on_blocked: OnBlocked | OnBlockedStr | None = None,
-        abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
         """Extract members to dest via the shared ``ExtractionCoordinator``."""
         # At the boundary, not on use: the coordinator tests these with ``is``, so an
@@ -6910,8 +6815,11 @@ class BaseArchiveReader(ArchiveReader):
         overwrite = coerce_enum(
             overwrite, OverwritePolicy, call="extract_all()", param="overwrite="
         )
-        on_error, on_blocked, abort_on, raise_at_end = _problem_handling(
-            on_problem, on_error, on_blocked, abort_on
+        on_problem = coerce_enum(
+            OnProblem.FINISH if on_problem is None else on_problem,
+            OnProblem,
+            call="extract_all()",
+            param="on_problem=",
         )
         check_bool(dry_run, call="extract_all(dry_run=…)")
         self._state.require_open("extract_all()")
@@ -6948,8 +6856,7 @@ class BaseArchiveReader(ArchiveReader):
         coordinator = ExtractionCoordinator(
             policy=policy,
             overwrite=overwrite,
-            on_error=on_error,
-            abort_on=abort_on,
+            on_problem=on_problem,
             on_progress=on_progress,
             selector=selector,
             filter=filter,
@@ -6981,10 +6888,8 @@ class BaseArchiveReader(ArchiveReader):
             _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
-        if raise_at_end:
+        if on_problem is OnProblem.FINISH:
             _raise_first_problem(report, self._archive_name)
-        elif on_blocked is OnBlocked.RAISE:
-            _raise_if_blocked(report, self._archive_name)
         return report
 
     # --- Public API: close() and the context manager ----------------------------------

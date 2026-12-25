@@ -567,11 +567,18 @@ def test_zeros_to_the_end_are_padding(
     diagnostics: list[Diagnostic] = []
     isolation = ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
     config = ArchiveyConfig(
-        process_isolation=isolation, on_diagnostic=diagnostics.append
+        process_isolation=isolation,
     )
-    with open_stream(io.BytesIO(data), format="sz", config=config) as stream:
+    with open_stream(
+        io.BytesIO(data), format="sz", config=config, on_diagnostic=diagnostics.append
+    ) as stream:
         assert stream.read() == _GOOD
-    with open_stream(NonSeekableBytesIO(data), format="sz", config=config) as stream:
+    with open_stream(
+        NonSeekableBytesIO(data),
+        format="sz",
+        config=config,
+        on_diagnostic=diagnostics.append,
+    ) as stream:
         assert b"".join(iter(lambda: stream.read(7), b"")) == _GOOD
     assert diagnostics == []
 
