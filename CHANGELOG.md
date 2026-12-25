@@ -30,6 +30,7 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
   decode again is kept, up to `SpoolLimits.max_seek_bytes` (1 GiB).
 - Salvage mode reads damaged ZIP files, a 7z whose first bytes are lost, and damaged
   `.bz2`, `.xz`, `.gz`, `.lz`, `.zst` and `.lz4` files made of several parts.
+  A ZIP member that an undamaged index leaves out carries `DiagnosticCode.MEMBER_HIDDEN`.
 - `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of old member names
   from the names in the archive. The default is unchanged.
 - An archive cut into slices named `.part1`, `.part2` … opens from any one slice, in any
@@ -39,7 +40,9 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
   `DiagnosticGroup.DAMAGE` means the archive is damaged or may be incomplete.
 - Every key of `member.extra` and `info.extra` has a typed constant, such as
   `archivey.types.ZipExtra.COMPRESS_TYPE`. For a format that a package reads, it is in
-  the package: `archivey_package_formats.DebExtra`.
+  the package: `archivey_package_formats.DebExtra`. The constants are
+  `archivey.types.ExtraKey` values, and a type checker takes the value's type from them,
+  with `.get()` too.
 - `FormatDetectionError.unavailable_tiers` says which detection steps were skipped, and
   why.
 - `archivey.core.list_known_libraries()` lists the packages archivey may decode with.
@@ -65,7 +68,9 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
 - **Breaking:** these formats are read by separate packages, which `[recommended]`,
   `[all]`, `[free-threaded]` and `archivey-cli` install. After a plain
   `pip install archivey`, such a file is still recognised, and opening it raises
-  `PackageNotInstalledError` naming the package to install. There is nothing to import.
+  `PackageNotInstalledError` naming the package to install. A ZIP or 7z that uses one of
+  these compression methods opens, and reading the member raises; so
+  `format_availability("zip")` says `PARTIAL`. There is nothing to import.
 
   | Package | Reads |
   |---|---|
@@ -75,13 +80,22 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
   | `archivey-legacy-formats` | LHA, ARJ, `.Z`, and the old ZIP methods Shrink, Reduce, Implode and DCL Implode |
   | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, bzip3, Snappy |
 
+  Without archivey's extras, name the library of an LZ4, Brotli or bzip3 file too:
+  `pip install archivey-compressors lz4`. `archivey[bzip3]` installs both for bzip3.
 - **Breaking:** `ContainerFormat`, `StreamFormat`, `OptionalLibrary` and
   `CompressionAlgorithm` are open types, no longer enums, so that a package can add
   names. The constants work as before with `is`, `==` and `match`. A misspelled name is
   refused by the call that uses it, not when it is built. `OptionalLibraryStr` is gone;
   the parameters take `str`.
 - **Breaking:** `format=` or a policy naming an unknown format raises
-  `ArchiveyUsageError` when the call starts.
+  `ArchiveyUsageError` when the call starts. `format=` raised `UnsupportedFeatureError`,
+  and the policy was accepted.
+- **Breaking:** a string in `exclude_libraries=` or `only_libraries=` is an import name.
+  `"bzip3"`, `"backports_zstd"` and `"compression_zstd"`, which are names of constants,
+  are refused; the error names the constant to use, such as `OptionalLibrary.BZIP3`.
+- **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`
+  alone no longer refuses PPMd, nor `{"brotli"}` Brotli, because its Rust decoders read
+  them. List `"archivey_speedups"` too.
 - **Breaking:** `FormatPolicy.COMMON` runs no other package's code. To add a format of
   another package to it, archivey's five included, add the package to `providers=` too.
   `only=` and `exclude=` no longer take a plugin's format out of detection.
@@ -92,10 +106,12 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
   `any(member.is_encrypted for member in archive.members())`. The line of `archivey info`
   that shows it is now `enc_headers`.
 - **Breaking:** `ArchiveMember.member_state_final` stays `False` for a member whose
-  details were not all read because the reader closed or the pass stopped early.
+  details were not all read: the reader closed, the pass stopped early, a read failed, or
+  the listing ended on damage.
 - **Breaking:** on a disk that ignores letter case or the two Unicode forms of an accent,
   as on Windows and macOS, extraction writes and reports each path under the first
-  spelling the archive used.
+  spelling the archive used. With `policy="trusted"` and `overwrite="replace"`, the first
+  of two files such a disk holds as one is reported as `overwritten`.
 - **Breaking:** `SEEK_INDEX_DEGRADED` now means only a damaged index. An index archivey
   thinned to save memory is `SEEK_TABLE_THINNED`, which `STRICT` accepts.
 - **Breaking:** for type checkers, `extra["zip.compress_type"]` is an `object`; use the
@@ -113,7 +129,12 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
 - A damaged header or directory in an LHA, ARJ or SquashFS archive no longer hides what
   follows it: the rest is listed, then the listing raises `CorruptionError`.
 - `[seekable]` needs rapidgzip 0.17.0 or later, and `[recommended]` needs pyppmd 1.3.3
-  or later, which fixes crashes on damaged data.
+  or later, which fixes crashes on damaged data. With an older pyppmd, every PPMd member
+  of a 7z fails with `TruncatedError`.
+- A cut LHA or ARJ member raises `TruncatedError`, where it often raised
+  `CorruptionError`.
+- `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
+- The `display_name` of a `.tar.Z` is `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
 - On Windows, extraction treats a junction in the destination as a symlink.
 - An initramfs made of several CPIO archives lists all of its files, not only those of the
   first archive.
@@ -132,13 +153,16 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   `BROTLI`, `LZO`, `BZIP3`, `SNAPPY`, `SHRINK`, `IMPLODE`, `REDUCE`, `DCL_IMPLODE`,
   `LZH`, `ARJ_FAST`, `LZW`, `LZX`, `QUANTUM`, `LZFSE`, `LZVN` and `ADC`. Use the
   lowercase name, `CompressionAlgorithm("lz4")`, which equals the constant.
-- `FormatPolicy(plugins=False)`: use `providers={"archivey"}`.
-- Iterating over `ContainerFormat` and the other types that were enums, `len()` and
-  `X["NAME"]`: use `archivey.core.list_known_formats()` or `list_known_libraries()`.
+- `FormatPolicy(plugins=)` and `FormatPolicy.plugins`: `plugins=False` is
+  `providers={"archivey"}`.
+- Iterating over `ContainerFormat` and the other types that were enums, `len()`,
+  `X["NAME"]` and `__members__`: use `archivey.core.list_known_formats()` or
+  `list_known_libraries()`.
 
 ### Removed
 
-- **Breaking:** what 0.6.0 deprecated is gone:
+- **Breaking:** what 0.6.0 deprecated is gone. With these fields gone, the later arguments
+  of `ArchiveyConfig` move up, so pass them by keyword.
   - the names that had left the package root; import them from their submodule, such as
     `archivey.config.DecoderLimits`;
   - `extract_all(on_error=, on_blocked=, abort_on=)` with their enums,
@@ -163,11 +187,11 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 
 ### Performance
 
-Against 0.6.2, timed beside it on the same runner on 2026-12-25 at commit `e3cb3d9d`,
-the standard benchmark cases read and list in about the same time: most moved by less than
-5%. Opening a small archive takes 0.1 to 0.2 ms longer, about 10% of the time to list a
-very small one. archivey takes 1.1 to 3.5 times as long as the standard library or
-reference reader to read, and 1.5 to 11.4 times as long to list; the ratios above 3 are
+Against 0.6.2, timed beside it on the same runner on 2026-12-25 at commit `e3cb3d9d`, the
+standard benchmark cases read and list in about the same time: most moved by less than 5%.
+Opening a small archive takes 0.1 to 0.2 ms longer, about 10% of the time to list a very
+small one. archivey takes 1.1 to 3.5 times as long as the standard library or reference
+reader to read, and 1.5 to 11.4 times as long to list; the listing ratios above 3 are
 archives that list in about 2 ms. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the
 full table.
 
@@ -186,8 +210,9 @@ full table.
   again: an inner ZIP read in reverse order went from 28 s to 0.5 s.
 - Seeking back in a ZIP member with the old ZIP encryption, a `.uu` or a `.b64` file starts
   at the nearest kept place: ten jumps in a 20 MB encrypted file take 0.12 s, down from
-  16.9 s. After such a jump in an uncompressed member, a wrong password that the format's
-  short check missed now raises an error, where wrong bytes came back with a warning.
+  16.9 s. After a jump forward in an uncompressed member, a wrong password that the
+  format's one-byte check missed now raises an error, where wrong bytes came back with a
+  warning.
 - A remote RAR that needs `unrar` is downloaded once, not twice.
 
 ## [0.6.2] - 2026-12-15

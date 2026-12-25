@@ -86,11 +86,11 @@ baseline, fastest of three runs each:
 | `tar_open_list` | 4.4 ms | 2.97× | 4.5 ms | 2.99× |
 | `zip_open_list` | 1.9 ms | 9.89× | 2.1 ms | 10.82× |
 
-In the table, every time moved by -1 to +5%, except for three small archives that list in
-about 2 ms and take 0.1 to 0.2 ms longer (+8 to +10%). An earlier run the same day, at
-`3ffcea85`, gave the same picture. Outside the table, reading an
-encrypted RAR is faster (`rar_encrypted_read_all`, 54.0 ms to 33.0 ms), and so is
-`tarbz2_read_all_accel_on` (112.7 ms to 85.7 ms), with rapidgzip 0.17.0.
+In the table, every time moved by -1 to +5%, except `rar_nonsolid_open_list` (+6%) and
+three small archives that list in about 2 ms and take 0.1 to 0.2 ms longer (+6 to +11%).
+An earlier run the same day, at `3ffcea85`, gave the same picture. Outside the table,
+reading an encrypted RAR is faster (`rar_encrypted_read_all`, 54.0 ms to 33.0 ms), and so
+is `tarbz2_read_all_accel_on` (112.7 ms to 85.7 ms), with rapidgzip 0.17.0.
 
 The comparison flagged one case slower: `z_zeros_read_all`, 128 MiB of zeros in a `.Z`
 file, 123.9 ms to 184.0 ms. The rounds of each version spread widely (124 to 199 ms for
