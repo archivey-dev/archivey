@@ -56,7 +56,8 @@ process](security.md#decoders-in-a-child-process)).
 archivey decodes faster and safer, with the same results either way:
 
 - In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
-  compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images.
+  compress (`.Z`), LZO, the compressed methods of LHA and ARJ, the old ZIP methods Shrink, Reduce,
+  Implode and DCL Implode, ZipCrypto, LHA's CRC-16, and LZFSE, LZVN and ADC in macOS disk images.
 - In place of pyppmd: PPMd in 7z and ZIP. pyppmd is C code that has crashed on damaged files, so
   archivey runs it in a child process. The Rust decoder doesn't need one, which about halves the
   time for an archive of many small PPMd members, and it reads PPMd without pyppmd installed.
