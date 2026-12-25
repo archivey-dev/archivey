@@ -31,6 +31,7 @@ from archivey import (
 )
 from archivey.exceptions import ExtractionError, FilterRejectionError
 from archivey.types import ArchiveMember, ExtractionStatus, MemberType, OnProblem
+from tests.conftest import requires_for
 
 _PAYLOAD = bytes(range(256)) * 40
 
@@ -329,6 +330,7 @@ def test_a_copied_member_keeps_the_attributes_of_its_subclass(
     [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy, copy.copy],
     ids=["pickle", "deepcopy", "copy"],
 )
+@requires_for("archivey_package_formats", "ar")
 @pytest.mark.parametrize("build", [_ar, _tar_gz, _stored_zip], ids=["ar", "tgz", "zip"])
 def test_a_report_and_its_members_survive_pickle_and_copy(
     tmp_path: Path, build: Callable[[bytes], bytes], duplicate: Callable[[Any], Any]

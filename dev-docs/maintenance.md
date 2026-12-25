@@ -135,7 +135,11 @@ What to do per package if its upstream stops for good:
 | `backports.zstd` | recommended, Python < 3.14 | Zstandard on 3.11 to 3.13 | zstd members raise on those Pythons | Nothing: 3.14+ has `compression.zstd` in the stdlib, and 3.13 reaches end of life in 2029 |
 | `brotli` | recommended | Brotli single files and 7z Brotli, where archivey-speedups does not decode them | Brotli members raise `PackageNotInstalledError` without archivey-speedups | Marker fix; `brotlicffi` has the same API and could replace it |
 | `lz4` | recommended | LZ4 single files and 7z LZ4 | LZ4 members raise | Marker fix |
-| `archivey-package-formats` | recommended, free-threaded | RPM packages | an RPM raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-package-formats` | recommended, free-threaded | RPM, Debian and macOS installer packages, ar, CPIO, XAR, CAB, makeself | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-legacy-formats` | recommended, free-threaded | LHA, ARJ, `.Z`, and Shrink, Reduce, Implode and DCL Implode in ZIP | reading one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-disk-images` | recommended, free-threaded | ISO 9660, UDF and CD images, SquashFS | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-dmg` | recommended, free-threaded | Apple disk images (`.dmg`) | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-compressors` | recommended, bzip3, free-threaded | LZ4, mozlz4, Brotli, lzop, LZO, bzip3 and Snappy, alone and inside 7z and SquashFS | reading one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `cryptography` | recommended | AES for 7z, RAR and WinZip AES | AES-encrypted members raise; a header-encrypted RAR or 7z cannot be opened at all; ZipCrypto still works (pure Python) | Very unlikely to stop. If it did: `pycryptodome` covers AES-CBC and AES-CTR |
 | `google-crc32c` | recommended, CPython | the CRC-32C of Snappy (`.sz`) chunks; under `NATIVE_DECODERS` in the Snappy child process | nothing breaks: `crc32c` if installed, else archivey-speedups, else archivey's Python CRC (about 20 MB/s) | Drop it from `[recommended]`; `crc32c` (LGPL-2.1+) has the same use and wider wheels |
 | `tqdm` | recommended | CLI progress bars | no progress bars | Drop it; the CLI already works without it |

@@ -212,6 +212,7 @@ def test_rar4_astral_cut_to_a_surrogate_unit_is_recovered(tmp_path: Path) -> Non
     assert entry.name == "x\U0001d800.txt"
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_joliet_name_keeps_its_surrogate(tmp_path: Path) -> None:
     archive = tmp_path / "surrogate.iso"
@@ -226,6 +227,7 @@ def test_joliet_name_keeps_its_surrogate(tmp_path: Path) -> None:
         assert files["hi\ud800.txt"].raw_name == b"hi\xed\xa0\x80.txt"
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_rock_ridge_name_takes_a_joliet_name_with_a_surrogate(
     tmp_path: Path,
@@ -248,6 +250,7 @@ def test_rock_ridge_name_takes_a_joliet_name_with_a_surrogate(
     assert member.raw_name == b"hi\xed\xa0\x80.txt"
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_rock_ridge_link_target_takes_a_joliet_name_with_a_surrogate(
     tmp_path: Path,
@@ -269,7 +272,12 @@ def test_rock_ridge_link_target_takes_a_joliet_name_with_a_surrogate(
 # --- extraction -----------------------------------------------------------------
 
 
-@pytest.fixture(params=["rar4", pytest.param("joliet", marks=requires("pycdlib"))])
+@pytest.fixture(
+    params=[
+        "rar4",
+        pytest.param("joliet", marks=requires("pycdlib", "archivey_disk_images")),
+    ]
+)
 def archive(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
     if request.param == "rar4":
         return _rar4_unicode(tmp_path, _FILES)

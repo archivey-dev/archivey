@@ -26,6 +26,7 @@ from archivey.detection import DetectionConfidence
 from archivey.detection_cost import TierSkip, TierSkipReason
 from archivey.exceptions import FormatDetectionError
 from archivey.types import ContainerFormat, StreamFormat
+from tests import moved_formats
 from tests.conftest import requires
 
 PROBE_ALL = ArchiveyConfig(always_probe_content=True)
@@ -82,7 +83,7 @@ def test_a_nameless_brotli_stream_is_refused_by_default() -> None:
     with pytest.raises(FormatDetectionError, match="always_probe_content=True"):
         detect_format(io.BytesIO(data))
     info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
 
 
 @pytest.mark.parametrize(
@@ -201,7 +202,7 @@ def test_the_brotli_alias_runs_the_brotli_probe(tmp_path: Path) -> None:
     path = tmp_path / "page.html.brotli"
     path.write_bytes(brotli.compress(_PAYLOAD))
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.corroborated
     with archivey.open_archive(path) as reader:

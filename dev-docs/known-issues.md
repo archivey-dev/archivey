@@ -16,10 +16,10 @@ still run in the caller's process, with the standard library's `zlib` or `lzma`:
 
 - a ZIP member stored with DEFLATE whose packed and unpacked sizes are both small, read
   whole (`inflate_whole` in `backends/zip/methods.py`), from a file and from a pipe;
-- the table of contents of a XAR archive (`backends/xar_reader.py`);
+- the table of contents of a XAR archive (`archivey_package_formats/xar.py`);
 - the look into that table which tells a macOS package from a plain XAR
-  (`backends/pkg_reader.py`);
-- the MSZIP blocks of a cabinet (`backends/cab_reader.py`);
+  (`archivey_package_formats/pkg.py`);
+- the MSZIP blocks of a cabinet (`archivey_package_formats/cab.py`);
 - the LZMA trial decodes of a 7z salvage search (`backends/sevenzip/salvage_walk.py`).
 
 **What archivey does.** Every other decode goes to a child: the codecs take their
@@ -30,7 +30,7 @@ lost is the extra protection the caller asked for.
 **What remains.** Each of the five has to take its decoder from the same place, or go
 through the normal path when isolation is on.
 
-**Evidence.** Found by reading every place in `src/` that builds one of these decoders.
+**Evidence.** Found by reading every place in `src/` and `packages/` that builds one of these decoders.
 The ZIP case was also measured, by counting the calls during a read.
 
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)

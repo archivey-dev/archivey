@@ -23,28 +23,9 @@ on a bullet are that reader's helpers:
   data; ``rar.unar`` — the RAR refusals and pipe layout for the opt-in ``unar`` data
   path
 
-These are written against the public plugin API, ``archivey.formats``, as a format
-added from outside would be: a ``*Handler`` declares the format and opens a
-``*Reader``, and ``internal/format_adapter.py`` makes a backend of the handler:
-
-- :mod:`.iso_reader` — ISO 9660, Joliet, Rock Ridge (:mod:`.iso9660`) and UDF
-  (:mod:`.udf`)
-- :mod:`.ar_reader` — Unix ar
-- :mod:`.deb_reader` — Debian packages, an ar layer whose tars it reads through
-  ``ReaderContext.open_nested``
-- :mod:`.makeself_reader` — makeself ``.run`` installers (a shell header, then TARs)
-- :mod:`.cpio_reader` — CPIO (binary, odc, newc, crc, afio)
-- :mod:`.squashfs_reader` — SquashFS 4.0
-- :mod:`.xar_reader` — XAR (``.xar``)
-- :mod:`.pkg_reader` — macOS ``.pkg`` and ``.xip``: a XAR whose CPIO payloads it reads
-  through ``ReaderContext.open_nested``
-- :mod:`.cab_reader` — Microsoft cabinets (stored, MSZIP, LZX)
-- :mod:`.lha_reader` — LHA (header levels 0-3; stored, ``-lh1-``, ``-lh4-`` to
-  ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``)
-- :mod:`.arj_reader` — ARJ (methods 0 to 4)
-- :mod:`.dmg_reader` — Apple disk images (``.dmg``): UDIF (:mod:`.udif`), the
-  partition map (:mod:`.disk_partitions`), HFS+ volumes (:mod:`.hfsplus`) and APFS
-  containers (:mod:`.apfs`)
+The readers written against the public plugin API, ``archivey.formats``, are in packages
+of archivey's own (``packages/``), and core keeps a hint for each
+(``internal/format_table.py``).
 
 Format-specific helpers that are not readers live here too, next to the parser they share
 logic with: the scan-hit validators :mod:`.zip.detect`, :mod:`.sevenzip.detect` and

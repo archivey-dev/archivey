@@ -41,7 +41,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.streams.verification import raise_member_level
 from archivey.types import ArchiveMember, MemberType, Verification
-from tests.conftest import requires_binary
+from tests.conftest import requires_binary, requires_for
 from tests.streams_util import CountingBytesIO, NonSeekableBytesIO
 from tests.test_sequential_verification_levels import _archive
 
@@ -704,6 +704,7 @@ _CODECS = {"gz": gzip.compress, "bz2": bz2.compress, "xz": lzma.compress}
 @pytest.mark.parametrize("passes", [(1,), (2, 1), (1, 4)], ids=str)
 @pytest.mark.parametrize("size", [900, 200_000])
 @pytest.mark.parametrize("codec", list(_CODECS))
+@requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("container", ["tar", "cpio", "ar"])
 def test_verify_all_of_an_intact_archive_after_a_pass_left_part_way(
     container: str, codec: str, size: int, passes: tuple[int, ...]
@@ -718,6 +719,7 @@ def test_verify_all_of_an_intact_archive_after_a_pass_left_part_way(
 
 
 @pytest.mark.parametrize("passes", [(1,), (1, 4)], ids=str)
+@requires_for("archivey_package_formats", "cpio")
 @pytest.mark.parametrize("container", ["tar", "cpio"])
 def test_verify_all_after_a_pass_left_part_way_reads_the_archive_once_at_most(
     container: str, passes: tuple[int, ...]
@@ -734,6 +736,7 @@ def test_verify_all_after_a_pass_left_part_way_reads_the_archive_once_at_most(
 
 
 @pytest.mark.parametrize("passes", [(1,), (2, 1), (1, 4)], ids=str)
+@requires_for("archivey_package_formats", "cpio")
 @pytest.mark.parametrize("container", ["tar", "cpio"])
 def test_verify_all_of_a_cut_archive_after_a_pass_left_part_way(
     container: str, passes: tuple[int, ...]

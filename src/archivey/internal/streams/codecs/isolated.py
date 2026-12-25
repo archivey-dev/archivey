@@ -81,11 +81,6 @@ def _zstd_errors() -> dict[tuple[str, str], type[Exception]]:
     return _known(getattr(zstd, "ZstdError", None)) if zstd is not None else {}
 
 
-def _lz4_errors() -> dict[tuple[str, str], type[Exception]]:
-    block = deps.lz4_block
-    return _known(getattr(block, "LZ4BlockError", None)) if block is not None else {}
-
-
 # What a decoder of an unknown stream most likely holds outside PyPy's heap
 # (``native_memory`` has why it matters and which decoders report). liblzma: the
 # dictionary of the default preset (6). zstd: the largest window of the levels a
@@ -147,7 +142,7 @@ class _ChildProxy:
 
 
 class ChildDecompressor(_ChildProxy):
-    """A ``bz2``, ``lzma``, zstd or ``lz4.frame`` decompressor in a child.
+    """A ``bz2``, ``lzma`` or zstd decompressor in a child.
 
     No ``flush``: those libraries' decompressors have none, so a proxy ``flush`` would
     fail in the child, and ``FramedDecoder`` calls ``flush`` on any decompressor that
@@ -312,26 +307,6 @@ class Natives:
         if options is not None:
             kwargs["options"] = {int(k): int(v) for k, v in options.items()}
         return ChildDecompressor(self._child("zstd", (), kwargs, known=_zstd_errors()))
-
-    def lz4_frame_decompressor(self) -> Decompressor:
-        """Needs lz4 installed; the codec checks first."""
-        if not self.isolated:
-            frame = deps.lz4_frame
-            assert frame is not None
-            return frame.LZ4FrameDecompressor()
-        return ChildDecompressor(self._child("lz4.frame", known=_lz4_errors()))
-
-    def lz4_block_decompress(self, block: bytes, **kwargs: Any) -> bytes:
-        """``lz4.block.decompress``; needs lz4 installed."""
-        if not self.isolated:
-            module = deps.lz4_block
-            assert module is not None
-            return module.decompress(block, **kwargs)
-        child = self._child("lz4.block", known=_lz4_errors())
-        try:
-            return child.call("decompress", block, (), kwargs)
-        finally:
-            child.close()
 
     def inflater(self) -> Any:
         """An ``inflate64.Inflater``; needs inflate64 installed."""

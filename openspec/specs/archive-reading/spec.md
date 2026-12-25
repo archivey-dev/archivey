@@ -2268,19 +2268,19 @@ verification level.
 A PE program can hold an archive as one of its resources, inside its resource section,
 with other resources, other sections and a certificate table after it (Squirrel's setup
 program holds its ZIP this way). For a backend whose format can carry a stub (ZIP, 7z,
-RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend learn the
-file extents of the resources of a PE program at the start of the source, read from its
-headers and the start of its resource directory, whether the format was detected or
-named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR (lone
-archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies between
-that resource's end and the end of the program's last section, nor for its certificate
-table. A non-zero byte after the archive and before that resource's end SHALL be
-reported as before, and so SHALL one after the program, before or after a certificate
-table that ends within the file. An archive whose end lies in no resource SHALL be
-reported as before, except a cabinet that ends after every resource and inside the
-resource section, which is treated as one in a resource that ends with it. The extents
-SHALL be read only when a reader has found a non-zero byte after its archive, at most
-4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
+RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend
+learn the file extents of the resources of a PE program at the start of the source, read
+from its headers and the start of its resource directory, whether the format was
+detected or named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR
+(lone archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies
+between that resource's end and the end of the program's last section, nor for its
+certificate table. A non-zero byte after the archive and before that resource's end
+SHALL be reported as before, and so SHALL one after the program, before or after a
+certificate table that ends within the file. An archive whose end lies in no resource
+SHALL be reported as before, except a cabinet that ends after every resource and inside
+the resource section, which is treated as one in a resource that ends with it. The
+extents SHALL be read only when a reader has found a non-zero byte after its archive, at
+most 4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
 archive lists. LHA and ARJ are not covered and report as before.
 
 #### Scenario: archive stored as a program resource

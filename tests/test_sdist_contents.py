@@ -10,6 +10,8 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "publish.yml"
 
@@ -34,11 +36,21 @@ def test_archivey_sdist_expectation_matches_only_include() -> None:
     assert _expected("dist/archivey/archivey-*.tar.gz") == listed | BACKEND_ADDED
 
 
-def test_format_package_sdist_expectation_matches_only_include() -> None:
-    folder = REPO_ROOT / "packages" / "archivey-package-formats"
+@pytest.mark.parametrize(
+    "name",
+    [
+        "archivey-dmg",
+        "archivey-compressors",
+        "archivey-disk-images",
+        "archivey-legacy-formats",
+        "archivey-package-formats",
+    ],
+)
+def test_format_package_sdist_expectation_matches_only_include(name: str) -> None:
+    folder = REPO_ROOT / "packages" / name
     with (folder / "pyproject.toml").open("rb") as fh:
         sdist = tomllib.load(fh)["tool"]["hatch"]["build"]["targets"]["sdist"]
-    glob = "dist/archivey-package-formats/archivey_package_formats-*.tar.gz"
+    glob = f"dist/{name}/{name.replace('-', '_')}-*.tar.gz"
     assert _expected(glob) == set(sdist["only-include"]) | BACKEND_ADDED
 
 

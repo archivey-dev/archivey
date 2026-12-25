@@ -109,7 +109,7 @@ Before any backend code runs, `_open_resolved` checks, in this order:
 2. **Volumes.** A multi-volume set is accepted only for 7z, RAR and ZIP (7-Zip's
    `.zip.001` slices).
 3. **Raw CD sector images** claimed as ISO are refused by name.
-4. **Recognized-only formats** (DMG) are refused with an explanation.
+4. **A format whose package is missing** is refused with the `pip install` command.
 5. **Read-once capability.** If the source cannot seek and the format needs seeking *in
    either mode* (7z, ISO, SquashFS, CAB, XAR), it is refused with a message naming
    the only fix: buffer it. The backend's `NON_SEEKABLE_REASON` supplies the "because".

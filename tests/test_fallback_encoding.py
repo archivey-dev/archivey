@@ -20,7 +20,7 @@ import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import ContainerFormat
-from tests.conftest import requires, requires_unrar_cli
+from tests.conftest import requires, requires_for, requires_unrar_cli
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -240,6 +240,7 @@ def _fallbacks(data: bytes, **kwargs: object) -> list[str]:
         ]
 
 
+@requires_for("archivey_package_formats", "ar")
 @pytest.mark.parametrize(
     ("build", "own"),
     [
@@ -251,7 +252,11 @@ def _fallbacks(data: bytes, **kwargs: object) -> list[str]:
             "surrogateescape",
             marks=requires("archivey_package_formats"),
         ),
-        (_xar_with_nested_name, "surrogateescape"),
+        pytest.param(
+            _xar_with_nested_name,
+            "surrogateescape",
+            marks=requires("archivey_package_formats"),
+        ),
     ],
     ids=["zip", "tar", "ar-through-decode_name", "rpm-prefixed", "xar-nested"],
 )
@@ -265,6 +270,7 @@ def test_a_name_through_the_fallback_is_reported_with_its_codec(build, own) -> N
     assert _name_encodings(build("caf\u00e9".encode()), config=config) == [None]
 
 
+@requires("archivey_disk_images")
 @pytest.mark.parametrize("config", [None, ArchiveyConfig(fallback_encoding="cp1252")])
 def test_an_iso_name_carries_the_codec_it_reports(
     config: ArchiveyConfig | None,
@@ -370,6 +376,7 @@ def _xar_cases() -> list[object]:
     ]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize(("data", "expected"), _xar_cases())
 def test_a_xar_name_reports_the_codec_of_its_deepest_decoded_component(
     data: bytes, expected: list[str]
@@ -380,6 +387,7 @@ def test_a_xar_name_reports_the_codec_of_its_deepest_decoded_component(
     assert _fallbacks(data, config=config) == expected
 
 
+@requires("archivey_legacy_formats")
 def test_an_lha_symlink_reports_the_codec_of_its_name_and_target() -> None:
     """LHA stores a symlink as ``name|target`` and decodes the two together: the report
     names the codec that decoded them, not one that the name's bytes alone take."""
@@ -411,6 +419,7 @@ def _name_and_codec(data: bytes, raw_name: bytes, config: ArchiveyConfig):
     return member.name, member.name_encoding, reported
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize(
     ("stored", "codec", "raw_name", "target"),
     [
@@ -457,6 +466,7 @@ def test_an_rpm_name_matches_its_own_payload(raw: bytes) -> None:
     assert rpm[1] == rpm[2][0]
 
 
+@requires_for("archivey_package_formats", "ar")
 @pytest.mark.parametrize(
     "build", [_zip_with_name, _tar_with_name, _ar_with_name], ids=["zip", "tar", "ar"]
 )
@@ -472,25 +482,27 @@ def test_strict_does_not_refuse_a_legacy_name() -> None:
     assert _fallbacks(_zip_with_name(_RAW), config=strict) == ["cp437"]
 
 
+@requires("archivey_package_formats")
 def test_a_tar_inside_a_makeself_reports_a_name_once() -> None:
     """The nested TAR reader reports the name; the makeself listing adds no second
     report for the same member."""
     import gzip
 
-    from tests.test_makeself import _with_payloads
+    from tests.makeself_samples import with_payloads
 
-    data = _with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
+    data = with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
     assert _fallbacks(data) == ["surrogateescape"]
 
 
+@requires("archivey_package_formats")
 def test_a_tar_inside_a_makeself_reports_a_name_once_without_retention() -> None:
     """The listing tells the nested reader's report apart without reading the
     member's retained diagnostics, which a zero retention cap leaves empty."""
     import gzip
 
-    from tests.test_makeself import _with_payloads
+    from tests.makeself_samples import with_payloads
 
-    data = _with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
+    data = with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
     seen: list[archivey.Diagnostic] = []
     config = ArchiveyConfig(max_retained_diagnostic_references=0)
     with archivey.open_archive(
@@ -598,6 +610,7 @@ def _iso_names(data: bytes, config: ArchiveyConfig | None = None):
         }
 
 
+@requires("archivey_disk_images")
 def test_an_iso_name_in_a_directory_carries_its_own_components_codec() -> None:
     """The codec is the one that decoded the component, not one that the joined path's
     bytes take: UTF-16 reads ``\\xe9a`` alone, and not ``dd/\\xe9a``."""
@@ -608,12 +621,15 @@ def test_an_iso_name_in_a_directory_carries_its_own_components_codec() -> None:
     assert names["dd/"] == (None, [])
 
 
+@requires("archivey_disk_images")
 def test_an_iso_name_under_a_directory_taken_from_joliet_claims_no_codec() -> None:
     """A Rock Ridge directory name that is not UTF-8 takes its Joliet name, which no
     fallback decoded. Its UTF-8 descendants keep that provenance: reported, since a
     ``fallback_encoding`` would change the directory's name, but with no codec."""
     pytest.importorskip("pycdlib")
-    from tests.test_iso import _latin1_names_with_joliet_image
+    from tests.iso_util import (
+        latin1_names_with_joliet_image as _latin1_names_with_joliet_image,
+    )
 
     names = _iso_names(_latin1_names_with_joliet_image())
     for name in ("onlyé/", "onlyé/inner/", "onlyé/inner/f.txt"):
@@ -635,6 +651,7 @@ def test_a_name_breaking_its_declared_utf8_carries_the_fallback_codec() -> None:
     assert _name_encodings(_flagged_zip_with_name(_RAW)) == ["cp437"]
 
 
+@requires("archivey_disk_images")
 def test_an_iso_file_taking_joliet_under_an_escaped_dir_keeps_its_codec() -> None:
     """A Rock Ridge directory with no Joliet match keeps its escapes; a file under it
     that borrows its own Joliet name still has that escaped component in its path, so
@@ -661,6 +678,7 @@ def test_an_iso_file_taking_joliet_under_an_escaped_dir_keeps_its_codec() -> Non
     assert names["only\udce9/naïve.txt"] == ("surrogateescape", ["surrogateescape"])
 
 
+@requires("archivey_disk_images")
 def test_two_iso_placeholders_of_one_directory_keep_their_own_codecs() -> None:
     """Two sibling Rock Ridge ``CL`` placeholders that point at one relocated
     directory list it twice, once under each placeholder's name. Each listing keeps

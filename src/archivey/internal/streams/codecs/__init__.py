@@ -62,11 +62,10 @@ The package, one module per codec plus the shared pieces:
   and frame format, with messages of its own. ``callers_source`` marks an exception that
   the caller's own source raised, so no layer translates it.
 - The engines: ``<name>_decoder`` (``deflate``, ``ppmd``, ``deflate64``,
-  ``xz``, ``lzip``, ``lzo``, ``unix_compress``, ``lzma_filter``, ``zip_legacy``, and
-  ``lzx``, which only the CAB reader uses) and ``framed_decoder`` for the libraries
+  ``xz``, ``lzip`` and ``lzma_filter``) and ``framed_decoder`` for the libraries
   that decode one stream at a time.
 - Framing, seek indexes and resume helpers: ``skippable_frames``, ``zstd_framing``,
-  ``brotli_framing``, ``zstd_seek_table``, ``bgzf_index``, ``bzip2_blocks``,
+  ``zstd_seek_table``, ``bgzf_index``, ``bzip2_blocks``,
   ``deflate_resume``.
 - The 7z filters: ``arm64_filter``, ``riscv_filter``, ``bcj2_filter``.
 

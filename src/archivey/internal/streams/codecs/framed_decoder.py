@@ -16,9 +16,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.exceptions import ArchiveyUsageError, TruncatedError
+from archivey.exceptions import TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.streams.codecs.framed_blocks import (
     BlockwiseFrameDecompressor,
 )
@@ -721,7 +722,7 @@ class FramedDecoder(BaseDecoder):
         # Drained even without an index, so a read that keeps no points holds none.
         starts: list[BlockStart] = report()
         if not isinstance(starts, list):
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{self._codec_name}: block_starts() must return a list of "
                 f"BlockStart, not {type(starts).__name__}"
             )
@@ -773,7 +774,7 @@ class FramedDecoder(BaseDecoder):
         reported_end, self._reported_end = self._reported_end, 0
         self._last_block = None
         if reported_end > stream_end:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{self._codec_name}: block_starts() reported a bad block: "
                 "output_offset is past the stream's output"
             )
@@ -816,7 +817,7 @@ class FramedDecoder(BaseDecoder):
             else:
                 charge = weight
         if problem is not None:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{self._codec_name}: block_starts() reported a bad block: {problem}"
             )
         self._last_block = (block.input_offset, block.output_offset)
@@ -835,7 +836,9 @@ class FramedDecoder(BaseDecoder):
         self._told_end = True
         try:
             if end_input():
-                raise TypeError("a decompressor's end_input() returns no output")
+                raise codec_plugin_error(
+                    f"{self._codec_name}: end_input() returned output; it returns none"
+                )
         except Exception as exc:  # noqa: BLE001 - the codec's error, raised later
             self._pending_error = exc
 

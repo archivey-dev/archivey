@@ -60,7 +60,7 @@ from archivey.internal.backends.tar.parser import (
 from archivey.internal.callback_scope import own_refusal
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
-from tests.conftest import requires_zstd
+from tests.conftest import requires, requires_for, requires_zstd
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 # ---------------------------------------------------------------------------
@@ -801,7 +801,7 @@ def test_a_forward_only_walk_finds_what_a_seekable_one_finds(
 
 
 def _as_deb(data_tar: bytes) -> bytes:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
@@ -919,9 +919,9 @@ def _as_makeself(data_tar: bytes) -> bytes:
 def _as_plain_makeself(payload: bytes) -> bytes:
     """``payload`` in a makeself archive as it is: its TAR reader reads the file with
     random access, as in a deb."""
-    from tests.test_makeself import _with_payloads
+    from tests.makeself_samples import with_payloads
 
-    return _with_payloads([payload])
+    return with_payloads([payload])
 
 
 def _flags(listing: _Listing) -> dict[str, tuple[int, bool]]:
@@ -998,6 +998,7 @@ def test_a_gzip_tar_whose_last_size_points_past_the_end_ends_truncated(
     assert type(gzipped.error) is type(plain.error) is TruncatedError
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("wrap", ["plain", "gzip", "deb"])
 def test_a_reached_member_whose_end_is_no_header_is_searched_inside(
     wrap: str,
@@ -1020,6 +1021,7 @@ def test_a_reached_member_whose_end_is_no_header_is_searched_inside(
     assert flags["t0"] == (flags["t0"][0], True)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("data", _PARITY_CASES)
 def test_a_deb_data_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
     """A deb on a plain file hands its data.tar to the TAR reader as a seekable view
@@ -1053,6 +1055,7 @@ def test_a_gzip_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
     assert _flags(gzipped) == _flags(direct)
 
 
+@requires("archivey_package_formats")
 def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
     """A TAR read forward-only inside another archive (a makeself payload in base64)
     keeps the rule of the 4 MiB hold: a found member bigger than
@@ -1078,6 +1081,7 @@ def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
     assert _flags(seekable) == _flags(direct)
 
 
+@requires("archivey_package_formats")
 def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
     """``extract_all`` on the deb writes ``big.bin`` whole and every member after
     it, and still ends in the damage error: extraction must not stop at
@@ -1098,6 +1102,7 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
     assert written == {name: content for name, _, content in direct.members}
 
 
+@requires("archivey_package_formats")
 def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     """A trusted size that lies by more than the hold, on a forward-only walk (a
     makeself payload in base64): the block where it ends is no header, so the search
@@ -1360,6 +1365,7 @@ def test_dense_headers_copy_little_on_a_forward_only_walk(
     assert copied <= len(data) + count * (WINDOW_SIZE + 16 * BLOCKSIZE)
 
 
+@requires("archivey_package_formats")
 def test_dense_headers_cost_little_through_a_deb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1541,10 +1547,19 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
     assert source.read_bytes <= 2 * len(source.getvalue()) + slack
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     "claimed", [pytest.param(3 << 20, id="3MiB"), pytest.param(8 << 20, id="8MiB")]
 )
-@pytest.mark.parametrize("wrap", ["gzip", "deb", "deb-gzip", "makeself"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "gzip",
+        "deb",
+        "deb-gzip",
+        pytest.param("makeself", marks=requires("archivey_package_formats")),
+    ],
+)
 def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) -> None:
     """A found header that claims more than the archive holds (3 MiB, inside the
     hold, or 8 MiB, past it and past the end): every member after it is listed,
@@ -1564,10 +1579,20 @@ def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) 
     assert isinstance(listing.error, CorruptionError)
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     "claimed", [pytest.param(8 << 20, id="8MiB"), pytest.param(1 << 30, id="1GiB")]
 )
-@pytest.mark.parametrize("wrap", ["plain", "gzip", "deb", "deb-gzip", "makeself"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "plain",
+        "gzip",
+        "deb",
+        "deb-gzip",
+        pytest.param("makeself", marks=requires("archivey_package_formats")),
+    ],
+)
 def test_a_reached_size_past_the_end_lists_the_members_after_it(
     claimed: int, wrap: str
 ) -> None:
@@ -1621,6 +1646,7 @@ def _random_damaged_tar(seed: int) -> bytes:
     return bytes(out + bytes(2 * BLOCKSIZE))
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("seed", range(24))
 def test_random_liars_never_break_the_salvage_listing(seed: int) -> None:
     """Random damaged tars with liars the search finds or the walk reaches: the
@@ -1636,7 +1662,7 @@ def test_random_liars_never_break_the_salvage_listing(seed: int) -> None:
 
 
 def _truncated_deb(which: str) -> bytes:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     files = [(f"./f{i}", b"q" * 3000) for i in range(5)]
     control = _deb_tar([("./control", CONTROL), *(files if which == "control" else [])])
@@ -1649,6 +1675,7 @@ def _truncated_deb(which: str) -> bytes:
     return deb[: deb.index(tar) + kept * 3584]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("which", ["data", "control"])
 def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -> None:
     """The ar header says how long the tar is, so a deb on a file whose data.tar or
@@ -1668,7 +1695,7 @@ def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -
 
 
 def _as_deb_gz(data_tar: bytes) -> bytes:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
@@ -1677,6 +1704,7 @@ def _as_deb_gz(data_tar: bytes) -> bytes:
     )
 
 
+@requires("archivey_package_formats")
 def test_a_deb_with_a_gzip_data_tar_follows_the_two_pass_rule() -> None:
     """A deb on a file with a data.tar.gz: the TAR reader reads the view of the
     file with random access, so its codec walk follows the two-pass rule as a
@@ -1688,6 +1716,7 @@ def test_a_deb_with_a_gzip_data_tar_follows_the_two_pass_rule() -> None:
     assert _flags(nested) == _flags(direct)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize(
     "wrap", [pytest.param(_as_deb, id="tar"), pytest.param(_as_deb_gz, id="tar.gz")]
 )
@@ -1721,11 +1750,12 @@ def test_the_seekable_view_charges_the_outer_listing_limits(
         listed(ListingLimits(max_decoded_bytes=3 * len(tar.data)))
 
 
+@requires("archivey_package_formats")
 def test_a_view_data_tar_xz_shares_the_decoder_memory_cap() -> None:
     """An xz data.tar read through the view declares its working set against the
     deb's ``max_decoder_memory``, as over a forward stream: a cap below the xz
     dictionary refuses it."""
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     deb = _deb(data_kind="xz")
     with open_archive(io.BytesIO(deb)) as reader:
@@ -1740,12 +1770,13 @@ def test_a_view_data_tar_xz_shares_the_decoder_memory_cap() -> None:
         reader.members()
 
 
+@requires("archivey_package_formats")
 def test_the_deb_walk_resumes_after_a_view_where_its_ar_header_is() -> None:
     """The outer walk skips the bytes a view covered, whatever the inner reader
     read through it: the control.tar is a view too, and the data.tar's ar header
     after it reads at its offset. Extra ar members before the control.tar and the
     odd-size padding move the offsets."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     control = _deb_tar([("./control", CONTROL), ("./odd", b"x" * 1001)])
     data = _deb_tar([("./usr/a", b"a" * 333), ("./usr/b", b"b" * 70_001)])
@@ -1766,8 +1797,9 @@ def test_the_deb_walk_resumes_after_a_view_where_its_ar_header_is() -> None:
     assert seen["usr/b"] == b"b" * 70_001
 
 
+@requires("archivey_package_formats")
 def test_a_deb_with_a_damaged_data_tar_lists_past_the_damage() -> None:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     tar = _build(12, max_size=2000)
     damaged = _zeroed(tar.data, tar.offsets[4], BLOCKSIZE)
@@ -1783,12 +1815,13 @@ def test_a_deb_with_a_damaged_data_tar_lists_past_the_damage() -> None:
     assert salvage.found()
 
 
+@requires("archivey_package_formats")
 def test_a_deb_s_damaged_data_tar_records_its_salvage_once() -> None:
     """Reading the members of a ``.deb`` builds its data tar's reader again, as a
     repeat reader: it salvages as the listing's did and records no
     ``ARCHIVE_REGION_SKIPPED``, ``MEMBER_FOUND_BY_SCAN`` or ``SALVAGE_UNAVAILABLE``
     again."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     tar = _build(12, max_size=2000)
     raw = _ar(
@@ -2637,6 +2670,7 @@ def _salvage_listing(
     return out, None
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("cap", ["max_decoded_bytes", "max_nest_decoded_bytes"])
 @pytest.mark.parametrize("factor", [1.2, 1.5])
 def test_a_decode_cap_in_salvage_of_an_inner_archive_lists_what_it_alone_lists(
@@ -2649,7 +2683,7 @@ def test_a_decode_cap_in_salvage_of_an_inner_archive_lists_what_it_alone_lists(
     members the second pass finds in a gap included (review K19 on #1889: the
     package's ``max_decoded_bytes`` count stamped it as the package's, and the
     TAR's walk stopped at its first refusal)."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     data = _two_gaps()
     compressed = gzip.compress(data, 1)
@@ -3360,6 +3394,7 @@ def test_held_text_weighs_what_its_member_keeps(raw: bytes) -> None:
         assert weight == 4 * len(raw)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize(
     "typeflag", [tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME]
 )
@@ -3472,6 +3507,7 @@ def _v7_member(name: str, content: bytes) -> bytes:
     return bytes(out)
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("first", ["ustar", "v7"])
 def test_salvage_finds_v7_and_ustar_headers_after_either_kind(
@@ -3519,6 +3555,7 @@ def test_salvage_finds_a_v7_member_past_a_lost_start(path: str, lost: int) -> No
         assert content == bytes([65 + i]) * (300 + 700 * i)
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("claim", ["no-member", "unconfirmed", "trusted"])
 def test_a_found_global_header_nothing_confirms_renames_nothing_after(
@@ -3547,6 +3584,7 @@ def test_a_found_global_header_nothing_confirms_renames_nothing_after(
     assert names[-2:] == ["real.txt", "real2.txt"]
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("after", ["v7", "ustar", "junk"])
 def test_a_trusted_member_is_confirmed_only_by_a_header_that_passes_the_checks(
@@ -3574,6 +3612,7 @@ def test_a_trusted_member_is_confirmed_only_by_a_header_that_passes_the_checks(
     assert _names_on(path, data) == [*expected, "after.txt"]
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("kind", ["ustar", "v7"])
 def test_a_member_cut_short_after_a_found_one_ends_the_pass_in_its_error(
@@ -3638,6 +3677,7 @@ def _pax_record(key: str, value: str) -> bytes:
     return f"{length}{body}".encode()
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize("path", _PATHS)
 def test_a_found_sparse_map_too_big_for_its_data_is_passed_over(path: str) -> None:
     # A found PAX 1.0 sparse member whose map count claims more entries than its
@@ -4190,7 +4230,8 @@ def test_a_plain_tar_lists_a_header_inside_a_member_as_the_gzip_tar_does() -> No
     assert _salvage_snapshot(gzip.compress(data, 1)) == plain
 
 
-@pytest.mark.parametrize("deb", [False, True])
+@pytest.mark.parametrize("deb", [False, True], ids=["tar", "deb"])
+@requires_for("archivey_package_formats", "deb")
 def test_a_plain_tar_walk_seeks_past_a_found_members_data(deb: bool) -> None:
     """A plain file's first pass looks at the block after a found member's data
     with a seek, keeping only the hold before it: it does not read the data it
@@ -4265,6 +4306,7 @@ def test_a_window_skip_keeps_the_held_bytes_its_hold_covers(
     assert window.peek(stop - 4096, 4096) == data[stop - 4096 : stop]
 
 
+@requires("archivey_package_formats")
 def test_a_deb_closes_the_views_of_its_tars(monkeypatch: pytest.MonkeyPatch) -> None:
     """A deb on a plain file reads its control and data tars through seekable
     views of the file (``_TakenView``); closing the reader closes them, rather
@@ -4344,6 +4386,7 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
     assert looks < 8 * held, looks / held
 
 
+@requires("archivey_package_formats")
 def test_a_deb_closes_the_view_of_a_tar_whose_first_read_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

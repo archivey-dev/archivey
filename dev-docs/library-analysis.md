@@ -58,7 +58,7 @@ Two recurring notes:
 | zstd | **stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14)** | `[recommended]` on <3.14; core on 3.14+ | per frame (frame starts, seek table) | yes (frame checksum) | **yes** |
 | lz4 | `lz4` | `[recommended]` | no (rewind) | yes | yes |
 | brotli | `brotli` | `[recommended]` | no (rewind) | yes | partial² |
-| unix-compress (`.Z`) | native `unix_compress_decoder.py` (LZW) | core | **yes** (CLEAR seek points) | yes | best-effort³ |
+| unix-compress (`.Z`) | native `unix_compress_decoder.py` (LZW) | `archivey-legacy-formats`, in `[recommended]` | **yes** (CLEAR seek points) | yes | best-effort³ |
 | Deflate64 | `inflate64` | `[recommended]` | no | yes | yes |
 | PPMd (var.H) | `pyppmd` | `[recommended]` | no | yes | yes |
 

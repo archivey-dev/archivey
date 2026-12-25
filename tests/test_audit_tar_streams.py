@@ -37,9 +37,10 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from tests.conftest import requires, requires_zstd
+from tests import moved_formats
+from tests.conftest import requires, requires_for, requires_zstd
 from tests.memory_util import traced_peak
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -616,6 +617,7 @@ def _lzw_run_bomb(codes: int) -> bytes:
     return bytes(out)
 
 
+@requires("archivey_legacy_formats")
 def test_unix_compress_dictionary_memory_is_bounded() -> None:
     """A chunked read of a stream must not retain memory proportional to the output
     (DecoderLimits: a decoder's working set is what the cap is for; LZW's needs only
@@ -632,7 +634,7 @@ def test_unix_compress_dictionary_memory_is_bounded() -> None:
             # The run is a bomb by ratio; this test is about the dictionary's memory.
             open_archive(
                 io.BytesIO(data),
-                format=ArchiveFormat.Z,
+                format=DOT_Z,
                 config=ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None)),
             ) as ar,
             ar.open(ar.members()[0]) as stream,
@@ -731,7 +733,7 @@ def _stored_codec(codec: str, raw: bytes) -> bytes:
 _CODEC_FORMATS = {
     "gz": ArchiveFormat.TAR_GZ,
     "zst": ArchiveFormat.TAR_ZST,
-    "lz4": ArchiveFormat.TAR_LZ4,
+    "lz4": moved_formats.TAR_LZ4,
 }
 
 
@@ -1072,6 +1074,7 @@ def _checksumless_codec(codec: str, raw: bytes) -> bytes:
     return lzma.compress(raw, format=lzma.FORMAT_ALONE)
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
     "codec",

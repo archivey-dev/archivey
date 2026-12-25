@@ -136,10 +136,13 @@ from archivey.internal.backends.zip.detect import (
 from archivey.internal.backends.zip.extras import (
     _NO_OWNER,
     _NO_UNICODE_PATH,
+    _UNICODE_PATH_TAG,
     _ZIP_EXTRA_UNICODE_COMMENT,
     _ZIP_EXTRA_UNICODE_PATH,
     _ZIP_EXTRA_ZIP64,
     ExtraField,
+    _local_field_renames,
+    _rival_unicode_path,
     _unicode_comment_text,
     _unicode_path_name,
     _UnicodePath,
@@ -157,6 +160,7 @@ from archivey.internal.backends.zip.local_headers import (
     _DataBounds,
     _local_crc_stands_in,
     _local_header_confirms,
+    _local_sizes_differ,
     _PastDamage,
     _shifted_bound,
     _WalkedMembers,
@@ -186,6 +190,7 @@ from archivey.internal.backends.zip.methods import (
     inflate_whole,
 )
 from archivey.internal.backends.zip.parser import (
+    CENTRAL_HEADER_SIGNATURE,
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
     EOCD_SIZE,
@@ -198,7 +203,9 @@ from archivey.internal.backends.zip.parser import (
     DirectoryOffsetWrapped,
     EndRecord,
     EntryCountMismatch,
+    HeaderNoEntryStartsAt,
     LocalHeader,
+    ReadAt,
     SpannedPartsError,
     WalkFinding,
     local_header_at,
@@ -438,6 +445,7 @@ _LOCAL_HEADER_CODES: dict[str, DiagnosticCode] = {
     "method": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
     "crc32": DiagnosticCode.MEMBER_LOCAL_CRC_USED,
     "offset": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
+    "size": DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS,
 }
 
 
@@ -931,6 +939,9 @@ class ZipReader(BaseArchiveReader):
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
     _origin = 0
+    # A header signature at the end record's stored offset, inside the directory used:
+    # where in it (``_report_end_record_conflicts``), for the walk to settle.
+    _stored_header_at: int | None = None
 
     def __init__(
         self,
@@ -1011,6 +1022,8 @@ class ZipReader(BaseArchiveReader):
         self._local_methods_reported: set[int] = set()
         # The same for a local header found at its stored offset (``_report_local_offset``).
         self._local_offsets_reported: set[int] = set()
+        # The same for a local header giving other sizes (``_report_local_sizes``).
+        self._local_sizes_reported: set[int] = set()
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
@@ -1047,7 +1060,7 @@ class ZipReader(BaseArchiveReader):
             )
         # The counter and the slice over the source close nothing of the caller's;
         # the base closes the source itself after ``_close_archive``.
-        handle = self._track_source_seeks(source)
+        handle = whole = self._track_source_seeks(source)
         # A self-extractor's stub starts the region and a signed executable's
         # certificate table ends it (``_region``).
         if start_offset or end_offset is not None:
@@ -1133,6 +1146,16 @@ class ZipReader(BaseArchiveReader):
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
         self._report_other_end_record()
+
+        def read_file_at(offset: int, n: int) -> bytes:
+            with self._lock:
+                whole.seek(offset)
+                data = read_exact(whole, n)
+                # The region shares this handle, and a view over it trusts ``tell()``.
+                handle.seek(handle.tell())
+                return data
+
+        self._report_end_record_conflicts(read_file_at)
         self._report_trailing_data()
 
     @staticmethod
@@ -1399,18 +1422,73 @@ class ZipReader(BaseArchiveReader):
         if end.other_offset is None:
             return
         used, other = self._at(end.eocd_offset), self._at(end.other_offset)
+        self._emit_structure(
+            "end_record",
+            other,
+            "ZIP archive holds two end of central directory records, one inside "
+            f"the other's comment. The one at offset {used} is used; another tool "
+            f"may use the one at offset {other} and list other members.",
+        )
+
+    def _report_end_record_conflicts(self, read_file_at: ReadAt) -> None:
+        """Report end records that lead to two directories: the stored offset points at
+        one and another ends at the records, or the ZIP64 record differs from values
+        the classic one stores (``EndRecord.zip64_differs``).
+        ``DiagnosticPolicy.STRICT`` refuses both.
+
+        ``read_file_at`` reads at an offset in the file, a stub included: that is where
+        a tool that trusts the stored offset looks. A stub or lost bytes move the
+        directory, so the stored offset no longer points at it. A central header there
+        anyway was put there on purpose, or belongs to another archive in the stub.
+
+        Not the start of a later entry of the directory used: an archive that lost its
+        first bytes has an offset too large by as many, which can meet one. A tool that
+        starts there meets fewer entries than the end record declares. Only the entries
+        show that, so for an offset inside the directory its walk decides
+        (``HeaderNoEntryStartsAt``), and the report comes with the listing (DR-15b)."""
+        end = self._end
+        used, other = self._at(end.cd_start), end.cd_offset
+        if other != used and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE:
+            if used < other < used + end.cd_size:
+                self._stored_header_at = other - used
+            else:
+                self._report_other_directory()
+        if end.zip64_differs:
+            values = "; ".join(
+                f"{name} {value} where the end record stores {stored}"
+                for name, stored, value in end.zip64_differs
+            )
+            self._emit_structure(
+                "zip64_end_record",
+                self._at(end.eocd_offset),
+                f"The ZIP64 end record gives {values}. The end record does not defer "
+                "to it there; the ZIP64 values are used, and a tool that uses the end "
+                "record's may list other members.",
+            )
+
+    def _report_other_directory(self) -> None:
+        """Report the directory at the offset the end record stores, not the one
+        used."""
+        used, other = self._at(self._end.cd_start), self._end.cd_offset
+        self._emit_structure(
+            "directory",
+            other,
+            "ZIP archive has two central directories: the one before the end "
+            f"record, at offset {used}, is used, as unzip uses it; another tool "
+            f"may use the one at offset {other}, which the end record names, and "
+            "list other members.",
+        )
+
+    def _emit_structure(self, structure: str, offset: int, message: str) -> None:
+        """Report ``ARCHIVE_STRUCTURE_INCONSISTENT`` for ``structure`` at ``offset``."""
         self._diagnostics_collector.emit(
             code=DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT,
-            message=(
-                "ZIP archive holds two end of central directory records, one inside "
-                f"the other's comment. The one at offset {used} is used; another tool "
-                f"may use the one at offset {other} and list other members."
-            ),
+            message=message,
             context=ArchiveStructureContext(
                 archive_name=self._archive_name,
                 format="zip",
-                structure="end_record",
-                offset=other,
+                structure=structure,
+                offset=offset,
             ),
             logger=logger,
         )
@@ -1790,7 +1868,11 @@ class ZipReader(BaseArchiveReader):
         descriptor: DataDescriptor | None = None
         if local.deferred:
             descriptor = DataDescriptor(
-                entry.crc, entry.compressed_size, entry.file_size, 0
+                entry.crc,
+                entry.compressed_size,
+                entry.file_size,
+                length=0,
+                measured=entry.compressed_size,
             )
         else:
             if header.crc and entry.crc and header.crc != entry.crc:
@@ -2368,12 +2450,16 @@ class ZipReader(BaseArchiveReader):
             self._end,
             local_name_at=name_at,
             local_data_start_at=data_start_at,
+            stored_header_at=self._stored_header_at,
         )
 
     def _emit_walk_finding(self, finding: WalkFinding) -> None:
         """One disagreement between the end record and the central directory."""
         end = self._end
         archive_name = self._archive_name
+        if isinstance(finding, HeaderNoEntryStartsAt):
+            self._report_other_directory()
+            return
         if isinstance(finding, DirectoryOffsetWrapped):
             self._diagnostics_collector.emit(
                 code=DiagnosticCode.ARCHIVE_OFFSET_WRAPPED,
@@ -3009,6 +3095,8 @@ class ZipReader(BaseArchiveReader):
             self._emit_size_wrapped(member, entry, index)
         if directory_by_attribute:
             self._report_directory_by_attribute(member, index, name_source)
+        if entry.extra and _UNICODE_PATH_TAG in entry.extra:
+            self._check_unicode_path(member, index, entry, fields, raw_name)
         if entry.undeferred_offset >= 0:
             self._check_undeferred_zip64(member, index, entry, fields)
         if member.type is MemberType.DIRECTORY and _zip_directory_stores_data(entry):
@@ -3195,6 +3283,39 @@ class ZipReader(BaseArchiveReader):
             logger=integrity_logger,
         )
 
+    def _check_unicode_path(
+        self,
+        member: ArchiveMember,
+        index: int,
+        entry: CentralEntry,
+        fields: Sequence[ExtraField],
+        raw_name: bytes,
+    ) -> None:
+        """Report a Unicode Path extra field that makes readers name the entry
+        differently (``_rival_unicode_path``); ``raw_name`` is the name used. In
+        ``ARCHIVE_INTEGRITY_CODES``: ``STRICT`` refuses it."""
+        rival = _rival_unicode_path(fields, entry.name, raw_name)
+        if rival is None:
+            return
+        self._diagnostics_collector.emit(
+            code=DiagnosticCode.MEMBER_HEADER_AMBIGUOUS,
+            message=(
+                f"ZIP central directory entry {quoted(member.name)} has a Unicode "
+                "Path extra field in a shape no known writer stores; another reader "
+                f"may name the entry {quoted(_stored_text(rival))}."
+            ),
+            context=HeaderAmbiguityContext(
+                archive_name=self._archive_name,
+                member_name=member.name,
+                member_id=index,
+                ambiguity="unicode_path",
+                field="name",
+            ),
+            member=member,
+            attach_to_member=True,
+            logger=integrity_logger,
+        )
+
     def _check_undeferred_zip64(
         self,
         member: ArchiveMember,
@@ -3303,7 +3424,7 @@ class ZipReader(BaseArchiveReader):
         member: ArchiveMember,
         member_id: int | None,
         *,
-        field: Literal["name", "method", "crc32", "offset"],
+        field: Literal["name", "method", "crc32", "offset", "size"],
         message: str,
         member_name: str | None = None,
         local_name: bytes | None = None,
@@ -3419,6 +3540,36 @@ class ZipReader(BaseArchiveReader):
                 f"method {local_method} and its central directory entry method "
                 f"{loc.method}; the local header's method is used, as a read from a "
                 "pipe uses it."
+            ),
+        )
+
+    def _report_local_sizes(
+        self, loc: _ZipLocator, member: ArchiveMember, sizes: tuple[int, int]
+    ) -> None:
+        """Report that the local header of ``member`` gives other ``sizes`` than the
+        directory (``_local_sizes_differ``), whose sizes the read uses.
+
+        A read from a pipe has only the local header's sizes, so it refuses the
+        member. Reported on the member's first open only, and by a file or link only,
+        as :meth:`_report_local_name` is and for the same reasons.
+        """
+        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
+            return
+        code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
+        with self._lock:
+            first = loc.index not in self._local_sizes_reported
+            self._local_sizes_reported.add(loc.index)
+        if not first and code not in self._diagnostics_collector.policy.raise_on:
+            return
+        self._emit_local_header_differs(
+            member,
+            member._member_id,
+            field="size",
+            message=(
+                f"ZIP member {quoted(member.name)}: its local header gives {sizes[0]} "
+                f"bytes stored and {sizes[1]} bytes of data, and its central directory "
+                f"entry {loc.compressed_size} and {loc.file_size}; the central "
+                "directory's sizes are used, as 7-Zip uses them."
             ),
         )
 
@@ -3637,6 +3788,19 @@ class ZipReader(BaseArchiveReader):
             if shifted is not None:
                 return shifted
             self._report_local_name(loc, member, header.name)
+        elif _UNICODE_PATH_TAG in header.extra:
+            local = _unicode_path_name(split_extra_fields(header.extra), header.name)
+            central_name = member.raw_name
+            if (
+                local.name is not None
+                and not header.flags & _ZIP_MASK_UTF8
+                and central_name is not None
+                and _local_field_renames(header.name, local.name, central_name)
+            ):
+                self._report_local_name(loc, member, local.name)
+        sizes = _local_sizes_differ(header, loc)
+        if sizes is not None:
+            self._report_local_sizes(loc, member, sizes)
         return header
 
     def _found_local_header(
