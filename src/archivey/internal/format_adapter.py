@@ -41,7 +41,7 @@ import logging
 import lzma
 import threading
 import weakref
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import fields, replace
 from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, TypeVar, cast
@@ -1481,6 +1481,16 @@ class _PluginAdapter(BaseArchiveReader):
         self._name_plugin(error)
         return error
 
+    def _plugin_iter(self, items: object, method: str) -> Iterator[Any]:
+        """What the reader's ``method`` returned, as an iterator. Checked here: the
+        ``TypeError`` of ``iter()`` would go to the plugin's translator."""
+        if not isinstance(items, Iterable):
+            raise self._plugin_error(
+                f"{type(self._reader).__name__}.{method}() must return an iterable, not "
+                + type(items).__name__
+            )
+        return iter(items)
+
     def _checked_verdict(self, value: object) -> PasswordConfirmVerdict | None:
         """``value`` as a ``MemberData``/``MemberRecord``/``MemberSpan.unlocked``, or a
         plugin bug."""
@@ -1802,7 +1812,9 @@ class IndexedReaderAdapter(_PluginAdapter):
             # A plain function (not a generator) lists, and may hold, in this call.
             self._walk_step = _LISTING
             try:
-                records = iter(self._indexed.iter_members())
+                records = self._plugin_iter(
+                    self._indexed.iter_members(), "iter_members"
+                )
             finally:
                 self._walk_step = None
         try:
@@ -3072,9 +3084,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             try:
                 # It may also yield NeedsPassword requests, which every step takes
                 # through ``_walk_next`` and resolves before a span is seen.
-                return cast(
-                    "Iterator[MemberSpan]", iter(self._sequential.walk(forward))
-                )
+                return self._plugin_iter(self._sequential.walk(forward), "walk")
             finally:
                 self._walk_step = None
 

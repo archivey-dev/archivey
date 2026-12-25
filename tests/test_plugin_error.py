@@ -301,6 +301,38 @@ def test_archive_info_of_the_wrong_type_names_the_plugin(returned: Any) -> None:
     assert (raised.value.plugin, raised.value.provider) == ("Wrong", "toy-pkg")
 
 
+@pytest.mark.parametrize("returned", [None, 5])
+@pytest.mark.parametrize("method", ["walk", "iter_members"])
+def test_a_listing_that_cannot_be_iterated_names_the_plugin(
+    method: str, returned: Any
+) -> None:
+    class Listing(_RejectingIndexed):
+        def iter_members(self) -> Any:
+            return returned
+
+    class ToyHandler(IndexedFormatHandler):
+        format = _FORMAT
+        magic = (Magic(0, b"TBUG"),)
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> Listing:
+            del source, context
+            return Listing("nowhere")
+
+    with registration_scope():
+        register_format(
+            _handler(lambda reader, stream: returned)
+            if method == "walk"
+            else ToyHandler,
+            provider="toy-pkg",
+        )
+        with (
+            pytest.raises(PluginError, match=rf"\.{method}\(\) must") as raised,
+            open_archive(io.BytesIO(_DATA)) as reader,
+        ):
+            reader.members()
+    assert (raised.value.plugin, raised.value.provider) == ("ToyHandler", "toy-pkg")
+
+
 def test_a_codecs_bug_inside_a_format_plugin_names_the_codec() -> None:
     def walk(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
         del reader

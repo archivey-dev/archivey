@@ -63,8 +63,10 @@ a *member* raises when it is damaged, encrypted or cut is on its format's page.
 
 `PluginError` is raised when a format or codec plugin breaks the interface of
 `archivey.formats` while an archive is detected, opened, listed or read: a walk that
-yields something else than a `MemberSpan`, a hook that returns the wrong type, a
-`ReaderContext` call where it may not be made.
+yields something else than a `MemberSpan`; a reader, listing, member data, metadata
+record, decompressor or decompressed output of the wrong type; a `ReaderContext` call
+where it may not be made. Not every value is checked: a decompressor's `eof` and
+`needs_input`, and what `translate_exception()` returns, are used as they are.
 
 - `plugin` is the name of the handler class, and `provider` the package that ships it,
   as `FormatInfo.provider` says it. Each is `None` when archivey does not know it, and
