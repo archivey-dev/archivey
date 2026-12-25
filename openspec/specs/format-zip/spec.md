@@ -739,10 +739,15 @@ next header found or the bytes a listed member accounts for.
 
 When the default's listing raises, or a directory entry's local header cannot be read,
 found members SHALL carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`; else
-`MEMBER_HIDDEN` with `method="unlisted_header"`. A found copy of a listed member's name
-SHALL be current only when the listed copy that would be current cannot be read. Found
-members SHALL count against `max_members`, and their names and extra fields against
-`max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be `None`.
+`MEMBER_HIDDEN` with `method="unlisted_header"`. A local header that disagrees with its
+directory entry on the name, CRC-32, a size or the encryption SHALL be listed too, as
+what it says, next to the listed member and with the same codes, `method="second_copy"`;
+one that another entry over it agrees with SHALL NOT, nor SHALL one whose member both
+headers mark with strong encryption, since that can mask the local fields. A found copy
+of a listed member's name SHALL be current only when the listed copy that would be
+current cannot be read. Found members SHALL count against `max_members`, and their names
+and extra fields against `max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be
+`None`.
 
 An archive the default refuses at open for damage SHALL open when it holds a local
 header anywhere; its listing SHALL end in that error.
@@ -760,4 +765,8 @@ header anywhere; its listing SHALL end in that error.
 | An entry whose offset points at no header, or whose data overlaps the next member | Its read fails; a header found under its name is the current copy |
 | Two listed copies of a name, the last unreadable, no copy found | The last stays current, as without salvage |
 | Bit-3 member found, its descriptor destroyed | Listed with `size=None`, `confirmed=False`; its read raises; the members after it read |
+| A local header that names its member otherwise than the directory | Both names, the same data; the local one `MEMBER_HIDDEN`, `method="second_copy"` |
+| A directory entry with a damaged CRC-32, the local header holding its own | The listed member's read fails; its second copy reads, and is not current |
+| A directory entry whose damaged size overlaps the next member, the local header holding its own | The listed member's read fails; its second copy reads, and is current |
+| A bit-3 member's directory entry with a damaged CRC-32 | The listed member's read fails; no second copy, since its local header holds no CRC-32 |
 | Local headers overlapping under long names, `max_metadata_bytes` crossed | `ResourceLimitError` |
