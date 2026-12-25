@@ -47,7 +47,7 @@ GNU_TAR = (
     TAR is not None
     and "GNU tar"
     in subprocess.run(
-        [TAR, "--version"], capture_output=True, text=True, check=False
+        ["tar", "--version"], capture_output=True, text=True, check=False
     ).stdout
 )
 
