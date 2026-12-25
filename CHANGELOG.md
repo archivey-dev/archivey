@@ -68,6 +68,9 @@ line. How to write the entry: see
   list of them, as one archive, where it raised `UnsupportedFeatureError`. archivey
   finds the others by the names in the cabinets' headers. With one missing, the files
   present are listed and `TruncatedError` names it.
+- The cabinet inside a Windows installer (`.exe`) is found and read, where it raised
+  `FormatDetectionError`: IExpress and Microsoft's update packages, and the first
+  cabinet of a WiX bundle.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -103,6 +106,10 @@ line. How to write the entry: see
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
   from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+- `FormatDetectionError.unavailable_tiers` lists the detection steps that were skipped
+  or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
+  that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
+  the format.
 - `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
   are not valid UTF-8, for each archive, from the names in it. It works best on scripts
   other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
@@ -116,6 +123,9 @@ line. How to write the entry: see
   counted.
 - A XAR that lists one name twice reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as a
   cabinet does, and `STRICT` refuses it. Two directories with one name are not reported.
+- `STRICT` reads a cabinet that lists one file under two spellings of its name, such as
+  `.\a` and `.\.\a`, as the Visual C++ 2010 installer does. That is now an ordinary
+  `MEMBER_NAME_DUPLICATE`; the same stored name twice is still refused.
 - In a binary or odc CPIO, a file that shares its inode number with an earlier one but
   has another size, mode, owner or time is listed as a file with its own data. It was
   listed as a hard link to the earlier file, whose data it then gave.
@@ -149,6 +159,10 @@ line. How to write the entry: see
 - **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
   detection, so a file it recognises is refused at open instead of being read as another
   plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- On Windows, extraction treats a junction already in the destination as a symlink to a
+  folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
+  itself, where it failed unless the folder it points to was empty. A directory member
+  of the same name is a clash too, where it went into that folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -157,6 +171,9 @@ line. How to write the entry: see
   member went from 28 s to 0.5 s. A member of a compressed TAR keeps too: a seek back
   in it decodes the TAR's stream again. A stream read forward only writes nothing.
   `SpoolLimits(max_seek_bytes=0)` restores the old behaviour.
+- A ZIP's archive comment can hold another end record, or a whole ZIP, without hiding
+  the archive's own members. The second reading is reported as
+  `ARCHIVE_STRUCTURE_INCONSISTENT`, so `DiagnosticPolicy.STRICT` refuses the archive.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
@@ -217,6 +234,11 @@ line. How to write the entry: see
   whose members' data alone is encrypted it was `True` and is now `False`: use
   `any(member.is_encrypted for member in archive.members())`. The line of
   `archivey info` that shows it is now `enc_headers`.
+- **Breaking:** On a disk that ignores letter case or accents' two Unicode forms, as
+  Windows and macOS disks do, an extraction writes and reports each file and folder
+  under the first spelling the archive used: `docs/b` after `Docs/a` is reported at
+  `Docs/b`. With `policy="trusted"` and `overwrite="replace"`, the first of two files
+  such a disk holds as one is now reported as `overwritten`, not `extracted`.
 
 ### Deprecated
 
@@ -255,6 +277,9 @@ line. How to write the entry: see
 
 ### Fixed
 
+- Bytes appended after a Windows installer that holds its ZIP, 7z or RAR as a resource,
+  as Squirrel's do, are reported as `ARCHIVE_TRAILING_DATA`. They were passed over with
+  the rest of the program.
 - Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
   file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
@@ -264,6 +289,9 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder and no longer clashes with the symlink. With `OverwritePolicy.REPLACE` the
+  symlink was deleted, and the files went into a new folder in its place.
 - `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
   files whose copies the predicate did not select (since 0.6.2).
 
