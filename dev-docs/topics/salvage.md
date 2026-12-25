@@ -1,0 +1,73 @@
+# Salvage mode
+
+**In one minute.** When damage stops the walk over an archive, the default is to give
+what came before it and then the error. `ArchiveyConfig(salvage=SalvageLimits())` goes
+on: it searches the rest of the file for something that passes as one of the format's
+headers, and lists what it finds, marked as found. It is for getting data back from an
+archive that the caller already trusts. Nothing proves that a found member ever belonged
+to it. Users read [`docs/security.md`](../../docs/security.md), and the command line's
+`--salvage` is in [`docs/cli.md`](../../docs/cli.md).
+
+## Guarantees
+
+What callers may rely on, with why each rule is worth keeping. The rows are the
+contract. Rows also stated in `docs/` change only together with it. Everything else on
+this page describes how it works today and may change. How each format searches is on
+its page in [`formats/`](../formats/README.md).
+
+| Guarantee | Why |
+| --- | --- |
+| It is off by default, and then nothing of it runs | A file must not have two contents depending on how badly it is damaged |
+| **It only adds.** Every member that the default lists is there, in the same order and with the same data, each found one stands where its bytes are, and the listing ends in the same error. Only `is_current` may change, when a found copy has the same name. An archive without damage reads as it does without salvage, except a ZIP whose index leaves members out: they are added, and nothing is raised for them. Bytes in such a ZIP that hold no header are reported as skipped | A program can turn it on without losing anything, and the damage still shows |
+| Each added member has a diagnostic that says so: `MEMBER_FOUND_BY_SCAN`; `MEMBER_NAME_UNKNOWN` when no header names it and archivey made the name up; `MEMBER_HIDDEN` when the archive reads whole without salvage and its index leaves the member out | The caller must be able to tell the archive's word from a guess |
+| Each range that was passed over is reported as `ARCHIVE_REGION_SKIPPED`, up to `max_reported_regions`, and then one record counts the rest | It tells how much was lost |
+| `members()`, `stream_members()`, `extract_all()` and `verify_all()` all use the longer list | One archive, one answer for a reader |
+| It needs a source that can seek. With `streaming=True` or `pipe=True`, `open_archive()` raises `ArchiveyUsageError` before it reads anything | A search has to come back to what it found |
+| A format that cannot search reads as usual and records `SALVAGE_UNAVAILABLE` once | One config can serve a folder of mixed archives, and the caller learns that nobody searched |
+| When the start of the file is lost, the format given with `format=`, or the one that the file's extension names, is searched from the first byte. Without either, the open fails as usual | The start is what detection looks at, and the part most often lost. `detect_format()` still says what it says without salvage |
+| `max_search_bytes` stops the search, not the reading: what was found is listed, one `ARCHIVE_REGION_SKIPPED` says `search_limit`, and the listing ends as it does without salvage | A search over a large damaged disk can be long |
+| The limits and the safety checks of extraction hold for found members as for others | Found bytes are less trusted, not more |
+
+`open_stream()` does not look at the setting. A reader with `parent=` and no `config=`
+takes it from its parent, and is refused with it when it is opened in one pass.
+
+## 1. How the search is bounded
+
+A walk examines each byte of a layer once at most, where a layer is the file itself or a
+decompressed stream in it. Trial decodes of a damaged stream's next segment stop when
+the failed ones have done more than four times the bytes searched and 1 MiB. A reader
+that has to walk again to reach a member's data searches again, counts from zero, finds
+the same members, and records nothing a second time.
+
+In the file itself, headers are looked for only at the format's own step, counted from
+the start: 512 bytes for a TAR, 4 for CPIO `newc` and `crc`, 2 for ar, 1 for CPIO `odc`.
+A ZIP is searched by its bytes that no member, directory or end record accounts for
+([ZIP page](../formats/zip.md), "Salvage mode").
+A TAR that lost some other number of bytes from its front gives nothing. After a hole in
+a damaged compressed stream, nobody knows how many bytes are missing, so there every
+byte is tried until a header passes, unless the codec says where the next part belongs
+(an `.xz` with its index, for example). The step is fixed before a search starts, so no
+range is searched twice. A member that spans a hole reads up to it and raises.
+
+An archive that a format reads inside its own is salvaged too, unless it is read forward
+only. Then it records `SALVAGE_UNAVAILABLE` with `forward_only_reader`.
+
+## 2. Decisions
+
+- **A field of the config, not an argument of `open_archive()`.** Whoever turns it on
+  must have read what it does, and it has limits of its own.
+- **Never by default, and never as a fallback** ([DR-1](../design-rules.md)). An
+  attacker who can damage an archive could otherwise choose what it shows, and the
+  default list would differ from other tools'.
+- **The error stays.** A salvaged listing that ended cleanly would look like a whole
+  archive.
+
+## 3. Verify
+
+```bash
+./scripts/test.sh tests/test_salvage_switch.py tests/test_salvage_search.py \
+    tests/test_salvage_segments.py tests/test_tar_salvage.py \
+    tests/test_rar_salvage.py tests/test_sevenzip_salvage.py \
+    tests/test_salvage_cpio_ar.py tests/test_single_file_salvage.py \
+    tests/test_zip_salvage.py
+```

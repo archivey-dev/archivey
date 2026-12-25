@@ -3,9 +3,8 @@
 Most rows of the three scenario tables already have a test where their format's
 checks are tested: ``test_verification_level.py`` and ``test_codec_frame_checks.py``
 (the levels in ``dev-docs/topics/verification.md``), ``test_stream_verify.py`` (its
-verify matrix), ``test_verify_all.py`` (the ``archive-reading`` matrix), and the 7z, TAR
-and CPIO/ar files for checks that span members. This module holds the rows that had
-none.
+verify matrix), ``test_verify_all.py`` (``verify_all()``), and the 7z, TAR and CPIO/ar files for
+checks that span members. This module holds the rows that had none.
 """
 
 from __future__ import annotations
@@ -82,7 +81,7 @@ def test_an_aes_folder_with_no_crc_settles_to_none_at_its_first_open() -> None:
         assert (member.verified, member.verifiable) == (NONE, NONE)
 
 
-# --- archive-reading: verify_all matrix ---------------------------------------------
+# --- verify_all: `dev-docs/topics/verification.md` §3.2 ----------------------------
 
 
 @requires("cryptography")

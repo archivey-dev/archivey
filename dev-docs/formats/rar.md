@@ -102,7 +102,7 @@ and RAR5, in random access and in a streaming pass.
 
 | Guarantee | Why |
 | --- | --- |
-| The volumes that RAR writes read as one archive: `name.part1.rar`, `.part2.rar` …, and `name.rar`, `.r00`, `.r01` …. Volume 1 can be a self-extractor, `.exe` or `.sfx`. A member split between volumes lists once and reads whole | How a set is found from any part, and what a list of volumes may hold, is the same for every format (`archive-reading`) |
+| The volumes that RAR writes read as one archive: `name.part1.rar`, `.part2.rar` …, and `name.rar`, `.r00`, `.r01` …. Volume 1 can be a self-extractor, `.exe` or `.sfx`. A member split between volumes lists once and reads whole | How a set is found from any part, and what a list of volumes may hold, is the same for every format ([volumes](../topics/volumes.md)) |
 | A list of volume paths is read from those files, in that order, also when `unrar` would look for others. When `unrar` could not follow the list where the files are, archivey gives it a temporary directory of links to them, and copies them, within `SpoolLimits`, only where the file system refuses a link | The caller chose the files. `unrar` finds each next volume by its name, and could read a file that is not in the list |
 | With volumes missing, at the start, in the middle or at the end, the members in the others list, those that need no missing data read, and the listing ends in `TruncatedError` ([Missing volume rules](#missing-volume-rules)) | What is there can be read (DR-2), and a listing with no error would pass for the full one (DR-1). `unrar` reads such a set as far as it goes |
 | A member whose size `rar` did not know when it began (`rar a -v -si`) lists with the size that its last part gives. When no part gives one, a stored member that is not encrypted has the size of its packed data, and any other lists `size=None` until a read to its end finds it | Each earlier part holds a placeholder. Taken as a size, it made every read look cut short |
@@ -738,7 +738,8 @@ The absent RAR3 check value is why a wrong header password used to surface as
 
 These rules are part of the guarantee about RAR 1.5-4 symlinks: each numbered rule is a
 promise. They say what a read of the target does; `read_link_targets`, for every format,
-says whether there is one (`archive-reading`).
+says whether there is one ([Link targets stored as
+data](../topics/reading-members.md#1-link-targets-stored-as-data)).
 
 1. A target that is stored without compression is read from the archive itself. No
    program runs for it, also in a solid archive.
@@ -980,13 +981,13 @@ same **rc 3 after 839** — both stop at the volume-1 boundary.
 **Data encryption is `unrar`'s, and `unrar` takes one password.** A list is therefore
 resolved before the spawn. A RAR5 member's encryption record carries the same PswCheck
 the header block does, so the reader tries the candidates against it (known-good, then
-the list, then the provider, per `archive-reading`) and hands `unrar` the one it accepts.
-The winner is cached per salt, KDF cost and check; `rar` writes one salt per run, so an
-archive usually costs two key derivations per candidate tried (PswCheck, then HashKey;
-three when archivey decrypts a stored member itself), not two per member. The
-cost of each derivation is the archive's `kdf_count`, and an archive that salts every
-member defeats the cache; `DecoderLimits.max_key_derivation_rounds` bounds the total
-(threat-model O18). The tweaked-digest HashKey comes from the
+the list, then the provider, per [`passwords.md`](../topics/passwords.md)) and hands
+`unrar` the one it accepts. The winner is cached per salt, KDF cost and check; `rar`
+writes one salt per run, so an archive usually costs two key derivations per candidate
+tried (PswCheck, then HashKey; three when archivey decrypts a stored member itself), not
+two per member. The cost of each derivation is the archive's `kdf_count`, and an archive
+that salts every member defeats the cache; `DecoderLimits.max_key_derivation_rounds`
+bounds the total (threat-model O18). The tweaked-digest HashKey comes from the
 password the member is decoded with (`_digest_password`), so a pass makes a member's
 digest checks only once its process has started, when a provider has answered. A pass
 (`stream_members`, one `unrar p` for the whole archive) and a plain member of a solid
@@ -1691,7 +1692,8 @@ reimplemented, and the UnRAR licence forbids using its source to try.
 #### Pipe rules
 
 These rules are part of the guarantee about reading from a pipe: each numbered rule is a
-promise. What holds for every format read so is in `archive-reading`.
+promise. What holds for every format read so is in
+[`reading-members.md`](../topics/reading-members.md).
 
 1. A volume of a set, `unar`, and an `unrar` that is missing or older than 7.00 raise
    `StreamNotSeekableError` at open.

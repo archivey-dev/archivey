@@ -327,8 +327,9 @@ def test_type_checker_takes_the_documented_string_spellings(
 def test_member_streams_is_demoted_from_the_surface(tmp_path) -> None:
     """The flag type behind ``seekable_members`` / ``concurrent_operations`` stays internal.
 
-    Pins the archive-reading spec: not re-exported, not in ``__all__``, still importable
-    from ``archivey.types``, and no reader attribute exposes the declared flags.
+    Two booleans are the whole API (ADR 0003): not re-exported, not in ``__all__``,
+    still importable from ``archivey.types``, and no reader attribute exposes the
+    declared flags.
     """
     from archivey.types import MemberStreams
 

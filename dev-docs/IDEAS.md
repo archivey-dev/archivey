@@ -152,7 +152,7 @@ Each idea carries a status:
   which steps are built. Backups are full of truncated and corrupt archives. Reads
   already return the readable prefix and then raise, and a member's data error already
   leaves `stream_members()` running wherever the next member is reachable (ZIP, 7z, RAR,
-  ISO, plain TAR; `archive-reading` spec). A RAR header that fails its CRC is followed
+  ISO, plain TAR; `topics/reading-members.md`). A RAR header that fails its CRC is followed
   by its own sizes when the next header confirms them, and its member is listed with
   `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
   `ArchiveyConfig(salvage=SalvageLimits())` searches for the next valid header in TAR,
