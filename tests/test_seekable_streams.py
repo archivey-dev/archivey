@@ -1492,8 +1492,7 @@ def test_a_degraded_seek_index_reaches_the_readers_collector(
     path.write_bytes(compress(data) + b"J" * (TRAILING_DATA_SEARCH + 14))
 
     seen: list[Any] = []
-    config = ArchiveyConfig(on_diagnostic=seen.append)
-    with open_archive(path, config=config, seekable_members=True) as reader:
+    with open_archive(path, on_diagnostic=seen.append, seekable_members=True) as reader:
         with reader.open(reader.members()[0]) as stream:
             stream.seek(500)
             assert stream.read() == data[500:]

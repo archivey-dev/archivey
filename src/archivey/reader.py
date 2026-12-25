@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import io
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, TypeVar, overload
@@ -34,8 +34,6 @@ from archivey.internal.caller_stop import CallerStop, is_interrupt, public_metho
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.types import (
-    AbortOn,
-    AbortOnStr,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -45,10 +43,6 @@ from archivey.types import (
     ExtractionProgress,
     MemberFilter,
     MemberSelectorArg,
-    OnBlocked,
-    OnBlockedStr,
-    OnError,
-    OnErrorStr,
     OnProblem,
     OnProblemStr,
     OnSourceRead,
@@ -885,9 +879,6 @@ class ForwardArchiveReader(ABC):
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
-        on_error: OnError | OnErrorStr | None = None,
-        on_blocked: OnBlocked | OnBlockedStr | None = None,
-        abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
         """Extract members to ``dest`` (safe-by-default; see ``docs/extracting.md``).
 
@@ -907,12 +898,6 @@ class ForwardArchiveReader(ABC):
         report as its ``report`` attribute, ``"continue"`` returns the report, and
         ``"keep_partial"`` returns it and keeps what a damaged file held. See
         :class:`~archivey.OnProblem`. A refused member is never written.
-
-        ``on_error``, ``on_blocked`` and ``abort_on`` are the deprecated spellings
-        (0.6.0) and keep their 0.5 behaviour, with a ``DeprecationWarning``, except
-        that an exception raised by ``on_progress`` or ``on_source_read`` now stops the
-        run and is raised as itself under every value; archivey 0.7.0 removes them.
-        They cannot be combined with ``on_problem``.
 
         ``dry_run=True`` runs the same extraction into a private scratch directory and
         removes it afterwards. Every check runs and every member body is read and

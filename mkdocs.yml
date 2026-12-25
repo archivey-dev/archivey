@@ -42,7 +42,13 @@ plugins:
       custom_templates: docs_templates
       handlers:
         python:
-          paths: [src]
+          paths:
+            - src
+            - packages/archivey-compressors/src
+            - packages/archivey-disk-images/src
+            - packages/archivey-dmg/src
+            - packages/archivey-legacy-formats/src
+            - packages/archivey-package-formats/src
           options:
             heading_level: 3
             show_source: false

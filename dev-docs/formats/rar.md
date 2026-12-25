@@ -784,7 +784,7 @@ an archive; a lenient one lists the member as a link with no target. The last co
 what extraction does with it: `no_target_data` and `target_empty` are the archive's own
 omission and report `ExtractionStatus.LINK_TARGET_UNAVAILABLE` (`docs/extracting.md`);
 the other five are targets the archive carries and this read could not reach, so they
-stay per-member failures governed by `OnError`. `password_required` is kept for a target
+stay per-member failures governed by `OnProblem`. `password_required` is kept for a target
 this read can decrypt, as in the ZIP and 7z readers, so a password really is what is
 missing; a target it cannot decrypt is `target_data_encrypted`, because a correct
 password does not change that answer.
@@ -1706,7 +1706,7 @@ symlink to the target name, which is why a forward one appears to work there.
 **A listing cut part-way extracts its prefix, then raises.** `extract_all` writes the
 members listed before the damage, runs the hard-link second pass over them, and raises
 the listing's own `TruncatedError` or `CorruptionError`, in both modes and under either
-`OnError`, with no report — as TAR does and as `unrar x` does on the same cuts. Before
+`OnProblem`, with no report — as TAR does and as `unrar x` does on the same cuts. Before
 that ruling (davitf, 2026-10-03; §6) a random-access extraction listed first and refused
 before writing anything, while a streaming one wrote the prefix.
 
@@ -2509,7 +2509,7 @@ python3 scripts/investigations/exploration/rar_decompressor_matrix.py      # §3
 | The SFX needle validator, its `DAMAGED` verdict, and a decoy skipped for the real payload |
 | Metadata and bytes match `rarfile` on our fixtures and on the corpus |
 | Mutation and coverage-guided fuzzing of the header walk |
-| `extract_all` over a listing cut part-way writes the members before the cut, then raises the listing's error, in both modes, under either `OnError`, with no report; a selected hard link in the prefix still gets its source's bytes; an entry unmatched in the prefix is not reported; listing limits still refuse before any write |
+| `extract_all` over a listing cut part-way writes the members before the cut, then raises the listing's error, in both modes, under any `OnProblem`, with no report; a selected hard link in the prefix still gets its source's bytes; an entry unmatched in the prefix is not reported; listing limits still refuse before any write |
 
 **Building fixtures.** `uv run python scripts/fixtures/gen_rar_fixtures.py` regenerates most of
 `tests/fixtures/rar/`; it needs the RARLAB `rar` writer, and because RAR 7 dropped `-ma4` it

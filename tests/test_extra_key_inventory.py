@@ -6,7 +6,8 @@ ones and each format's class) must equal the keys written under ``src/archivey/`
 Deleting one constant (the check used ``zip.compress_type``) turns it red. Test-only
 keys (``synthetic.header_len``) stay on an allowlist. A format handler's
 ``extra_keys`` must equal the keys its module writes, and cover every key the fixtures
-read with.
+read with. The keys of a format that a package reads are in that package's classes
+(``archivey_dmg.DmgExtra``), each with its documentation, and never in archivey.
 
 Matching is by constructor, not local name, including constructors nested in
 ``if`` / ``for`` / ``with`` / ``try`` and functions defined inside those
@@ -28,6 +29,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import itertools
 import re
 import sys
 import tomllib
@@ -65,8 +67,41 @@ PACKAGES_SRC = [
         "archivey-dmg",
     )
 ]
-"""The formats that archivey's own packages read, whose keys core declares."""
+"""The packages, each with the key classes of its formats in its top-level module."""
 REPO_TESTS = Path(__file__).resolve().parents[0]
+
+# Where key constants are: core's module, and each package's own top-level module.
+_KEY_MODULES = [
+    REPO_SRC / "types.py",
+    *(init for source in PACKAGES_SRC for init in source.glob("*/__init__.py")),
+]
+
+
+def _packaged_keys() -> dict[str, tuple[str, str | None]]:
+    """``DmgExtra.XATTRS`` to its key and its documentation, for every package: read
+    from the source, as a package may not be installed."""
+    found: dict[str, tuple[str, str | None]] = {}
+    for path in _KEY_MODULES[1:]:
+        for owner in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(owner, ast.ClassDef) or not owner.name.endswith("Extra"):
+                continue
+            for node, after in itertools.zip_longest(owner.body, owner.body[1:]):
+                if not isinstance(node, ast.AnnAssign):
+                    continue
+                call = node.value
+                assert isinstance(call, ast.Call) and isinstance(
+                    call.args[0], ast.Constant
+                )
+                doc = after.value if isinstance(after, ast.Expr) else None
+                found[f"{owner.name}.{ast.unparse(node.target)}"] = (
+                    str(call.args[0].value),
+                    str(doc.value) if isinstance(doc, ast.Constant) else None,
+                )
+    return found
+
+
+_PACKAGED = _packaged_keys()
+_PACKAGED_KEYS = {key for key, _ in _PACKAGED.values()}
 
 # ``EXTRA_IS_JUNCTION`` or ``ZipExtra.COMPRESS_TYPE`` to its key.
 _CONST_KEYS: dict[str, str] = {
@@ -80,6 +115,8 @@ _CONST_KEYS: dict[str, str] = {
     for name, value in vars(owner).items()
     if name.isupper()
 }
+_CORE_KEYS = set(_CONST_KEYS.values())
+_CONST_KEYS |= {name: key for name, (key, _) in _PACKAGED.items()}
 
 # Written by tests, not by the library. See tests/test_codec_descriptor.py
 # (`synthetic.header_len`), tests/test_data_model.py (open-bag example) and
@@ -400,7 +437,7 @@ def _assert_keys_match_writes(
     mapping_cls: type, written: set[str], either: set[str]
 ) -> None:
     declared = _bag_keys(mapping_cls)
-    unlisted = written - declared
+    unlisted = written - declared - _PACKAGED_KEYS
     unused = declared - written - (either & declared)
     if unlisted or unused:
         raise AssertionError(
@@ -420,14 +457,25 @@ def test_archive_info_extra_keys_match_src_writers() -> None:
 
 
 def test_unannotated_extra_keys_are_in_some_register() -> None:
-    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra) | _PACKAGED_KEYS
     _, _, either = _written_keys(REPO_SRC, *PACKAGES_SRC)
     unknown = either - declared
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
 
+def test_a_packages_keys_are_its_own() -> None:
+    """A format that a package reads declares its keys there, as one from anybody else
+    does, and archivey says nothing about them."""
+    core = _CORE_KEYS | _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    assert _PACKAGED_KEYS
+    assert not core & _PACKAGED_KEYS
+    assert [name for name, (_, doc) in _PACKAGED.items() if not doc] == []
+    written = set().union(*_written_keys(*PACKAGES_SRC))
+    assert written >= _PACKAGED_KEYS, _PACKAGED_KEYS - written
+
+
 def test_tests_do_not_invent_undeclared_extra_keys() -> None:
-    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra) | _PACKAGED_KEYS
     written_member, written_info, written_either = _written_keys(REPO_TESTS)
     unexpected = (
         (written_member | written_info | written_either)
@@ -440,13 +488,13 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
 
 
 def test_the_readers_name_each_key_by_its_constant() -> None:
-    """A key's text is written once, in ``types.py``: a literal elsewhere would keep its
+    """A key's text is written once, by its constant: a literal elsewhere would keep its
     spelling when the constant's changes."""
     literals = [
         f"{path.name}:{line}: {key}"
         for root in (REPO_SRC, *PACKAGES_SRC)
         for path in sorted(root.rglob("*.py"))
-        if path.name != "types.py"
+        if path not in _KEY_MODULES
         for line, key in _literal_keys(path.read_text(encoding="utf-8"))
     ]
     assert not literals
@@ -503,10 +551,10 @@ def test_a_key_written_as_text_is_found(source: str, keys: list[str]) -> None:
 
 def test_a_key_constant_is_final() -> None:
     """A key is a public constant: ``Final`` has a checker refuse assigning to it."""
-    source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
     not_final = [
         ast.unparse(node)
-        for node in ast.walk(ast.parse(source))
+        for path in _KEY_MODULES
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, (ast.Assign, ast.AnnAssign))
         and node.value is not None
         and ast.unparse(node.value).startswith("ExtraKey[")

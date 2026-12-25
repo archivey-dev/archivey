@@ -36,7 +36,7 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
 | Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). |
-| Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) · `encoding=` (`ENCODING_ARGUMENT_UNUSED`) |
+| Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 
 **Five things a reader might expect and will not find.** `member.size` is `None` for most
 codecs: only xz and lzip (from their index, on a seekable source) and an LZMA Alone header
@@ -551,8 +551,7 @@ target when it is a resume point, or the nearest resume point and how far before
 target it is. For the DEFLATE family and bzip2 it also names `rapidgzip`, and suggests
 installing it only when it is absent.
 
-**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2; the
-deprecated `use_indexed_bzip2` decides bzip2 alone while it is set) is an
+**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2) is an
 `AcceleratorMode`. `OFF` never uses `rapidgzip`; `ON` always does, and raises
 `PackageNotInstalledError` without it and `StreamNotSeekableError` on a source that
 cannot seek; `AUTO` uses it only when seeking was declared (`seekable_members=True`,
@@ -723,7 +722,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A backward seek is slow, and the log says so | **format** | Decoding restarts from the start (no resume point before the target), or from a resume point that is still at least 1 MiB behind the previous position (§2.3). Use `stream_members()` or read forward once; for gzip and bzip2, `rapidgzip`; for xz and lzip, smaller blocks or members |
 | A second `open()` of the member of a pipe raises `StreamNotSeekableError` | **format** | The one pass is spent; buffer the source to re-read it |
 | A file that is not the claimed codec fails at `open_archive`, a damaged one only at the read | **archivey** | Open decodes one byte (§2.2) |
-| `password=` or `encoding=` is accepted and has no effect | **archivey** | Shared behaviour for formats without encryption or stored names |
+| `password=` is accepted and has no effect | **archivey** | Shared behaviour for formats without encryption |
 
 ## 6. Decisions
 

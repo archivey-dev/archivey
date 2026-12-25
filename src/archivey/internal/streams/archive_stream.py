@@ -909,7 +909,7 @@ class ArchiveStreamImpl(ArchiveStream):
         """Read at ``PartialDataRecovery.ALL``: a read whose checksum or size check
         fails returns its bytes, and the next read raises the check's error. Set by the
         reader for a caller's config at that level, and by extraction under
-        ``OnError.KEEP_PARTIAL``; a lazy handle passes it to the verifier its open
+        ``OnProblem.KEEP_PARTIAL``; a lazy handle passes it to the verifier its open
         brings."""
         self._returns_failed_chunks = True
         verifier = self._verifier

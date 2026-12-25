@@ -661,7 +661,11 @@ def test_inner_tar_probe_skipped_when_codec_missing(
     # With the zstd backend absent, a .tar.zst can't be probed: per the spec, detection
     # reports the *bare* compressor (ZST, by its magic) and defers the inner-TAR
     # determination to open time — without warning about the benign tar.zst/zst mismatch.
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     path = tmp_path / "thing.tar.zst"
     path.write_bytes(
         b"\x28\xb5\x2f\xfd" + b"\x00" * 64
@@ -1787,9 +1791,6 @@ def _budget_config() -> ArchiveyConfig:
 
     return ArchiveyConfig(
         detection_budget=replace(BALANCED_BUDGET, max_scan_bytes=64 * 1024),
-        # Non-None on purpose: the probe configs must not inherit it, and the
-        # ``on_diagnostic is None`` assertions only mean something if it is set here.
-        on_diagnostic=lambda _diagnostic: None,
     )
 
 
@@ -1833,13 +1834,19 @@ def test_format_argument_stub_checks_detect_under_the_config_budget(
     (tmp_path / "vol.7z.002").write_bytes(data[half:])
     config = _budget_config()
     calls = _record_detect(monkeypatch, core_module)
-    with open_archive(stub, format=ArchiveFormat.SEVEN_Z, config=config) as reader:
+    # The callback is given on purpose: the probe configs must not inherit it.
+    with open_archive(
+        stub,
+        format=ArchiveFormat.SEVEN_Z,
+        config=config,
+        on_diagnostic=lambda _diagnostic: None,
+    ) as reader:
         assert any(m.is_file for m in reader)
     assert sorted(name for name, _ in calls) == ["vol.7z.001", "vol.exe"]
     for _name, probe in calls:
         assert probe is not None and probe is not config
         assert probe.detection_budget is config.detection_budget
-        assert probe.on_diagnostic is None
+        assert probe._on_diagnostic is None
 
 
 def test_empty_listing_rescan_detects_under_the_config_budget(
@@ -1854,13 +1861,19 @@ def test_empty_listing_rescan_detects_under_the_config_budget(
     calls = _record_detect(monkeypatch, detection_module)
     path = tmp_path / "zeros.tar"
     path.write_bytes(b"\x00" * (32 * 1024))
-    with open_archive(path, format=ArchiveFormat.TAR, config=config) as reader:
+    # The callback is given on purpose: the probe config must not inherit it.
+    with open_archive(
+        path,
+        format=ArchiveFormat.TAR,
+        config=config,
+        on_diagnostic=lambda _diagnostic: None,
+    ) as reader:
         assert list(reader) == []
     assert [name for name, _ in calls] == ["zeros.tar"]
     probe = calls[0][1]
     assert probe is not None and probe is not config
     assert probe.detection_budget is config.detection_budget
-    assert probe.on_diagnostic is None
+    assert probe._on_diagnostic is None
 
 
 def test_empty_listing_rescan_stays_internal(tmp_path: Path) -> None:
@@ -1881,9 +1894,10 @@ def test_empty_listing_rescan_stays_internal(tmp_path: Path) -> None:
         diagnostic_policy=DiagnosticPolicy(
             raise_on=frozenset({DiagnosticCode.FORMAT_EXTENSION_CONFLICT})
         ),
-        on_diagnostic=seen.append,
     )
-    with open_archive(path, format=ArchiveFormat.ZIP, config=config) as reader:
+    with open_archive(
+        path, format=ArchiveFormat.ZIP, config=config, on_diagnostic=seen.append
+    ) as reader:
         assert list(reader) == []
     assert [d.code for d in seen] == [DiagnosticCode.EMPTY_ARCHIVE]
 

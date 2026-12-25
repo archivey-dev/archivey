@@ -573,11 +573,9 @@ def test_8bit_rar3_name_lists_in_its_writers_code_page(
         assert member.raw_name == name
 
 
-def test_encoding_argument_decodes_an_8bit_rar3_name(tmp_path: Path) -> None:
-    """``encoding=`` decodes bytes that are not valid UTF-8, in place of the host's
+def test_fallback_encoding_decodes_an_8bit_rar3_name(tmp_path: Path) -> None:
+    """``fallback_encoding`` decodes bytes that are not valid UTF-8, in place of the host's
     code page, as it does for TAR and an unflagged ZIP name."""
-    from archivey.diagnostics import DiagnosticCode
-
     stored = "привет.txt".encode("cp1251")
     path = _rar4_with_name(tmp_path, stored)
     with open_archive(
@@ -586,14 +584,13 @@ def test_encoding_argument_decodes_an_8bit_rar3_name(tmp_path: Path) -> None:
         member = reader.members()[0]
         assert member.name == "привет.txt"
         assert member.raw_name == stored
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in reader.diagnostics.counts
 
 
 @pytest.mark.parametrize("unicode_flag", [False, True])
 def test_valid_utf8_rar3_name_wins_over_the_encoding_argument(
     tmp_path: Path, unicode_flag: bool
 ) -> None:
-    """The bytes ``c3 a9`` are UTF-8 ``é``; ``encoding="latin-1"`` does not make them
+    """The bytes ``c3 a9`` are UTF-8 ``é``; ``fallback_encoding="latin-1"`` does not make them
     ``Ã©``, whether or not the Unicode flag is set."""
     from archivey.diagnostics import DiagnosticCode
 

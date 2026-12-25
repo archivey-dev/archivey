@@ -271,8 +271,9 @@ numbered rule is a promise.
 1. The type comes from the hard-link marks of the Finder (`hlnk`/`hfs+`) first, then
    from the BSD mode, then, when the mode is 0, from the Finder's symlink mark
    (`slnk`/`rhap`). A device, FIFO or socket is `OTHER`.
-2. The first path of a hard-linked file in listing order is the `FILE` with the data,
-   and each later one a `HARDLINK` to it. A hard link to a folder raises
+2. The first path of a hard-linked file in listing order is the `FILE` with the data
+   (or, by rule 1, the symlink or special file that the linked inode is), and each
+   later one a `HARDLINK` to it. A hard link to a folder raises
    `UnsupportedFeatureError` when it is read.
 3. A `/` in a stored name lists as `:`. The Unicode form of a name is kept as stored.
 4. The folders that hold hard-link data (`\0\0\0\0HFS+ Private Data` and

@@ -2,8 +2,7 @@
 
 The maintainer ruled on 2026-11-27 (plugin plan R24) that a format's settings live in
 one frozen options class per format, passed in ``format_options`` with at most one
-object per class, and that ZIP and RAR use the same shape as plugins. The four
-top-level fields they replace keep working through 0.6 with a ``DeprecationWarning``.
+object per class, and that ZIP and RAR use the same shape as plugins.
 """
 
 from __future__ import annotations
@@ -64,56 +63,12 @@ def test_the_options_classes_check_their_fields() -> None:
         RarOptions(unrar_path="relative/unrar")
 
 
-@pytest.mark.parametrize(
-    ("old", "value", "cls", "new"),
-    [
-        ("rar_decompressor", "unar", RarOptions, "decompressor"),
-        ("unrar_path", _ABS, RarOptions, "unrar_path"),
-        ("unar_path", _ABS, RarOptions, "unar_path"),
-    ],
-)
-def test_an_old_field_warns_and_still_decides(
-    old: str, value: str, cls: type, new: str
-) -> None:
-    with pytest.warns(DeprecationWarning, match=cls.__name__) as caught:
-        config = ArchiveyConfig(**{old: value})
-    assert caught[0].filename == __file__
-    got = getattr(format_options_of(config, cls), new)
-    assert got == value or got == RarDecompressor(value)
-
-
-def test_an_old_field_beside_its_options_object_is_refused() -> None:
-    with (
-        pytest.warns(DeprecationWarning),
-        pytest.raises(ArchiveyUsageError, match="RarOptions"),
-    ):
-        ArchiveyConfig(rar_decompressor="unar", format_options=[RarOptions()])
-
-
 def test_a_copy_of_a_config_with_options_does_not_warn() -> None:
     config = ArchiveyConfig(format_options=[RarOptions(decompressor="unar")])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         copy = dataclasses.replace(config, read_link_targets=False)
     assert format_options_of(copy, RarOptions).decompressor is RarDecompressor.UNAR
-
-
-def test_a_copy_decides_only_with_the_options_it_passes() -> None:
-    """An old field decides only on the construction that names it: it reads back as
-    ``None``, so a ``dataclasses.replace`` copy that sets ``format_options`` gets
-    exactly those options, neither refused nor overridden by the old field."""
-    with pytest.warns(DeprecationWarning):
-        base = ArchiveyConfig(rar_decompressor="unrar", unrar_path=_ABS)
-    assert base.rar_decompressor is None
-    assert base.unrar_path is None
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        other = dataclasses.replace(
-            base, format_options=[RarOptions(decompressor="unar")]
-        )
-        cleared = dataclasses.replace(base, format_options=[])
-    assert other.format_options == (RarOptions(decompressor="unar"),)
-    assert cleared.format_options == ()
 
 
 @dataclasses.dataclass
@@ -143,34 +98,6 @@ def test_a_plugins_frozen_options_class_is_taken_and_hashable() -> None:
     config = ArchiveyConfig(format_options=[_PluginOptions(x=2)])
     hash(config)
     assert format_options_of(config, _PluginOptions) == _PluginOptions(x=2)
-
-
-@pytest.mark.parametrize(
-    ("old", "value", "error"),
-    [
-        ("unrar_path", "rel/unrar", ValueError),
-        ("unar_path", b"/usr/bin/unar", TypeError),
-        ("rar_decompressor", "bogus", ValueError),
-    ],
-)
-def test_a_bad_old_field_is_refused_under_the_name_the_caller_used(
-    old: str, value: object, error: type[Exception]
-) -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        with pytest.raises(error, match=rf"^ArchiveyConfig\({old}=\)") as caught:
-            ArchiveyConfig(**{old: value})
-    assert isinstance(caught.value, ArchiveyUsageError)
-    assert "RarOptions(" in str(caught.value)
-
-
-def test_an_old_field_that_agrees_with_its_options_object_keeps_that_object() -> None:
-    # Only the fields the caller wrote are compared: the object's other fields are
-    # the caller's too, so they stay.
-    rar = RarOptions(decompressor="unar", unar_path=_ABS)
-    with pytest.warns(DeprecationWarning, match="RarOptions"):
-        config = ArchiveyConfig(rar_decompressor="unar", format_options=[rar])
-    assert format_options_of(config, RarOptions) is rar
 
 
 @dataclasses.dataclass(frozen=True)

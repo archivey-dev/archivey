@@ -31,6 +31,7 @@ from archivey_disk_images.iso9660 import (
     iter_tree,
 )
 
+from archivey import open_archive
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -38,6 +39,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from tests.conftest import requires, requires_binary
+from tests.iso_util import build_rr_iso
 
 pytestmark = requires("pycdlib")
 
@@ -876,3 +878,30 @@ def test_rock_ridge_times_are_read_in_rrip_order() -> None:
     expected |= {"attribute"} if flags & 8 else set()
     expected |= {"created"} if flags & 1 else set()
     assert set(entry.rr.times) == expected
+
+
+@pytest.mark.parametrize("skip", [0, 14], ids=["no-skip", "skip-xa"])
+def test_an_xa_record_is_skipped_once_when_the_sp_skip_covers_it(skip: int) -> None:
+    """``genisoimage -R -xa`` sets the root ``SP`` skip count to 14, the size of the XA
+    record that starts every other area; other writers leave it 0."""
+
+    def populate(iso: Any) -> None:
+        iso.add_fp(io.BytesIO(b"hello"), 5, "/LONG.TXT;1", rr_name="long_name.txt")
+
+    raw = bytearray(build_rr_iso(populate))
+    raw[16 * 2048 + 1024 : 16 * 2048 + 1032] = b"CD-XA001"
+    raw[raw.index(b"SP\x07\x01\xbe\xef\x00") + 6] = skip
+    ident = b"LONG.TXT;1"
+    start = raw.index(ident) - 33
+    length = raw[start]
+    area = start + 33 + len(ident) + (1 - len(ident) % 2)
+    xa = bytes(6) + b"XA" + bytes(6)
+    assert raw[start + length : start + length + len(xa)] == bytes(len(xa))
+    raw[area : start + length + len(xa)] = xa + raw[area : start + length]
+    raw[start] = length + len(xa)
+    with open_archive(io.BytesIO(bytes(raw))) as archive:
+        (member,) = archive.members()
+        assert member.name == "long_name.txt"
+        assert member.mode is not None
+        assert archive.read(member) == b"hello"
+        assert not archive.diagnostics.retained

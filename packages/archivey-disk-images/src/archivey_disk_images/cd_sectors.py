@@ -178,7 +178,14 @@ class _SectorChecker:
         self.cooked_size = full * USER_DATA_SIZE + tail
 
     def _is_form2(self, sector: bytes) -> bool:
-        return self.layout.mode == 2 and bool(sector[18] & 0x20)
+        """Whether ``sector`` is a Mode 2 Form 2 one. Without the sync or with another
+        mode byte it is no Mode 2 sector, and its byte 18 says nothing."""
+        return (
+            self.layout.mode == 2
+            and sector[:12] == RAW_SECTOR_SYNC
+            and sector[15] == 2
+            and bool(sector[18] & 0x20)
+        )
 
     def problem(self, sector: bytes) -> str | None:
         """Why ``sector`` is not a data sector of this layout, or ``None``."""

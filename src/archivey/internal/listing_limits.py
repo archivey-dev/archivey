@@ -669,7 +669,7 @@ class ListingDecodeCount:
         if what:
             detail += f"; {what} would decode {n} more"
         # Archive-wide like the nest's totals: nothing that skips one member's failure
-        # (``OnError.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
+        # (``OnProblem.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
         return own_refusal(
             AlwaysStopResourceLimitError(
                 f"Listing limit reached: max_decoded_bytes={self._cap} ({detail})"

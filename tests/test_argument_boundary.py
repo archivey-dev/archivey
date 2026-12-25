@@ -3,8 +3,8 @@
 Every finding this file guards was found the same way: call a public entry point with
 a value a caller plausibly writes, and look at what comes back. The failures were not
 subtle — ``AttributeError: 'str' object has no attribute 'diagnostic_policy'`` from
-``config="strict"``, ``LookupError`` from a misspelled ``encoding=``, a silently empty
-extraction from ``members="notes.txt"`` — but each was reachable only by making that
+``config="strict"``, ``LookupError`` from a misspelled ``fallback_encoding=``, a silently
+empty extraction from ``members="notes.txt"`` — but each was reachable only by making that
 one call, and nothing made the whole surface answerable at once.
 
 So the point of this file is the **sweep**, not the individual cases, and it takes two
@@ -47,7 +47,6 @@ import dataclasses
 import inspect
 import io
 import stat
-import warnings
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -221,16 +220,6 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 "limits",
                 bad,
                 lambda b=bad: _extract_all(archive, out(), None, limits=b),
-            ),
-        ]
-
-    for bad in ("not-a-codec", "rot13", b"utf-8", 0, ()):
-        rows += [
-            _case(
-                "open_archive",
-                "encoding",
-                bad,
-                lambda b=bad: open_archive(archive, encoding=b),
             ),
         ]
 
@@ -638,14 +627,6 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
             )
         )
     for bad in (0, "callback", []):
-        rows.append(
-            _case(
-                "ArchiveyConfig",
-                "on_diagnostic",
-                bad,
-                lambda b=bad: _with_config(archive, out(), on_diagnostic=b),
-            )
-        )
         for function, keyword in (
             (open_archive, "on_diagnostic"),
             (open_archive, "on_source_read"),
@@ -795,13 +776,9 @@ def _extract_all(
     archive: Path,
     dest: str | Path,
     members: Any,
-    *,
-    _deprecated: bool = False,
     **kwargs: Any,
 ) -> Any:
-    with open_archive(archive) as reader, warnings.catch_warnings():
-        if _deprecated:
-            warnings.simplefilter("ignore", DeprecationWarning)
+    with open_archive(archive) as reader:
         return reader.extract_all(dest, members=members, **kwargs)
 
 
@@ -912,37 +889,14 @@ _NOT_SWEPT: dict[tuple[str, str], str] = {
     # tell those apart, so a wrong exemption here is live rather than stale — the
     # blind spot left once ``test_not_swept_entries_are_all_live`` has done its half.
     # Measured on this tree rather than assumed: ``policy="looose"``,
-    # ``overwrite=0``, ``on_error="halt"``, ``abort_on="blocked"`` and ``abort_on=0``
-    # all answer ``ArchiveyUsageError``. Anything that turns out not to be covered
-    # belongs in _cases, not here.
+    # ``overwrite=0`` and ``on_problem="halt"`` all answer ``ArchiveyUsageError``.
+    # Anything that turns out not to be covered belongs in _cases, not here.
     ("extract_all", "policy"): "coerced by enum_args; test_enum_arguments.py",
     ("extract_all", "overwrite"): "coerced by enum_args; test_enum_arguments.py",
     ("extract_all", "on_problem"): "coerced by enum_args; test_enum_arguments.py",
-    ("extract_all", "on_error"): "coerced by enum_args; test_enum_arguments.py",
-    ("extract_all", "on_blocked"): "coerced by enum_args; test_enum_arguments.py",
-    # Collection[AbortOn], not an enum, so the container shape is a second way to get
-    # it wrong. ``coerce_enum_collection`` refuses both: a bare string, which would
-    # otherwise iterate into characters and silently disable every abort, and a
-    # non-iterable, which would otherwise be a raw TypeError.
-    ("extract_all", "abort_on"): (
-        "Collection[AbortOn]; container-shape refusal is coerce_enum_collection "
-        "in enum_args"
-    ),
     ("ArchiveyConfig", "use_rapidgzip"): "coerced by enum_args, in __post_init__",
     ("RarOptions", "decompressor"): "coerced by enum_args, in __post_init__",
-    # Deprecated in 0.6.0: each is folded into its options object, whose own checks
-    # are swept above.
-    ("ArchiveyConfig", "rar_decompressor"): "deprecated; RarOptions(decompressor=)",
-    ("ArchiveyConfig", "unrar_path"): "deprecated; RarOptions(unrar_path=)",
-    ("ArchiveyConfig", "unar_path"): "deprecated; RarOptions(unar_path=)",
-    ("ArchiveyConfig", "zip_unflagged_fallback_encoding"): (
-        "deprecated; folded into fallback_encoding"
-    ),
     ("ArchiveyConfig", "process_isolation"): "coerced by enum_args, in __post_init__",
-    (
-        "ArchiveyConfig",
-        "use_indexed_bzip2",
-    ): "coerced by enum_args, in __post_init__",
     # ``get`` answers an absent *name* with the default, like ``dict.get``. A value
     # that is not a name at all is swept above: ``get(b"h.txt")`` used to answer
     # "absent" for a member that exists, which is a wrong answer, not a lookup miss.
@@ -974,7 +928,9 @@ def _public_surface() -> list[tuple[str, list[str]]]:
         SalvageLimits,
         SpoolLimits,
     ):
-        surface.append((cls.__name__, [f.name for f in dataclasses.fields(cls)]))
+        # A private field, such as the callback a call puts in its config, is no argument.
+        names = [f.name for f in dataclasses.fields(cls)]
+        surface.append((cls.__name__, [n for n in names if not n.startswith("_")]))
     return surface
 
 
@@ -1253,22 +1209,6 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
         TypeError,
     ),
     ("open_archive(password=0)", lambda a, t: open_archive(a, password=0), TypeError),
-    ("open_archive(encoding=0)", lambda a, t: open_archive(a, encoding=0), TypeError),
-    (
-        "open_archive(encoding='rot13')",
-        lambda a, t: open_archive(a, encoding="rot13"),
-        ValueError,
-    ),
-    (
-        "open_archive(encoding='utf-8\\0')",
-        lambda a, t: open_archive(a, encoding="utf-8\0"),
-        ValueError,
-    ),
-    (
-        "open_archive(encoding='\\ud800')",
-        lambda a, t: open_archive(a, encoding="\ud800"),
-        ValueError,
-    ),
     (
         "ArchiveyConfig(fallback_encoding='utf-8\\0')",
         lambda a, t: ArchiveyConfig(fallback_encoding="utf-8\0"),
@@ -1339,14 +1279,6 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
         "extract_all(overwrite='nonsense')",
         lambda a, t: _extract_all(a, t / "o1", None, overwrite="nonsense"),
         ValueError,
-    ),
-    (
-        "extract_all(abort_on='blocked_member')",
-        # abort_on= is deprecated (0.6.0): it still checks its type until 0.7.0.
-        lambda a, t: _extract_all(
-            a, t / "o2", None, abort_on="blocked_member", _deprecated=True
-        ),
-        TypeError,
     ),
     (
         "extract_all(members='h.txt')",

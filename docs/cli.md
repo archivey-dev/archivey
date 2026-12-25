@@ -108,10 +108,6 @@ also takes `skip` (keep the file that's there) and `replace` (write over it).
 in the library. It is the safest choice for an archive you don't trust. Files written before the
 stop stay on disk.
 
-`--abort-on` is deprecated and goes in 0.7.0. `--abort-on blocked-member` now does what
-`--stop-on-error` does. `--abort-on name-collision` and `--abort-on name-sanitized` still stop when
-two members land on the same name or a name had to be changed to be written.
-
 `--dry-run` runs every check and reads every member, but writes nothing. It prints the same report
 and exits with the same code as a real extraction into the destination as it is now: a member that
 would clash with a file already there is reported as renamed under the default

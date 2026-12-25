@@ -65,10 +65,8 @@ def _open_and_read(
     there is no reader left to ask for ``diagnostics``; ``on_diagnostic`` sees them
     wherever the failure lands.
     """
-    config = config or ArchiveyConfig()
-    if diagnostics is not None:
-        config = replace(config, on_diagnostic=diagnostics.append)
-    with open_archive(source, config=config) as reader:
+    on_diagnostic = None if diagnostics is None else diagnostics.append
+    with open_archive(source, config=config, on_diagnostic=on_diagnostic) as reader:
         reader.open(next(iter(reader))).read()
 
 

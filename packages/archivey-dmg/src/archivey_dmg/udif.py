@@ -198,8 +198,8 @@ _THROUGH_ARCHIVEY: dict[int, CompressionAlgorithm | StreamFormat] = {
 # The in-house decoders: the ``FormatPolicy`` method each one serves, and its kernel
 # (archivey-speedups' when the call allows it, else archivey's Python decoder).
 _IN_HOUSE: dict[int, tuple[CompressionAlgorithm, Literal["adc", "lzfse"]]] = {
-    ADC: (CompressionAlgorithm.ADC, "adc"),
-    LZFSE: (CompressionAlgorithm.LZFSE, "lzfse"),
+    ADC: (CompressionAlgorithm("adc"), "adc"),
+    LZFSE: (CompressionAlgorithm("lzfse"), "lzfse"),
 }
 
 # The property list is read whole at open: nothing about the image is known without
@@ -733,6 +733,14 @@ class UdifImage:
                 raise CorruptionError(
                     f"run {i} of the mish table {quoted(name)} stores "
                     f"{_shown_range(stored_at, length)}, outside the data fork"
+                )
+            if kind in _STORED_NOTHING:
+                stored_at = 0  # never read, so its value is not checked
+            elif stored_at >> 64:
+                # A run of an unknown type, refused only when it is read.
+                raise CorruptionError(
+                    f"run {i} of the mish table {quoted(name)} is stored at an offset "
+                    "past any file's end"
                 )
             codec = RUN_CODECS.get(kind)
             if codec is not None and kind not in _STORED_NOTHING:

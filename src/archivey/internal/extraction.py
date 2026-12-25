@@ -13,7 +13,7 @@ Hardlinks (TAR ordering guarantees the source precedes its links) are resolved b
 selected link's source is not on disk (excluded by a filter or selector, or not
 written), a re-readable (seekable) source gets an empty placeholder file at the link's
 place in archive order, which a single second pass fills; a forward-only source is
-unrecoverable and fails per ``OnError``. See ``dev-docs/topics/extraction.md`` and
+unrecoverable and fails per ``on_problem``. See ``dev-docs/topics/extraction.md`` and
 the Guarantees in ``dev-docs/formats/tar.md``.
 
 The optional *planned single pass* optimization (staging an excluded source during the
@@ -44,9 +44,7 @@ comments mark its sections):
    the run's hardlink sources and placeholders from that in one place.
    ``_settle_placement`` records the collision and revises an earlier result that a
    REPLACE overwrote. ``_handling`` turns a failure into a FAILED or BLOCKED result,
-   applies ``OnError`` and ``AbortOn.BLOCKED_MEMBER``, and rechecks the run's symlinks
-   (``_recheck_links``). The name and collision aborts are raised where they are
-   detected, as ``_AbortExtraction``, which passes through ``_handling``.
+   applies ``OnProblem``, and rechecks the run's symlinks (``_recheck_links``).
 4. **The second pass.** ``_fill_held_sources`` puts each held source's bytes in the
    placeholders the first pass made for hardlinks whose source was not on disk.
 5. **Filesystem helpers.** The destination root, directory creation, atomic landings
@@ -64,7 +62,7 @@ import posixpath
 import re
 import stat
 import uuid
-from collections.abc import Callable, Collection, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -79,8 +77,6 @@ from archivey.exceptions import (
     FilterRejectionError,
     LinkTargetNotFoundError,
     LinkTargetNotFoundReason,
-    NameCollisionError,
-    NameRewrittenError,
     ResourceLimitError,
     _UsageTypeError,
     exception_detail,
@@ -136,7 +132,6 @@ from archivey.paths import numbered_name
 from archivey.terminal import display_path, quoted
 from archivey.types import (
     EXTRA_IS_FILE_COPY,
-    AbortOn,
     ArchiveMember,
     ExtractionPolicy,
     ExtractionProgress,
@@ -145,7 +140,7 @@ from archivey.types import (
     MemberFilter,
     MemberType,
     NameRewrite,
-    OnError,
+    OnProblem,
     OverwritePolicy,
 )
 
@@ -481,21 +476,6 @@ def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
     return recorded.get(path) == os.fspath(path)
 
 
-class _AbortExtraction(Exception):
-    """Internal carrier for an ``abort_on`` trigger fired deep in the write path.
-
-    The public error it wraps (``NameCollisionError`` / ``NameRewrittenError``) is an
-    ``ExtractionError``, so raising it directly would be caught by the per-member
-    handlers and turned into a ``FAILED`` result — the opposite of an abort. This
-    carrier is a plain ``Exception``, so it passes those handlers untouched (their
-    ``finally`` clauses still close streams) and ``_run()`` unwraps it at the top.
-    """
-
-    def __init__(self, error: ArchiveyError) -> None:
-        super().__init__(str(error))
-        self.error = error
-
-
 class _NameTakenSince(Exception):
     """Under ``OverwritePolicy.SKIP``, a landing found its name taken after the
     existence check, by another writer into the same folder. The member is skipped
@@ -530,7 +510,7 @@ def _passed_data(error: ArchiveyError | OSError) -> BinaryIO:
 
 class _PartialThenError(io.RawIOBase):
     """Stands in for a member's data whose staging failed part-way under
-    ``OnError.KEEP_PARTIAL`` (``_placement_data``): it reads the bytes staged before
+    ``OnProblem.KEEP_PARTIAL`` (``_placement_data``): it reads the bytes staged before
     the failure from ``partial``, and then raises ``error``, as the stream did."""
 
     # A class default, so close() works on an instance whose __init__ did not run.
@@ -564,7 +544,7 @@ class _PartialThenError(io.RawIOBase):
 
 
 class _PartialKept(Exception):
-    """Under ``OnError.KEEP_PARTIAL``, a FILE write whose data failed part-way left the
+    """Under ``OnProblem.KEEP_PARTIAL``, a FILE write whose data failed part-way left the
     bytes written before the failure at ``path`` (``_write_file_atomic``). ``error`` is
     the failure as raised. A plain ``Exception``, so the per-member handlers let it
     through to the caller that records the result (``_write_file``)."""
@@ -577,7 +557,7 @@ class _PartialKept(Exception):
 
 def _wrote_at_path(result: ExtractionResult) -> bool:
     """Whether ``result``'s member left an entry of its own at ``result.path``: it was
-    ``EXTRACTED``, or it ``FAILED`` and ``OnError.KEEP_PARTIAL`` kept its partial file
+    ``EXTRACTED``, or it ``FAILED`` and ``OnProblem.KEEP_PARTIAL`` kept its partial file
     there (no other ``FAILED`` result has a path)."""
     return result.path is not None and result.status in (
         ExtractionStatus.EXTRACTED,
@@ -604,24 +584,6 @@ def _report_stored_spelling(
         exc.member_name = member.name
     if exc.link_target is not None and exc.link_target == on_disk.link_target:
         exc.link_target = member.link_target
-
-
-def _rerooted_error(before: str, after: str, member_name: str) -> NameRewrittenError:
-    """The error ``AbortOn.NAME_SANITIZED`` stops on when an absolute name is
-    re-rooted from ``before`` to ``after``."""
-    return NameRewrittenError(
-        f"Absolute name re-rooted: {quoted(before)} -> {quoted(after)}",
-        member_name=member_name,
-    )
-
-
-def _portable_error(before: str, after: str, member_name: str) -> NameRewrittenError:
-    """The error ``AbortOn.NAME_SANITIZED`` stops on when the name policy rewrites
-    ``before`` to the portable ``after``."""
-    return NameRewrittenError(
-        f"Name rewritten for portability: {quoted(before)} -> {quoted(after)}",
-        member_name=member_name,
-    )
 
 
 def _final_members_only(
@@ -772,7 +734,7 @@ class _Staging:
     (``_verify_unstaged``). ``refused``: its local header's name was refused, so nothing
     was staged. ``reported``: the pass reported it to ``on_progress``. ``reversed``: it
     is the current copy of its name, though the stream holds another copy after it.
-    ``partial``: under ``OnError.KEEP_PARTIAL``, the bytes staged before ``error``,
+    ``partial``: under ``OnProblem.KEEP_PARTIAL``, the bytes staged before ``error``,
     which placement writes before it raises ``error`` again. ``held_data``: the
     stream held data for a FILE the walk did not stage (``_verify_unstaged``).
     """
@@ -1070,7 +1032,7 @@ class _MemberState:
     # were counted when it was staged.
     staged: Path | None = None
     # The member's bytes were counted when the pass staged them, and its data is the
-    # partial file ``OnError.KEEP_PARTIAL`` kept then: the write copies it without
+    # partial file ``OnProblem.KEEP_PARTIAL`` kept then: the write copies it without
     # counting it again (``_place_member``).
     precounted: bool = False
     # A streaming pass's earlier copies of this member's name, left in place while it
@@ -1141,20 +1103,30 @@ class ExtractionCoordinator:
         *,
         policy: ExtractionPolicy = ExtractionPolicy.STRICT,
         overwrite: OverwritePolicy = OverwritePolicy.ERROR,
-        on_error: OnError = OnError.STOP,
+        on_problem: OnProblem = OnProblem.STOP,
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         selector: Callable[[ArchiveMember], bool] | None = None,
         filter: MemberFilter | None = None,
         limits: ExtractionLimits | None = None,
         ratio: DecoderLimits | None = None,
-        abort_on: Collection[AbortOn] = (),
         dry_run: bool = False,
     ) -> None:
         self._policy = policy
         self._dry_run = dry_run
         self._overwrite = overwrite
-        self._on_error = on_error
-        self._abort_on = frozenset(abort_on)
+        # ``FINISH`` runs as ``CONTINUE`` here: the reader raises its error from the
+        # report, once the run has ended. The checks further down name one member each,
+        # so a member added to the enum is refused here rather than run as ``CONTINUE``.
+        match on_problem:
+            case (
+                OnProblem.STOP
+                | OnProblem.FINISH
+                | OnProblem.CONTINUE
+                | OnProblem.KEEP_PARTIAL
+            ):
+                self._on_problem = on_problem
+            case _:
+                assert_never(on_problem)
         self._on_progress = on_progress
         # What ``on_progress`` last raised: the run stops on it (``_handling``).
         self._progress_error: BaseException | None = None
@@ -1447,16 +1419,6 @@ class ExtractionCoordinator:
 
         try:
             self._run_pass(reader, stream_selector, selected_total)
-        except _AbortExtraction as abort:
-            # An abort_on trigger fired: no report is returned, and output already
-            # written for earlier members stays on disk (same as OnError.STOP). A pass
-            # that stages its members (a ZIP read from a pipe) has placed none of them
-            # before its walk ends, so a stop then leaves nothing of the run in the
-            # destination. Nothing partial exists for the triggering member — every
-            # trigger fires before its write begins, and FILE writes land atomically
-            # in any case.
-            self._note_kept_partials(abort.error)
-            raise abort.error from None
         # A caller's stop too: it is one way a keep-partial run ends with no report.
         except (Exception, CallerStop) as exc:
             self._note_kept_partials(as_raised_to_caller(exc))
@@ -1486,9 +1448,9 @@ class ExtractionCoordinator:
     ) -> None:
         """The forward pass and the held-link second pass, appending into the results.
 
-        Split out of ``_run()`` only so an ``abort_on`` trigger raised anywhere inside it
-        has one place to unwind to; the results are filled in place because an abort
-        discards them rather than returning them.
+        Split out of ``_run()`` so that an error raised anywhere inside it has one place
+        to unwind to; the results are filled in place because a stopped run discards
+        them rather than returning them.
         """
         state = self._state
         copies = FileCopyPass(keep_source=self._keep_copy_source)
@@ -1842,14 +1804,14 @@ class ExtractionCoordinator:
 
         The universal path-safety checks and the name policy run first, on the member as
         its local header names it (``_check_local_name``). A member they refuse is not
-        staged; the refusal stops the run at once where ``abort_on`` or ``OnError.STOP``
-        stops on it, and waits for placement otherwise. A FILE with data, or whose size
-        the local header does not give, is then written to the staging directory,
+        staged; the refusal stops the run at once under ``OnProblem.STOP``, and waits for
+        placement otherwise. A FILE with data, or whose size the local header does not
+        give, is then written to the staging directory,
         counted toward the bomb limits as any write is, but not as an entry where the
         overwrite policy looks set to keep it out (``_looks_kept_out``): placement
         counts that one if it writes it after all, and at most ``max_entries`` of them
         go uncounted (``BombTracker.start_staged``). A failure while it is written
-        stops an ``OnError.STOP`` run at once, and is otherwise kept for placement, as
+        stops an ``OnProblem.STOP`` run at once, and is otherwise kept for placement, as
         is a refusal. A directory stages nothing. A FILE the walk does not stage,
         refused or empty, may still be placed as empty, and an empty file's data still
         has a CRC and a decoder to verify: its data is read here (``_verify_unstaged``),
@@ -1865,12 +1827,9 @@ class ExtractionCoordinator:
                 entry.error = error
             else:
                 entry.refused = True
-            # A failure under STOP, or a block under ``AbortOn.BLOCKED_MEMBER``, stops
-            # the run now (``_stop_or_log``); anything else waits for placement, which
-            # records and logs it.
-            if failed.status is ExtractionStatus.FAILED:
-                return not self._stops_on_failure()
-            return AbortOn.BLOCKED_MEMBER not in self._abort_on
+            # Under STOP it stops the run now (``_stop_or_log``); otherwise it waits
+            # for placement, which records and logs it.
+            return self._on_problem is not OnProblem.STOP
 
         def cleanup() -> None:
             if not started:
@@ -1950,24 +1909,17 @@ class ExtractionCoordinator:
         """Run the universal checks and the name policy on ``original`` as its local
         header names it, before its data is staged (``_stage_member``).
 
-        Raises the refusal, or ``NameRewrittenError`` (through ``_AbortExtraction``)
-        under ``AbortOn.NAME_SANITIZED``. The directory can still make ``\\`` a
-        separator (a DOS host), so a member is refused only when every name it can end
-        with is refused, and aborted on for a rewrite only when every such name is
-        rewritten. The caller's filter does not run: it runs once, at placement."""
+        Raises the refusal. The directory can still make ``\\`` a separator (a DOS
+        host), so a member is refused only when every name it can end with is refused.
+        The caller's filter does not run: it runs once, at placement."""
         refusal: ExtractionError | None = None
-        rewrite: NameRewrittenError | None = None
         for candidate in self._names_it_can_get(original):
             try:
-                found = self._local_name_rewrite(candidate)
+                self._check_policy_name(candidate)
             except ExtractionError as exc:
                 refusal = refusal or exc
-                continue
-            if found is None:
+            else:
                 return
-            rewrite = rewrite or found
-        if rewrite is not None:
-            raise _AbortExtraction(rewrite)
         assert refusal is not None
         raise refusal
 
@@ -1980,11 +1932,10 @@ class ExtractionCoordinator:
             return [original]
         return [original, original.replace(name=separated)]
 
-    def _local_name_rewrite(self, member: ArchiveMember) -> NameRewrittenError | None:
-        """The checks of ``_check_local_name`` on one name: raise its refusal, or
-        return the error ``AbortOn.NAME_SANITIZED`` would stop on (``None`` when it
-        would not), as ``_transform`` decides them without a filter."""
-        transformed, rerooted_from = policy_transform(member, self._policy)
+    def _check_policy_name(self, member: ArchiveMember) -> None:
+        """The checks of ``_check_local_name`` on one name: raise its refusal, as
+        ``_transform`` decides it without a filter."""
+        transformed, _ = policy_transform(member, self._policy)
         self._check_universal(transformed)
         portable = apply_name_policy(transformed, self._policy)
         if portable is not transformed:
@@ -1993,13 +1944,6 @@ class ExtractionCoordinator:
             except ExtractionError as exc:
                 _report_stored_spelling(exc, portable, transformed)
                 raise
-        if AbortOn.NAME_SANITIZED not in self._abort_on:
-            return None
-        if rerooted_from is not None:
-            return _rerooted_error(rerooted_from, transformed.name, member.name)
-        if portable.name != transformed.name:
-            return _portable_error(transformed.name, portable.name, member.name)
-        return None
 
     def _looks_kept_out(self, original: ArchiveMember) -> bool:
         """Whether ``SKIP`` or ``ERROR`` would keep ``original`` out, by what the
@@ -2052,7 +1996,7 @@ class ExtractionCoordinator:
     ) -> Path:
         """Write data from ``stream`` to the staging directory under ``name``, and
         return where; on any failure nothing of it stays, except where
-        ``OnError.KEEP_PARTIAL`` keeps what was written (``_keeps_partial``): then
+        ``OnProblem.KEEP_PARTIAL`` keeps what was written (``_keeps_partial``): then
         ``_PartialKept`` is raised with the file.
 
         The directory is ``.archivey-tmp-`` and a random suffix, directly under the
@@ -2184,7 +2128,7 @@ class ExtractionCoordinator:
         the bomb limits counted for it: its bytes, and its entry too if it was
         ``counted`` and its member was not ``placed`` (a link is placed without its
         data). The archive-wide ratio keeps its bytes: they were decoded. A partial file
-        ``OnError.KEEP_PARTIAL`` kept while staging is removed too, as placement copied
+        ``OnProblem.KEEP_PARTIAL`` kept while staging is removed too, as placement copied
         it; its bytes and entry are
         refunded unless the member was ``placed`` (its partial file landed)."""
         partial, entry.partial = entry.partial, None
@@ -2574,10 +2518,6 @@ class ExtractionCoordinator:
         # of only dots/spaces are rejected; a trailing dot/space (STRICT) or
         # non-representable byte is rewritten to a portable spelling, recorded on the
         # result so the rename is not silent.
-        if rerooted_from is not None and AbortOn.NAME_SANITIZED in self._abort_on:
-            raise _AbortExtraction(
-                _rerooted_error(rerooted_from, transformed.name, original.name)
-            )
         portable = apply_name_policy(transformed, self._policy)
         if portable is not transformed:
             # The rewrite can change which directories the path passes through: a
@@ -2601,10 +2541,6 @@ class ExtractionCoordinator:
             return on_disk, rerooted_from, reroot_rewrite
         # The pre-rewrite spelling is the caller filter's output when there is one, which
         # is why it cannot be reconstructed from ``member.name`` and ``path`` alone.
-        if AbortOn.NAME_SANITIZED in self._abort_on:
-            raise _AbortExtraction(
-                _portable_error(transformed.name, portable.name, original.name)
-            )
         # After a re-root, the stored name is the one the caller will recognise.
         return (
             on_disk,
@@ -2845,7 +2781,7 @@ class ExtractionCoordinator:
         # A REPLACE that actually landed leaves the earlier member's content gone. Revise
         # that member's already-recorded result to OVERWRITTEN so the merge is visible in
         # ``results`` instead of two members both reporting EXTRACTED at one path. A
-        # partial file ``OnError.KEEP_PARTIAL`` kept landed as well.
+        # partial file ``OnProblem.KEEP_PARTIAL`` kept landed as well.
         if _wrote_at_path(result):
             self._mark_overwritten(prior or self._replaced_unrouted())
             # A directory that landed over a file: the file's claim goes with it.
@@ -3123,7 +3059,7 @@ class ExtractionCoordinator:
         by_file = bool(placements) and (
             self._policy is not ExtractionPolicy.TRUSTED
             or self._overwrite is OverwritePolicy.REPLACE
-            or self._on_error is OnError.KEEP_PARTIAL
+            or self._on_problem is OnProblem.KEEP_PARTIAL
         )
         occupied = self._occupied(requested) if by_file else None
         key = self._collision_key(requested)
@@ -3140,8 +3076,6 @@ class ExtractionCoordinator:
             and self._policy is not ExtractionPolicy.TRUSTED
         ):
             collided = self._run_directory_at(requested)
-        if collided is not None:
-            self._check_collision_abort(original, collided, directory=prior is None)
         if self._overwrite is OverwritePolicy.RENAME:
             self._current.rename_base = requested
             self._current.rename_name = asked_name
@@ -3392,21 +3326,9 @@ class ExtractionCoordinator:
         if link_error is not None:
             raise link_error
 
-    def _stops_on_failure(self) -> bool:
-        """Whether ``OnError`` halts on a member failure.
-
-        Exhaustive on purpose: an ``OnError`` member this does not name raises instead
-        of being treated as ``CONTINUE``, which would swallow its failures.
-        """
-        if self._on_error is OnError.STOP:
-            return True
-        if self._on_error is OnError.CONTINUE or self._on_error is OnError.KEEP_PARTIAL:
-            return False
-        assert_never(self._on_error)
-
     def _keeps_partial(self, exc: BaseException) -> bool:
         """Whether a FILE write that failed with ``exc`` while copying its data keeps
-        what it wrote (``OnError.KEEP_PARTIAL``).
+        what it wrote (``OnProblem.KEEP_PARTIAL``).
 
         Only a member's own failure, which the run goes on past: damaged data, a check
         that fails at the end of the data, a write error. Never a refusal, a limit
@@ -3414,7 +3336,7 @@ class ExtractionCoordinator:
         stops the run, the caller's own exception, an interrupt, or a dry run, which
         writes no bytes."""
         return (
-            self._on_error is OnError.KEEP_PARTIAL
+            self._on_problem is OnProblem.KEEP_PARTIAL
             and self._dry is None
             and isinstance(exc, (ArchiveyError, OSError))
             and not isinstance(
@@ -3455,7 +3377,7 @@ class ExtractionCoordinator:
 
     def _note_kept_partials(self, exc: BaseException) -> None:
         """Name on ``exc``, the error the run raises with no report, each partial file
-        ``OnError.KEEP_PARTIAL`` kept before it, so a caller can find them."""
+        ``OnProblem.KEEP_PARTIAL`` kept before it, so a caller can find them."""
         kept = [
             r.path
             for r in self._state.results
@@ -3496,13 +3418,9 @@ class ExtractionCoordinator:
         name: str,
     ) -> None:
         """Raise ``error`` (``exc`` as caught) if the run stops on it, else log it."""
-        # OnError governs failures only. A BLOCKED stops the run only under the
-        # fail-closed AbortOn.BLOCKED_MEMBER opt-in, under every OnError value; its
-        # recorded result is discarded with the rest of the report.
-        if (self._stops_on_failure() and status is ExtractionStatus.FAILED) or (
-            status is ExtractionStatus.BLOCKED
-            and AbortOn.BLOCKED_MEMBER in self._abort_on
-        ):
+        # STOP raises on a failure and on a refusal alike; the recorded results are
+        # discarded with the rest of the report.
+        if self._on_problem is OnProblem.STOP:
             if error is exc:
                 raise error
             raise error from exc
@@ -3512,29 +3430,6 @@ class ExtractionCoordinator:
         logger.warning("Skipping %s %r: %s", kind, name, error)
 
     # --- collision claims and keys -------------------------------------------------
-
-    def _check_collision_abort(
-        self, original: ArchiveMember, collided: Path, *, directory: bool
-    ) -> None:
-        """Abort on a collision event with ``collided`` if the caller asked to be
-        stopped by one. ``directory`` says that ``collided`` is a directory this run
-        made (``_run_directory_at``), which no member may have written: one created
-        only as a parent is at the name the aborting member asked for.
-
-        Fires on **every** non-TRUSTED collision whatever resolution follows — replaced,
-        skipped, errored or renamed — because the trigger is the collision itself, not its
-        outcome. Without the opt-in a collision is not an error: OverwritePolicy resolves
-        it and both members' results record what happened.
-        """
-        if AbortOn.NAME_COLLISION not in self._abort_on:
-            return
-        what = "a directory this run created at" if directory else "already-written"
-        raise _AbortExtraction(
-            NameCollisionError(
-                f"Name collision with {what} {display_path(self._shown(collided))}",
-                member_name=original.name,
-            )
-        )
 
     def _register_collision_key(
         self, transformed: ArchiveMember, result: ExtractionResult, result_index: int
@@ -3960,8 +3855,7 @@ class ExtractionCoordinator:
         ``written_paths`` and the claims both track what this run put on disk, so
         an anti-item delete has to clear both or the map keeps advertising a claim for
         content that no longer exists — which a later same-key member would see as a
-        collision, aborting under ``AbortOn.NAME_COLLISION`` against an empty destination
-        or revising an already-deleted member to ``OVERWRITTEN``."""
+        collision with nothing there, revising an already-deleted member to ``OVERWRITTEN``."""
         if self._state.placements.release(path, self._claimed_key(path)):
             # A freed name can be the first free one for a later RENAME again.
             self._state.rename_next.clear()
@@ -3983,7 +3877,7 @@ class ExtractionCoordinator:
         wrote for a RAR file copy's source (``_open_written_source``); or else
         ``stream``, or the staged file of a pass that stages its members.
 
-        Under ``OnError.KEEP_PARTIAL``, a copy that fails part-way returns a ``FAILED``
+        Under ``OnProblem.KEEP_PARTIAL``, a copy that fails part-way returns a ``FAILED``
         result whose ``path`` is the partial file kept (``_PartialKept``); every
         other failure raises.
         """
@@ -4024,7 +3918,7 @@ class ExtractionCoordinator:
     ) -> Path:
         """Write a FILE member's bytes at ``dest_path`` for ``_write_file``, from where
         it says, and return the name the file landed on. Raises ``_PartialKept`` when
-        ``OnError.KEEP_PARTIAL`` kept a partial file."""
+        ``OnProblem.KEEP_PARTIAL`` kept a partial file."""
         state = self._state
         staged = self._current.staged
         if stream is None and staged is None and self._current.retyped:
@@ -4139,7 +4033,7 @@ class ExtractionCoordinator:
             # 7-Zip-written directory symlink or junction, or a reparse buffer naming
             # nothing. There is nothing to write, and nothing here went wrong, so this
             # is a LINK_TARGET_UNAVAILABLE result rather than a per-member failure that
-            # OnError.STOP would turn into an aborted extraction.
+            # OnProblem.STOP would turn into an aborted extraction.
             # Checked before _make_room so a member we are not going to
             # write cannot unlink an existing destination under OverwritePolicy.REPLACE.
             return ExtractionResult(
@@ -4169,7 +4063,7 @@ class ExtractionCoordinator:
         # A symlink is target-independent: create it even if the target was filtered out,
         # appears later, or lies outside the archive — it may dangle. Only the escape
         # check below constrains it. An os.symlink failure (unsupported FS) propagates as
-        # a per-member OnError failure; no copy-the-target fallback. A dry run creates
+        # a per-member OnProblem failure; no copy-the-target fallback. A dry run creates
         # an absolute target that names dest pointing into its scratch copy instead.
         on_disk = self._link_target_on_disk(target)
         checked = not self._keeps_rooted_target(target)
@@ -4471,7 +4365,7 @@ class ExtractionCoordinator:
             # A hard link stored with an empty target names no member. GNU tar
             # substitutes "." and fails that one link; like a symlink with no target,
             # it is LINK_TARGET_UNAVAILABLE, reported at listing, not a failure that
-            # OnError.STOP would turn into an aborted extraction.
+            # OnProblem.STOP would turn into an aborted extraction.
             return ExtractionResult(
                 original, None, ExtractionStatus.LINK_TARGET_UNAVAILABLE, None
             )
@@ -4527,7 +4421,7 @@ class ExtractionCoordinator:
         # link only names an earlier member, so it will not be written later.
         if state.reader._streaming:
             # Forward-only: the source's bytes already streamed past — unrecoverable. Per
-            # spec this is a per-member ExtractionError handled by OnError. The policy
+            # spec this is a per-member ExtractionError handled by OnProblem. The policy
             # meets the name first, as for any member, so a link that random access
             # would skip or refuse at a taken name is skipped or refused here too.
             # REPLACE is left out: it could remove a directory there before the link
@@ -5137,7 +5031,7 @@ class ExtractionCoordinator:
 
         It runs in a ``finally``, so it returns the error that must end the run
         instead of raising it, which would replace the member's own error: the
-        recheck bound running out, or ``AbortOn.BLOCKED_MEMBER`` with a link removed.
+        recheck bound running out, or ``OnProblem.STOP`` with a link removed.
         A symlink the filesystem refused to remove, here or when it was created
         (``_write_symlink``), comes first: it is still on disk and may lead out of
         the destination, so the run ends with that ``OSError``.
@@ -5217,7 +5111,7 @@ class ExtractionCoordinator:
             return AlwaysStopResourceLimitError(
                 f"Symlink recheck limit reached: max_entries={self._limits.max_entries}"
             )
-        if first is not None and AbortOn.BLOCKED_MEMBER in self._abort_on:
+        if first is not None and self._on_problem is OnProblem.STOP:
             return first
         return None
 
@@ -5280,7 +5174,7 @@ class ExtractionCoordinator:
             # a directory other members were written into): it keeps its status.
             return
         if clobbered.status is ExtractionStatus.FAILED:
-            # A partial file ``OnError.KEEP_PARTIAL`` kept: it is gone, and the member
+            # A partial file ``OnProblem.KEEP_PARTIAL`` kept: it is gone, and the member
             # still failed.
             self._set_result(
                 index,
@@ -5631,7 +5525,7 @@ class ExtractionCoordinator:
         free name when another writer took ``dest_path`` first (``_land_on_free_name``).
         Under SKIP, such a name raises ``_NameTakenSince``.
 
-        ``keep_partial`` lets ``OnError.KEEP_PARTIAL`` keep the file when the copy
+        ``keep_partial`` lets ``OnProblem.KEEP_PARTIAL`` keep the file when the copy
         fails part-way (``_keeps_partial``) and wrote at least one byte: the temp file
         lands by the same swap, with none of ``member``'s metadata, and
         ``_PartialKept`` is raised with where it landed. When the swap fails too, the
@@ -5701,7 +5595,7 @@ class ExtractionCoordinator:
         bytes and the next read raises, so a member whose only damage is a failed check
         keeps every byte. A stream of no member handle (a staged copy) has no
         verifier to set."""
-        if self._on_error is not OnError.KEEP_PARTIAL or self._dry is not None:
+        if self._on_problem is not OnProblem.KEEP_PARTIAL or self._dry is not None:
             return
         set_level = getattr(stream, "return_failed_chunks", None)
         if set_level is not None:

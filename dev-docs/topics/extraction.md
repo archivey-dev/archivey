@@ -291,8 +291,6 @@ the final numbers.
   are not supported. It fails, and says so.
 - **Old revisions cannot be extracted.** `open()` reads them.
 - **No switch to undo a run that stopped.** Extract into a new folder and move it.
-- **Old arguments** `on_error`, `on_blocked` and `abort_on` keep what they did in 0.5
-  until 0.7.0 removes them. Their docstrings say what.
 
 ## 11. Verify
 

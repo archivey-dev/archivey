@@ -739,9 +739,7 @@ def test_a_url_with_credentials_reads_but_never_shows_them(urlfs):
     url = _CRED_URL.format(name="a.zip")
     urlfs.pipe(url, _zip_bytes(MEMBERS))
     seen: list[Any] = []
-    with open_archive(
-        OpenFile(urlfs, url), config=ArchiveyConfig(on_diagnostic=seen.append)
-    ) as reader:
+    with open_archive(OpenFile(urlfs, url), on_diagnostic=seen.append) as reader:
         # The real URL still does the I/O.
         assert {m.name: reader.read(m) for m in reader.members() if m.is_file} == (
             MEMBERS
@@ -1055,7 +1053,7 @@ def test_open_stream_with_format_records_it_and_pedantic_refuses(memfs):
     with open_stream(
         fsspec.open("memory://t/a.gz"),
         format=ArchiveFormat.GZ,
-        config=ArchiveyConfig(on_diagnostic=seen.append),
+        on_diagnostic=seen.append,
     ) as s:
         assert s.read() == b"payload"
     assert [d.code for d in seen] == [DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE]

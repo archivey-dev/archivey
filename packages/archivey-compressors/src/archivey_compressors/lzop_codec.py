@@ -28,14 +28,14 @@ from archivey.formats import (
     NativeError,
     StoredMetadata,
 )
-from archivey.types import LzopExtra
+from archivey_compressors import LzopExtra
 from archivey_compressors.lzo_decoder import (
     LZOP_BLOCK_SIZE,
     LZOP_MAGIC,
     LzoError,
     LzopDecompressor,
     lzo1x_decompress_python,
-    parse_lzop_header,
+    parse_lzop_fields,
 )
 
 if TYPE_CHECKING:
@@ -51,7 +51,8 @@ else:
 # lzop's F_CS_MASK and F_CS_LATIN1.
 _F_CS_MASK = 0x00F00000
 _F_CS_LATIN1 = 0x00100000
-# The longest header lzop writes: the fixed fields, a 255-byte name and the checksum.
+# The longest header lzop writes: the fixed fields, a 255-byte name and the checksum. It
+# writes no extra field.
 _HEADER_PEEK = 512
 # What compress-utils says when its process-wide output cap, not the data, stops a
 # decode (``CU_ERR_SIZE_LIMIT`` in 0.12.1).
@@ -198,9 +199,11 @@ class LzopHandler(CodecHandler):
 
     @override
     def stored_metadata(self, head: bytes) -> StoredMetadata | None:
-        """The stored name, mtime and mode from the first file's header. A damaged
-        header raises, and adds nothing; the read raises for it."""
-        header = parse_lzop_header(head)
+        """The stored name, mtime and mode from the first file's header, whose checksum
+        covers them. A damaged header raises, and adds nothing; the read raises for it.
+        An extra field after them, which may run past ``head``, has a checksum of its
+        own: only the read checks it."""
+        header = parse_lzop_fields(head)
         if header is None:
             return None
         name = header.name or None

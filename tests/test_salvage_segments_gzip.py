@@ -480,9 +480,17 @@ def test_a_tar_walk_goes_on_past_a_damaged_member(
 
 
 def test_a_tar_member_of_a_later_segment_is_flagged(tmp_path: Path) -> None:
-    blob, _ = _tar_gz("bgzf", 4)
+    """The damage is the member's first DEFLATE byte, so nothing of the member decodes.
+    With damage in the middle, whether the walk still reaches the member's last TAR
+    header, which makes the offset after it known, depends on the zlib that wrote it."""
+    raw = _tar().raw
+    parts = [raw[at : at + 60_000] for at in range(0, len(raw), 60_000)]
+    blob, starts = _members("bgzf", parts)
+    out = bytearray(blob)
+    # The BGZF header is 18 bytes. The low three bits set: a block of the reserved type.
+    out[starts[4] + 18] = 0b111
     seen: list[Diagnostic] = []
-    path = _write(tmp_path, blob, "x.tar.gz")
+    path = _write(tmp_path, bytes(out), "x.tar.gz")
     with open_archive(path, config=SALVAGE, on_diagnostic=seen.append) as reader:
         reader.members_report()
     found = _codes(seen, DiagnosticCode.MEMBER_FOUND_BY_SCAN)

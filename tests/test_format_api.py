@@ -1107,22 +1107,6 @@ def test_decode_name_fallbacks(toya: ArchiveFormat, tmp_path: Path) -> None:
         assert member.raw_name == b"caf\xe9.txt"
 
 
-def test_encoding_unused_when_the_plugin_takes_none(
-    clean_registry: None, tmp_path: Path
-) -> None:
-    _plugin_with("noenc", uses_encoding=False)
-    path = _write(tmp_path, build_toya(_ENTRIES), "t.noenc")
-    # The diagnostic names the deprecated argument alone: a config field applies to
-    # every format, so a format that ignores it is no mistake.
-    with (
-        pytest.warns(DeprecationWarning),
-        open_archive(path, encoding="latin-1") as reader,
-    ):
-        assert reader.diagnostics.counts.get(
-            archivey.DiagnosticCode.ENCODING_ARGUMENT_UNUSED
-        )
-
-
 def test_plugin_source_path_and_size(clean_registry: None, tmp_path: Path) -> None:
     seen: list[tuple[Path | None, int]] = []
 
@@ -1448,22 +1432,22 @@ def _compress(method: CompressionAlgorithm, data: bytes) -> bytes:
         from tests.conftest import zstd_backend
 
         return zstd_backend().compress(data)
-    if method is CompressionAlgorithm.LZ4:
+    if method == CompressionAlgorithm("lz4"):
         import lz4.frame
 
         return lz4.frame.compress(data)
     if method is CompressionAlgorithm.XZ:
         return lzma.compress(data)
-    if method is CompressionAlgorithm.LZW:
+    if method == CompressionAlgorithm("lzw"):
         from tests.streams_util import make_unix_compress
 
         return make_unix_compress(data)
-    if method is CompressionAlgorithm.BZIP3:
+    if method == CompressionAlgorithm("bzip3"):
         from bz3.backends import BZ3Compressor
 
         compressor = BZ3Compressor(1 << 20)
         return compressor.compress(data) + compressor.flush()
-    assert method is CompressionAlgorithm.BROTLI
+    assert method == CompressionAlgorithm("brotli")
     import brotli
 
     return brotli.compress(data)
@@ -1480,13 +1464,13 @@ def _compress(method: CompressionAlgorithm, data: bytes) -> bytes:
         CompressionAlgorithm.XZ,
         pytest.param(CompressionAlgorithm.DEFLATE64, marks=requires("inflate64")),
         pytest.param(CompressionAlgorithm.ZSTD, marks=requires_zstd()),
-        pytest.param(CompressionAlgorithm.LZ4, marks=requires("lz4")),
-        pytest.param(CompressionAlgorithm.BROTLI, marks=requires("brotli")),
+        pytest.param(CompressionAlgorithm("lz4"), marks=requires("lz4")),
+        pytest.param(CompressionAlgorithm("brotli"), marks=requires("brotli")),
         pytest.param(
-            CompressionAlgorithm.LZW,
+            CompressionAlgorithm("lzw"),
             marks=requires("ncompress", "archivey_legacy_formats"),
         ),
-        pytest.param(CompressionAlgorithm.BZIP3, marks=requires("bz3")),
+        pytest.param(CompressionAlgorithm("bzip3"), marks=requires("bz3")),
     ],
 )
 def test_decompress_methods(
@@ -1515,7 +1499,7 @@ def test_decompress_methods(
     "method",
     [
         pytest.param(CompressionAlgorithm.ZSTD, marks=requires_zstd()),
-        pytest.param(CompressionAlgorithm.LZ4, marks=requires("lz4")),
+        pytest.param(CompressionAlgorithm("lz4"), marks=requires("lz4")),
         CompressionAlgorithm.XZ,
     ],
 )
@@ -1755,9 +1739,9 @@ def _one_stream_data(method: StreamFormat, data: bytes) -> bytes:
     if method is StreamFormat.ZSTD:
         return _compress(CompressionAlgorithm.ZSTD, data)
     if method == StreamFormat("lz4"):
-        return _compress(CompressionAlgorithm.LZ4, data)
+        return _compress(CompressionAlgorithm("lz4"), data)
     if method == StreamFormat("br"):
-        return _compress(CompressionAlgorithm.BROTLI, data)
+        return _compress(CompressionAlgorithm("brotli"), data)
     return _stream(method, data)
 
 

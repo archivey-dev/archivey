@@ -66,9 +66,10 @@ def test_each_in_process_decoder_reports_its_memory(
     )
     IN_PROCESS.bz2_decompressor()
     expected = [_TYPICAL, 1 << 24, 3600 << 10]
-    if deps.zstd is not None:
+    zstd = deps.zstd.load()
+    if zstd is not None:
         IN_PROCESS.zstd_decompressor()
-        log_max = deps.zstd.DecompressionParameter.window_log_max
+        log_max = zstd.DecompressionParameter.window_log_max
         IN_PROCESS.zstd_decompressor({log_max: 20})
         IN_PROCESS.zstd_decompressor({log_max: 31})
         expected += [_TYPICAL, 1 << 20, _TYPICAL]
