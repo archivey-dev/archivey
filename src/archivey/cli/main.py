@@ -53,6 +53,7 @@ from archivey.cli.format import (
     format_error_detail,
     probe_content_hint,
 )
+from archivey.cli.hash_cmd import ALGORITHMS, run_hash
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
 from archivey.cli.logging_config import cli_logging
@@ -74,6 +75,7 @@ examples:
   archivey x archive.zip -d out '*.py'  extract *.py into out/
   archivey t archive.zip                verify integrity
   archivey cat archive.zip notes.txt    write a member's contents to stdout
+  archivey hash archive.zip             SHA-256 of each file, as sha256sum prints it
 """
 
 _CAT_EPILOG = """\
@@ -82,6 +84,14 @@ examples:
   archivey cat archive.tar.zst '*.log'  write every top-level .log, in archive order
   archivey cat data.tar.zst --outer     decompress only: write the tar bytes
   curl -s URL | archivey cat - --outer | tar t
+"""
+
+_HASH_EPILOG = """\
+examples:
+  archivey hash a.zip > SUMS            SHA-256 of each file
+  (cd extracted && sha256sum -c ../SUMS)
+  archivey hash a.zip -a sha1           the lines sha1sum prints
+  archivey hash folder/ | sort          a folder, to compare with an archive of it
 """
 
 _EXTRACT_EPILOG = """\
@@ -127,7 +137,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
             # Everything after ``--`` is a positional, so no verb can follow it: the
             # default verb goes ahead of the separator (``list -- -weird.zip``).
             return argv[:i] + ["list"] + argv[i:]
-        # Bare "-" is the stdin positional (read by cat, reserved for the other
+        # Bare "-" is the stdin positional (read by cat and hash, reserved for the other
         # verbs), not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
@@ -469,6 +479,23 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     )
 
 
+def _run_hash(args: argparse.Namespace, common: _Common) -> int:
+    out = common["out"]
+    # On a terminal the names are escaped text; a file or a pipe gets exact bytes.
+    buffer = None if out.isatty() else getattr(out, "buffer", None)
+    if buffer is not None:
+        out.flush()  # as in _run_cat
+    return run_hash(
+        **common,
+        **_selection(args),
+        algorithms=args.algorithm or ["sha256"],
+        tag=bool(args.tag),
+        json_lines=bool(args.json),
+        sink=None if buffer is None else cast(BinaryIO, _DeadPipeWriter(buffer)),
+        stdin=getattr(sys.stdin, "buffer", None),
+    )
+
+
 def _refuse_reserved(args: argparse.Namespace, common: _Common) -> NoReturn:
     raise CliError(args._reserved_message, code=EXIT_USAGE)
 
@@ -686,13 +713,56 @@ def _add_cat_verb(
     _add_filter_args(p_cat)
 
 
+def _add_hash_verb(
+    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
+    common_sub: _ArchiveyArgumentParser,
+) -> None:
+    """Define ``hash``."""
+    p_hash = _add_verb(
+        sub,
+        "hash",
+        common_sub=common_sub,
+        run=_run_hash,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_HASH_EPILOG,
+        help="print a checksum of each file's contents, as sha256sum does",
+    )
+    p_hash.add_argument("archive", help="archive path, or - to read it from stdin")
+    p_hash.add_argument(
+        "-a",
+        "--algorithm",
+        action="append",
+        type=str.lower,
+        choices=list(ALGORITHMS),
+        metavar="NAME",
+        help=(
+            f"{', '.join(ALGORITHMS)} (default: sha256; repeatable, and several "
+            "print --tag lines)"
+        ),
+    )
+    layout = p_hash.add_mutually_exclusive_group()
+    layout.add_argument(
+        "--tag",
+        action="store_true",
+        help="print 'SHA256 (name) = ...' lines, as sha256sum --tag does",
+    )
+    layout.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per file, one per line: that of list --json, with "
+            "the checksums under 'computed' and a damaged file's 'error'"
+        ),
+    )
+    _add_filter_args(p_hash)
+
+
 def _add_reserved_verbs(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
 ) -> None:
     """Define the verbs reserved for later, which refuse to run (``_refuse_reserved``)."""
     for name, hint in (
-        ("hash", "hash emission is not implemented yet"),
         ("create", "archive creation is not implemented yet"),
         ("convert", "archive conversion is not implemented yet"),
     ):
@@ -718,7 +788,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Inspect, verify, and safely extract archives. "
             "Bare invocation defaults to list. "
-            "Forthcoming: hash, create, convert."
+            "Forthcoming: create, convert."
         ),
         epilog=_TOP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -743,6 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_extract_verb(sub, common_sub)
     _add_info_verb(sub, common_sub)
     _add_cat_verb(sub, common_sub)
+    _add_hash_verb(sub, common_sub)
     _add_reserved_verbs(sub, common_sub)
 
     return parser
