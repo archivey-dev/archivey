@@ -19,6 +19,7 @@ an automatic collection over the same 300 000 objects added about 110 KB (a bare
 from __future__ import annotations
 
 import gc
+import time
 import tracemalloc
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -43,6 +44,19 @@ def collector_paused() -> Iterator[None]:
     finally:
         if was_enabled:
             gc.enable()
+
+
+def wait_for_finalizer(done: Callable[[], bool], timeout: float = 10.0) -> None:
+    """Wait until ``done()`` holds, or for ``timeout`` seconds, after a ``gc.collect()``
+    whose finalizers a test is about to check. The test still asserts the result.
+
+    PyPy runs the finalizers that a collection found on whichever thread runs Python
+    code next. When that is not the thread that collected, ``gc.collect()`` returns
+    before they have finished.
+    """
+    deadline = time.monotonic() + timeout
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.001)
 
 
 def traced_peak(action: Callable[[], object]) -> int:

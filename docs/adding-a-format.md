@@ -19,8 +19,10 @@ and it is not public.
     `archivey.formats` is experimental and outside the
     [stability policy](versioning.md): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
-    the name that exists only for it, `FormatPolicy.replace`. Pin the
-    exact archivey version your plugin is tested with (`archivey==X.Y.Z`).
+    the name that exists only for it, `FormatPolicy.replace`. A program that calls
+    `register_format()` itself should pin the exact archivey version it is tested with
+    (`archivey==X.Y.Z`). A package that archivey finds by its manifest should not: its `api` key
+    says which versions it works with ([below](#a-package-archivey-finds-by-itself)).
 
 A format reader reads one of two kinds of format:
 
@@ -147,6 +149,10 @@ class ToyHandler(IndexedFormatHandler):
 register_format(ToyHandler)
 ```
 
+The last line is for a program that defines the format itself. In a package archivey
+[finds by itself](#a-package-archivey-finds-by-itself), leave that call out: the manifest adds
+the format, and adding it twice is an error.
+
 After `register_format`, a TOYA file opens like any other archive:
 
 ```python
@@ -160,6 +166,16 @@ with archivey.open_archive("photos.toya") as archive:
 
 `detect_format("photos.toya").format` is `TOYA`, and `format="toya"` opens a TOYA file
 whatever its name is.
+
+Everything a reader is built from comes from `archivey.formats`. The other names on this page
+come from four modules:
+
+| Import from | Names |
+| --- | --- |
+| `archivey` | `ArchiveFormat`, `ArchiveMember`, `ArchiveyConfig`, `FormatPolicy`, `MemberType` |
+| `archivey.types` | `CompressionAlgorithm`, `ContainerFormat`, `HashAlgorithm`, `MissingComponent`, `StreamFormat` |
+| `archivey.detection` | `DetectionConfidence` |
+| `archivey.exceptions` | Every exception, such as `CorruptionError`, `TruncatedError` and `StreamNotSeekableError` |
 
 ## The format's identity
 
@@ -185,8 +201,10 @@ a constant for each container archivey reads, and takes any other name.
 the same members in the same order if archivey calls it again.
 
 Each record holds an `ArchiveMember` and a locator. The member carries the public fields
-your format stores: at least `type`, `name` and, for a file, `size`. The name is decoded
-but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
+your format stores: at least `type`, `name` and, for a file, `size`. The others (`mode`,
+`modified`, `link_target` and so on) are the fields of
+[`ArchiveMember`](api.md#archivey.ArchiveMember). The name is decoded but not cleaned up.
+archivey normalizes it (`./a//b` becomes `a/b`) and reports
 `MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./`
 alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
 another member, so archivey normalizes it the same way, as in every format: give it as
@@ -200,7 +218,9 @@ the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. Under
 it in the order you yield the members. For other text, such as a comment or a user name,
 `decode_name()` returns the text alone and never guesses. A reader that decodes a
 path one component at a time sets the codec of the deepest component that went through
-the fallback. Set `uses_encoding = True` on the handler when it decodes names this way.
+the fallback. Set `uses_encoding = True` on the handler when it decodes names this way,
+and `encoding = true` in the manifest if it has one: without it the caller's encoding never
+reaches the reader.
 
 Three helpers fill fields many formats store the same way, and report a bad value as a
 built-in format does:
@@ -512,8 +532,10 @@ class ToysReader(SequentialReader):
                 raise CorruptionError(f"no header at offset {at}")
             if code == b"E":  # the end-of-archive header
                 return
+            kind = {b"F": MemberType.FILE, b"L": MemberType.SYMLINK}.get(code)
+            if kind is None:
+                raise CorruptionError(f"unknown member type {code!r} at offset {at}")
             raw = stream.read_exact(name_len)
-            kind = {b"F": MemberType.FILE, b"L": MemberType.SYMLINK}[code]
             name, name_encoding = self._context.decode_name_and_encoding(raw)
             member = ArchiveMember(
                 type=kind, name=name, raw_name=raw, name_encoding=name_encoding
@@ -522,9 +544,6 @@ class ToysReader(SequentialReader):
             yield MemberSpan(member, length, (digest,))
             stream.skip(-length % 4)  # padding to four bytes
 ```
-
-A real reader also refuses an unknown type code with `CorruptionError` rather than a
-`KeyError`.
 
 `ForwardStream` reads forward only. `read(n)` returns fewer bytes only at the end of the
 archive; `read_exact(n)`, `read_struct(fmt)` and `skip(n)` raise `TruncatedError` there
@@ -755,6 +774,15 @@ These habits keep a crafted file from doing more than raising one of archivey's 
   `ReaderSource.size` when it is not `None`: it is `None` for a stream whose length
   archivey cannot learn cheaply. Refuse a count or length larger than the format can
   hold, and bound a count the format leaves wide open by `config.listing_limits`.
+- **Charge an index you decompress, before you decompress it.** Call
+  `ReaderContext.charge_listing_decoded(size)` with its decoded size, which counts toward
+  `ListingLimits.max_decoded_bytes`. Then decode it with `decompress_block()`, which stops at
+  `max_size`. You can do this in the handler's `open()` or in `iter_members()`. If you keep the
+  decoded index in memory, also charge that toward `max_metadata_bytes`: with
+  `charge_metadata(size, what="the index")` when `iter_members()` reads it and lets it go, or
+  with `charge_retained_metadata()` when the reader keeps it until it closes. Only the second
+  one can be called in `open()`. The compressed bytes need `charge_metadata()` of
+  their own only if you keep those too.
 - **Walk trees with a loop and a set of what you have seen**, not recursion. A directory
   that lists itself is then an error, not a hang.
 - **Validate names** before you yield them. A name with `/` in a format that stores one
@@ -1036,7 +1064,7 @@ with the limit and keeps nothing.
 | `hold(member)` | `max_members`, `max_metadata_bytes` | listing (`walk()`, `iter_members()`) | until the member is yielded, or the walk ends |
 | `charge_metadata(n, what=)` | `max_metadata_bytes` | listing | until the walk ends |
 | `charge_retained_metadata(n, what=)` | `max_metadata_bytes` | any time | until the reader closes |
-| `charge_listing_decoded(n)` | `ListingLimits.max_decoded_bytes` | listing (does nothing in a member read) | for the listing |
+| `charge_listing_decoded(n)` | `ListingLimits.max_decoded_bytes` | open and listing (does nothing in a member read) | for the listing |
 | `charge_key_derivation(rounds)` | `max_key_derivation_rounds` | a `NeedsPassword` check | for the whole archive |
 | `skip_decoded(read, n)` | `max_nest_decoded_bytes` | outside a member stream | for the whole archive |
 | `check_decoder_memory(declared, what=)` | `max_decoder_memory` | before making a decoder | nothing is kept |
@@ -1057,8 +1085,9 @@ with the limit and keeps nothing.
 - `charge_listing_decoded(n)` counts bytes decoded to list the archive (a compressed
   catalog block) toward `max_decoded_bytes`. Your reader charges its listing work
   whatever decodes it: your own code, a speedup, `decompress()` or
-  `decompress_block()`, none of which draws this budget itself. During a member read it
-  does nothing: the member's limits hold there.
+  `decompress_block()`, none of which draws this budget itself. What the handler's
+  `open()` or `open_sequential()` charges counts with the first listing. During a member
+  read it does nothing: the member's limits hold there.
 - `check_compression_allowed(method)` refuses, with `UnsupportedFeatureError`, a
   compression method `ArchiveyConfig.formats` turns off, and, with
   `PackageNotInstalledError`, one whose library is missing or turned off. Ask it at
@@ -1134,10 +1163,18 @@ class MyImageReader(IndexedReader[MyEntry]):
 ## Archive details
 
 `archive_info()` returns a `ReaderArchiveInfo` with what archivey cannot work out itself:
-whether members share one decode (`is_solid`), a format version, a comment, and extra
-values under keys named after your format. A key a built-in format already defines,
-such as `7z.volume_count`, is not yours to write. archivey fills in the rest of
-`archive.info`.
+
+```python
+def archive_info(self) -> ReaderArchiveInfo:
+    return ReaderArchiveInfo(
+        format_version="1", comment=self._comment, extra={"toya.count": self._count}
+    )
+```
+
+Its other fields are `is_solid`, for members that share one decode, and `is_encrypted`, for a
+member list that is itself encrypted. The keys of `extra` start with your format's name. A key a
+built-in format already defines, such as `7z.volume_count`, is not yours to write. archivey
+fills in the rest of `archive.info`.
 
 ## Detection
 
@@ -1208,8 +1245,8 @@ same results either way. A reader asks for one by name with `context.speedup()`,
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
-`"crc16_arc"` is a checksum, and checksums run in this process under every isolation
-setting, so that one is not affected. Keep a Python decoder with the same interface for
+`"crc16_arc"` and `"crc32c"` are checksums, and checksums run in this process under every
+isolation setting, so those two are not affected. Keep a Python decoder with the same interface for
 the `None` case:
 
 ```python
@@ -1217,17 +1254,17 @@ make = context.speedup("lzw") or my_lzw.Decompressor
 decoder = make(max_width=16, block_mode=True)
 ```
 
-The names are `"adc"`, `"brotli"`, `"crc16_arc"`, `"lzfse"`, `"lzh"`, `"lzo1x"`, `"lzvn"`, `"lzw"`,
-`"lzx"` and `"zip_legacy"`; `archivey.speedups` has the interface each one returns. A speedup gives
-the same bytes and raises the same errors as a correct Python decoder of the same interface, so the
-choice changes speed only. `"brotli"` also reports where a stream ends, which the `brotli` package
-can't. When a speedup runs in a decoder child, archivey gives the child back when the reader closes
-(for `context.speedup()`) or when the member stream closes (for `call.speedup()`). It does so too
-when the reader's `open` or the handler's `decompressor()` raises. A reader that makes an `"lzw"` or
-`"lzx"` decompressor for each member calls its `close()` when the member is done, so it does
-not hold a decoder child per member until the reader closes. Closing twice is harmless,
-so archivey's own close at the end does no harm. The Python decoder you keep for the
-`None` case needs a `close()` too, one that does nothing.
+The names are `"adc"`, `"brotli"`, `"crc16_arc"`, `"crc32c"`, `"lzfse"`, `"lzh"`, `"lzo1x"`,
+`"lzvn"`, `"lzw"`, `"lzx"`, `"snappy"` and `"zip_legacy"`; `archivey.speedups` has the interface
+each one returns. A speedup gives the same bytes and raises the same errors as a correct Python
+decoder of the same interface, so the choice changes speed only. `"brotli"` also reports where a
+stream ends, which the `brotli` package can't. When a speedup runs in a decoder child, archivey
+gives the child back when the reader closes (for `context.speedup()`) or when the member stream
+closes (for `call.speedup()`). It does so too when the reader's `open` or the handler's
+`decompressor()` raises. A reader that makes an `"lzw"` or `"lzx"` decompressor for each member
+calls its `close()` when the member is done, so it does not hold a decoder child per member until
+the reader closes. Closing twice is harmless, so archivey's own close at the end does no harm. The
+Python decoder you keep for the `None` case needs a `close()` too, one that does nothing.
 
 Under `NATIVE_DECODERS`, the first `speedup()` call in a process may start a decoder
 child, to learn what the package can run. Making a decoder or decoding a block then
@@ -1350,6 +1387,13 @@ archivey raises `TruncatedError`.
 - `restart`: the block a seek starts the decoder at, for a codec with
   `restart_points` (see [Seeking to a block](#seeking-to-a-block)). `None` at the start
   of a stream.
+- `method_id` and `method_flags`: for a ZIP member, its method number and its
+  general-purpose flags, for a codec whose settings are in them. `None` and `0`
+  everywhere else.
+- `input_runs_on`: true when the input goes on after the codec's data, as for a ZIP
+  member read from a pipe with its sizes stored after it. A codec whose data has no end
+  mark cannot find its end there without `size`, and refuses it with
+  `UnsupportedFeatureError`.
 
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
@@ -1698,6 +1742,61 @@ gets there:
         return out
 ```
 
+## Testing a reader
+
+A reader meets files nobody made on purpose: downloads that stopped half-way, damaged copies, and
+sources that return a few bytes at a time. `archivey.testing` tries a reader on those. Give it a
+small archive and what is in it:
+
+```python
+import pytest
+
+from archivey.testing import (
+    SAMPLE_CHECKS,
+    FormatSample,
+    check_extraction_stays_inside,
+    check_not_detected,
+)
+
+FILES = {"a.txt": b"hello", "docs/b.bin": bytes(1000)}
+
+
+@pytest.mark.parametrize("check", SAMPLE_CHECKS.values(), ids=list(SAMPLE_CHECKS))
+def test_sample(check):
+    check(FormatSample(build_toya(FILES), "toya", FILES))
+
+
+def test_other_files_are_not_toya():
+    check_not_detected("toya")
+
+
+def test_extraction_stays_inside():
+    check_extraction_stays_inside(lambda name: build_toya({name: b"x"}), "toya")
+```
+
+`build_toya` here is your own function that writes an archive. A check raises `AssertionError` with
+what went wrong, so it works without pytest too. An error your reader raises on the undamaged
+sample can also come out as it is. `check_sample()` runs all of `SAMPLE_CHECKS`:
+
+| Check | What it holds the reader to |
+| --- | --- |
+| `reads` | The files and their bytes, listed twice and read in either order and in one pass |
+| `detection` | The bytes alone say what the format is, by `magic` or by `probe` (`detected=False` for a format that only its extension gives away, also when its bytes are detected as another format) |
+| `short_reads` | The same result from a source that returns 1 or 7 bytes a read |
+| `pipe` | The same result from a source that can't seek, or `StreamNotSeekableError` at the open |
+| `cut_short` | A copy that ends early raises archivey's errors only, never wrong bytes for a file |
+| `damaged` | A copy with a changed byte raises archivey's errors only |
+| `limits` | The caller's `ListingLimits` stop the reader |
+| `early_close` | Closing the archive half-way through a file works, and leaves the caller's source open |
+
+`check_not_detected()` shows files that are no archive to the format's probe, and
+`check_extraction_stays_inside()` extracts files with names like `../outside`. The second one
+changes the working directory of the process, so do not run it while other threads of the same
+process run tests.
+
+None of this says that the reader understands the format. For that, test it on archives from the
+format's own tools too.
+
 ## Registration and trust
 
 There are two ways to add a format. A program calls `register_format()` or `register_codec()`
@@ -1731,37 +1830,107 @@ open then refuses the file.
 
 ### A package archivey finds by itself
 
-An installed package adds a format with no call in the program when it has two things. One is an
-entry point in the `archivey.plugins` group that names its top-level package:
+An installed package adds a format with no call in the program when it has an entry point and a
+manifest. A whole package for the [TOYA reader](#a-complete-example) is four files:
 
-```toml
-[project.entry-points."archivey.plugins"]
-zoo = "archivey_zoo"
+```text
+archivey-toya/
+  pyproject.toml
+  src/archivey_toya/
+    __init__.py               (empty)
+    archivey-manifest.toml
+    reader.py                 (the example, without its register_format() call)
 ```
 
-The other is a data file in that package, `archivey_zoo/archivey-manifest.toml`, which says the same
-as the handler's class attributes and where the handler is:
+The entry point is in `pyproject.toml`, in the `archivey.plugins` group, and names the top-level
+package:
+
+```toml
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "archivey-toya"
+version = "1.0"
+dependencies = ["archivey>=0.7.0"]
+
+[project.entry-points."archivey.plugins"]
+toya = "archivey_toya"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/archivey_toya"]
+```
+
+archivey 0.7.0 is the first version that finds packages. Give no upper bound and no exact pin: the
+manifest's `api` says which versions the package works with, and archivey checks it.
+
+The manifest, `archivey-manifest.toml`, says how to recognise the format and where its handler is.
+It has to be inside the wheel, beside `__init__.py`. Hatchling puts it there; other build tools may
+need to be told to include a file that is not Python.
 
 ```toml
 api = "1.0"
 
 [[format]]
-name = "zoo"
-extensions = [".zoo"]
-signatures = [{ offset = 20, hex = "dca7c4fd" }]
-handler = "archivey_zoo.reader:ZooHandler"
+name = "toya"
+extensions = [".toya"]
+signatures = [{ offset = 0, hex = "544f59415243310a" }]
+handler = "archivey_toya.reader:ToyHandler"
+encoding = true
 ```
 
-`api` is the version of this interface the package needs, which archivey has as
-`archivey.formats.API_VERSION`. It accepts a package that asks for the same major version and a
-minor version no higher than its own. The other keys of a format are optional: `probe` (a path like
-`handler`), `sequential` (needed for a `SequentialFormatHandler`), `password`, `encoding`,
-`requires`, `install_hint` and `non_seekable_reason`. A key archivey doesn't know is an error, so a
-typo doesn't go unnoticed. A package can't add a codec this way yet: call `register_codec()`.
+`api` is the version of this interface the package needs, as a string. archivey's own is
+`archivey.formats.API_VERSION`, a tuple: `(1, 0)` is `"1.0"`. archivey accepts a package that asks
+for the same major version and a minor version no higher than its own. A change that breaks plugins
+raises the major version, so a package that works keeps working until then.
 
-The manifest may say more than the handler, but not less. A handler that sets an attribute its
-manifest leaves out, such as `uses_encoding` without `encoding`, is refused when a file is opened.
-A package with a manifest must not call `register_format()` for that format too.
+The other keys of a format are optional:
+
+| Key | Type | The handler's attribute |
+| --- | --- | --- |
+| `extensions` | list of strings | `extensions` |
+| `signatures` | list of `{ offset, hex }` | `magic` |
+| `probe` | string, a path like `handler` | `probe` |
+| `sequential` | boolean | No attribute. Has to be `true` for a `SequentialFormatHandler` |
+| `password` | boolean | `supports_password` |
+| `encoding` | boolean | `uses_encoding` |
+| `requires` | list of strings | `requires` |
+| `install_hint` | string | `install_hint` |
+| `non_seekable_reason` | string | `non_seekable_reason` |
+
+archivey goes by the manifest. The handler needs only `format`, and may leave the other attributes
+at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the
+file otherwise, and the error names the key. A key archivey doesn't know is an error, so a typo
+doesn't go unnoticed. Don't call `register_format()` for the same format too: it is taken by then.
+
+A [codec](#adding-a-compression-format), a type of compressed file, goes in a `[[codec]]` table, and
+a manifest may have both kinds:
+
+```toml
+[[codec]]
+name = "toz"
+extensions = [".tz1"]
+signatures = [{ offset = 0, hex = "544f5a01" }]
+handler = "archivey_toya.codec:TozHandler"
+speedups = ["fast_toz"]
+```
+
+`name` is the handler's `stream_format`. The other keys are `extensions` (the handler's
+`extension_aliases`; `.toz` needs no line), `signatures`, `probe`, `requires`, `speedups` and
+`install_hint`, with the meaning they have on the handler and in the table above. Don't call
+`register_codec()` for it.
+
+If the codec's `native` names a module of your own package, that module has to import only the
+library it decodes with. A decoder process runs that one file, without the rest of your package.
+
+The third table, `[[method]]`, is for archivey's own packages: a compression method that only
+archives use, such as ZIP's Shrink. archivey refuses it from any other package.
+
+**If your format isn't found,** ask `archivey.formats.list_providers()`, or run
+`archivey --version -v`. Both list the packages found, with what was refused and why: a manifest
+missing from the wheel, a key with the wrong type, a signature another format has. A package that
+isn't listed at all has no entry point, or isn't installed in this environment.
 
 archivey reads the file when it first needs its list of formats, and runs none of the package's code
 then. The reader's module is imported when a file of its format is opened, and the probe's when a
@@ -1771,8 +1940,7 @@ The name to list there is the package's own.
 A plugin adds formats and takes nothing over. A format whose name or signature another format has is
 refused, and an extension another format has is dropped. The same holds for a format that archivey
 knows and a package of its own reads, even where that package isn't installed.
-`archivey.formats.list_providers()` lists the packages found, with what was refused and why, and
-`archivey --version -v` prints it. When two installed packages contain the same top-level package,
+When two installed packages contain the same top-level package,
 neither one's code runs.
 
 To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or

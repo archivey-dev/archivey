@@ -55,14 +55,15 @@ _SFX_NAMES = frozenset(
 
 
 def assert_only_public_archivey(
-    module_file: str | None, *, siblings: Iterable[str] = ()
+    module_file: str | None, *, siblings: Iterable[str] = (), in_core: bool = True
 ) -> None:
     """Every archivey name the module imports is public, comes from one of
     ``siblings``, the modules that leave core in the same package, or is one of the
     salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), or
     ``take_watched``, which have no plugin hook yet. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
-    carries its own ``override`` shim, as a format from outside would."""
+    carries its own ``override`` shim, as a format from outside would. A module of a
+    separate package (``in_core`` false) gets no such exception."""
     assert module_file is not None
     public = _public_all()
     allowed = frozenset(siblings)
@@ -72,12 +73,12 @@ def assert_only_public_archivey(
         if f"{module}.{name}" in allowed:
             # ``from archivey.internal.backends import apfs``: a sibling module.
             continue
-        if module == "archivey.internal.salvage":
+        if in_core and module == "archivey.internal.salvage":
             # The salvage search, which plugins get later through a hook of their
             # own (openspec/changes/archive/2026-12-06-salvage-mode, design decision 4).
             assert name in ("HeaderSearch", "WalkSalvage", "walk_salvage"), name
             continue
-        if module == "archivey.internal.sfx":
+        if in_core and module == "archivey.internal.sfx":
             # The self-extracting stub scan, which the format table declares for a
             # format today and core runs from the entry later (plugin-platform task
             # 4.8). Until then a reader that may sit behind a stub (LHA) runs the

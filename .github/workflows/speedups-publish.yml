@@ -74,6 +74,8 @@ on:
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - src/archivey/internal/streams/codecs/lzfse_decoder.py
       - src/archivey/internal/streams/codecs/lzo_decoder.py
+      - src/archivey/internal/streams/codecs/snappy_codec.py
+      - src/archivey/internal/streams/codecs/snappy_framed.py
       - src/archivey/internal/streams/codecs/lzx_decoder.py
       - src/archivey/internal/streams/codecs/unix_compress_decoder.py
       # archivey's tests of the code that uses the kernels (the job archivey-tests).
@@ -95,6 +97,7 @@ on:
       - tests/test_brotli_chain_decode.py
       - tests/test_brotli_framing_gate.py
       - tests/test_stream_trailing_data.py
+      - tests/test_snappy_framed.py
   workflow_dispatch:
     inputs:
       target:
@@ -370,7 +373,7 @@ jobs:
           tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
           tests/test_zip_walk_codec_end.py tests/test_zip_native_codecs.py
           tests/test_brotli_chain_decode.py tests/test_brotli_framing_gate.py
-          tests/test_stream_trailing_data.py
+          tests/test_stream_trailing_data.py tests/test_snappy_framed.py
   check:
     name: distribution metadata${{ github.event.unset }}
     needs: [wheels, sdist]

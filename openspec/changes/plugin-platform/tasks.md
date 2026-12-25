@@ -130,7 +130,7 @@
   `will_read` and `max_read_hints` (range hints), `read_progress` and
   `ReadProgress.report` (a cue sheet's track files); zisofs blocks decode through
   `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG waits for its own port
-- [ ] 0.9a The test kit as a helper in the repository (R19): the first port that
+- [x] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
 - [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass
   unchanged after each port
@@ -183,15 +183,15 @@
   attributes, the `Literal` aliases and persisted values in `src/`, `tests/`, `docs/`
   and the CLI; which names get a deprecation window under DR-12a (the stable ones) and
   which go at once (the experimental ones)
-- [ ] 2.0a The couplings outside the readers that step 2 touches (design.md §5): the
-  policy's stream-to-method and decodes-with tables read from the codec entries of
-  1.1a, a public query for the known libraries (the CLI's version report), a public
-  "has an outer stream" property in place of the CLI's container list, the speed-up
-  codecs and "may be replaced" as entry fields; a test that core's source names no
-  moved format outside the hint table
-  (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
-  from `format_table`; the two queries, as `archivey.core.list_known_libraries()` and
-  `ArchiveFormat.outer_stream`; left: the source test, with step 3's hint table)
+- [x] 2.0a The couplings outside the readers that step 2 touches (design.md §5): the
+  policy's stream-to-method and decodes-with tables read from the codec entries of 1.1a,
+  a public query for the known libraries (the CLI's version report), a public "has an
+  outer stream" property in place of the CLI's container list, the speed-up codecs and
+  "may be replaced" as entry fields; a test that core's source names no moved format
+  outside the hint table (done: the policy's two tables, the speed-up codecs and "may be
+  replaced", all read from `format_table`; the two queries, as
+  `archivey.core.list_known_libraries()` and `ArchiveFormat.outer_stream`; the source
+  test is in `tests/test_format_packages.py`)
 - [x] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
@@ -296,53 +296,71 @@
 - [x] 3.5 The off switch (environment variable and function); it turns our own packages
   off too; `load_provider()` for one named distribution under the same checks; the
   error for an installed package that was not loaded differs from the install hint
-- [ ] 3.6 The hint table, and the test that keeps it equal to the packages' manifests;
+- [x] 3.6 The hint table, and the test that keeps it equal to the packages' manifests;
   it reserves a name for both roles (R10) and lists the libraries and methods of the
   moved formats, so a policy that names one stays valid without the package
-  (the table and its rules are in, empty: `format_table.HINTED_FORMATS`; 3.7 adds the
-  first line, with the test against the manifest. Method slots come with the first
-  package that has a codec)
-- [ ] 3.7 `packages/archivey-package-formats` with rpm alone (cpio waits for pkg,
+  (`format_table.HINTED_FORMATS`; `tests/test_format_packages.py` compares it with the
+  manifests. Method slots come with the first package that has a codec)
+- [x] 3.7 `packages/archivey-package-formats` with rpm alone (cpio waits for pkg,
   which opens it nested; a test lists every `open_nested` target of a core reader
   and fails when one is not a core format), exporting a constant for every library
   it uses (R8, as each later package does), added to
   `[recommended]`, `[all]` and `[free-threaded]`; type checkers, fuzz targets and
   `test.sh --all-configs` extended to `packages/`
-- [ ] 3.8 CI: build the wheel, install it beside a core wheel in a fresh environment,
+  (rpm uses no library itself, so it exports none. The source test of 2.0a stands for
+  the `open_nested` test: core's source names no format of a package, nested or not)
+- [x] 3.8 CI: build the wheel, install it beside a core wheel in a fresh environment,
   run the public-names test of 0.1 and the pilot checks (discovery, an rpm with a
-  compressed payload, limits, cleanup); wheel, editable and zipped installs; the editable rule of
-  design.md §3 (a `.pth` of directory lines is accepted, one with an `import` line
-  and a hook-based install are refused)
+  compressed payload, limits, cleanup); wheel, editable and zipped installs; the
+  editable rule of design.md §3 (a `.pth` of directory lines is accepted, one with an
+  `import` line and a hook-based install are refused)
+  (`scripts/ci/check_format_packages.py`; the `.pth` rule is tested in
+  `tests/test_plugin_discovery.py`)
 - [ ] 3.9 `archivey.formats.API_VERSION` with the acceptance rule of design.md §5,
   checked on the manifest before import; the manifest envelope (`api` and names) read
   whatever the version; `format_availability()` and an open by name pinned for an
   incompatible outside format, a missing known package and an unknown name; an older
   and a newer plugin tried against two host versions
-- [ ] 3.9a The test kit of 0.9a published as a public module with the pilot wheel
+- [x] 3.9a The test kit of 0.9a published as a public module with the pilot wheel
   (R19), run from the package's own tests against an installed core wheel
-- [ ] 3.9b Timing: cold import and first successful operation, on a core-only, a
-  recommended and a crowded environment
-- [ ] 3.9c The CI rule of R18: which jobs a core change and a package change run,
+  (`archivey.testing`; no port made the helper of 0.9a, so both tasks came at once)
+- [x] 3.9b Timing: cold import and first successful operation, on a core-only, a
+  recommended and a crowded environment (2026-12-22, medians of 10 new processes, Python
+  3.11. Import: 220 ms in each, since it looks for no package. First open and listing of
+  a ZIP: 84 ms core-only, 86 ms recommended, 106 ms with 400 more distributions
+  installed, 19 ms of it the search, once in a process. First RPM: 100 ms, and 178 ms in
+  the crowded one, where the check that no other distribution has the package's name
+  reads every file list)
+- [ ] 3.9c (part) The CI rule of R18: which jobs a core change and a package change run,
   with the edges read from the manifests' `speedups` lists and each package's test
   dependency group; a package's tests run with core, the package and that group
   only; skipped jobs report success; the nightly and pre-release full matrix
+  (a change to a format package alone skips the merge queue's extra jobs:
+  `FORMAT_PACKAGES` in `scripts/ci/ci_scope.py`. The edges, and an environment with
+  core, one package and its test group alone, come with the second package; the pull
+  request set installs them all)
 - [ ] 3.9d Before the wheel is first published, check that its name is free on PyPI
   (R20); the same check opens each step that publishes a package
-- [ ] 3.9e `docs/security.md` and the threat model, in the step where discovery
+- [x] 3.9e `docs/security.md` and the threat model, in the step where discovery
   lands: an installed package's probe runs by default, a plugin is trusted code like
   any dependency, the pure-Python claim covers archivey's own packages, and
   `FormatPolicy.COMMON` is the setting for files you did not make
 - [ ] 3.10 A session that did not work on the migration writes the guide's indexed
-  example from the guide alone; its unchanged wheel is tried against the next minor
+  example from the guide alone; its unchanged wheel is tried against the next minor.
+  Written 12-22: the plugin works, and the guide's gaps it found are filled. Left: the
+  same wheel against the next minor
 - [ ] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
 
 ## 4. Services, pulled by the reader that needs them
 
 - [ ] 4.1 Codec entries: names, method namespaces with vacant and occupied slots, the
-  stream facet
+  stream facet. *Done:* `[[codec]]` and `[[method]]` in the manifest, and the place core
+  keeps for a codec that leaves it (`CodecEntry.package`). *Later, additive, not needed
+  by a move:* an outside package binding a vacant method number of ZIP or 7z
 - [ ] 4.2 Eligibility before priority: a second implementation runs only when the
   name's owner lists it or the caller selects it; the provider that ran is in
-  `BackendUse`
+  `BackendUse`. *Later, additive:* no move adds a second implementation; a manifest
+  that claims a taken codec is refused
 - [ ] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
@@ -350,7 +368,10 @@
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
   window sizes, Reduce at each factor, and a password list on an encrypted legacy
-  member stay as fast as before
+  member stay as fast as before. *Done so far:* the four methods are
+  `CodecHandler` classes on public names (`zip_legacy_codec.py`), and `CodecCall` has
+  `method_id`, `method_flags` and `input_runs_on`. `[[method]]` binds them from a
+  package (4.1); they move with 5.2
 - [ ] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
 - [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part
@@ -360,7 +381,8 @@
   the default config and raises `ResourceUnavailableError` where none can start);
   `native` naming a worker module of the package; `requires` apart from `speedups`
   (lzop and Snappy stay `FULL` with `faster_with` when `compress-utils` is absent);
-  `docs/security.md` and the threat model state the undeclared case
+  `docs/security.md` and the threat model state the undeclared case. *Done:* the child
+  runs a package's own worker module from the file the parent checked
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core

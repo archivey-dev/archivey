@@ -31,7 +31,7 @@ read.
 | [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | Core. Zstandard* and LZ4 images need `[recommended]` |
 | [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | Core. Zstandard* packages need `[recommended]` |
-| [RPM](#rpm) (`.rpm`) | Core. Zstandard* payloads (Fedora's default) need `[recommended]` |
+| [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
 | [XAR](#xar) (`.xar`) | Core |
 | [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | Core |
 | [CAB](#cab) (`.cab`) | Core |
@@ -139,9 +139,16 @@ Archivey reads the index at the end of the file. Members are solid, so reaching 
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
 `stream_members()` pass always decodes each solid block once. By default, opening its members one
 after another in archive order does too, and opening a member before the last one you read decodes
-the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+the block again from its start. Every open starts over with `seekable_members=True`, in a
 block whose files have only one checksum between them, and in an encrypted block with no checksum
 that confirmed the password.
+
+Starting over is cheaper in a large LZMA2 block that 7-Zip wrote with several threads, which it does
+by default: it has a restart point about every four times the dictionary size (every 64 or 128 MiB
+at the default level, depending on the version), and archivey decodes from the last one before the
+member. Blocks that are encrypted, use an executable or Delta filter, or have one checksum for
+several files always decode from the start, and so does any archive read from a remote file or from
+inside another archive.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -195,6 +202,8 @@ RarOptions(decompressor="none")   # run no program
   reading a member with data in the missing volume raises `TruncatedError`.
 - **Encryption:** RAR5 stores a password check, so a list of passwords is tried quickly. RAR 1.5-4
   doesn't, so each wrong candidate costs a decode, and putting the likely password first is faster.
+  For the same reason, a wrong password and a damaged member fail there with the same
+  `EncryptionError`.
 - **File versions:** older revisions are listed under names like `path;1`, as `unrar`
   names them, with the number in `extra["rar.file_version"]` and `is_current=False`. Extraction
   skips them by default.
@@ -253,9 +262,9 @@ Some formats have more to know:
   (`sessionstore.jsonlz4`, `search.json.mozlz4`). Archivey finds it by its header, whatever the
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
-- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` is
-  installed. A `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for
-  that format.
+- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` or
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups) is installed. A `compress-utils`
+  built from source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, which is in neither `[recommended]` nor `[all]` and doesn't
   install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
@@ -403,9 +412,14 @@ the rules and their limits.
 
 ### RPM
 
+The package `archivey-package-formats` reads RPMs. `[recommended]` installs it, and so does
+`pip install archivey-package-formats` alone. Without it archivey still recognises an RPM, and
+opening one raises `PackageNotInstalledError` with that command.
+
 An RPM package is a header listing every file, followed by a compressed CPIO payload. gzip,
-bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) ones (Fedora's default)
-need `[recommended]`.
+bzip2, xz and LZMA payloads need nothing more, and Zstandard[\*](#overview) ones (Fedora's default)
+need `[recommended]`. Where a call takes a format, use `archivey_package_formats.RPM` or
+`"rpm"`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
 - **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
