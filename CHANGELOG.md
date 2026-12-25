@@ -116,6 +116,7 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
   thinned to save memory is `SEEK_TABLE_THINNED`, which `STRICT` accepts.
 - **Breaking:** for type checkers, `extra["zip.compress_type"]` is an `object`; use the
   key's constant for the value's type.
+- **Breaking:** the `display_name` of a `.tar.Z` is `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
 - A package that `exclude_libraries=` or `only_libraries=` turns off is never imported.
 - With `seekable_members=True`, a compressed member that is read backwards keeps what it
   decodes, first in memory and then in a temporary file.
@@ -134,7 +135,6 @@ formats. The names 0.6.0 deprecated are gone. Each breaking change is marked
 - A cut LHA or ARJ member raises `TruncatedError`, where it often raised
   `CorruptionError`.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
-- The `display_name` of a `.tar.Z` is `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
 - On Windows, extraction treats a junction in the destination as a symlink.
 - An initramfs made of several CPIO archives lists all of its files, not only those of the
   first archive.
