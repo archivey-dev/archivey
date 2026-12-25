@@ -55,7 +55,8 @@ from archivey.internal.sfx import (
 )
 from archivey.internal.source import ArchiveSource
 from archivey.internal.volumes import resolve_source
-from archivey.types import ArchiveFormat
+from archivey.types import ArchiveFormat, StreamFormat
+from tests.conftest import requires
 from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
     MemberSeek,
@@ -152,7 +153,7 @@ def _iso_bytes() -> bytes:
     [
         ("gzip", _gzip_bytes(), ArchiveFormat.GZ),
         ("zip", _zip_bytes(), ArchiveFormat.ZIP),
-        ("iso", _iso_bytes(), ArchiveFormat.ISO),
+        ("iso", _iso_bytes(), ArchiveFormat("iso")),
     ],
     # Short ids only: the ISO fixture is ~32 KiB of NULs; pytest's default id embeds
     # repr(payload) into PYTEST_CURRENT_TEST, which exceeds Windows' 32767-char env limit.
@@ -213,7 +214,7 @@ def test_seekable_koly_image_reads_the_trailer_once() -> None:
     trailer[:12] = b"koly" + (4).to_bytes(4, "big") + (512).to_bytes(4, "big")
     src = InstrumentedBytesIO(payload + bytes(trailer))
     info = detect_format(src)
-    assert info.format == ArchiveFormat.DMG
+    assert info.format == ArchiveFormat("dmg")
     assert src.bytes_read == src.unique_bytes
     assert src.backward_seeks == 2
     assert src.forward_seeks == 1
@@ -246,7 +247,7 @@ def _zip_of(members: dict[str, bytes]) -> io.BytesIO:
 def _assert_detection_seeks_are_cheap(
     seeks: list[MemberSeek], sizes: dict[int, int]
 ) -> None:
-    """Backward seeks: 0, not counting the exit restore (format-detection matrix).
+    """Backward seeks: 0, not counting the exit restore (``dev-docs/topics/detection.md`` §4.2).
 
     Each member here is freshly opened, so its entry position is 0. A stream may be
     seeked backward once, and only onto that entry position: the restore. Any other
@@ -265,7 +266,7 @@ def test_koly_image_detects_as_dmg_when_the_tail_is_cheap() -> None:
     # The control for the member-stream tests below: the same bytes, where the trailer
     # read is allowed, answer DMG with nothing skipped.
     info = detect_format(io.BytesIO(_koly_image()))
-    assert info.format == ArchiveFormat.DMG
+    assert info.format == ArchiveFormat("dmg")
     assert info.unavailable_tiers == ()
 
 
@@ -612,16 +613,18 @@ def test_sfx_miss_extension_guess_stays_within_budget(tmp_path: Path) -> None:
         assert within_budget(info.cost_receipt, budget), info.cost_receipt
 
 
+@requires("archivey_compressors")
 def test_within_budget_allows_probe_seeks_above_scan_ceiling() -> None:
     # Seek-based read_at charges unique_bytes without a scan-window home; the allowance
     # is the Brotli walk, one trailer block, an SFX validator's header read past the
     # scan window, and the PE tail probe.
-    from archivey.detection_cost import DetectionCostReceipt
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         CHAIN_END_READ,
         CHAIN_HEADER_READ,
         CHAIN_MAX_LINKS,
     )
+
+    from archivey.detection_cost import DetectionCostReceipt
 
     scan = BALANCED_BUDGET.max_scan_bytes
     assert validator_allowance(BALANCED_BUDGET) == VALIDATOR_PEEK_MAX
@@ -644,6 +647,7 @@ def test_within_budget_allows_probe_seeks_above_scan_ceiling() -> None:
     assert not within_budget(over, BALANCED_BUDGET)
 
 
+@requires("archivey_compressors")
 def test_within_budget_grants_the_validator_allowance_only_to_a_scan() -> None:
     """The SFX validator and tail-probe allowances need a scan that ran; the
     validator's scales with its field.
@@ -651,12 +655,13 @@ def test_within_budget_grants_the_validator_allowance_only_to_a_scan() -> None:
     A receipt with no scanned bytes gets only the probe and trailer allowances, and a
     budget whose scan is smaller than ``VALIDATOR_PEEK_MAX`` gets its scan size.
     """
-    from archivey.detection_cost import DetectionCostReceipt
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         CHAIN_END_READ,
         CHAIN_HEADER_READ,
         CHAIN_MAX_LINKS,
     )
+
+    from archivey.detection_cost import DetectionCostReceipt
 
     base = CHAIN_MAX_LINKS * CHAIN_HEADER_READ + CHAIN_END_READ + trailer_allowance()
     for budget in (BALANCED_BUDGET, _tight_budget()):
@@ -763,7 +768,7 @@ def test_large_brotli_detection_does_not_read_most_of_file(tmp_path: Path) -> No
     path.write_bytes(compressed)
     info = detect_format(path)
     assert info.format.stream is not None
-    assert info.format.stream.name == "BROTLI"
+    assert info.format.stream == StreamFormat("br")
     assert info.cost_receipt is not None
     # Seek-based probes: unique bytes stay near the near-prefix + small chain walks.
     assert info.cost_receipt.unique_bytes_read < 512 * 1024

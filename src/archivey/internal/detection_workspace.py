@@ -20,6 +20,7 @@ The access-shape rule and the seeks it allows: ``dev-docs/topics/detection.md`` 
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
@@ -53,7 +54,7 @@ from archivey.types import CompressionAlgorithm
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
-# Default amount detection peeks (``format-detection``'s DETECTION_LIMIT). A peek grows
+# Default amount detection peeks (``dev-docs/topics/detection.md`` §2). A peek grows
 # past it on demand — 32 774 bytes when the ISO probe is triggered — so this is the
 # typical case, not a cap on what a non-seekable source's replay prefix may hold.
 DETECTION_LIMIT = 4096
@@ -74,6 +75,29 @@ class CandidateView(Protocol):
     """
 
     def __call__(self, end: int, start: int = 0, /) -> bytes: ...
+
+
+class RefinementPeek:
+    """The ``peek`` detection gives a ``refines`` check: ``peek(end)``, and where the
+    check has to decode what it reads (:func:`peek_isolation`, for archivey's own
+    packages: the plugin guide documents ``peek(end)`` alone)."""
+
+    __slots__ = ("_view", "isolation")
+
+    def __init__(self, view: Callable[..., bytes], isolation: ProcessIsolation) -> None:
+        self._view = view
+        self.isolation = isolation
+
+    def __call__(self, end: int, start: int = 0, /) -> bytes:
+        return self._view(end, start)
+
+
+def peek_isolation(peek: object) -> ProcessIsolation:
+    """The caller's ``process_isolation`` for a ``refines`` check that decodes what
+    ``peek`` gives it; the default for a ``peek`` detection did not make."""
+    if isinstance(peek, RefinementPeek):
+        return peek.isolation
+    return ProcessIsolation.KNOWN_CRASHES
 
 
 #: What :meth:`PrefixWorkspace.seek_view` reads on its first peek: more than a 7z
@@ -498,7 +522,9 @@ class PrefixWorkspace:
         :data:`PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE` and :attr:`read_ceiling`, and return
         ``None`` past that cap (recorded as ``BUDGET_EXHAUSTED``). Short/empty on EOF.
         A seek read that starts inside the prefix takes that part from the prefix, so
-        the bytes are not fetched twice.
+        the bytes are not fetched twice. A range that starts past the end of the source
+        gives ``b""`` without a seek: a header's 64-bit field can name a position that
+        no file has, and the seek there raises an untyped error.
         """
         if offset < 0 or length < 0:
             return None
@@ -516,12 +542,22 @@ class PrefixWorkspace:
                 self._receipt.prefix_bytes += held - offset
                 rest = self._read_at_via_seek(handle, held, end - held)
                 return bytes(self._buf[offset:held]) + rest
+            if self._past_the_end(offset, length):
+                return b""
             return self._read_at_via_seek(handle, offset, length)
 
         if end > min(PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE, self.read_ceiling):
             self.record_skip("content_probe_read_at", TierSkipReason.BUDGET_EXHAUSTED)
             return None
         return self.peek_range(offset, length)
+
+    def _past_the_end(self, offset: int, length: int) -> bool:
+        """Whether no byte is at ``offset``: past the known size, or, whatever the size,
+        a range past the largest position a stream can take."""
+        remaining = self.remaining_known()
+        if remaining is not None and offset >= remaining:
+            return True
+        return (self._entry_pos or 0) + offset + length > sys.maxsize
 
     def _cheap_random_access_handle(self) -> BinaryIO | None:
         """Handle for O(1) probe seeks, or ``None`` to fall back to capped buffering.
@@ -530,9 +566,7 @@ class PrefixWorkspace:
         are treated as cheap. :class:`~archivey.ArchiveStream` is not, under any
         pass-through layer or in a volume list (``seek_is_expensive``): many codecs
         service a backward restore by re-decoding, so probes prefer the capped buffer
-        path there. Richer "is this seek cheap?" pricing is
-        an idea in ``dev-docs/IDEAS.md`` ("Price detection in round trips, not
-        bytes").
+        path there.
         """
         if self._handle is None or seek_is_expensive(self._handle):
             return None

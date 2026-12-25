@@ -20,8 +20,8 @@ import archivey
 from archivey.config import ArchiveyConfig, ProcessIsolation
 from archivey.diagnostics import DiagnosticPolicy
 from archivey.exceptions import (
-    ArchiveyUsageError,
     CorruptionError,
+    PluginError,
     ReadError,
 )
 from archivey.formats import (
@@ -295,8 +295,8 @@ def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
     (line 1240) but never closes ``data`` on the fresh-walk branch (lines 1232-1237),
     leaving the stream open even after ``reader.close()``.
 
-    Breaks: ``openspec/specs/format-plugins/spec.md`` §An indexed reader reads an
-    archive stored inside its archive and ``CONTRIBUTING.md`` §Testing standards
+    Breaks: ``dev-docs/topics/plugin-interface.md`` §2 (an archive inside the archive)
+    and ``CONTRIBUTING.md`` §Testing standards
     (no leaked OS resources / owning streams).
 
     Where: ``src/archivey/internal/format_adapter.py:1232-1240``
@@ -416,9 +416,8 @@ def test_s81_PLUGIN_5_yielding_same_member_object_twice_is_refused() -> None:
     (``SequentialReaderAdapter._take_span_checked``).
 
     Suggested fix: Reject any ``ArchiveMember`` whose ``_member_id is not None`` or
-    ``_archive_id is not None`` with ``_plugin_bug(ArchiveyUsageError(...))`` (or
-    ``ValueError``) before mutating it in ``_walk_records`` and
-    ``_take_span_checked``.
+    ``_archive_id is not None`` with ``PluginError`` before mutating it in
+    ``_walk_records`` and ``_take_span_checked``.
     """
 
     class _Reader(IndexedReader[bytes]):
@@ -446,10 +445,10 @@ def test_s81_PLUGIN_5_yielding_same_member_object_twice_is_refused() -> None:
         ) as reader:
             try:
                 members = reader.members()
-            except (ArchiveyUsageError, ValueError):
+            except PluginError:
                 return
             summary = [(m.name, m.is_current, m._member_id) for m in members]
             raise AssertionError(
-                "expected ArchiveyUsageError or ValueError when yielding the same "
+                "expected PluginError when yielding the same "
                 f"ArchiveMember object twice; got {summary!r}"
             )

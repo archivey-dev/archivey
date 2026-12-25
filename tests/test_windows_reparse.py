@@ -476,16 +476,16 @@ def test_a_targetless_link_is_skipped_and_the_rest_extracts(
 ) -> None:
     """Nothing can be written for it, and nothing here went wrong, so it is not a failure.
 
-    The library default is `OnError.STOP`, so treating it as a per-member failure aborted
-    the whole archive on the first such member — and 7-Zip writes one for every directory
-    symlink and every junction.
+    A per-member failure stops an `OnProblem.STOP` run at the first such member, and makes
+    the default, `OnProblem.FINISH`, raise at the end — and 7-Zip writes one for every
+    directory symlink and every junction.
 
     Both read modes, because for a while only one of them did this. The fact that
     settles these two members — the writer stored no data, so it recorded no target —
     is in the header, and nothing about it needs a seek. But the decision used to be
     taken in the link-target hook, which a streaming pass does not run until EOF, long
     after extraction has chosen what to do with the member. So exactly the member this
-    whole feature exists for raised instead, and the default aborted the archive.
+    whole feature exists for raised instead.
 
     The file symlink in this tree does carry its target, in the member's own data, and
     extraction reads it once the link is accepted, so it is written in both modes.
@@ -1546,8 +1546,8 @@ def test_an_encrypted_link_says_why_its_target_is_missing(
     instead, and `SYMLINK_TARGET_UNAVAILABLE` being in `ARCHIVE_INTEGRITY_CODES` is what
     lets a strict policy refuse such an archive outright. A backend that returns quietly
     turns an unreadable link into a silent omission, which is the one outcome
-    `safe-extraction` rules out. Listing without a password still has to work, so this
-    is a diagnostic and not a raise.
+    `dev-docs/topics/extraction.md` §5 rules out. Listing without a password still has
+    to work, so this is a diagnostic and not a raise.
 
     Extraction is a different question, and this archive *does* record the target: it
     is locked, not missing. So the link fails the way the encrypted file beside it
@@ -1616,8 +1616,9 @@ def test_a_rar4_link_whose_data_is_out_of_reach_says_why(
     RAR3/4 store a symlink's target as the member's own data, so the reader reads it
     straight out of the archive — and declines to when that data is encrypted, split
     across volumes, compressed rather than stored, or simply absent. Every one of those
-    left `link_target` unset and said nothing, so `safe-extraction`'s promise that a
-    skipped link is always explained held for ZIP and for nothing else.
+    left `link_target` unset and said nothing, so the promise of
+    `dev-docs/topics/extraction.md` §5 that a skipped link is always explained held for
+    ZIP and for nothing else.
 
     Patching the parsed header rather than writing four archives is deliberate: RAR 7
     dropped `-ma4`, so the writer this repo installs cannot produce a RAR4 archive at

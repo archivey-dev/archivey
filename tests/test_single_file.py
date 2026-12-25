@@ -42,11 +42,13 @@ from archivey.internal.backends.single_file_reader import SingleFileReader
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.types import CompressionAlgorithm, CompressionMethod, HashAlgorithm
-from tests.conftest import requires, requires_zstd, zstd_backend
+from tests import moved_formats
+from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.lzop_build import make_lzop
 from tests.pbzx_util import make_pbzx
 from tests.streams_util import (
+    DOT_Z,
     MemberSeek,
     NonSeekableBytesIO,
     ShortReadBytesIO,
@@ -835,31 +837,32 @@ def test_non_seekable_gzip_streams_fine() -> None:
             assert stream.read() == b"streamed payload"
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_unix_compress_non_seekable_requires_streaming_mode() -> None:
     """Random access still needs a seekable source — same rule as gzip."""
     data = make_unix_compress(b"lzw payload")
     with pytest.raises(StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(data), format=ArchiveFormat.Z)
+        open_archive(NonSeekableBytesIO(data), format=DOT_Z)
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_unix_compress_non_seekable_streams_fine() -> None:
     data = make_unix_compress(b"lzw payload")
-    with open_archive(
-        NonSeekableBytesIO(data), format=ArchiveFormat.Z, pipe=True
-    ) as ar:
+    with open_archive(NonSeekableBytesIO(data), format=DOT_Z, pipe=True) as ar:
         for _member, stream in ar.stream_members():
             assert stream is not None
             assert stream.read() == b"lzw payload"
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_unix_compress_seekable_reads(tmp_path: Path) -> None:
     path = tmp_path / "data.Z"
     path.write_bytes(make_unix_compress(b"lzw payload"))
     with open_archive(path) as ar:
-        assert ar.format == ArchiveFormat.Z
+        assert ar.format == DOT_Z
         assert ar.read(ar.members()[0]) == b"lzw payload"
 
 
@@ -886,7 +889,7 @@ def test_brotli_roundtrip() -> None:
 
     data = brotli.compress(b"brotli payload")
     with open_archive(io.BytesIO(data), config=_ALWAYS_PROBE) as ar:
-        assert ar.format == ArchiveFormat.BROTLI
+        assert ar.format == moved_formats.BROTLI
         assert ar.read(ar.members()[0]) == b"brotli payload"
 
 
@@ -916,7 +919,7 @@ def test_lz4_roundtrip() -> None:
 
     data = lz4.frame.compress(b"lz4 payload")
     with open_archive(io.BytesIO(data)) as ar:
-        assert ar.format == ArchiveFormat.LZ4
+        assert ar.format == moved_formats.LZ4
         assert ar.read(ar.members()[0]) == b"lz4 payload"
 
 
@@ -1037,9 +1040,9 @@ def test_reentrant_open_after_first_read(tmp_path: Path) -> None:
 
 
 def test_read_after_reader_and_source_close_raises_typed_error() -> None:
-    # archive-reading "fail loudly" scenario: when the caller closes the source out from
-    # under a live member stream, the next read surfaces a typed error at the reader
-    # boundary — never a raw ValueError. Archivey never closes a caller-supplied
+    # `dev-docs/topics/reading-members.md`, "Opening": when the caller closes the source
+    # out from under a live member stream, the next read surfaces a typed error at the
+    # reader boundary — never a raw ValueError. Archivey never closes a caller-supplied
     # BinaryIO itself, so this state is only reachable by the caller doing it.
     # Pinned to the stdlib gzip path with an incompressible payload larger than its
     # read-ahead, so the read deterministically touches the closed source (the
@@ -1115,7 +1118,7 @@ def _bzip3_compress(data: bytes) -> bytes:
 
 
 def _snappy_frame(data: bytes) -> bytes:
-    from tests.test_snappy_framed import stored_frame
+    from tests.snappy_build import stored_frame
 
     return stored_frame(data)
 
@@ -1156,7 +1159,7 @@ _SINGLE_FILE_CODECS = {
     ".mozlz4": (_mozlz4_compress, (requires("lz4"),)),
     ".bz3": (_bzip3_compress, (requires("bz3"),)),
     ".sz": (_snappy_frame, ()),
-    ".pbzx": (make_pbzx, ()),
+    ".pbzx": (make_pbzx, (requires("archivey_package_formats"),)),
     ".uu": (_uu_encode, ()),
     ".b64": (_base64_encode, ()),
 }
@@ -1190,6 +1193,8 @@ def _codec_params(*, decode_only: bool = False) -> list:
     ]
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
+@requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("contents", sorted(_NOT_A_STREAM))
 @pytest.mark.parametrize("suffix", _codec_params(decode_only=True))
 @pytest.mark.parametrize("seekable_members", [False, True])
@@ -1225,6 +1230,8 @@ def _assert_zeros_read_as_empty_lzma(
         assert not ar.diagnostics.counts
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
+@requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
     # A seekable stream source takes the SharedSource branch rather than the path one.
@@ -1238,6 +1245,8 @@ def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
         open_archive(io.BytesIO(b"\x00" * 40_000), format=fmt)
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
+@requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 @pytest.mark.parametrize("seekable_members", [False, True])
 def test_valid_empty_stream_still_opens_and_reads_empty(
@@ -1557,6 +1566,7 @@ def test_a_standard_library_decompressor_source_is_not_peeked() -> None:
 _DEFLATE = (CompressionMethod(CompressionAlgorithm.DEFLATE),)
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize(
     ("make", "config", "expected"),
     [
@@ -1591,14 +1601,14 @@ _DEFLATE = (CompressionMethod(CompressionAlgorithm.DEFLATE),)
         pytest.param(
             lambda: make_unix_compress(b"x"),
             None,
-            CompressionAlgorithm.LZW,
+            CompressionAlgorithm("lzw"),
             id="Z",
             marks=requires("ncompress"),
         ),
         pytest.param(
             lambda: _bzip3_compress(b"x"),
             None,
-            CompressionAlgorithm.BZIP3,
+            CompressionAlgorithm("bzip3"),
             id="bz3",
             marks=requires("bz3"),
         ),

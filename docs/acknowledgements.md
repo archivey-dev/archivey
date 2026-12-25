@@ -12,7 +12,7 @@ the files that hold it:
 
 | Project | What archivey adapted | Licence |
 | --- | --- | --- |
-| [uncompresspy](https://github.com/kYwzor/uncompresspy) (Tiago Gomes) | The LZW decoder for `.Z` files ([notice](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/streams/codecs/unix_compress_decoder.py)) | BSD-3-Clause |
+| [uncompresspy](https://github.com/kYwzor/uncompresspy) (Tiago Gomes) | The LZW decoder for `.Z` files ([notice](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-legacy-formats/src/archivey_legacy_formats/unix_compress_decoder.py)) | BSD-3-Clause |
 | [rarfile](https://github.com/markokr/rarfile) (Marko Kreen) | RAR3 password key derivation ([notice](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/rar/crypto.py)) and the RAR3 Unicode filename decoder ([notice](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/rar/rar3.py)) | ISC |
 
 Archivey's other decoders are its own code, but each follows a reference implementation
@@ -78,15 +78,14 @@ Archivey itself needs no third-party package. Optional packages add formats and 
   still writes the ISO images archivey is tested against.
 - **[bzip3](https://github.com/synodriver/python-bz3):** `.bz3` files, with the
   [bzip3](https://github.com/kspalaiologos/bzip3) library it bundles.
-- **[cramjam](https://github.com/milesgranger/cramjam),
-  [google-crc32c](https://github.com/googleapis/python-crc32c) and
-  [crc32c](https://github.com/ICRAR/crc32c):** faster Snappy (`.sz`) reading: cramjam decodes raw
-  Snappy blocks, and the other two compute the CRC-32C of each chunk.
+- **[google-crc32c](https://github.com/googleapis/python-crc32c) and
+  [crc32c](https://github.com/ICRAR/crc32c):** faster Snappy (`.sz`) reading: they compute
+  the CRC-32C of each chunk.
 - **[tqdm](https://github.com/tqdm/tqdm):** progress bars in the command-line tool.
 - **[rapidgzip](https://github.com/mxmlnkn/rapidgzip):** parallel decoding of large gzip, bzip2 and
   DEFLATE data, such as ZIP members, which makes reading and seeking faster where it pays off.
 - **[compress-utils](https://github.com/dupontcyborg/compress-utils):** faster
-  LZO decoding in `.lzo` files and SquashFS images.
+  LZO decoding in `.lzo` files and SquashFS images, and Snappy decoding in `.sz` files.
 
 Compressed or encrypted RAR data is read with RARLAB's `unrar` (or `rar`), or with [The
 Unarchiver](https://theunarchiver.com/)'s `unar`. [Install](install.md) says which one runs when.

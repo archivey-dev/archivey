@@ -61,7 +61,7 @@ def _restore_exception(
 ) -> BaseException:
     """Rebuild a pickled or copied exception without calling its ``__init__``.
 
-    ``BaseException``'s own reduce calls ``cls(*self.args)``, which breaks both roots
+    ``BaseException``'s own reduce calls ``cls(*self.args)``, which breaks the roots
     below: ``args[0]`` is the *escaped* message, so a second pass through ``__init__``
     escapes it again, and a subclass with a required keyword argument
     (:class:`DiagnosticRaisedError`) cannot be rebuilt at all. Restoring ``args`` and
@@ -136,7 +136,7 @@ class ArchiveyError(Exception):
     report: ExtractionReport | None = None
     """The :class:`~archivey.ExtractionReport` of the whole call, when
     ``extract_all()`` raised this error at its end, after trying every member (under
-    the default ``on_problem="finish"``, or the deprecated ``on_blocked="raise"``):
+    the default ``on_problem="finish"``):
     what happened to each one, the failed and refused ones included. ``None`` on an
     error raised any other way."""
 
@@ -350,14 +350,14 @@ class FilterRejectionError(ExtractionError):
 
     One type for every check: a path that escapes the destination (``..`` or an absolute
     path), a symlink that resolves outside it, a device node, FIFO or socket, a name the
-    destination OS cannot store safely under the active policy (see ``safe-extraction``),
-    and a name built to display as something it is not (a Unicode bidi override or
-    isolate). The member is ``BLOCKED`` whichever check fired, and the message says which.
+    destination OS cannot store safely under the active policy (see
+    ``docs/extracting.md``), and a name built to display as something it is not (a
+    Unicode bidi override or isolate). The member is ``BLOCKED`` whichever check fired,
+    and the message says which.
 
     ``report`` is the :class:`~archivey.ExtractionReport` of the whole call when
     ``extract_all()`` raised this at its end, after extracting every member it could
-    (under the default ``on_problem="finish"``, or the deprecated
-    ``on_blocked="raise"``): every refused member is in it as ``BLOCKED``.
+    (under the default ``on_problem="finish"``): every refused member is in it as ``BLOCKED``.
     It is ``None`` when the error stopped the call at the first refusal
     (``on_problem="stop"``), and on the error a ``BLOCKED`` result holds.
     """
@@ -382,28 +382,6 @@ class FilterRejectionError(ExtractionError):
             format_unconfirmed=format_unconfirmed,
         )
         self.report = report
-
-
-class NameCollisionError(ExtractionError):
-    """A member resolved to a destination another member of this run already claimed.
-
-    Raised only when the caller opted in with the deprecated ``AbortOn.NAME_COLLISION``;
-    without that opt-in a collision is not an error at all — ``OverwritePolicy``
-    resolves it and both members' ``ExtractionResult`` records the outcome. It is raised
-    for *every* non-``TRUSTED`` collision regardless of how the policy would have
-    resolved it, since the trigger is the collision itself, not its resolution.
-    """
-
-
-class NameRewrittenError(ExtractionError):
-    """A member name was rewritten: to its portable spelling, or re-rooted inside the
-    destination.
-
-    Raised only when the caller opted in with the deprecated ``AbortOn.NAME_SANITIZED``
-    — a narrow escape hatch for callers who require the on-disk name to match the
-    archive's byte for byte. Without the opt-in the rewrite is a success, recorded as
-    ``ExtractionResult.presented_name``.
-    """
 
 
 class ResourceLimitError(ArchiveyError):
@@ -568,6 +546,58 @@ class ArchiveyUsageError(Exception):
         return self.message
 
 
+class PluginError(Exception):
+    """A format or codec plugin broke the interface of ``archivey.formats`` while
+    an archive was read: it yielded something that is not a member span, returned a
+    reader of the wrong type, or called a ``ReaderContext`` method where it may not.
+
+    This is a bug in the plugin, not damage in the archive and not a mistake in the
+    code that opened it. So it is neither an :class:`ArchiveyError`, which code that
+    skips bad archives catches, nor an :class:`ArchiveyUsageError`. Report it to the
+    package that ships the plugin; the message names both.
+
+    A plugin class that ``archivey.formats.register_format()`` or
+    ``register_codec()`` refuses raises ``ArchiveyUsageError``: the
+    call that registers it is the mistake there. An exception the plugin's own code
+    raises propagates as it is, unless its ``translate_exception`` maps it.
+    """
+
+    plugin: str | None
+    """The plugin's handler class, by name, or ``None`` when archivey cannot tell which
+    plugin it was."""
+
+    provider: str | None
+    """The package that ships the plugin, as ``FormatInfo.provider`` reports it:
+    ``None`` for a plugin the program registered without naming one."""
+
+    # Whether a codec raised it (``internal.plugin_errors``).
+    _from_codec: bool = False
+
+    def __init__(self, message: str) -> None:
+        self.raw_message = message
+        self.message = escape_control_chars(message)
+        super().__init__(self.message)
+        self.plugin = None
+        self.provider = None
+
+    def _name(self, plugin: str, provider: str | None) -> None:
+        self.plugin = plugin
+        self.provider = provider
+
+    @override
+    def __reduce__(self) -> tuple[object, ...]:
+        # Pickle and copy without re-running __init__; see _restore_exception.
+        return (_restore_exception, (type(self), self.args), self.__dict__)
+
+    @override
+    def __str__(self) -> str:
+        if self.plugin is None:
+            return self.message
+        package = "" if self.provider is None else f" from {self.provider}"
+        named = escape_control_chars(f"{self.plugin}{package}")
+        return f"{self.message} (a bug in the plugin {named})"
+
+
 class _UsageTypeError(ArchiveyUsageError, TypeError):
     """A public argument of a type the call cannot use.
 
@@ -625,7 +655,7 @@ def raw_message_of(exc: BaseException) -> str:
     catching only third-party types (``lzma.LZMAError``, ``zlib.error``) can
     interpolate the exception directly.
     """
-    if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
+    if isinstance(exc, (ArchiveyError, ArchiveyUsageError, PluginError)):
         return exc.raw_message
     return str(exc)
 
@@ -672,10 +702,9 @@ __all__ = [
     "FormatDetectionError",
     "LinkTargetNotFoundError",
     "LinkTargetNotFoundReason",
-    "NameCollisionError",
-    "NameRewrittenError",
     "OpenError",
     "PackageNotInstalledError",
+    "PluginError",
     "ReadError",
     "ResourceLimitError",
     "ResourceUnavailableError",

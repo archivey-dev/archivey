@@ -36,7 +36,7 @@ from archivey.internal.streams.codecs.xz_decoder import (
     XzDecompressorStream,
     _read_xz_index_backwards,
 )
-from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.memory_util import traced_peak
 from tests.streams_util import (
@@ -1492,8 +1492,7 @@ def test_a_degraded_seek_index_reaches_the_readers_collector(
     path.write_bytes(compress(data) + b"J" * (TRAILING_DATA_SEARCH + 14))
 
     seen: list[Any] = []
-    config = ArchiveyConfig(on_diagnostic=seen.append)
-    with open_archive(path, config=config, seekable_members=True) as reader:
+    with open_archive(path, on_diagnostic=seen.append, seekable_members=True) as reader:
         with reader.open(reader.members()[0]) as stream:
             stream.seek(500)
             assert stream.read() == data[500:]
@@ -1838,6 +1837,7 @@ def test_a_raise_from_the_xz_per_stream_scan_leaves_the_decoder_consistent(
         assert stream.read() == full[4096 + 50_000 :]
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_open_codec_stream_hands_the_collector_to_a_unix_compress_stream(
     small_seek_cap: int,
@@ -2223,6 +2223,7 @@ _SEEK_INTERLEAVE_CASES = [
 ]
 
 
+@requires_for("archivey_legacy_formats", "unix_compress")
 @pytest.mark.parametrize("compress_parts,stream_cls", _SEEK_INTERLEAVE_CASES)
 @given(
     parts=st.lists(

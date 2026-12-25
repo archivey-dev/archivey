@@ -19,13 +19,14 @@ Formats:
 - [`7z.md`](7z.md) — the format whose header is a decode program.
 - [`tar.md`](tar.md) — no index, archivey's own header walker, and how archivey decides
   why a walk ended.
-- [`iso.md`](iso.md) — a filesystem read through a library written to author it.
+- [`iso.md`](iso.md) — ISO 9660, UDF and raw CD images, read by archivey's own parser in
+  `archivey-disk-images`.
 - [`squashfs.md`](squashfs.md) — a compressed filesystem image, its index after the
   data, its blocks decoded by archivey's codecs.
 - [`cpio.md`](cpio.md) — initramfs and RPM payloads, four header variants, and hard
   links whose data, in newc and crc, comes with the last name.
-- [`ar.md`](ar.md) — static libraries and `.deb`, a built-in written against
-  `archivey.formats`.
+- [`ar.md`](ar.md) — static libraries and `.deb`, read by
+  `archivey-package-formats`.
 - [`arj.md`](arj.md) — ARJ archives: methods 0 to 4 (1 to 3 share LHA's decoder),
   Unix links, garbled and split members refused.
 - [`lha.md`](lha.md) — LHA and LZH archives: header levels 0 to 3, stored members and
@@ -82,6 +83,8 @@ Topics:
   becomes a log record.
 - [`codec-kernels.md`](../topics/codec-kernels.md) — the archivey-speedups Rust kernels,
   their Python twins with the same API, and the one switch that picks between them.
+- [`salvage-segments.md`](../topics/salvage-segments.md) — how salvage mode goes on past
+  damage inside a compressed stream.
 - [`member-model.md`](../topics/member-model.md) — `ArchiveMember`, `ArchiveInfo` and
   `ArchiveFormat`: what each field promises, and when a member is final.
 

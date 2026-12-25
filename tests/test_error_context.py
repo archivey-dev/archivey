@@ -14,7 +14,6 @@ import io
 import tarfile
 import zipfile
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,6 +28,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.types import ArchiveFormat
+from tests.conftest import requires_for
 
 try:
     import pycdlib
@@ -153,6 +153,7 @@ _ARCHIVE_LEVEL = [
 ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("builder", _ARCHIVE_LEVEL)
 def test_archive_error_stamps_format_and_archive(
     tmp_path: Path,
@@ -224,10 +225,11 @@ def test_open_phase_failure_on_an_extension_only_format_is_marked_unconfirmed(
     source = tmp_path / f"junk{suffix}"
     source.write_bytes(b"not an archive at all. " * 5)
     diagnostics: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=diagnostics.append)
-    if policy is not None:
-        config = replace(config, diagnostic_policy=policy)
-    with pytest.raises(CorruptionError) as excinfo, open_archive(source, config=config):
+    config = ArchiveyConfig(diagnostic_policy=policy or DiagnosticPolicy())
+    with (
+        pytest.raises(CorruptionError) as excinfo,
+        open_archive(source, config=config, on_diagnostic=diagnostics.append),
+    ):
         pass
     err = excinfo.value
     assert not isinstance(err, DiagnosticRaisedError)

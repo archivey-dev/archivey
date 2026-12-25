@@ -6,6 +6,8 @@ stream from damage."""
 from __future__ import annotations
 
 import io
+import struct
+import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -20,7 +22,7 @@ from archivey import (
     open_stream,
 )
 from archivey.detection import DetectionConfidence
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import ArchiveyError, CorruptionError, PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -31,7 +33,7 @@ from archivey.formats import (
 from archivey.internal.codec_adapter import takes_context
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import StreamFormat
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, SourceStop, StoppingSource
 from tests.test_codec_api import (
     _PROBED_MAGIC,
     _TEXT,
@@ -188,11 +190,10 @@ def test_a_bad_read_is_the_probes_bug(context_codec: ArchiveFormat) -> None:
     detect_format(io.BytesIO(_probed(_TEXT)), config=_PROBE_ALL)
     context = _Seen.context
     assert context is not None
-    from archivey import ArchiveyUsageError
 
-    with pytest.raises(ArchiveyUsageError):
+    with pytest.raises(PluginError):
         context.read_at(-1, 4)
-    with pytest.raises(ArchiveyUsageError):
+    with pytest.raises(PluginError):
         context.decodes(-1)
 
 
@@ -378,6 +379,70 @@ def test_a_pickled_call_reads_no_reopen_input() -> None:
     assert copy.deepcopy(call).reopen_input() is None
     # A shallow copy stays in this process, so it keeps the reader.
     assert copy.copy(call).reopen_input() is not None
+
+
+def _far_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
+    context.read_at(100_000, 4)
+    return DetectionConfidence.REJECTED
+
+
+class FarHandler(CodecHandler):
+    stream_format = StreamFormat("toyfar")
+    probe = staticmethod(_far_probe)
+
+    def decompressor(self, call: CodecCall) -> ProbedDecompressor:
+        return ProbedDecompressor()
+
+
+def test_what_the_source_raises_in_a_probe_ends_the_detection(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A probe that raises is no match, but the caller's source stopping the probe's
+    read is no failure of the probe."""
+    with registration_scope():
+        register_codec(FarHandler)
+        with pytest.raises(SourceStop):
+            detect_format(StoppingSource(bytes(300_000), 90_000), config=_PROBE_ALL)
+    assert not caplog.records
+
+
+def _nowhere_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
+    """Reads where the header says, as a format with a 64-bit offset field does."""
+    (offset,) = struct.unpack_from("<Q", prefix)
+    _Seen.answers = [context.read_at(offset, 4), context.read_available(offset, 4)]
+    return DetectionConfidence.REJECTED
+
+
+class NowhereHandler(CodecHandler):
+    stream_format = StreamFormat("toynowhere")
+    probe = staticmethod(_nowhere_probe)
+
+    def decompressor(self, call: CodecCall) -> ProbedDecompressor:
+        return ProbedDecompressor()
+
+
+@pytest.mark.parametrize("offset", [108, 1 << 62, sys.maxsize - 4, sys.maxsize])
+@pytest.mark.parametrize("given", ["path", "stream", "stream past its start"])
+def test_a_probe_read_past_the_source_is_empty(
+    given: str, offset: int, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An offset from the file's bytes can be one that no file reaches, where ``seek``
+    raises an error that is not archivey's (``OverflowError``, ``OSError``)."""
+    data = struct.pack("<Q", offset) + bytes(100)
+    source: Path | io.BytesIO
+    if given == "path":
+        source = tmp_path / "far.bin"
+        source.write_bytes(data)
+    else:
+        skipped = b"X" if given == "stream past its start" else b""
+        source = io.BytesIO(skipped + data)
+        source.seek(len(skipped))
+    with registration_scope():
+        register_codec(NowhereHandler)
+        with pytest.raises(FormatDetectionError):
+            detect_format(source, config=_PROBE_ALL)
+    assert _Seen.answers == [b"", (b"", True)]
+    assert not caplog.records
 
 
 def _greedy_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:

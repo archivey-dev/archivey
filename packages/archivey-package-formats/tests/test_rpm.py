@@ -807,7 +807,9 @@ def test_hostile_headers(damage: str) -> None:
 def test_a_name_that_is_not_utf8_follows_encoding() -> None:
     files = [_F(b"/opt/caf\xe9.txt", data=b"x")]
     data = _build(_Package(files))
-    with _open(data, encoding="latin-1") as reader:
+    with _open(
+        data, config=archivey.ArchiveyConfig(fallback_encoding="latin-1")
+    ) as reader:
         assert [m.name for m in reader.members()] == ["opt/café.txt"]
 
 

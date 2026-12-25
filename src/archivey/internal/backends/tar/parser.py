@@ -92,12 +92,13 @@ MAX_OFFSET = 2**63 - 1
 # What a sparse map entry is charged against ``max_metadata_bytes``, which counts
 # header text, not allocator bytes: 24 is the width of an entry in its fixed-width
 # encoding (two 12-byte numbers in an old GNU header), whatever encoding the map came
-# in. The archive-reading spec sets this weight. A SparseMap holds 16 bytes per entry.
+# in. `dev-docs/topics/limits.md` lists this weight. A SparseMap holds 16 bytes per
+# entry.
 SPARSE_ENTRY_BYTES = 24
 
 # What each distinct keyword of a PAX header is charged against the member's budget
-# while the header is parsed, beyond the header's own bytes. The archive-reading spec
-# sets this weight. Each distinct keyword keeps a dict entry, a set entry, a PaxValue
+# while the header is parsed, beyond the header's own bytes. `dev-docs/topics/limits.md`
+# lists this weight. Each distinct keyword keeps a dict entry, a set entry, a PaxValue
 # and its decoded text, 270 bytes at the peak against 9 stored (CPython 3.11), so by
 # its bytes alone a header of millions of short keywords under the default cap would
 # keep about 30 times its size. Honest headers hold a handful of keywords, so this
@@ -2708,10 +2709,16 @@ class TarWalker:
         return self._peek(pos, count)
 
     def _far_look(self, pos: int) -> bool:
-        """Whether ``pos`` is past the hold on a random-access salvage walk, which
-        can move its window forward to it (a plain file seeks, a codec stream
-        decodes)."""
-        return self._seekable and self._win is not None and self._beyond_hold(pos)
+        """Whether a random-access salvage walk moves its window forward to ``pos``
+        (a plain file seeks, a codec stream decodes): past the hold, or where the
+        block there was read ahead, since filling the window up to it would decode
+        the bytes before it again."""
+        win = self._win
+        return (
+            self._seekable
+            and win is not None
+            and (self._beyond_hold(pos) or win.remembers(pos))
+        )
 
     def _beyond_hold(self, pos: int) -> bool:
         held = self._held_block
@@ -3445,6 +3452,12 @@ class RestartPoints(Protocol):
         where the stream stands, and so skip decoding the bytes in between."""
         ...
 
+    def remembers(self, target: int) -> bool:
+        """Whether the bytes at ``target`` were read ahead of the walk and kept, so
+        that everything before them has been decoded once already
+        (``SegmentedStream.remember``)."""
+        ...
+
 
 class _Window:
     """A walk's stream that keeps bytes around where it reads: those a look ahead
@@ -3497,6 +3510,11 @@ class _Window:
     def _jumps(self, offset: int) -> bool:
         """Whether a seek of the inner to ``offset`` skips decoding to it."""
         return self._restarts is not None and self._restarts.jumps(offset)
+
+    def remembers(self, offset: int) -> bool:
+        """Whether a seek of the inner to ``offset`` finds bytes read ahead there
+        (:meth:`RestartPoints.remembers`)."""
+        return self._restarts is not None and self._restarts.remembers(offset)
 
     @property
     def furthest(self) -> int:
@@ -4007,7 +4025,16 @@ def tar_header_search() -> HeaderSearch:
             lo = hi + BLOCKSIZE
         return None
 
-    return HeaderSearch(find_header, step=BLOCKSIZE, max_header_size=BLOCKSIZE)
+    return HeaderSearch(
+        find_header,
+        step=BLOCKSIZE,
+        max_header_size=BLOCKSIZE,
+        # What a look at a hinted offset runs over the bytes before it, v7 headers
+        # included (``SalvageSegments.confirm_hint``); the walk picks its own.
+        unaligned=tar_shifted_header_search(),
+        next_header=_block_after_data,
+        end_mark=bytes(BLOCKSIZE),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -4022,6 +4049,18 @@ def tar_unaligned_header_search() -> HeaderSearch:
         return _ustar_anywhere(window, start, min(len(window) - BLOCKSIZE, stop - 1))
 
     return HeaderSearch(find_header, step=1, max_header_size=BLOCKSIZE)
+
+
+def _block_after_data(block: bytes) -> int | None:
+    """How far past the header ``block`` the block after its data starts, by its size
+    field; ``None`` when that does not read. A PAX record can override the size, and
+    some writers give a link one that has no data after it: the block there then fails
+    its check."""
+    try:
+        size = parse_number(block[124:136])
+    except _BadNumber:
+        return None
+    return None if size < 0 else BLOCKSIZE + size + -size % BLOCKSIZE
 
 
 def _ustar_anywhere(window: bytes, start: int, last: int) -> int | None:

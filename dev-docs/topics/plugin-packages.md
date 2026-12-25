@@ -13,7 +13,7 @@ how archivey makes sure that only the package's own code runs. To write a packag
 | --- | --- |
 | `import archivey` imports no reader and looks for no package | It stays quick, and a broken plugin cannot break it |
 | Finding packages, listing formats and asking for availability run none of a package's code | Asking what is there must be safe |
-| **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either | A program that reads hostile files chooses whose code runs |
+| **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either, nor does a codec's probe while such a library is missing | A program that reads hostile files chooses whose code runs |
 | **Only files of the package itself run for it.** When another package, a directory on `sys.path` or an import hook could answer to the same name, the open is refused. For an import hook that is added while the package itself is being imported, the refusal comes after the hook's file ran ([§4](#4-running-only-the-packages-own-files)) | Otherwise a policy that allows one package would allow whatever has its name |
 | A plugin adds and takes nothing over. A format whose name or signature is taken is refused, and an extension that is taken is left out | Installing something must not change how existing files are read |
 | A fault in one package changes nothing for the others, and never makes an unrelated call fail | One bad install must not stop a program |
@@ -38,9 +38,10 @@ then from the packages in the order of their names. A first use that is interrup
 leaves nothing behind, so the next one starts again. Threads that ask at the same time
 all see the whole table.
 
-A probe whose module does not import counts as "no", with a warning in the log. A
-refinement check or a stub check that does not import raises, because without it a file
-could be taken for another format.
+A probe whose module does not import counts as "no", with a warning in the log, and the
+next file that needs the probe tries the import again. A
+refinement check or a stub check of core's own that does not import raises, because
+without it a file could be taken for another format.
 
 Detection asks core's signatures first, and then those of each package in turn. A longer
 signature goes first only among those of the same owner.
@@ -54,6 +55,16 @@ use. Detection uses the signatures and extensions in both under every policy, wh
 not the package is there. So a file does not change its format with what is installed,
 also inside a compression stream: such a TAR-like format in gzip is never reported as a
 plain `.gz`.
+
+The table may say that a format refines another of the same package, as a macOS `.pkg`
+refines XAR. The check is the package's code. Where it cannot run, a name with the
+narrower format's extension decides, and any other file is the wider format. Both opens
+name the same package.
+
+A format whose signature is too weak keeps a probe of core's own
+(`internal/hint_checks.py`), today for the header of a binary CPIO. It runs where any
+probe runs and under every policy, installed package or not, and the package names no
+probe itself. It is arithmetic on the bytes detection already holds.
 
 At the open the policy is checked first, then the package. The error tells these apart:
 not installed, wrong version, refused, not loaded (it names `load_provider()` and no
@@ -93,6 +104,12 @@ names the library.
 | Refused | Two packages have the same top-level name; the metadata does not say which files are the package's (an editable install through an import hook); the package has the name of archivey or of a standard library module; or it has more than one entry point, or one that names no top-level package |
 | Unreadable | No manifest, not TOML, over 1 MiB, a value of the wrong kind |
 | Incompatible | It asks for another version. Both versions are reported |
+
+A format may refine only an earlier one of the same manifest (`refines`). A check that
+raises counts as "no", with a warning in the log, and the file stays the wider format.
+`salvage`, which says that the reader searches past damage, is accepted only for a
+format of the hint table: the search has no public names, so another package cannot do
+it, and its format is refused.
 
 The manifest may say more than the handler and never less. A handler with an attribute
 that its manifest leaves out is refused at the open, because the policy was applied to

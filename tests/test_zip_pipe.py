@@ -2275,14 +2275,15 @@ def test_a_locator_naming_another_disk_of_one_is_damage() -> None:
     locator_at = data.rindex(b"PK\x06\x07")
     struct.pack_into("<I", data, locator_at + 4, 7)
     diagnostics: list[archivey.Diagnostic] = []
-    config = archivey.ArchiveyConfig(on_diagnostic=diagnostics.append)
     for source, streaming in (
         (io.BytesIO(bytes(data)), False),
         (_pipe(bytes(data)), True),
     ):
         with (
             pytest.raises(CorruptionError) as excinfo,
-            archivey.open_archive(source, pipe=streaming, config=config) as reader,
+            archivey.open_archive(
+                source, pipe=streaming, on_diagnostic=diagnostics.append
+            ) as reader,
         ):
             for _member, stream in reader.stream_members():
                 if stream is not None:

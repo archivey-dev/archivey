@@ -490,7 +490,7 @@ that is right on one format and wrong on another breaks callers silently.
   0.6.0, and a bool raises (davi, 2026-11-21). `ALL` also returns the bytes of a read
   whose checksum or size check fails, and the next read raises the same error: again
   only the partial bytes before the error differ. Extraction under
-  `OnError.KEEP_PARTIAL` reads at `ALL`.
+  `OnProblem.KEEP_PARTIAL` reads at `ALL`.
 
 **Reopen if** matching would require an OS feature that one platform lacks; then refuse
 on every platform rather than diverge.

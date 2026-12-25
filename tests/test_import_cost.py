@@ -12,11 +12,14 @@ import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from tests.conftest import requires
+from tests.iso_minimal import minimal_iso
 
 
 def _reader_modules() -> set[str]:
@@ -66,25 +69,20 @@ def test_the_registry_loads_only_core_s_own_readers_on_first_use() -> None:
     assert loaded & _handler_modules() == set()
 
 
-def test_opening_an_ar_archive_imports_the_ar_reader_only() -> None:
-    member = b"hello\n"
-    header = (
-        b"a.txt/".ljust(16)
-        + b"0".ljust(12)
-        + b"0".ljust(6)
-        + b"0".ljust(6)
-        + b"100644".ljust(8)
-        + str(len(member)).encode().ljust(10)
-        + b"`\n"
-    )
-    archive = b"!<arch>\n" + header + member
+@requires("archivey_disk_images")
+def test_opening_an_iso_imports_the_iso_reader_only(tmp_path: Path) -> None:
+    path = tmp_path / "a.iso"
+    path.write_bytes(minimal_iso())
     loaded = _modules_after(
-        "import io\n"
         "from archivey import open_archive\n"
-        f"with open_archive(io.BytesIO({archive!r})) as reader:\n"
-        "    assert [m.name for m in reader] == ['a.txt']\n"
+        f"with open_archive({str(path)!r}) as reader:\n"
+        "    reader.members()\n"
     )
-    assert loaded & _handler_modules() == {"archivey.internal.backends.ar_reader"}
+    assert loaded & _handler_modules() == set()
+    package = {m for m in loaded if m.startswith("archivey_")}
+    assert "archivey_disk_images.iso" in package
+    assert "archivey_disk_images.squashfs" not in package
+    assert {m.partition(".")[0] for m in package} == {"archivey_disk_images"}
 
 
 def test_a_pair_spelling_loads_the_registry() -> None:
@@ -157,16 +155,21 @@ def test_an_interrupted_first_registration_starts_over() -> None:
 def test_a_fork_during_registration_gives_the_child_every_format() -> None:
     """A fork while another thread registers waits for it, so the child's first open
     neither hangs on the copied lock nor sees part of the table."""
+    # The thread only registers. Asking which formats are supported would then look for
+    # their libraries, and a fork during an import leaves the child waiting for that
+    # module's lock forever, which is Python's own limit (``backports/__init__.py`` of
+    # backports.zstd 1.0.0 runs there).
     script = (
         "import os, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "from archivey.internal.registry import get_registry\n"
         "real = format_table.load\n"
         "def load(path):\n"
         "    time.sleep(0.01)\n"
         "    return real(path)\n"
         "format_table.load = load\n"
-        "t = threading.Thread(target=list_supported_formats)\n"
+        "t = threading.Thread(target=get_registry)\n"
         "t.start()\n"
         "time.sleep(0.05)\n"
         "pid = os.fork()\n"
@@ -260,6 +263,7 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
         "import os, signal, sys, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "from archivey.internal.registry import get_registry\n"
         "loading, interrupted = threading.Event(), threading.Event()\n"
         "real = format_table.load\n"
         "def load(path):\n"
@@ -282,7 +286,7 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
         "            frame = frame.f_back\n"
         "    time.sleep(0.05)\n"
         "    os.kill(os.getpid(), signal.SIGINT)\n"
-        "t = threading.Thread(target=list_supported_formats)\n"
+        "t = threading.Thread(target=get_registry)\n"
         "t.start()\n"
         "loading.wait()\n"
         "threading.Thread(target=interrupt_the_hook, daemon=True).start()\n"

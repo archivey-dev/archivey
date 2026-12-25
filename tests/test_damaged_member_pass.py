@@ -1,6 +1,6 @@
 """A member's data error stays with that member; the pass reads on past it.
 
-``archive-reading`` "Bounded-memory sequential streaming via stream_members": a damaged
+``dev-docs/topics/reading-members.md`` "Reading data": a damaged
 member raises from its own stream read, ``stream_members()`` then yields the members
 after it whenever the walk can reach them, and the pass ends without raising. Members
 after the damage in the same solid block raise their own error; a later solid block reads
@@ -28,7 +28,7 @@ import pytest
 
 from archivey import ArchiveMember, ArchiveReader, open_archive
 from archivey.exceptions import CorruptionError
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_for
 from tests.streams_util import NonSeekableBytesIO
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "damaged_member"
@@ -199,6 +199,7 @@ def _pass_params() -> list[object]:
     ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("read_b", [True, False], ids=["read-b", "skip-b"])
 @pytest.mark.parametrize(("case", "streaming"), _pass_params())
 def test_stream_members_reads_past_a_damaged_member(
@@ -221,6 +222,7 @@ def test_stream_members_reads_past_a_damaged_member(
     assert seen == expected
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(
     "case", [pytest.param(c, id=c.id, marks=c.marks) for c in _CASES if not c.pipe]
 )

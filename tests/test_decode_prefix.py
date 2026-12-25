@@ -1,12 +1,12 @@
 """The bytes a damaged stream gives before its error.
 
-Spec ``compressed-streams``: each decoder call is fed the compressed input up to the
-next 64 KiB boundary from the decoder's start and asks for what the read asks, at most
-1 MiB on a file and 64 KiB on a pipe. On a source that can seek, a call that raises
-is decoded again to the failing byte, so every bounded read size gets every byte the
-decoder gives before its error.
-A pipe loses at most the call that failed. These tests fail with read-size-scaled
-feeding (``read(n)`` fed ``min(n, 1 MiB)`` of input and asked ``n`` bytes per call).
+``dev-docs/topics/member-streams.md`` §2: each decoder call is fed the compressed input
+up to the next 64 KiB boundary from the decoder's start and asks for what the read asks,
+at most 1 MiB on a file and 64 KiB on a pipe. On a source that can seek, a call that
+raises is decoded again to the failing byte, so every bounded read size gets every byte
+the decoder gives before its error. A pipe loses at most the call that failed. These
+tests fail with read-size-scaled feeding (``read(n)`` fed ``min(n, 1 MiB)`` of input and
+asked ``n`` bytes per call).
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder, ZlibDecoder
 from archivey.internal.streams.decompressor_stream import probe_streams
 from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
-from tests.conftest import requires
+from tests.conftest import importorskip, requires, requires_for
 from tests.streams_util import NonSeekableBytesIO, ShortReadNonSeekable
 from tests.test_salvage_segments_xz import _stream as _xz_blocks
 
@@ -66,9 +66,10 @@ def _damage(data: bytes, at: float) -> bytes:
 
 
 def _zstd(data: bytes) -> bytes:
-    if deps.zstd is None:
+    zstd = deps.zstd.load()
+    if zstd is None:
         pytest.skip("no zstd module")
-    return deps.zstd.compress(data)
+    return zstd.compress(data)
 
 
 CODECS: dict[str, tuple[Codec, Callable[[bytes], bytes]]] = {
@@ -430,6 +431,7 @@ def test_rapidgzip_gives_the_same_prefix_as_the_standard_library() -> None:
         assert _prefix(io.BytesIO(damaged), Codec.GZIP, size, on) == expected, size
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("size", [512, 1 << 20])
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_lzop_hands_back_the_blocks_before_a_damaged_one(size: int, pipe: bool) -> None:
@@ -464,6 +466,7 @@ def _shrink(data: bytes) -> bytes:
     return shrink(data)[0]
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize(
     ("codec", "compress"),
     [
@@ -677,6 +680,8 @@ def _lzop(data: bytes) -> bytes:
     return make_lzop(data)
 
 
+@requires_for("archivey_compressors", "lzop")
+@requires_for("archivey_legacy_formats", "unix_compress", "shrink")
 @pytest.mark.parametrize(
     ("codec", "compress"),
     [
@@ -714,6 +719,7 @@ def test_a_decoder_that_holds_back_errors_is_not_decoded_again(
     assert restarts == 0
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("size", [4096, 1 << 20])
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_damaged_second_stream_start_keeps_the_first_stream(
@@ -736,7 +742,7 @@ def test_small_reads_of_a_cut_lz4_frame_get_every_decoded_byte() -> None:
     """python-lz4 asks for input once it has taken what it was given, also while it
     holds output past ``max_length``. In a frame cut right after a block that output
     comes before the ``TruncatedError``, as it does for one large read."""
-    lz4_frame = pytest.importorskip("lz4.frame")
+    lz4_frame = importorskip("lz4.frame")
     data = b"".join(b"line %d\n" % i for i in range(20_000))[:150_000]
     # Without a checksum the frame ends with a 4-byte end mark: cut before it.
     raw = lz4_frame.compress(data)[:-4]
@@ -835,7 +841,7 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
     """A damaged frame, its codec, the bytes before the damage, and the content."""
     kind, _, variant = name.partition(" ")
     if kind == "zstd":
-        zstd = deps.zstd
+        zstd = deps.zstd.load()
         if zstd is None:
             pytest.skip("no zstd module")
         block = 128 << 10
@@ -849,7 +855,7 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
         starts = _zstd_blocks(bytes(blob))
         codec = Codec.ZSTD
     else:
-        frame = pytest.importorskip("lz4.frame")
+        frame = importorskip("lz4.frame")
         block = 64 << 10
         data = PAYLOAD[: 3 * block]
         blob = bytearray(
@@ -910,7 +916,7 @@ def test_an_intact_frame_block_before_the_damage_reads_whole(
             ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
         ),
     )
-    compress = deps.zstd.compress if codec is Codec.ZSTD else _lz4_frame
+    compress = _zstd if codec is Codec.ZSTD else _lz4_frame
     first = compress(b"first" * 1000) + b"\x50\x2a\x4d\x18\x03\0\0\0abc"
     for ahead, before in ((b"", b""), (first, b"first" * 1000)):
         content = before + data[:whole]
@@ -927,7 +933,7 @@ def test_an_intact_frame_block_before_the_damage_reads_whole(
 
 
 def _lz4_frame(data: bytes) -> bytes:
-    return pytest.importorskip("lz4.frame").compress(data)
+    return importorskip("lz4.frame").compress(data)
 
 
 def test_a_tar_member_that_ends_with_an_intact_xz_block_reads_whole() -> None:

@@ -35,35 +35,48 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
             yield from ((node.module, alias.name) for alias in node.names)
 
 
-# The stub scan's names a reader behind a stub uses until core runs the scan from the
-# entry: the hit validator's outcome and peek, the scan at open, the file offset
-# for a message, and whether a byte after the archive is the program's.
-_SFX_NAMES = frozenset(
-    {
-        "VALIDATOR_PEEK_MAX",
-        "HitOutcome",
-        "PeekSource",
-        "ScanNeedle",
-        "ShortPeek",
-        "data_after_program",
-        "file_offset",
-        "rebased_source",
-        "scan_miss_error",
-        "scan_reader_source",
-    }
-)
+# What archivey's own packages import that is not public, by module file. For 0.7 alone:
+# in 0.8 these get public names, and this goes (plugin-platform task 5.1b; maintainer
+# ruling, 2026-12-23). Within 0.7, a package installed beside a later archivey needs
+# these names to stay as they are; ``scripts/ci/check_format_packages.py`` tries the
+# oldest one.
+_SALVAGE = "archivey.internal.salvage"
+_WALK = ((_SALVAGE, "WalkSalvage"), (_SALVAGE, "walk_salvage"))
+_WORKSPACE = "archivey.internal.detection_workspace"
+_INFLATE = "archivey.internal.block_inflate"
+OUR_PACKAGES_USE = {
+    # A deflate block they decode themselves, where ``process_isolation`` says.
+    "pkg.py": (
+        (_INFLATE, "inflate_block"),
+        (_WORKSPACE, "peek_isolation"),
+    ),
+    "xar.py": ((_INFLATE, "inflate_block"),),
+    "ar.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
+    "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
+    "deb.py": _WALK,
+    # Its digests over a payload's stored bytes, which the TAR reader reads.
+    "makeself.py": (("archivey.internal.watched_take", "take_watched"),),
+    # A message's offset in the file, for a reader that got the archive alone, and
+    # whether a byte after a cabinet is the program's.
+    "cab.py": (
+        (_INFLATE, "inflate_block"),
+        ("archivey.internal.sfx", "data_after_program"),
+        ("archivey.internal.sfx", "file_offset"),
+    ),
+    "lha.py": (("archivey.internal.sfx", "file_offset"),),
+    "arj.py": (("archivey.internal.sfx", "file_offset"),),
+}
 
 
 def assert_only_public_archivey(
     module_file: str | None, *, siblings: Iterable[str] = (), in_core: bool = True
 ) -> None:
-    """Every archivey name the module imports is public, comes from one of
-    ``siblings``, the modules that leave core in the same package, or is one of the
-    salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), or
-    ``take_watched``, which have no plugin hook yet. Core registers the
+    """Every archivey name the module imports is public, or comes from one of
+    ``siblings``, the modules that leave core in the same package. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
     carries its own ``override`` shim, as a format from outside would. A module of a
-    separate package (``in_core`` false) gets no such exception."""
+    separate package (``in_core`` false) gets the exceptions :data:`OUR_PACKAGES_USE`
+    lists for it, and no other."""
     assert module_file is not None
     public = _public_all()
     allowed = frozenset(siblings)
@@ -73,21 +86,9 @@ def assert_only_public_archivey(
         if f"{module}.{name}" in allowed:
             # ``from archivey.internal.backends import apfs``: a sibling module.
             continue
-        if in_core and module == "archivey.internal.salvage":
-            # The salvage search, which plugins get later through a hook of their
-            # own (openspec/changes/archive/2026-12-06-salvage-mode, design decision 4).
-            assert name in ("HeaderSearch", "WalkSalvage", "walk_salvage"), name
-            continue
-        if in_core and module == "archivey.internal.sfx":
-            # The self-extracting stub scan, which the format table declares for a
-            # format today and core runs from the entry later (plugin-platform task
-            # 4.8). Until then a reader that may sit behind a stub (LHA) runs the
-            # scan for a forced ``format=`` and validates a hit with these names.
-            assert name in _SFX_NAMES, name
-            continue
-        if module == "archivey.internal.watched_take":
-            # makeself's digests over an inner archive's stored bytes.
-            assert name == "take_watched", name
+        if not in_core and (module, name) in OUR_PACKAGES_USE.get(
+            Path(module_file).name, ()
+        ):
             continue
         assert module in public, module
         assert name in public[module], (module, name)

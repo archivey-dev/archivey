@@ -17,6 +17,71 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+#: The names that left the package root in 0.6.0, and the module each is documented
+#: under.
+MOVED: dict[str, str] = {
+    "AcceleratorMode": "archivey.config",
+    "DecoderLimits": "archivey.config",
+    "DEFAULT_ARCHIVEY_CONFIG": "archivey.config",
+    "ExtractionLimits": "archivey.config",
+    "ListingLimits": "archivey.config",
+    "PartialDataRecovery": "archivey.config",
+    "PasswordInput": "archivey.config",
+    "PasswordProvider": "archivey.config",
+    "PasswordRequest": "archivey.config",
+    "ProcessIsolation": "archivey.config",
+    "RarDecompressor": "archivey.config",
+    "SalvageLimits": "archivey.config",
+    "SpoolLimits": "archivey.config",
+    "list_known_formats": "archivey.core",
+    "list_supported_formats": "archivey.core",
+    "AccessCost": "archivey.cost",
+    "CostReceipt": "archivey.cost",
+    "ListingCost": "archivey.cost",
+    "StreamCapability": "archivey.cost",
+    "DetectionConfidence": "archivey.detection",
+    "FormatInfo": "archivey.detection",
+    "ARCHIVE_INTEGRITY_CODES": "archivey.diagnostics",
+    "DiagnosticContext": "archivey.diagnostics",
+    "DiagnosticSummary": "archivey.diagnostics",
+    "MemberListReport": "archivey.diagnostics",
+    "OnDiagnostic": "archivey.diagnostics",
+    "VerifyReport": "archivey.diagnostics",
+    "DiagnosticRaisedError": "archivey.exceptions",
+    "ExtractionError": "archivey.exceptions",
+    "FilterRejectionError": "archivey.exceptions",
+    "LinkTargetNotFoundError": "archivey.exceptions",
+    "LinkTargetNotFoundReason": "archivey.exceptions",
+    "OpenError": "archivey.exceptions",
+    "ReadError": "archivey.exceptions",
+    "ResourceUnavailableError": "archivey.exceptions",
+    "SourceChangedError": "archivey.exceptions",
+    "StreamNotSeekableError": "archivey.exceptions",
+    "sanitize_names": "archivey.paths",
+    "MemberPass": "archivey.reader",
+    "MemberSelector": "archivey.reader",
+    "ArchiveInfoExtra": "archivey.types",
+    "BackendKindStr": "archivey.types",
+    "BackendUse": "archivey.types",
+    "CompressionAlgorithm": "archivey.types",
+    "CompressionMethod": "archivey.types",
+    "CreateSystem": "archivey.types",
+    "ExtractionProgress": "archivey.types",
+    "ExtractionResult": "archivey.types",
+    "ExtractionStatus": "archivey.types",
+    "FormatAvailability": "archivey.types",
+    "FormatSupport": "archivey.types",
+    "HashAlgorithm": "archivey.types",
+    "MemberExtra": "archivey.types",
+    "MemberFilter": "archivey.types",
+    "MissingComponent": "archivey.types",
+    "NameRewrite": "archivey.types",
+    "OptionalLibrary": "archivey.types",
+    "OverwritePolicy": "archivey.types",
+    "SourceProgress": "archivey.types",
+    "Verification": "archivey.types",
+}
+
 _ID = re.compile(r'<[a-zA-Z][^<>]*?\sid="(archivey\.[\w.]+)"')
 
 
@@ -54,6 +119,4 @@ def on_page_content(html: str, page: Any, **_: Any) -> str:
     """mkdocs hook: add the old anchors to the API page only."""
     if page.file.src_uri != "api.md":
         return html
-    import archivey
-
-    return add_old_anchors(html, archivey._MOVED_IN_0_6)
+    return add_old_anchors(html, MOVED)

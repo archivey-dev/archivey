@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveyConfig, open_archive
+from archivey import open_archive
 from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.reader_state import LifecycleState
@@ -55,8 +55,9 @@ def _reader_closing_from_its_callback(
         if then is not None:
             then()
 
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    reader = open_archive(io.BytesIO(_zip_with_bidi_name()), config=config)
+    reader = open_archive(
+        io.BytesIO(_zip_with_bidi_name()), on_diagnostic=on_diagnostic
+    )
     assert isinstance(reader, BaseArchiveReader)
     holder.append(reader)
     return reader

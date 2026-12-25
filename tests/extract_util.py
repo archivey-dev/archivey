@@ -53,9 +53,7 @@ def open_and_extract(
         password=password,
         config=config,
     ) as reader:
-        chosen = "on_problem" in extract_kwargs or any(
-            name in extract_kwargs for name in ("on_error", "on_blocked", "abort_on")
-        )
+        chosen = "on_problem" in extract_kwargs
         if not chosen:
             extract_kwargs["on_problem"] = "continue"
         try:

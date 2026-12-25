@@ -64,13 +64,11 @@ import logging
 import sys
 import threading
 import uuid
-import warnings
 import weakref
 from abc import ABC, abstractmethod
 from bisect import bisect_left, bisect_right
 from collections.abc import (
     Callable,
-    Collection,
     Generator,
     Hashable,
     Iterable,
@@ -92,8 +90,8 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
+    TypeAlias,
     TypeVar,
-    assert_never,
     cast,
     overload,
 )
@@ -106,7 +104,6 @@ from archivey.internal.caller_stop import (
     combined,
     raise_collected,
 )
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
@@ -185,7 +182,7 @@ from archivey.internal.diagnostics_collector import (
     joined_summaries,
     leave_scope,
 )
-from archivey.internal.enum_args import coerce_enum, coerce_enum_collection
+from archivey.internal.enum_args import coerce_enum
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import (
     FormatProvenance,
@@ -297,8 +294,6 @@ from archivey.types import (
     EXTRA_IS_FILE_COPY,
     EXTRA_IS_JUNCTION,
     EXTRA_SPECIAL_FILE_TYPE,
-    AbortOn,
-    AbortOnStr,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -316,10 +311,6 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
-    OnBlocked,
-    OnBlockedStr,
-    OnError,
-    OnErrorStr,
     OnProblem,
     OnProblemStr,
     OptionalLibrary,
@@ -446,85 +437,6 @@ def _settle_listing(members: list[ArchiveMember]) -> None:
         member._listing_pending = False
 
 
-def _problem_handling(
-    on_problem: object,
-    on_error: object,
-    on_blocked: object,
-    abort_on: object,
-) -> tuple[OnError, OnBlocked, frozenset[AbortOn], bool]:
-    """The coordinator's three switches for ``extract_all()``'s problem arguments.
-
-    Returns ``on_error``, ``on_blocked``, ``abort_on`` and whether the call raises its
-    first problem at the end (``OnProblem.FINISH``). The three old keywords are the
-    deprecated spellings (0.6.0): they keep their 0.5 behaviour, with the old
-    defaults for the ones left out, and warn at the caller's line; the one change is
-    that an exception raised by ``on_progress`` or ``on_source_read`` stops the run
-    under every value (``_handling``). 0.7.0 removes them,
-    and the two ``abort_on`` events that have no ``on_problem`` value with them.
-    """
-    old = [
-        name
-        for name, value in (
-            ("on_error", on_error),
-            ("on_blocked", on_blocked),
-            ("abort_on", abort_on),
-        )
-        if value is not None
-    ]
-    if old:
-        if on_problem is not None:
-            raise _UsageValueError(
-                f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
-                "spelling and cannot be combined with it"
-            )
-        warnings.warn(
-            f"extract_all({old[0]}=…) is deprecated; use on_problem= ('stop', "
-            "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
-            "on_error=, on_blocked= and abort_on=.",
-            DeprecationWarning,
-            # The caller's extract_all() line, past archivey's own frames.
-            stacklevel=caller_stacklevel(),
-        )
-        return (
-            coerce_enum(
-                OnError.STOP if on_error is None else on_error,
-                OnError,
-                call="extract_all()",
-                param="on_error=",
-            ),
-            coerce_enum(
-                OnBlocked.RAISE if on_blocked is None else on_blocked,
-                OnBlocked,
-                call="extract_all()",
-                param="on_blocked=",
-            ),
-            frozenset(
-                coerce_enum_collection(
-                    () if abort_on is None else abort_on,
-                    AbortOn,
-                    call="extract_all()",
-                    param="abort_on=",
-                )
-            ),
-            False,
-        )
-    mode = coerce_enum(
-        OnProblem.FINISH if on_problem is None else on_problem,
-        OnProblem,
-        call="extract_all()",
-        param="on_problem=",
-    )
-    if mode is OnProblem.STOP:
-        return OnError.STOP, OnBlocked.RAISE, frozenset({AbortOn.BLOCKED_MEMBER}), False
-    if mode is OnProblem.FINISH:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), True
-    if mode is OnProblem.CONTINUE:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), False
-    if mode is OnProblem.KEEP_PARTIAL:
-        return OnError.KEEP_PARTIAL, OnBlocked.SKIP, frozenset(), False
-    assert_never(mode)
-
-
 def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> None:
     """Raise once an ``OnProblem.FINISH`` extraction ended with a problem.
 
@@ -546,7 +458,7 @@ def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> 
 
 
 def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> None:
-    """Raise once an extraction ended with refused members (``OnBlocked.RAISE``).
+    """Raise once an extraction ended with refused members.
 
     The error names the first refused member and carries the whole report, so a
     caller that catches it loses nothing a returned report would have told it. The
@@ -579,9 +491,9 @@ class SolidRun(NamedTuple):
     ``key`` names the run (a 7z folder, a solid RAR archive). ``offset`` is the member's
     first byte in the run's decoded output, ``size`` its length. ``start`` is where this
     open's decode begins: 0, the run's start, unless the backend goes on from where an
-    earlier open left its decoder. ``reports_stop``: the backend calls
-    :meth:`BaseArchiveReader._solid_open_stopped` when the open's stream closes, with
-    how far it decoded.
+    earlier open left its decoder, or starts at a restart point. ``reports_stop``: the
+    backend calls :meth:`BaseArchiveReader._solid_open_stopped` when the open's stream
+    closes, with how far it decoded.
     """
 
     key: Hashable
@@ -591,22 +503,16 @@ class SolidRun(NamedTuple):
     reports_stop: bool = False
 
 
-class _SolidDecoded:
-    """What opens have decoded of one solid run: up to ``end``, and of that the ranges
-    they decoded only to skip. Those are kept apart, sorted and disjoint: a member
-    between two of them was read, not skipped."""
+class _Ranges:
+    """A set of offsets, as sorted and disjoint ranges."""
 
-    __slots__ = ("_starts", "_stops", "end")
+    __slots__ = ("_starts", "_stops")
 
     def __init__(self) -> None:
-        self.end = 0
         self._starts: list[int] = []
         self._stops: list[int] = []
 
-    def add(self, run: SolidRun) -> None:
-        """Record an open that has decoded ``run``."""
-        self.end = max(self.end, run.offset + run.size)
-        start, stop = run.start, run.offset
+    def add(self, start: int, stop: int) -> None:
         if start >= stop:
             return
         # The ranges that touch the new one, which joins them.
@@ -618,35 +524,57 @@ class _SolidDecoded:
         self._starts[first:last] = [start]
         self._stops[first:last] = [stop]
 
-    def _skipped(self, start: int, stop: int) -> Iterator[tuple[int, int]]:
-        """The skipped ranges inside ``start`` to ``stop``, in order."""
+    def _inside(self, start: int, stop: int) -> Iterator[tuple[int, int]]:
+        """The ranges cut to ``start`` to ``stop``, in order."""
         for i in range(bisect_right(self._stops, start), len(self._starts)):
             if self._starts[i] >= stop:
                 return
             yield max(start, self._starts[i]), min(stop, self._stops[i])
 
+    def count(
+        self, start: int, stop: int, others: Iterable[tuple[int, int]] = ()
+    ) -> int:
+        """How many offsets in ``start`` to ``stop`` are in the set or in ``others``."""
+        ranges = list(self._inside(start, stop))
+        ranges += [(max(start, low), min(stop, high)) for low, high in others]
+        total, at = 0, start
+        for low, high in sorted(ranges):
+            total += max(0, high - max(low, at))
+            at = max(at, high)
+        return total
+
+
+class _SolidDecoded:
+    """What opens have decoded of one solid run, and of that what they decoded only to
+    skip. An open can start past bytes no open has decoded (a restart point in a 7z
+    folder), so both are ranges."""
+
+    __slots__ = ("decoded", "skipped")
+
+    def __init__(self) -> None:
+        self.decoded = _Ranges()
+        self.skipped = _Ranges()
+
+    def add(self, run: SolidRun) -> None:
+        """Record an open that has decoded ``run``."""
+        self.decoded.add(run.start, run.offset + run.size)
+        self.skipped.add(run.start, run.offset)
+
     def bytes_again(
         self,
         run: SolidRun,
         others: Iterable[SolidRun] = (),
-        claims: Iterable[int] = (),
+        claims: Iterable[tuple[int, int]] = (),
     ) -> int:
         """How many of the bytes ``run`` would decode were decoded before, counting
-        ``others`` as decoded too, and the run through each of ``claims``. The member's
-        own count only where they were skipped: a read of the same member again pays
-        for them in an archive that is not solid too."""
+        ``others`` and the ranges ``claims`` as decoded too. The member's own count only
+        where they were skipped: a read of the same member again pays for them in an
+        archive that is not solid too."""
         others = tuple(others)
-        stop = run.offset + run.size
-        end = max(self.end, *claims, *(o.offset + o.size for o in others), 0)
-        skipped = list(self._skipped(run.offset, stop))
-        skipped += [
-            (max(run.offset, other.start), min(stop, other.offset)) for other in others
-        ]
-        own, at = 0, run.offset
-        for low, high in sorted(skipped):
-            own += max(0, high - max(low, at))
-            at = max(at, high)
-        return max(0, min(run.offset, end) - run.start) + own
+        decoded = [(other.start, other.offset + other.size) for other in others]
+        prefix = self.decoded.count(run.start, run.offset, [*decoded, *claims])
+        skipped = [(other.start, other.offset) for other in others]
+        return prefix + self.skipped.count(run.offset, run.offset + run.size, skipped)
 
 
 @dataclass(frozen=True)
@@ -792,6 +720,10 @@ def open_at_script_payload(
         left -= len(chunk)
 
 
+RefinementCheck: TypeAlias = Callable[[Callable[[int], bytes], str | None], bool]
+"""``check(peek, name)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`."""
+
+
 class ReadBackend(ABC):
     """Stateless factory for creating ArchiveReader instances.
 
@@ -875,10 +807,10 @@ class ReadBackend(ABC):
     # ``peek(end)`` returns the source's first ``end`` bytes, within detection's read
     # ceiling; on a forward-only one it may return only what detection already holds
     # (the near window), so detection never waits on a pipe for it. The check keeps
-    # its own read small and bounded, as it runs on every hit of that magic.
-    MAGIC_REFINEMENTS: tuple[
-        tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]], ...
-    ] = ()
+    # its own read small and bounded, as it runs on every hit of that magic. ``None`` in
+    # its place is a check whose package is missing: detection then goes by the name's
+    # extension alone, as it does under a policy that bars the package.
+    MAGIC_REFINEMENTS: tuple[tuple[ArchiveFormat, RefinementCheck | None], ...] = ()
     # False when the backend exists so detection can name the format, and open
     # refuses it. Availability is NONE with nothing to install.
     READ_IMPLEMENTED: bool = True
@@ -907,9 +839,7 @@ class ReadBackend(ABC):
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
-    # the directory and single-file names come from the filesystem — so open_archive()
-    # can record ENCODING_ARGUMENT_UNUSED for the deprecated `encoding=` rather than
-    # let the argument be dropped with no signal.
+    # the directory and single-file names come from the filesystem.
     USES_ENCODING: bool = False
     # The optional package this backend needs, an ``OptionalLibrary``; the registry
     # derives availability centrally from whether it imports. ``None`` for core
@@ -925,6 +855,10 @@ class ReadBackend(ABC):
     # The distribution that has the reader, when this class only stands in for it: the
     # format is recognised and not read (``format_table.HINTED_FORMATS``).
     READS_FOR: str | None = None
+    # Whether ``CONTENT_PROBES`` is archivey's own check of a format that a package
+    # reads (``hint_checks``). It then runs on every install and under every provider
+    # policy.
+    CORE_PROBES: ClassVar[bool] = False
     # The installed package whose manifest the backend comes from, or None.
     PROVIDER: ClassVar[str | None] = None
 
@@ -1059,10 +993,6 @@ class ProviderAwareRLock:
         if not self._depth:
             self._owner = None
         self._lock.release()
-
-    def is_owned(self) -> bool:
-        """Whether the calling thread holds the lock."""
-        return self._owner == threading.get_ident()
 
 
 def _member_decodes(member: ArchiveMember) -> bool:
@@ -1513,10 +1443,10 @@ class BaseArchiveReader(ArchiveReader):
         # ``_note_solid_open`` adds it, ``_settle_solid_open`` moves it into
         # ``_solid_decoded`` once the open succeeded, or drops it when it failed.
         self._solid_inflight: dict[Hashable, list[SolidRun]] = {}
-        # Per run, where the member of each stream still open ends, for a backend that
-        # reports where a stream stopped (``SolidRun.reports_stop``): it may read that
-        # far, so another open counts it as decoded until ``_solid_open_stopped``.
-        self._solid_claims: dict[Hashable, list[int]] = {}
+        # Per run, the bytes of each stream's member while it is open, for a backend
+        # that reports where a stream stopped (``SolidRun.reports_stop``): it may read
+        # that far, so another open counts it as decoded until ``_solid_open_stopped``.
+        self._solid_claims: dict[Hashable, list[tuple[int, int]]] = {}
         self._solid_redecode_reported = False
         self._solid_decoded_lock = threading.Lock()
 
@@ -1577,7 +1507,7 @@ class BaseArchiveReader(ArchiveReader):
           permitted;
         - any archivey-owned byte-range access MUST go through a
           :class:`~archivey.internal.streams.streamtools.SharedSource` view (see
-          *Multiple concurrently-open member streams* in ``archive-reading``).
+          ``dev-docs/topics/concurrency.md``).
 
         Immutable, already-materialized state (the member list / name index) MAY be read
         read-only. Backends whose member addressing is owned by an external library that
@@ -1956,8 +1886,8 @@ class BaseArchiveReader(ArchiveReader):
           after one seek back to the first member.
 
         The yielded stream is only valid until the iterator advances (see the
-        ``stream_members`` contract in ``archive-reading``); it is ``None`` for every
-        member :func:`pass_has_data` rejects. A member with data gets
+        ``stream_members`` rows in ``dev-docs/topics/reading-members.md``); it is
+        ``None`` for every member :func:`pass_has_data` rejects. A member with data gets
         :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
 
         A backend whose members share one decoder or process across the pass (7z's
@@ -4302,10 +4232,10 @@ class BaseArchiveReader(ArchiveReader):
         """Report that a link's target could not be read, and why.
 
         Every path that *looks* for a link's target and leaves ``link_target`` unset
-        goes through here. That is the whole guarantee `safe-extraction` and
-        ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome: it says
-        only that extraction wrote nothing, so the *reason* has to reach the caller on
-        the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
+        goes through here. That is the whole guarantee ``dev-docs/topics/extraction.md``
+        and ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome:
+        it says only that extraction wrote nothing, so the *reason* has to reach the
+        caller on the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
         ``ARCHIVE_INTEGRITY_CODES`` so a strict policy refuses the archive outright.
         A backend that returns quietly instead makes that guarantee false.
 
@@ -5096,14 +5026,15 @@ class BaseArchiveReader(ArchiveReader):
         """Byte size of the archive's source when cheaply knowable, else ``None``.
 
         The denominator for extraction's archive-wide decompression-ratio guard (see
-        ``safe-extraction``): for zip/7z/rar/compressed-tar the source size *is* the
-        compressed size, and for a plain tar or other uncompressed container the
-        resulting ~1:1 ratio simply never trips the guard. Cheap only — see
-        ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable source
-        or on an archivey member stream (enabling nested archives), a ``try_get_size()``
-        index scan, or a ``SEEK_END`` probe restricted to provably O(1) types (never a
-        decompressor). Backends record their source in ``self._source``; readers
-        without one (directory) or with an unknowable source report ``None``.
+        ``dev-docs/topics/extraction.md`` §6): for zip/7z/rar/compressed-tar the source
+        size *is* the compressed size, and for a plain tar or other uncompressed
+        container the resulting ~1:1 ratio simply never trips the guard. Cheap only —
+        see ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable
+        source or on an archivey member stream (enabling nested archives), a
+        ``try_get_size()`` index scan, or a ``SEEK_END`` probe restricted to provably
+        O(1) types (never a decompressor). Backends record their source in
+        ``self._source``; readers without one (directory) or with an unknowable source
+        report ``None``.
 
         A caller's **non-seekable** stream reports ``None`` even when it has a ``size``
         attribute: that is the caller's claim, and a pipe has no end to check it
@@ -5148,18 +5079,19 @@ class BaseArchiveReader(ArchiveReader):
         or ``None`` when nothing is being counted.
 
         The **live** denominator for extraction's archive-wide decompression-ratio guard
-        (see ``safe-extraction``), used when ``compressed_source_size`` is ``None`` — a
-        compressed archive whose source size is not cheaply knowable (a non-seekable pipe,
-        with or without a ``size`` attribute, or a seekable stream that is neither a
-        whitelisted O(1)-seek type nor ``.size``-advertising). A backend that
-        decompresses a *stream* source wraps it in a ``CountingReader`` and records it
-        here; readers with a knowable source size (a path, a sizable stream) leave it
-        ``None`` and rely on the cheaper static ratio instead. An uncompressed container
-        read straight from a pipe (a plain TAR, a ZIP, a sequential format such as CPIO
-        or ar) has no such counter: the bytes its source has taken from the pipe stand in
-        (:attr:`ArchiveSource.bytes_pulled`), so its reads and its extraction are held
-        to the ratio as well. Read from a seekable stream of unknown size, the furthest
-        offset the source has reached stands in (:attr:`ArchiveSource.bytes_reached`).
+        (see ``dev-docs/topics/extraction.md`` §6), used when ``compressed_source_size``
+        is ``None`` — a compressed archive whose source size is not cheaply knowable (a
+        non-seekable pipe, with or without a ``size`` attribute, or a seekable stream
+        that is neither a whitelisted O(1)-seek type nor ``.size``-advertising). A
+        backend that decompresses a *stream* source wraps it in a ``CountingReader`` and
+        records it here; readers with a knowable source size (a path, a sizable stream)
+        leave it ``None`` and rely on the cheaper static ratio instead. An uncompressed
+        container read straight from a pipe (a plain TAR, a ZIP, a sequential format
+        such as CPIO or ar) has no such counter: the bytes its source has taken from the
+        pipe stand in (:attr:`ArchiveSource.bytes_pulled`), so its reads and its
+        extraction are held to the ratio as well. Read from a seekable stream of unknown
+        size, the furthest offset the source has reached stands in
+        (:attr:`ArchiveSource.bytes_reached`).
         """
         self._state.require_open("compressed_bytes_consumed")
         consumed = self._live_consumed()
@@ -5814,7 +5746,6 @@ class BaseArchiveReader(ArchiveReader):
             on_source_read=on_source_read,
             source_read_step=source_read_step,
             parent=self,
-            encoding=None,
             password=password,
         )
         if (
@@ -5977,8 +5908,9 @@ class BaseArchiveReader(ArchiveReader):
         a member of its own, or a backend that keeps one decoder position across opens
         (compressed TAR, whose backward seeks ``STREAM_REWIND_REDECOMPRESSES``
         reports). A backend whose open decodes the member's solid run (7z folders,
-        solid RAR) returns that run. Must not raise or decode: it reads the member's
-        listed position, and where a kept decoder stands.
+        solid RAR) returns that run. Must not decode: it reads the member's listed
+        position, where a kept decoder stands, and at most the headers that show a
+        restart point, whose read raises what the open's own reads would.
         """
         del member
         return None
@@ -6004,8 +5936,8 @@ class BaseArchiveReader(ArchiveReader):
             if decoded:
                 if run.reports_stop:
                     # The member's own bytes are not decoded yet, and may never be.
-                    end = run.offset + run.size
-                    self._solid_claims.setdefault(run.key, []).append(end)
+                    claim = (run.offset, run.offset + run.size)
+                    self._solid_claims.setdefault(run.key, []).append(claim)
                     run = run._replace(size=0)
                 self._solid_decoded.setdefault(run.key, _SolidDecoded()).add(run)
 
@@ -6016,29 +5948,30 @@ class BaseArchiveReader(ArchiveReader):
             runs = self._solid_inflight.get(key, ())
             return {run.start for run in runs if run.offset == offset}
 
-    def _solid_open_stopped(self, key: Hashable, end: int, position: int) -> None:
-        """A stream of the member that ends at ``end`` in the run ``key`` closed, with
-        the run decoded through ``position``.
+    def _solid_open_stopped(
+        self, key: Hashable, offset: int, end: int, position: int
+    ) -> None:
+        """A stream of the member at ``offset`` to ``end`` in the run ``key`` closed,
+        with the member decoded through ``position``.
 
         Does nothing for a stream whose open was not settled as decoded: it failed, or
         nothing judged it.
         """
         with self._solid_decoded_lock:
             claims = self._solid_claims.get(key)
-            if claims is None or end not in claims:
+            if claims is None or (offset, end) not in claims:
                 return
-            claims.remove(end)
+            claims.remove((offset, end))
             if not claims:
                 del self._solid_claims[key]
-            known = self._solid_decoded[key]
-            known.end = max(known.end, position)
+            self._solid_decoded[key].decoded.add(offset, position)
 
     def _note_solid_open(self, member: ArchiveMember, run: SolidRun) -> None:
         """Report when an ``open()`` decodes again what an earlier open decoded.
 
         ``run`` is ``member``'s :meth:`_solid_run`. The open decodes the run from
-        ``run.start`` through ``run.offset + run.size``. Per run the reader keeps how
-        far opens have decoded and what they skipped (:class:`_SolidDecoded`). This open
+        ``run.start`` through ``run.offset + run.size``. Per run the reader keeps what
+        opens have decoded and what they skipped (:class:`_SolidDecoded`). This open
         decodes again the part of its skipped prefix that an earlier open decoded, plus
         the part of its own member an earlier open decoded and skipped. A
         member's own bytes do not count when the same member is read again, since a
@@ -6811,9 +6744,6 @@ class BaseArchiveReader(ArchiveReader):
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
-        on_error: OnError | OnErrorStr | None = None,
-        on_blocked: OnBlocked | OnBlockedStr | None = None,
-        abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
         """Extract members to dest via the shared ``ExtractionCoordinator``."""
         # At the boundary, not on use: the coordinator tests these with ``is``, so an
@@ -6824,8 +6754,11 @@ class BaseArchiveReader(ArchiveReader):
         overwrite = coerce_enum(
             overwrite, OverwritePolicy, call="extract_all()", param="overwrite="
         )
-        on_error, on_blocked, abort_on, raise_at_end = _problem_handling(
-            on_problem, on_error, on_blocked, abort_on
+        on_problem = coerce_enum(
+            OnProblem.FINISH if on_problem is None else on_problem,
+            OnProblem,
+            call="extract_all()",
+            param="on_problem=",
         )
         check_bool(dry_run, call="extract_all(dry_run=…)")
         self._state.require_open("extract_all()")
@@ -6854,7 +6787,7 @@ class BaseArchiveReader(ArchiveReader):
         from archivey.internal.extraction import ExtractionCoordinator
 
         # The reader's open config applies to the whole reader lifetime; only the
-        # extraction limits have a per-call override (see archive-reading).
+        # extraction limits have a per-call override (`dev-docs/topics/limits.md`).
         effective_limits = (
             limits if limits is not None else self._config.extraction_limits
         )
@@ -6862,8 +6795,7 @@ class BaseArchiveReader(ArchiveReader):
         coordinator = ExtractionCoordinator(
             policy=policy,
             overwrite=overwrite,
-            on_error=on_error,
-            abort_on=abort_on,
+            on_problem=on_problem,
             on_progress=on_progress,
             selector=selector,
             filter=filter,
@@ -6895,10 +6827,8 @@ class BaseArchiveReader(ArchiveReader):
             _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
-        if raise_at_end:
+        if on_problem is OnProblem.FINISH:
             _raise_first_problem(report, self._archive_name)
-        elif on_blocked is OnBlocked.RAISE:
-            _raise_if_blocked(report, self._archive_name)
         return report
 
     # --- Public API: close() and the context manager ----------------------------------

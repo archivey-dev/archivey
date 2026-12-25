@@ -17,7 +17,7 @@ from archivey.config import (
     ExtractionLimits,
     ListingLimits,
 )
-from archivey.exceptions import ResourceLimitError
+from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
 from archivey.internal.arg_checks import check_limit_fields
 from archivey.internal.config import stream_config_from_archivey
 from archivey.types import ArchiveFormat
@@ -246,3 +246,10 @@ def test_the_glob_concatenation_flag_is_gone() -> None:
     }
     with pytest.raises(TypeError, match="rar_allow_glob_member_concatenation"):
         ArchiveyConfig(rar_allow_glob_member_concatenation=True)  # type: ignore[call-arg]
+
+
+def test_the_private_callback_field_is_checked_when_a_config_is_built() -> None:
+    """A plugin may set it through ``dataclasses.replace``; unchecked, it would fail only
+    when the first diagnostic is reported."""
+    with pytest.raises(ArchiveyUsageError, match="_on_diagnostic"):
+        dataclasses.replace(ArchiveyConfig(), _on_diagnostic="not callable")

@@ -1,6 +1,7 @@
 """The segments of the codecs whose unit is a whole member or frame that starts a fresh
-decoder (salvage step 6, PRs 6 to 8 of ``openspec/changes/salvage-stream-segments``):
-what lzip shares with those after it. gzip, which also stores its members' sizes, has
+decoder (salvage step 6, PRs 6 to 8 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``): what lzip shares with
+those after it. gzip, which also stores its members' sizes, has
 ``test_salvage_segments_gzip.py``.
 """
 
@@ -37,6 +38,7 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.types import ContainerFormat, StreamFormat, Verification
 from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.cpio_samples import cpio
 from tests.salvage_util import SALVAGE
 from tests.streams_util import make_lzip_member, seekable_zstd_table
 from tests.test_salvage_segments_xz import _text
@@ -103,7 +105,7 @@ def _lz4(part: bytes, **options: Any) -> bytes:
 
 LZ4 = Kind(
     Codec.LZ4,
-    StreamFormat.LZ4,
+    StreamFormat("lz4"),
     "lz4",
     _lz4,
     # A block of two bytes that asks for more literals than it holds.
@@ -382,14 +384,15 @@ def test_a_tar_walk_goes_on_past_a_damaged_unit(
             assert found[name] == tar.contents[name], name
 
 
+@requires("archivey_package_formats")
 @KINDS
 def test_a_cpio_walk_goes_on_past_a_damaged_unit(kind: Kind, tmp_path: Path) -> None:
-    from tests.test_salvage_cpio_ar_segments import _cpio, _files
-
-    raw, offsets = _cpio(_files())
+    files = [(f"f{i:03d}.txt", _text(3000 + 7 * i, i)) for i in range(150)]
+    raw, starts = cpio("newc", files)
+    offsets = {name: at for (name, _), at in zip(files, starts, strict=True)}
     parts = [raw[at : at + 60_000] for at in range(0, len(raw), 60_000)]
     path = _write(tmp_path, kind, _damaged(kind, 3, parts=parts), "x.cpio")
-    fmt = ArchiveFormat(ContainerFormat.CPIO, kind.stream_format)
+    fmt = ArchiveFormat(ContainerFormat("cpio"), kind.stream_format)
     with open_archive(path, format=fmt, config=SALVAGE) as reader:
         names = {m.name for m in reader.members_report().members}
     assert {n for n, at in offsets.items() if at >= 4 * 60_000} <= names

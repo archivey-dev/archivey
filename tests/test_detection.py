@@ -31,9 +31,10 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.streamtools import source_name
 from archivey.types import ContainerFormat, MagicSignature, StreamFormat
+from tests import moved_formats
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.detection_cost_util import within_budget
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -326,7 +327,7 @@ def test_brotli_detected_by_content_probe() -> None:
 
     data = brotli.compress(b"some brotli payload to decode")
     info = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -344,7 +345,7 @@ def test_brotli_probe_skipped_when_backend_missing(
     path = tmp_path / "thing.br"
     path.write_bytes(b"not a brotli stream, just bytes")
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.GUESS
     assert info.detected_by == "extension"
 
@@ -483,6 +484,7 @@ def test_inner_tar_over_xz_is_tar_xz() -> None:
     assert info.format == ArchiveFormat.TAR_XZ
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_inner_tar_over_unix_compress_is_tar_z() -> None:
     """Bounded peek reader is seekable within its limit for inner-TAR upgrade."""
@@ -491,7 +493,7 @@ def test_inner_tar_over_unix_compress_is_tar_z() -> None:
 
     data = make_unix_compress(_tar_bytes())
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS)
+    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z"))
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -502,7 +504,7 @@ def test_unix_compress_without_inner_tar_stays_bare_z() -> None:
 
     data = make_unix_compress(b"just some bytes, definitely not a tar header region")
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.Z
+    assert info.format == DOT_Z
     assert info.detected_by == "magic"
 
 
@@ -523,7 +525,7 @@ def test_detect_format_atheris_z_clear_collisions_do_not_assert(hex_blob: str) -
     """Atheris: hostile .Z with consecutive CLEARs must not crash detect_format."""
     data = bytes.fromhex(hex_blob)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.Z
+    assert info.format == DOT_Z
     assert info.detected_by == "magic"
 
 
@@ -659,7 +661,11 @@ def test_inner_tar_probe_skipped_when_codec_missing(
     # With the zstd backend absent, a .tar.zst can't be probed: per the spec, detection
     # reports the *bare* compressor (ZST, by its magic) and defers the inner-TAR
     # determination to open time — without warning about the benign tar.zst/zst mismatch.
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     path = tmp_path / "thing.tar.zst"
     path.write_bytes(
         b"\x28\xb5\x2f\xfd" + b"\x00" * 64
@@ -700,7 +706,7 @@ def test_iso_detected_via_extended_window() -> None:
     iso.write_fp(out)
     iso.close()
     info = detect_format(io.BytesIO(out.getvalue()))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.confidence == DetectionConfidence.CERTAIN
     assert info.detected_by == "magic"
 
@@ -830,7 +836,7 @@ _LZ4_LEGACY = bytes.fromhex("02214c180d000000c06c7a34207061796c6f61640a")
 def test_lz4_behind_skippable_frames(stream: bytes, skipped: int) -> None:
     data = b"".join(_skippable_frame(b"s" * (5 + i)) for i in range(skipped)) + stream
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.LZ4
+    assert info.format == moved_formats.LZ4
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN
     with open_archive(io.BytesIO(data)) as reader:
@@ -1119,7 +1125,7 @@ def _system_area_the_brotli_probe_accepts(source_length: int) -> bytes:
     from archivey.internal.detection_workspace import DETECTION_LIMIT
     from archivey.internal.streams.codecs import stream_codec_for_format
 
-    probe = stream_codec_for_format(StreamFormat.BROTLI)
+    probe = stream_codec_for_format(StreamFormat("br"))
     for seed in range(256):
         candidate = random.Random(seed).randbytes(_ISO_SYSTEM_AREA)
         if probe.content_probe(
@@ -1139,7 +1145,7 @@ def test_bootable_iso_is_not_claimed_by_the_content_probe() -> None:
     length = len(_iso_bytes(b"\x00" * _ISO_SYSTEM_AREA))
     data = _iso_bytes(_system_area_the_brotli_probe_accepts(length))
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 
@@ -1151,7 +1157,7 @@ def test_zeroed_system_area_iso_still_detected() -> None:
     # before any probe runs.
     data = _iso_bytes(b"\x00" * _ISO_SYSTEM_AREA)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 
@@ -1346,13 +1352,14 @@ def test_a_failed_detection_that_a_larger_budget_would_not_change_says_so() -> N
     )
 
 
+@requires("brotli")
 def test_the_error_does_not_list_a_probe_whose_package_is_turned_off() -> None:
     """The limit that the attribute's documentation states: a package turned off reads
     as an absent one, whose probe answers no and records nothing."""
     brotli = pytest.importorskip("brotli")
     data = brotli.compress(b"hello world " * 200)
     found = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
-    assert found.format == ArchiveFormat.BROTLI
+    assert found.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br"))
     config = ArchiveyConfig(
         always_probe_content=True, formats=FormatPolicy(only_libraries=set())
     )
@@ -1784,9 +1791,6 @@ def _budget_config() -> ArchiveyConfig:
 
     return ArchiveyConfig(
         detection_budget=replace(BALANCED_BUDGET, max_scan_bytes=64 * 1024),
-        # Non-None on purpose: the probe configs must not inherit it, and the
-        # ``on_diagnostic is None`` assertions only mean something if it is set here.
-        on_diagnostic=lambda _diagnostic: None,
     )
 
 
@@ -1830,13 +1834,19 @@ def test_format_argument_stub_checks_detect_under_the_config_budget(
     (tmp_path / "vol.7z.002").write_bytes(data[half:])
     config = _budget_config()
     calls = _record_detect(monkeypatch, core_module)
-    with open_archive(stub, format=ArchiveFormat.SEVEN_Z, config=config) as reader:
+    # The callback is given on purpose: the probe configs must not inherit it.
+    with open_archive(
+        stub,
+        format=ArchiveFormat.SEVEN_Z,
+        config=config,
+        on_diagnostic=lambda _diagnostic: None,
+    ) as reader:
         assert any(m.is_file for m in reader)
     assert sorted(name for name, _ in calls) == ["vol.7z.001", "vol.exe"]
     for _name, probe in calls:
         assert probe is not None and probe is not config
         assert probe.detection_budget is config.detection_budget
-        assert probe.on_diagnostic is None
+        assert probe._on_diagnostic is None
 
 
 def test_empty_listing_rescan_detects_under_the_config_budget(
@@ -1851,13 +1861,19 @@ def test_empty_listing_rescan_detects_under_the_config_budget(
     calls = _record_detect(monkeypatch, detection_module)
     path = tmp_path / "zeros.tar"
     path.write_bytes(b"\x00" * (32 * 1024))
-    with open_archive(path, format=ArchiveFormat.TAR, config=config) as reader:
+    # The callback is given on purpose: the probe config must not inherit it.
+    with open_archive(
+        path,
+        format=ArchiveFormat.TAR,
+        config=config,
+        on_diagnostic=lambda _diagnostic: None,
+    ) as reader:
         assert list(reader) == []
     assert [name for name, _ in calls] == ["zeros.tar"]
     probe = calls[0][1]
     assert probe is not None and probe is not config
     assert probe.detection_budget is config.detection_budget
-    assert probe.on_diagnostic is None
+    assert probe._on_diagnostic is None
 
 
 def test_empty_listing_rescan_stays_internal(tmp_path: Path) -> None:
@@ -1878,9 +1894,10 @@ def test_empty_listing_rescan_stays_internal(tmp_path: Path) -> None:
         diagnostic_policy=DiagnosticPolicy(
             raise_on=frozenset({DiagnosticCode.FORMAT_EXTENSION_CONFLICT})
         ),
-        on_diagnostic=seen.append,
     )
-    with open_archive(path, format=ArchiveFormat.ZIP, config=config) as reader:
+    with open_archive(
+        path, format=ArchiveFormat.ZIP, config=config, on_diagnostic=seen.append
+    ) as reader:
         assert list(reader) == []
     assert [d.code for d in seen] == [DiagnosticCode.EMPTY_ARCHIVE]
 
@@ -1933,7 +1950,8 @@ def test_the_leading_scan_error_names_every_format_it_searched_for() -> None:
     message = str(caught.value)
     assert " No 7z, ARJ, CAB, LHA, RAR or ZIP archive starts in the first " in message
     validators = get_registry().sfx_hit_validators()
-    assert {ArchiveFormat.LHA, ArchiveFormat.ARJ, ArchiveFormat.CAB} <= set(validators)
+    stub_formats = {ArchiveFormat("lha"), ArchiveFormat("arj"), ArchiveFormat("cab")}
+    assert stub_formats <= set(validators)
 
 
 def test_mutable_receipt_freezes_every_public_counter() -> None:
@@ -2042,7 +2060,7 @@ def _odc_cpio_of_noise() -> bytes:
     ("container", "payload"),
     [
         pytest.param(ContainerFormat.TAR, _tar_of_noise(), id="tar"),
-        pytest.param(ContainerFormat.CPIO, _odc_cpio_of_noise(), id="cpio"),
+        pytest.param(ContainerFormat("cpio"), _odc_cpio_of_noise(), id="cpio"),
     ],
 )
 def test_a_failed_source_read_is_not_taken_for_no_archive_inside(

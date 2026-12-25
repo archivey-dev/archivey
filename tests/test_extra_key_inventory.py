@@ -6,7 +6,8 @@ ones and each format's class) must equal the keys written under ``src/archivey/`
 Deleting one constant (the check used ``zip.compress_type``) turns it red. Test-only
 keys (``synthetic.header_len``) stay on an allowlist. A format handler's
 ``extra_keys`` must equal the keys its module writes, and cover every key the fixtures
-read with.
+read with. The keys of a format that a package reads are in that package's classes
+(``archivey_dmg.DmgExtra``), each with its documentation, and never in archivey.
 
 Matching is by constructor, not local name, including constructors nested in
 ``if`` / ``for`` / ``with`` / ``try`` and functions defined inside those
@@ -28,8 +29,10 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import itertools
 import re
 import sys
+import tomllib
 import typing
 from pathlib import Path
 
@@ -41,19 +44,64 @@ from archivey.formats import FormatHandler
 from archivey.internal.format_table import (
     CORE_FORMATS,
     HandlerEntry,
-    handler_entry,
     load,
 )
-from archivey.internal.streams.codecs import lzop_codec
 from archivey.types import ArchiveInfoExtra, MemberExtra, TarExtra
+from tests import moved_formats
+from tests.conftest import has_package, requires
 from tests.iso_minimal import minimal_iso
 from tests.lzop_build import make_lzop
-from tests.test_pkg import _PRODUCT
+from tests.pkg_samples import PRODUCT as _PRODUCT
+
+if has_package("archivey_compressors"):
+    from archivey_compressors import lzop_codec
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
-PACKAGES_SRC = REPO_SRC.parents[1] / "packages" / "archivey-package-formats" / "src"
-"""The formats that archivey's own packages read, whose keys core declares."""
+PACKAGES_SRC = [
+    REPO_SRC.parents[1] / "packages" / name / "src"
+    for name in (
+        "archivey-package-formats",
+        "archivey-legacy-formats",
+        "archivey-disk-images",
+        "archivey-compressors",
+        "archivey-dmg",
+    )
+]
+"""The packages, each with the key classes of its formats in its top-level module."""
 REPO_TESTS = Path(__file__).resolve().parents[0]
+
+# Where key constants are: core's module, and each package's own top-level module.
+_KEY_MODULES = [
+    REPO_SRC / "types.py",
+    *(init for source in PACKAGES_SRC for init in source.glob("*/__init__.py")),
+]
+
+
+def _packaged_keys() -> dict[str, tuple[str, str | None]]:
+    """``DmgExtra.XATTRS`` to its key and its documentation, for every package: read
+    from the source, as a package may not be installed."""
+    found: dict[str, tuple[str, str | None]] = {}
+    for path in _KEY_MODULES[1:]:
+        for owner in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(owner, ast.ClassDef) or not owner.name.endswith("Extra"):
+                continue
+            for node, after in itertools.zip_longest(owner.body, owner.body[1:]):
+                if not isinstance(node, ast.AnnAssign):
+                    continue
+                call = node.value
+                assert isinstance(call, ast.Call) and isinstance(
+                    call.args[0], ast.Constant
+                )
+                doc = after.value if isinstance(after, ast.Expr) else None
+                found[f"{owner.name}.{ast.unparse(node.target)}"] = (
+                    str(call.args[0].value),
+                    str(doc.value) if isinstance(doc, ast.Constant) else None,
+                )
+    return found
+
+
+_PACKAGED = _packaged_keys()
+_PACKAGED_KEYS = {key for key, _ in _PACKAGED.values()}
 
 # ``EXTRA_IS_JUNCTION`` or ``ZipExtra.COMPRESS_TYPE`` to its key.
 _CONST_KEYS: dict[str, str] = {
@@ -67,6 +115,8 @@ _CONST_KEYS: dict[str, str] = {
     for name, value in vars(owner).items()
     if name.isupper()
 }
+_CORE_KEYS = set(_CONST_KEYS.values())
+_CONST_KEYS |= {name: key for name, (key, _) in _PACKAGED.items()}
 
 # Written by tests, not by the library. See tests/test_codec_descriptor.py
 # (`synthetic.header_len`), tests/test_data_model.py (open-bag example) and
@@ -387,7 +437,7 @@ def _assert_keys_match_writes(
     mapping_cls: type, written: set[str], either: set[str]
 ) -> None:
     declared = _bag_keys(mapping_cls)
-    unlisted = written - declared
+    unlisted = written - declared - _PACKAGED_KEYS
     unused = declared - written - (either & declared)
     if unlisted or unused:
         raise AssertionError(
@@ -397,24 +447,35 @@ def _assert_keys_match_writes(
 
 
 def test_member_extra_keys_match_src_writers() -> None:
-    written, _, either = _written_keys(REPO_SRC, PACKAGES_SRC)
+    written, _, either = _written_keys(REPO_SRC, *PACKAGES_SRC)
     _assert_keys_match_writes(MemberExtra, written, either)
 
 
 def test_archive_info_extra_keys_match_src_writers() -> None:
-    _, written, either = _written_keys(REPO_SRC, PACKAGES_SRC)
+    _, written, either = _written_keys(REPO_SRC, *PACKAGES_SRC)
     _assert_keys_match_writes(ArchiveInfoExtra, written, either)
 
 
 def test_unannotated_extra_keys_are_in_some_register() -> None:
-    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
-    _, _, either = _written_keys(REPO_SRC, PACKAGES_SRC)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra) | _PACKAGED_KEYS
+    _, _, either = _written_keys(REPO_SRC, *PACKAGES_SRC)
     unknown = either - declared
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
 
+def test_a_packages_keys_are_its_own() -> None:
+    """A format that a package reads declares its keys there, as one from anybody else
+    does, and archivey says nothing about them."""
+    core = _CORE_KEYS | _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    assert _PACKAGED_KEYS
+    assert not core & _PACKAGED_KEYS
+    assert [name for name, (_, doc) in _PACKAGED.items() if not doc] == []
+    written = set().union(*_written_keys(*PACKAGES_SRC))
+    assert written >= _PACKAGED_KEYS, _PACKAGED_KEYS - written
+
+
 def test_tests_do_not_invent_undeclared_extra_keys() -> None:
-    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra) | _PACKAGED_KEYS
     written_member, written_info, written_either = _written_keys(REPO_TESTS)
     unexpected = (
         (written_member | written_info | written_either)
@@ -427,12 +488,13 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
 
 
 def test_the_readers_name_each_key_by_its_constant() -> None:
-    """A key's text is written once, in ``types.py``: a literal elsewhere would keep its
+    """A key's text is written once, by its constant: a literal elsewhere would keep its
     spelling when the constant's changes."""
     literals = [
         f"{path.name}:{line}: {key}"
-        for path in sorted((*REPO_SRC.rglob("*.py"), *PACKAGES_SRC.rglob("*.py")))
-        if path.name != "types.py"
+        for root in (REPO_SRC, *PACKAGES_SRC)
+        for path in sorted(root.rglob("*.py"))
+        if path not in _KEY_MODULES
         for line, key in _literal_keys(path.read_text(encoding="utf-8"))
     ]
     assert not literals
@@ -489,10 +551,10 @@ def test_a_key_written_as_text_is_found(source: str, keys: list[str]) -> None:
 
 def test_a_key_constant_is_final() -> None:
     """A key is a public constant: ``Final`` has a checker refuse assigning to it."""
-    source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
     not_final = [
         ast.unparse(node)
-        for node in ast.walk(ast.parse(source))
+        for path in _KEY_MODULES
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, (ast.Assign, ast.AnnAssign))
         and node.value is not None
         and ast.unparse(node.value).startswith("ExtraKey[")
@@ -503,18 +565,28 @@ def test_a_key_constant_is_final() -> None:
     assert not not_final
 
 
+def _handler_paths() -> list[str]:
+    """Where each format's handler is: core's own, and those of the installed packages."""
+    paths = [entry.handler for entry in CORE_FORMATS if isinstance(entry, HandlerEntry)]
+    for source in PACKAGES_SRC:
+        [manifest] = source.glob("*/archivey-manifest.toml")
+        if has_package(manifest.parent.name):
+            tables = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            paths += [table["handler"] for table in tables.get("format", ())]
+    return paths
+
+
 # A handler whose members are built in a module beside its own: that module's keys
 # count.
-_LISTING_MODULES = {"dmg_reader.py": "dmg_listing.py"}
+_LISTING_MODULES = {"dmg.py": "listing.py"}
 
 _HANDLERS: list[tuple[type[FormatHandler], Path]] = []
-for _entry in CORE_FORMATS:
-    if isinstance(_entry, HandlerEntry):
-        _handler = load(_entry.handler)
-        assert isinstance(_handler, type) and issubclass(_handler, FormatHandler)
-        _file = sys.modules[_handler.__module__].__file__
-        assert _file is not None
-        _HANDLERS.append((_handler, Path(_file)))
+for _path in _handler_paths():
+    _handler = load(_path)
+    assert isinstance(_handler, type) and issubclass(_handler, FormatHandler)
+    _file = sys.modules[_handler.__module__].__file__
+    assert _file is not None
+    _HANDLERS.append((_handler, Path(_file)))
 
 
 @pytest.mark.parametrize(
@@ -538,11 +610,7 @@ def test_a_handler_declares_the_keys_its_reader_sets(
     assert len(set(handler.extra_keys)) == len(handler.extra_keys)
 
 
-def test_a_packaged_handler_declares_the_keys_its_reader_sets() -> None:
-    rpm = pytest.importorskip("archivey_package_formats.rpm")
-    test_a_handler_declares_the_keys_its_reader_sets(rpm.RpmHandler, Path(rpm.__file__))
-
-
+@requires("archivey_compressors")
 def test_a_codec_handler_declares_the_keys_its_metadata_sets() -> None:
     path = Path(lzop_codec.__file__)
     member, info, either = _written_keys_from_source(
@@ -579,7 +647,8 @@ def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
     sources += [io.BytesIO(minimal_iso()), io.BytesIO(_PRODUCT)]
     shared = {key for key in _CONST_KEYS.values() if "." not in key}
     # Each lists the members of TARs inside it, with the TAR reader's keys.
-    of_a_tar = {ArchiveFormat.DEB, ArchiveFormat.MAKESELF}
+    of_a_tar = {ArchiveFormat("deb"), ArchiveFormat("makeself")}
+    handlers = {handler.format: handler for handler, _ in _HANDLERS}
     read: set[ArchiveFormat] = set()
     undeclared: dict[str, set[str]] = {}
     for source in sources:
@@ -588,11 +657,9 @@ def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
             continue
         fmt, keys = opened
         # The handler of ``.cpio.gz`` is CPIO's.
-        entry = handler_entry(ArchiveFormat(fmt.container, StreamFormat.UNCOMPRESSED))
-        if entry is None:
+        handler = handlers.get(ArchiveFormat(fmt.container, StreamFormat.UNCOMPRESSED))
+        if handler is None:
             continue
-        handler = load(entry.handler)
-        assert isinstance(handler, type) and issubclass(handler, FormatHandler)
         read.add(handler.format)
         allowed = shared | set(handler.extra_keys)
         if handler.format in of_a_tar:
@@ -600,12 +667,13 @@ def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
         if not keys <= allowed:
             undeclared.setdefault(fmt.display_name, set()).update(keys - allowed)
     assert not undeclared
-    assert read == {handler.format for handler, _ in _HANDLERS}
+    assert read == set(handlers)
 
 
+@requires("archivey_compressors")
 def test_a_lzop_file_reads_with_only_the_keys_its_handler_declares() -> None:
     opened = _read_extra_keys(io.BytesIO(make_lzop(b"data", name=b"a.txt")))
-    assert opened == (ArchiveFormat.LZOP, set(lzop_codec.LzopHandler.extra_keys))
+    assert opened == (moved_formats.LZOP, set(lzop_codec.LzopHandler.extra_keys))
 
 
 def test_docstring_keys_match_constants() -> None:

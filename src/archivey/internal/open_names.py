@@ -12,7 +12,9 @@ the name is asked when a call resolves it (``format_args``, ``FormatPolicy``).
 
 A constant is the only object of its value: ``ContainerFormat("zip") is
 ContainerFormat.ZIP``, through ``pickle`` and ``copy`` too, so ``is`` works on the
-constants as it did when these were enums. Any other name is compared with ``==``.
+constants as it did when these were enums. That holds for a constant whose format moved
+to a package (:func:`moved_name`) while archivey keeps it. Any other name is compared
+with ``==``.
 """
 
 from __future__ import annotations
@@ -64,8 +66,12 @@ class _MovedConstant:
         )
 
     def __get__(self, instance: object, owner: type | None = None) -> Any:
-        warnings.warn(self.notice, DeprecationWarning, stacklevel=2)
+        self.warn(stacklevel=2)
         return self.value
+
+    def warn(self, *, stacklevel: int) -> None:
+        """Give the notice, at the frame ``stacklevel`` counts to from the caller."""
+        warnings.warn(self.notice, DeprecationWarning, stacklevel=stacklevel + 1)
 
 
 def moved_constant(label: str, value: Any, *, package: str, instead: str) -> Any:
@@ -98,6 +104,7 @@ class _OpenNameType(type):
     _core: Mapping[str, Any]
     _constant_names: Mapping[str, str]
     _moved: Mapping[str, Any]
+    _moved_values: Mapping[str, Any]
 
     def __new__(
         mcs, name: str, bases: tuple[type, ...], namespace: dict[str, Any]
@@ -114,6 +121,8 @@ class _OpenNameType(type):
         cls._moved = MappingProxyType(
             {constant: cls._build(v.value) for constant, v in moved.items()}
         )
+        # By text, so that the constructor gives a moved constant's own object back.
+        cls._moved_values = MappingProxyType({m.value: m for m in cls._moved.values()})
         for constant, v in moved.items():
             label = f"{name}.{constant}"
             again = _MovedConstant(label, cls._moved[constant], v.package, v.instead)
@@ -154,6 +163,7 @@ class _Named(metaclass=_OpenNameType):
     _core: ClassVar[Mapping[str, Any]]
     _constant_names: ClassVar[Mapping[str, str]]
     _moved: ClassVar[Mapping[str, Any]]
+    _moved_values: ClassVar[Mapping[str, Any]]
     _listing: ClassVar[str] = (
         "archivey.core.list_known_formats() lists the formats, a plugin's included"
     )
@@ -174,7 +184,7 @@ class _Named(metaclass=_OpenNameType):
                 f"{cls.__name__}() takes a name as a string, but got {value!r} "
                 f"({type(value).__name__})."
             )
-        known = cls._core.get(value)
+        known = cls._core.get(value) or cls._moved_values.get(value)
         if known is not None:
             return known
         if _NAME.fullmatch(value) is None:

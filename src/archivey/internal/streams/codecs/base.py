@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, BinaryIO, ClassVar
 from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
-    ArchiveyUsageError,
     PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
@@ -41,6 +40,7 @@ from archivey.internal.excluded_libraries import (
     as_excluded,
 )
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.probe_verdict import PROBE_REJECTED, ProbeVerdict
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -81,13 +81,14 @@ if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
+    from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 CodecSource = str | os.PathLike[str] | BinaryIO
 
 
 class Codec(Enum):
-    """The codecs the stream layer can decompress (the ``compressed-streams`` table).
+    """The codecs the stream layer can decompress.
 
     Single-file/TAR stream formats and 7z/ZIP folder coders both resolve to these.
     Filter-only entries (Delta, the BCJ family) are not opened standalone — they compose
@@ -205,6 +206,9 @@ class CodecParams:
     - ``restart`` — the block a codec with ``restart_points`` starts this decompressor
       at, inside its stream (:class:`BlockStart`); ``None`` at a stream's start. Set
       only by :class:`FramedDecoder`, for a seek.
+    - ``restarts`` — where a seek in raw LZMA2 with no other filter and no
+      ``unpack_size`` may resume (:class:`Lzma2Restarts`), found from its chunk headers
+      and shared by the decoders of one stream. ``None``: a seek decodes from the start.
     """
 
     filters: list[dict] | None = None
@@ -219,6 +223,7 @@ class CodecParams:
     single_stream: bool = False
     input_runs_on: bool = False
     restart: BlockStart | None = None
+    restarts: Lzma2Restarts | None = None
 
 
 _DEFAULT_PARAMS = CodecParams()
@@ -322,7 +327,8 @@ _PROBE_PREFIX = DETECTION_LIMIT
 _PROBE_COMPLETENESS_OUTPUT = 64 * 1024
 
 # Optional bounded read-at callback for probes that follow a self-describing block chain
-# past the peeked prefix (``compressed-streams``). ``None`` means the caller declined.
+# past the peeked prefix (``dev-docs/formats/brotli.md`` §2.1). ``None`` means the
+# caller declined.
 ProbeReadAt = Callable[[int, int], bytes | None]
 ProbeReadAvailable = Callable[[int, int], tuple[bytes, bool] | None]
 
@@ -480,7 +486,7 @@ class StreamCodec:
     file extension are *derived* from ``stream_format`` (see the properties below). Instances
     are collected in the codec registry (``registry.stream_codecs()``), which the detector
     and the single-file reader read — so a new standalone codec is a single subclass, with
-    no edits to those consumers (see ``compressed-streams``). Container-only / filter-only codecs
+    no edits to those consumers. Container-only / filter-only codecs
     override just :meth:`decompressor`, or ``open`` + ``translate``.
 
     A codec whose library decodes one stream at a time, with the interface of
@@ -605,7 +611,7 @@ class StreamCodec:
         on the stream rule (DR-5). They agree on where the data ends only when the
         caller hands both engines the same extent of ``source``."""
         excluded = config.excluded_libraries
-        if not self.available(excluded):
+        if not self.available(excluded) or not self._library_loads(config):
             raise self._missing(
                 f"{self.stream_name} streams", note=self.missing_note, excluded=excluded
             )
@@ -672,7 +678,7 @@ class StreamCodec:
 
         A codec with ``restart_points`` must return a decompressor that reports its
         blocks, and one without must not, or its blocks would never be seek points:
-        either raises ``ArchiveyUsageError``, after releasing ``decompressor``. A
+        either raises ``PluginError``, after releasing ``decompressor``. A
         detection probe is exempt, since it keeps no seek points (bzip2 probes with
         the standard library's decompressor), and so is a bounded read that takes
         bytes before their check (``StreamConfig.bounded_unchecked_read``).
@@ -681,7 +687,7 @@ class StreamCodec:
             reports = callable(getattr(decompressor, "block_starts", None))
             if reports != self.restart_points:
                 release_decoder(decompressor)
-                raise ArchiveyUsageError(
+                raise codec_plugin_error(
                     f"{self.stream_name}: a codec "
                     + ("with" if self.restart_points else "without")
                     + " restart_points returned a decompressor "
@@ -836,7 +842,7 @@ class StreamCodec:
     # --- availability ---
 
     def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
-        """Whether this codec's decompression backend is importable right now, and
+        """Whether this codec's decompression backend is installed (not imported), and
         ``excluded`` (a call's ``FormatPolicy._libraries_off``) does not turn it
         off."""
         return self.requirement is None or (
@@ -844,7 +850,14 @@ class StreamCodec:
         )
 
     def _backend_present(self) -> bool:
-        """Whether the optional backing package is importable (optional codecs override)."""
+        """Whether the optional backing package is installed (optional codecs override)."""
+        return True
+
+    def _library_loads(self, config: StreamConfig) -> bool:
+        """Whether the package, which :meth:`available` found without importing it, also
+        imports. Asked when a stream opens, after the policy has allowed the package:
+        one that fails to import counts as missing."""
+        del config
         return True
 
     def _library(self) -> OptionalLibrary | str | None:
@@ -953,6 +966,7 @@ class StreamCodec:
         sample_bytes: int = _PROBE_PREFIX,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> bool:
         """Whether a bounded ``prefix`` decodes cleanly through this codec (the probe primitive).
 
@@ -973,9 +987,10 @@ class StreamCodec:
         that has already read further (the Brotli chain decode); the output drain grows
         with it. ``decoder_limits`` is the caller's: a decoder over its
         ``max_decoder_memory`` raises ``ResourceLimitError`` ("can't tell") rather than
-        returning ``False`` ("not this format").
+        returning ``False`` ("not this format"). ``excluded`` is what the caller's
+        policy turns off.
         """
-        if not self.available():
+        if not self.available(excluded):
             return False
         fully_visible = source_length is not None and source_length <= len(prefix)
         # Feed the whole source when it is fully visible so "needs more input" means
@@ -993,6 +1008,7 @@ class StreamCodec:
             require_output=require_output,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
 
     def _decodes_probe_stream(
@@ -1004,6 +1020,7 @@ class StreamCodec:
         require_output: bool = False,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> bool:
         """Decode bounded probe output with the normal limits and error translation."""
         # The registry imports every codec module, and so this one: import it here.
@@ -1022,6 +1039,7 @@ class StreamCodec:
             DEFAULT_STREAM_CONFIG,
             decoder_limits=decoder_limits,
             probe_read_bound=out_budget + 1,
+            excluded_libraries=excluded,
             process_isolation=isolation,
         )
         try:

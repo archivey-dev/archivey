@@ -7,16 +7,17 @@ A plugin asks for one by name with :meth:`archivey.formats.ReaderContext.speedup
 :meth:`archivey.formats.CodecCall.speedup`. The call returns the speedup when it can
 run: the package is installed, recent enough, and allowed by the caller's library
 policy, and, for a decoder under ``ProcessIsolation.NATIVE_DECODERS``, a decoder child
-can run it. ``"crc16_arc"`` is a checksum, and checksums run in this process under every
-isolation setting. Otherwise it returns ``None``, and the plugin uses a Python decoder
-of its own with the same interface::
+can run it. ``"crc16_arc"`` and ``"crc32c"`` are checksums, and checksums run in this
+process under every isolation setting. Otherwise it returns ``None``, and the plugin
+uses a Python decoder of its own with the same interface::
 
     make = context.speedup("lzw") or my_lzw.Decompressor
 
 Under ``NATIVE_DECODERS``, the first ``speedup()`` call in a process may start a
-decoder child, to learn what the package can run. Making a decoder or decoding a block
-then takes a decoder child of its own, and that call raises
-``ResourceUnavailableError`` if none can start then.
+decoder child, to learn what the package can run. Making a decoder then takes a decoder
+child of its own. A block decoder takes one at its first block, and another when it
+needs one: after a refused block, in a second thread at the same time, or after
+``fork``. Each of these calls raises ``ResourceUnavailableError`` if no child can start.
 
 A speedup gives the same bytes and raises the same errors as a correct Python decoder
 of the same interface: the choice changes speed only. A speedup's own fault (a Rust
@@ -36,6 +37,7 @@ __all__ = [
     "BrotliDecompressor",
     "BrotliFactory",
     "Crc16",
+    "Crc32c",
     "LzhDecompressor",
     "LzhFactory",
     "LzwDecompressor",
@@ -51,12 +53,14 @@ SpeedupName = Literal[
     "adc",
     "brotli",
     "crc16_arc",
+    "crc32c",
     "lzfse",
     "lzh",
     "lzo1x",
     "lzvn",
     "lzw",
     "lzx",
+    "snappy",
     "zip_legacy",
 ]
 """The speedups a plugin can ask for, and what each one returns:
@@ -64,6 +68,7 @@ SpeedupName = Literal[
 - ``"adc"``: :class:`BlockDecompress`, Apple Data Compression (old DMG images).
 - ``"brotli"``: :class:`BrotliFactory`, Brotli (``.br``, 7z's Brotli).
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
+- ``"crc32c"``: :class:`Crc32c`, CRC-32C (Snappy's ``.sz`` chunks).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
 - ``"lzh"``: :class:`LzhFactory`, every compressed LHA and ARJ method archivey reads
   (LHA's ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``;
@@ -72,6 +77,8 @@ SpeedupName = Literal[
 - ``"lzo1x"``: :class:`BlockDecompress`, one LZO1X block (lzop, SquashFS).
 - ``"lzw"``: :class:`LzwFactory`, Unix ``compress`` (``.Z``).
 - ``"lzx"``: :class:`LzxFactory`, Microsoft LZX (CAB).
+- ``"snappy"``: :class:`BlockDecompress`, one raw Snappy block, which declares its own
+  size; the ``.sz`` framing is not part of it.
 - ``"zip_legacy"``: :class:`ZipLegacyFactory`, ZIP's DOS-era methods: Shrink,
   Reduce, Implode and DCL Implode.
 """
@@ -80,6 +87,15 @@ SpeedupName = Literal[
 class Crc16(Protocol):
     """``crc16_arc(data, value=0)``: the CRC-16/ARC of ``data``, going on from
     ``value``."""
+
+    def __call__(
+        self, data: bytes | bytearray | memoryview, value: int = 0, /
+    ) -> int: ...
+
+
+class Crc32c(Protocol):
+    """``crc32c(data, value=0)``: the CRC-32C (Castagnoli) of ``data``, going on from
+    ``value``, as ``zlib.crc32`` does."""
 
     def __call__(
         self, data: bytes | bytearray | memoryview, value: int = 0, /

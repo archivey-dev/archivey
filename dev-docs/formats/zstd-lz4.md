@@ -111,12 +111,12 @@ read: §5). A frame that ends early is `TruncatedError`; a
 
 **Legacy LZ4.** `lz4.frame` does not read the legacy stream, so a stream that starts with
 its magic decodes block by block with `lz4.block` instead
-(`Lz4LegacyDecompressor` in `internal/streams/codecs/lz4_codec.py`); the first four
-bytes of each stream pick the decoder, so legacy and modern streams can follow each
-other in one file, as the `lz4` command allows. Each block was compressed on its own
-from at most 8 MiB, so it decodes into an 8 MiB buffer and nothing carries between
-blocks. The stream has no end mark: it ends where the input does, at a zero size (zeros
-after it are padding), or at a size no writer could produce (over
+(`Lz4LegacyDecompressor` in `lz4_codec.py` of `packages/archivey-compressors`); the
+first four bytes of each stream pick the decoder, so legacy and modern streams can
+follow each other in one file, as the `lz4` command allows. Each block was compressed on
+its own from at most 8 MiB, so it decodes into an 8 MiB buffer and nothing carries
+between blocks. The stream has no end mark: it ends where the input does, at a zero size
+(zeros after it are padding), or at a size no writer could produce (over
 `LZ4_COMPRESSBOUND(8 MiB)`, 8 421 520 bytes), which is how the `lz4`
 command finds the next frame. Whatever follows is the next stream or trailing data. A
 block that fails to decode, or decodes to more than 8 MiB, is `CorruptionError`; input
@@ -150,6 +150,9 @@ more than one block, so a decode can start at any of them. A frame's blocks are 
 points, even when the frame marks them independent (the `lz4` command's default): a
 decode that starts inside a frame could not check its xxHash32 checksums, which only
 `lz4.frame` checks. So a backward seek in a one-frame file decodes again from the start.
+That is cheap enough to leave: a 27 MB `lz4.frame` file of base64 text decoded at about
+500 MB/s through `open_archive` (2026-11-18, cloud container), so going back 1 GB costs
+about 2 s, and less for data that compresses better.
 A ZIP zstd member is read as a `.zst` file is, with the same seek points and table.
 
 **Salvage: the frames after a damaged one** (`ArchiveyConfig(salvage=SalvageLimits())`,
@@ -159,9 +162,12 @@ the seek table when there is one, and else from a search for the magic with a cl
 reserved bit; it is decoded to its last block, and its XXH64 is checked when it has one.
 A frame with no checksum passes when it decodes, so its segment is listed as `UNLOCKED`
 or `LENGTH`, not `CHECKSUM`. The seek table has no checksum either: a segment's decoded
-offset is known only when the table and the header of every lost frame agree on that
-frame's size. zstd hands bytes out before the checksum, so a TAR, CPIO or ar walk over a
-damaged `.zst` searches for its next header at every byte.
+offset is known at once only when the table and the header of every lost frame agree on
+that frame's size. Any other stored size (the table alone, a frame's own content size)
+is a hint, which a TAR, CPIO or ar walk takes only when the header it expected next
+stands where the hint puts it and another follows it (`SalvageSegments.confirm_hint`).
+zstd hands bytes out before the checksum, so a TAR, CPIO or ar walk over a damaged
+`.zst` searches for its next header at every byte.
 
 **Salvage in an LZ4 frame** (`streams/codecs/lz4_segments.py`). The next frame is found
 by its magic, version and header checksum byte. When a frame's blocks are independent,
@@ -309,7 +315,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
   `size` for most files. Tracked internally.
 - **Frame index without a seek table.** A multi-frame file with no seek table (`pzstd`)
   gets its frame points only as a forward read reaches them. Walking the frame and block
-  headers would find them without decoding.
+  headers would find them without decoding. Not planned: it helps only multi-frame
+  files.
 
 ## 8. Verify
 
@@ -343,11 +350,9 @@ formats; `tests/streams_util.py::make_seekable_zstd` adds a seek table. `zstd`, 
 - Decisions: [ADR 0009](../decisions/0009-zstd-stdlib-backports.md) ·
   [ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md) ·
   [`library-analysis.md`](../library-analysis.md) §zstd, §lz4
-- Code: `internal/streams/codecs/zstd_codec.py` (`ZstdCodec`), `lz4_codec.py`
-  (`Lz4Handler`, public names only) · `internal/streams/codecs/skippable_frames.py` ·
-  `internal/streams/codecs/zstd_framing.py` ·
-  `internal/streams/codecs/zstd_seek_table.py` · `internal/streams/codecs/lz4_worker.py`
-  · `internal/streams/codecs/mozlz4_codec.py` ·
-  `internal/streams/codecs/mozlz4_worker.py`
+- Code: `internal/streams/codecs/zstd_codec.py` (`ZstdCodec`),
+  `skippable_frames.py`, `zstd_framing.py` and `zstd_seek_table.py` beside it; in
+  `packages/archivey-compressors/src/archivey_compressors/`, `lz4_codec.py`
+  (`Lz4Handler`), `lz4_worker.py`, `mozlz4_codec.py` and `mozlz4_worker.py`
 - Handbook: [`single-file.md`](single-file.md) · [`zip.md`](zip.md) (zstd method) ·
   [`7z.md`](7z.md) (LZ4 coder) · [`tar.md`](tar.md)

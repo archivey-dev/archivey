@@ -23,8 +23,9 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     PackageNotInstalledError,
+    PluginError,
 )
-from archivey.formats import CodecCall, ProbeContext
+from archivey.formats import CodecCall, ProbeContext, StoredMetadata
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
 from archivey.internal.detection_workspace import (
@@ -40,7 +41,13 @@ from archivey.internal.excluded_libraries import (
     bars_provider,
     is_excluded_module,
 )
-from archivey.internal.format_adapter import check_requires, prefix_probe
+from archivey.internal.format_adapter import (
+    check_requires,
+    load_probe,
+    prefix_probe,
+    source_errors_out,
+    source_read,
+)
 from archivey.internal.format_args import (
     PAIR_SPELLED_CONTAINERS,
     add_plugin_spellings,
@@ -50,7 +57,8 @@ from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget, module_installed
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
-from archivey.internal.providers import check_new_provider
+from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
+from archivey.internal.providers import CORE_PROVIDER, check_new_provider
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams import decompressor_stream
@@ -58,6 +66,7 @@ from archivey.internal.streams.codecs.base import (
     Codec,
     CodecId,
     CodecParams,
+    CodecSource,
     ForwardProbeSample,
     MetadataContext,
     ProbeChargeDecode,
@@ -80,6 +89,9 @@ from archivey.internal.streams.codecs.registry import (
     add_stream_codec,
     replace_stream_codec,
     stream_codecs,
+)
+from archivey.internal.streams.codecs.skippable_frames import (
+    magic_behind_skippable_frames,
 )
 from archivey.internal.streams.codecs.xz_decoder import (
     XzStreamDecompressor,
@@ -111,6 +123,7 @@ if TYPE_CHECKING:
     from archivey.internal.discovery import PluginPackage
     from archivey.internal.format_table import HandlerCodecEntry
     from archivey.internal.registry import BackendRegistry
+    from archivey.internal.streams.codecs.codec_hints import CodecHint
 
 
 class PluginCodec(StreamCodec):
@@ -230,6 +243,10 @@ class PluginCodec(StreamCodec):
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
+        if isinstance(exc, PluginError):
+            # Not the archive's fault, whatever the handler maps.
+            _name_codec_error(exc, self.handler)
+            return None
         return self.handler.translate_exception(exc)
 
     @override
@@ -363,7 +380,7 @@ def handler_seek_points(
     if blocks is _INDEX_FAILED:
         return [], None
     if not isinstance(blocks, Iterator):
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"{codec_name}: seek_index() must be a generator of BlockStart, not "
             + type(blocks).__name__
         )
@@ -391,7 +408,7 @@ def handler_seek_points(
             else:
                 charge = weight
         if problem is not None:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{codec_name}: seek_index() gave a bad block: {problem}"
             )
         last = (block.input_offset, block.output_offset)
@@ -404,11 +421,11 @@ def handler_seek_points(
     if size is not None and (
         isinstance(size, bool) or not isinstance(size, int) or size < 0
     ):
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"{codec_name}: seek_index() returned a bad size: {size!r}"
         )
     if size is not None and last is not None and last[1] > size:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"{codec_name}: seek_index() gave a block past its size"
         )
     if held is not None:
@@ -467,6 +484,9 @@ def _call_index_hook(
             return next(blocks)
         except StopIteration as stop:
             return _IndexEnd(stop.value)
+    except PluginError as exc:
+        _name_codec_error(exc, handler)
+        raise
     except Exception as exc:
         error = (
             exc if isinstance(exc, ArchiveyError) else handler.translate_exception(exc)
@@ -520,12 +540,22 @@ def apply_stored_metadata(
     head = ctx.peek_header(handler.metadata_head)
     try:
         record = handler.stored_metadata(head)
+    except PluginError as exc:
+        _name_codec_error(exc, handler)
+        raise
     except Exception as exc:
         if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
             return
         raise
     if record is None:
         return
+    if not isinstance(record, StoredMetadata):
+        error = codec_plugin_error(
+            "stored_metadata() must return a StoredMetadata or None, not "
+            + type(record).__name__
+        )
+        _name_codec_error(error, handler)
+        raise error
     if record.name is not None and record.name_key is not None:
         try:
             # surrogateescape keeps stray bytes; a multi-byte encoding can still
@@ -571,7 +601,13 @@ class LeasedDecompressor:
             self.block_starts = block_starts
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
-        return self._plugin.decompress(data, max_length)
+        out = self._plugin.decompress(data, max_length)
+        if not isinstance(out, (bytes, bytearray, memoryview)):
+            # ``None`` would read as no output, and end as a truncated archive.
+            raise codec_plugin_error(
+                f"decompress() must return bytes, not {type(out).__name__}"
+            )
+        return out
 
     # The flags the stream reads after every call, as properties: a miss that falls
     # through to ``__getattr__`` costs several times more.
@@ -686,6 +722,11 @@ class HandlerCalls:
             )
         try:
             decompressor = self._handler.decompressor(call)
+            if not callable(getattr(decompressor, "decompress", None)):
+                raise codec_plugin_error(
+                    "decompressor() must return an object with a decompress() method, "
+                    f"not {type(decompressor).__name__}"
+                )
         except BaseException:
             # A traceback can keep what the handler made alive: give it back now.
             speedups.lease.release()
@@ -711,12 +752,29 @@ def _with_speedups(
     return copy
 
 
+def _name_codec_error(error: PluginError, handler: CodecHandler) -> None:
+    """Name ``handler`` on ``error``. A method's handler has no stream format to look
+    its package up by: the codec that loaded it knows the package."""
+    stream: StreamFormat | None = getattr(handler, "stream_format", None)
+    if stream is not None:
+        provider = get_registry().provider_of(stream)
+    else:
+        provider = next(
+            (
+                c.package
+                for c in stream_codecs()
+                if isinstance(c, PackagedCodec) and c._loaded is handler
+            ),
+            CORE_PROVIDER,
+        )
+    name_plugin_error(error, handler, provider, codec=True)
+
+
 def handler_decompressor(
     handler: CodecHandler, params: CodecParams, config: StreamConfig, label: str
 ) -> Decompressor:
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
-    the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
-    own table (``codecs/core_handler.py``). ``label`` is the stream's name, what
+    the speedups it takes. ``label`` is the stream's name, what
     ``backends_used`` says a speed-up was used for."""
     return HandlerCalls(handler, params, config, label).decompressor()
 
@@ -765,7 +823,7 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
     call's lease so the stream gives back a decoder child
     it holds when it releases the handler's decompressor."""
     if stream_format is not StreamFormat.XZ:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"CodecCall.core_decompressor() serves StreamFormat.XZ only, not "
             f"{stream_format!r}"
         )
@@ -856,7 +914,7 @@ def _bytes_at(
     and the prefix is not the whole source. Short or empty at EOF.
     """
     if offset < 0 or length < 0:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"ProbeContext reads need a non-negative offset and length, not "
             f"{offset} and {length}"
         )
@@ -882,6 +940,7 @@ def probe_context(
     charge_decode: ProbeChargeDecode | None,
     isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
+    excluded: LibrariesOff,
 ) -> ProbeContext:
     """The :class:`~archivey.formats.ProbeContext` for one call of ``codec``'s probe
     on ``prefix``, from what detection hands :meth:`StreamCodec.content_probe`."""
@@ -911,10 +970,11 @@ def probe_context(
                     source_length=source_length,
                     isolation=isolation,
                     decoder_limits=decoder_limits,
+                    excluded=excluded,
                 )
             return window
         if isinstance(end, bool) or not isinstance(end, int) or end < 0:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"ProbeContext.decodes() takes a non-negative end, not {end!r}"
             )
         if source_length is not None and end > source_length:
@@ -932,6 +992,7 @@ def probe_context(
             charge_decode=charge_decode,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
 
     return _DetectionProbeContext(source_length, read, read_available, decodes)
@@ -948,6 +1009,7 @@ def _decodes_to(
     charge_decode: ProbeChargeDecode | None,
     isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
+    excluded: LibrariesOff,
 ) -> bool | None:
     """``ProbeContext.decodes(end)``: whether the source's first ``end`` bytes decode
     as ``codec``, the stream free to run past them; ``None`` when the budget or the
@@ -971,6 +1033,7 @@ def _decodes_to(
                 out_budget=end,
                 isolation=isolation,
                 decoder_limits=decoder_limits,
+                excluded=excluded,
             )
     if charge_decode is None:
         if end > PROBE_DECODE_MAX_END:
@@ -988,6 +1051,7 @@ def _decodes_to(
         sample_bytes=len(data),
         isolation=isolation,
         decoder_limits=decoder_limits,
+        excluded=excluded,
     )
 
 
@@ -999,7 +1063,8 @@ def handler_content_probe(
     A format plugin's probe wrapper (``format_adapter.prefix_probe``) does the work:
     one that raises or answers no verdict is no match, logged. A probe without a
     ``context`` parameter gets the peeked prefix only; one with it gets a
-    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`).
+    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`), whose decodes
+    use none of the packages in ``excluded``.
     """
     # Called with ``context=`` too, which ``ContentProbe`` (the registry's shape)
     # does not name.
@@ -1015,9 +1080,17 @@ def handler_content_probe(
         charge_decode: ProbeChargeDecode | None = None,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> DetectionConfidence:
         if not with_context:
             return check(prefix)
+        if isinstance(read_at, ProbeReadAccess):
+            read_at = ProbeReadAccess(
+                source_read(read_at.read_at),
+                None if read_at.available is None else source_read(read_at.available),
+            )
+        elif read_at is not None:
+            read_at = source_read(read_at)
         context = probe_context(
             self,
             prefix,
@@ -1026,8 +1099,10 @@ def handler_content_probe(
             charge_decode=charge_decode,
             isolation=isolation,
             decoder_limits=decoder_limits,
+            excluded=excluded,
         )
-        return check(prefix, context=context)
+        with source_errors_out():
+            return check(prefix, context=context)
 
     return content_probe
 
@@ -1220,12 +1295,14 @@ class PackagedCodec(PluginCodec):
     (:attr:`entry`), or without one the place archivey keeps for :attr:`package`
     (``CodecEntry.package``): then it reads as not installed. The package's code runs at
     the first decode or probe, which the call's policy has allowed by then.
-    :func:`packaged_codec` makes one subclass per entry."""
+    :attr:`hint` is what archivey knows in code of a codec its own packages decode
+    (``codec_hints``). :func:`packaged_codec` makes one subclass per entry."""
 
     name: ClassVar[StreamFormat | CompressionAlgorithm]
     package: ClassVar[str]
     entry: ClassVar[HandlerCodecEntry | None] = None
     files: ClassVar[PluginPackage | None] = None
+    hint: ClassVar[CodecHint | None] = None
     _loaded: CodecHandler | None = None
 
     @property
@@ -1285,12 +1362,91 @@ class PackagedCodec(PluginCodec):
         return None if self.entry is None else self.entry.install_hint
 
     @override
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        uses = super().backend_uses(config)
+        if self.requirement is None:
+            return uses
+        codec = tuple(use for use in uses if use[0] == "codec")
+        if self._speedup_runs(
+            config.excluded_libraries,
+            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
+        ):
+            # ``CodecCall.speedup`` records archivey-speedups itself.
+            return codec
+        # The library by the name archivey has for it, not the module's.
+        return codec + StreamCodec.backend_uses(self, config)
+
+    def _speedup_runs(self, excluded: LibrariesOff, *, isolated: bool) -> bool:
+        """Whether archivey-speedups decodes this in place of the library in
+        ``requirement`` (``CodecHint.speedup_runs``)."""
+        runs = None if self.hint is None else self.hint.speedup_runs
+        return (
+            runs is not None
+            and self.entry is not None
+            and not bars_provider(self.package, excluded)
+            and runs(excluded, isolated=isolated)
+        )
+
+    @override
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
+        # Whether the installed archivey-speedups has the decoder, wherever it would
+        # run; ``open`` checks that it can run there.
+        return super().available(excluded) or self._speedup_runs(
+            excluded, isolated=False
+        )
+
+    @override
+    def open(
+        self, source: CodecSource, params: CodecParams, config: StreamConfig
+    ) -> BinaryIO:
+        excluded = config.excluded_libraries
+        if (
+            config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+            and not super().available(excluded)
+            and self._speedup_runs(excluded, isolated=False)
+            and not self._speedup_runs(excluded, isolated=True)
+        ):
+            # Only a decoder child is missing, and the library would need one too.
+            from archivey.internal.kernels.child import no_child_error
+
+            raise no_child_error(self.stream_name)
+        return super().open(source, params, config)
+
+    @override
+    def missing_speedups(
+        self, excluded: LibrariesOff, config: ArchiveyConfig
+    ) -> tuple[MissingComponent, ...]:
+        if self.hint is not None and self.hint.missing_speedups is not None:
+            return self.hint.missing_speedups(excluded)
+        return super().missing_speedups(excluded, config)
+
+    @override
     def excluded_by(self, excluded: LibrariesOff) -> bool:
-        return bars_provider(self.package, excluded) or super().excluded_by(excluded)
+        if bars_provider(self.package, excluded):
+            return True
+        if self.requirement is not None:
+            return StreamCodec.excluded_by(self, excluded)
+        return super().excluded_by(excluded)
 
     @override
     def _backend_present(self) -> bool:
-        return self.entry is not None and super()._backend_present()
+        if self.entry is None:
+            return False
+        if self.hint is not None and self.hint.present is not None:
+            return self.hint.present()
+        return super()._backend_present()
+
+    @override
+    def _library_loads(self, config: StreamConfig) -> bool:
+        if self.hint is None or self.hint.loads is None:
+            return True
+        isolated = config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+        excluded = config.excluded_libraries
+        if self._speedup_runs(excluded, isolated=isolated):
+            return True
+        return self.hint.loads(isolated)
 
     @override
     def _has_module(self, name: str) -> bool:
@@ -1309,12 +1465,25 @@ class PackagedCodec(PluginCodec):
                 reason="ArchiveyConfig.formats turns it off (providers= does not list "
                 "it)",
             )
+        library = (
+            StreamCodec.requirement_under(self, excluded)
+            if self.requirement is not None
+            else None
+        )
         if self.entry is None:
             from archivey.internal.autoload import missing_package
 
+            if library is not None and library.reason:
+                # The library is barred, or unusable on this interpreter: installing
+                # the package, or both, would not help.
+                return library
             missing = missing_package(self.package, self.name)
+            both = self.hint.install_both if self.hint is not None else None
+            if both and missing.install_hint == f"pip install {self.package}":
+                # One command brings the package and the library it decodes with.
+                missing = replace(missing, install_hint=both)
             return replace(missing, unlocks=(self.stream_name,))
-        return super().requirement_under(excluded)
+        return library or super().requirement_under(excluded)
 
 
 def _of_handler(flag: str) -> object:
@@ -1335,9 +1504,11 @@ def packaged_codec(
     files: PluginPackage | None = None,
     extensions: tuple[str, ...] = (),
     magic: tuple[tuple[int, bytes], ...] = (),
+    hint: CodecHint | None = None,
 ) -> PackagedCodec:
     """The registry's codec for ``name``, which ``package`` decodes. ``extensions`` and
-    ``magic`` are what detection goes by."""
+    ``magic`` are what detection goes by, with ``hint`` what archivey knows of a codec
+    of its own packages."""
     stream = name if isinstance(name, StreamFormat) else None
     signatures: tuple[MagicSignature, ...] = ()
     if stream is not None:
@@ -1370,29 +1541,58 @@ def packaged_codec(
         if entry.probe is not None:
             assert files is not None
             attrs["content_probe"] = _lazy_content_probe(entry.probe, files.load)
+    if hint is not None:
+        attrs |= {
+            "hint": hint,
+            "requirement": hint.requirement,
+            # As archivey knows them, so a listing runs none of the package's code.
+            "checks_content": hint.checks_content,
+            "checks_frames": hint.checks_frames,
+        }
+        if hint.codec_name is not None:
+            attrs["codec_name"] = hint.codec_name
+        if hint.script_payload_check is not None:
+            attrs["script_payload_check"] = staticmethod(hint.script_payload_check)
+        if hint.skippable_frames:
+            starts = tuple(data for offset, data in magic if offset == 0)
+            attrs["magic_behind_prefix"] = lambda self, prefix: (
+                magic_behind_skippable_frames(prefix, starts)
+            )
     return type(f"{name.value}Codec", (PackagedCodec,), attrs)()
 
 
 def _lazy_content_probe(
     path: str, load: Callable[[str], object]
 ) -> Callable[..., DetectionConfidence]:
-    """:func:`handler_content_probe` for a probe that is imported at its first call."""
+    """:func:`handler_content_probe` for a probe that is imported at its first call. An
+    import that fails is no match, logged as a probe that raises is, and the next call
+    tries again. While a library the codec needs is missing, the probe is no match and
+    nothing of the package runs."""
     made: list[Callable[..., DetectionConfidence]] = []
 
+    def import_probe(prefix: bytes) -> DetectionConfidence:
+        probe = cast("Callable[..., DetectionConfidence]", load_probe(path, load))
+        made.append(handler_content_probe(probe))
+        return DetectionConfidence.REJECTED
+
+    import_probe.__name__ = import_probe.__qualname__ = f"lazy {path}"
+    # One for all the attempts, so that only the first failure is logged as a warning.
+    importing = prefix_probe(import_probe)
+
     def content_probe(
-        self: StreamCodec, prefix: bytes, **kwargs: Any
+        self: StreamCodec,
+        prefix: bytes,
+        *,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
+        **kwargs: Any,
     ) -> DetectionConfidence:
+        if not self.available(excluded):
+            return DetectionConfidence.REJECTED
         if not made:
-            try:
-                probe = cast("Callable[..., DetectionConfidence]", load(path))
-            except Exception as exc:  # noqa: BLE001 - as a probe that raises
-                failed = exc
-
-                def probe(prefix: bytes) -> DetectionConfidence:
-                    raise failed
-
-            made.append(handler_content_probe(probe))
-        return made[0](self, prefix, **kwargs)
+            importing(prefix)
+        if not made:
+            return DetectionConfidence.REJECTED
+        return made[0](self, prefix, excluded=excluded, **kwargs)
 
     return content_probe
 
@@ -1469,10 +1669,23 @@ def register_codec_hint(
     (``format_table.CodecEntry.package``), as ``format_adapter.register_hint`` does for
     a format: a file compressed with it is recognised, and a member whose method it is
     lists, on every install."""
+    from archivey.internal.format_table import CORE_CODECS
+    from archivey.internal.streams.codecs.codec_hints import CODEC_HINTS
+
     name = stream if stream is not None else method
     assert name is not None, codec
+    order = [row.codec for row in CORE_CODECS]
     add_stream_codec(
-        packaged_codec(name, package, codec=codec, extensions=extensions, magic=magic)
+        packaged_codec(
+            name,
+            package,
+            codec=codec,
+            extensions=extensions,
+            magic=magic,
+            hint=CODEC_HINTS.get(codec),
+        ),
+        # Detection asks the codecs in the order of archivey's table, whoever has them.
+        before=frozenset(order[order.index(codec) + 1 :]),
     )
     registry.hint_codec(name, package, method)
     registry.codecs_changed()
@@ -1567,6 +1780,7 @@ def _fill_codec_hint(
             files=package,
             extensions=kept.extension_aliases,
             magic=magic,
+            hint=kept.hint,
         )
     )
     unknown = [

@@ -28,6 +28,7 @@ from archivey import (
     open_stream,
 )
 from archivey.config import ProcessIsolation
+from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
     Magic,
@@ -41,7 +42,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs import deps
 from archivey.speedups import SpeedupName
 from archivey.types import OptionalLibrary
-from tests.conftest import importorskip
+from tests.conftest import importorskip, requires
 from tests.test_codec_api import TOY, ToyDecompressor, ToyHandler
 from tests.test_format_api import ToyHandler as ToyaHandler, ToyReader, build_toya
 
@@ -122,7 +123,7 @@ def test_a_codec_gets_a_kernel_only_when_it_can_run(
 
 def test_an_unknown_kernel_name_is_a_usage_error() -> None:
     call = CodecCall()
-    with pytest.raises(ArchiveyUsageError, match="'bcj2'"):
+    with pytest.raises(PluginError, match="'bcj2'"):
         # A name that is not a kernel, on purpose.
         call.speedup("bcj2")  # pyrefly: ignore[no-matching-overload]  # ty: ignore[no-matching-overload]
 
@@ -370,18 +371,19 @@ def test_a_reader_whose_open_fails_gives_back_its_children(
         assert [c.closed for c in _FakeChild.made] == [1]
 
 
-def test_crc16_runs_in_process_when_no_decoder_child_can_run(
+def test_a_crc_runs_in_process_when_no_decoder_child_can_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A checksum runs in this process under every isolation setting, so
-    ``"crc16_arc"`` is handed out under ``NATIVE_DECODERS`` while the decoders,
-    with no decoder child to run them, are not."""
+    ``"crc16_arc"`` and ``"crc32c"`` are handed out under ``NATIVE_DECODERS`` while the
+    decoders, with no decoder child to run them, are not."""
 
     def crc(data: bytes, value: int = 0, /) -> int:
         return value
 
     monkeypatch.setattr(kernels, "kernels", lambda name, excluded: True)
     monkeypatch.setattr(kernels, "crc16_arc", lambda excluded: crc)
+    monkeypatch.setattr(kernels, "crc32c", lambda excluded: crc)
     monkeypatch.setattr(kernels, "decoding_kernels", lambda *a, **k: None)
     with registration_scope():
         register_codec(_AskingToyHandler)
@@ -394,6 +396,7 @@ def test_crc16_runs_in_process_when_no_decoder_child_can_run(
             assert stream.read() == b"hello"
     for asked in (_AskingReader.asked, _AskingToyHandler.asked):
         assert asked.pop("crc16_arc") is crc
+        assert asked.pop("crc32c") is crc
         assert set(asked.values()) == {None}
 
 
@@ -484,11 +487,12 @@ class _DotZHandler(ToyHandler):
     checks_content = False
 
     def decompressor(self, call: CodecCall) -> _LzwCodecDecompressor:  # type: ignore[override]
-        from archivey.internal.streams.codecs import unix_compress_decoder as twin
+        from archivey_legacy_formats import unix_compress_decoder as twin
 
         return _LzwCodecDecompressor(call.speedup("lzw") or twin.Decompressor)
 
 
+@requires("archivey_legacy_formats")
 def test_the_guides_lzw_adapter_reads_a_whole_stream() -> None:
     with registration_scope():
         register_codec(_DotZHandler)
@@ -604,6 +608,7 @@ def test_a_failed_setup_closes_its_source_when_the_decoder_close_fails() -> None
     assert closed == ["decoder", "source"]
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("cut", [2, len(_DOT_Z) - 1], ids=["header", "last-code"])
 def test_the_guides_lzw_adapter_reports_a_truncated_stream(cut: int) -> None:
     with registration_scope():
@@ -615,6 +620,7 @@ def test_the_guides_lzw_adapter_reports_a_truncated_stream(cut: int) -> None:
             stream.read()
 
 
+@requires("archivey_legacy_formats")
 def test_the_guides_lzw_adapter_keeps_the_output_before_a_truncation() -> None:
     with registration_scope():
         register_codec(_DotZHandler)
@@ -835,17 +841,19 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
     assert [c.closed for c in _FakeChild.made] == [1, 1]
 
 
+@requires("archivey_legacy_formats")
 def test_the_stateful_speedups_and_their_twins_have_close() -> None:
-    from archivey.internal.kernels.python import lzx as lzx_twin
-    from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
+    from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+
     from archivey.speedups import LzwDecompressor, LzxDecompressor
 
     assert "close" in LzwDecompressor.__dict__
     assert "close" in LzxDecompressor.__dict__
-    # A plugin's own twin needs no child, so its close does nothing.
-    for twin in (lzw_twin.Decompressor(), lzx_twin.Decompressor(16, output_size=1)):
-        twin.close()
-        twin.close()
+    # A plugin's own twin needs no child, so its close does nothing. (LZX's is in
+    # the package that reads CAB, whose tests close it.)
+    twin = lzw_twin.Decompressor()
+    twin.close()
+    twin.close()
 
 
 @_ISOLATION

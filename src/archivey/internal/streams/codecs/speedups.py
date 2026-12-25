@@ -66,11 +66,6 @@ def crc32c_speedup() -> MissingComponent:
     )
 
 
-def cramjam_speedup() -> MissingComponent:
-    """cramjam: native Snappy block decoding, used when compress-utils is not."""
-    return MissingComponent(OptionalLibrary.CRAMJAM, "pip install cramjam", ("snappy",))
-
-
 def crc32c_fallback_speedup() -> MissingComponent:
     """crc32c: a native CRC-32C for Snappy chunks, used when google-crc32c is not."""
     return MissingComponent(
@@ -81,8 +76,8 @@ def crc32c_fallback_speedup() -> MissingComponent:
 def missing_snappy_native(
     excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
-    """Snappy's two jobs, each faster with either of two packages: the raw-block
-    decoder and the CRC-32C. Without them both run in Python."""
+    """Snappy's two jobs: the raw-block decoder, faster with compress-utils, and the
+    CRC-32C, faster with either of two packages. Without them both run in Python."""
     libraries = deps.snappy_libraries
     return missing_speedup(
         (
@@ -90,7 +85,6 @@ def missing_snappy_native(
                 compress_utils_speedup("snappy"),
                 libraries[OptionalLibrary.COMPRESS_UTILS],
             ),
-            (cramjam_speedup(), libraries[OptionalLibrary.CRAMJAM]),
         ),
         excluded,
     ) + missing_speedup(
@@ -104,7 +98,7 @@ def missing_snappy_native(
 
 def accelerator_used(mode: AcceleratorMode, config: ArchiveyConfig) -> bool:
     """Whether ``config`` would ever decode through rapidgzip with ``mode`` (its
-    resolved ``use_rapidgzip`` or ``use_indexed_bzip2``), were it installed: not under ``OFF``,
+    ``use_rapidgzip``), were it installed: not under ``OFF``,
     and not under ``ProcessIsolation.NONE``, since rapidgzip runs only in a child."""
     return (
         mode is not AcceleratorMode.OFF
@@ -117,10 +111,9 @@ def missing_rapidgzip(
     mode: AcceleratorMode,
     config: ArchiveyConfig,
 ) -> tuple[MissingComponent, ...]:
-    """rapidgzip, for the deflate family and bzip2 (``mode`` = ``use_rapidgzip``, or for
-    bzip2 the deprecated ``use_indexed_bzip2`` while it is set). It decodes large data
-    in parallel, in a child process, so a config that never starts one has nothing to
-    gain from it."""
+    """rapidgzip, for the deflate family and bzip2 (``mode`` = ``use_rapidgzip``). It
+    decodes large data in parallel, in a child process, so a config that never starts
+    one has nothing to gain from it."""
     if not accelerator_used(mode, config):
         return ()
     return missing_speedup(((rapidgzip_speedup(), deps.rapidgzip),), excluded)
@@ -141,8 +134,8 @@ def missing_speedup(
     excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
     """One job's speed-up: ``()`` when any package in ``options`` is installed and
-    left on by ``excluded``. Any one is enough: Snappy decodes blocks with
-    compress-utils or cramjam. Looks each package up without importing it.
+    left on by ``excluded``. Any one is enough: Snappy's CRC-32C comes
+    from google-crc32c or crc32c. Looks each package up without importing it.
 
     Otherwise the first package ``excluded`` leaves on is reported, with its install
     hint: installing it would help. When ``excluded`` turns every one off, the first

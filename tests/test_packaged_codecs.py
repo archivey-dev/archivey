@@ -4,15 +4,20 @@ their own (``CodecEntry.package``)."""
 
 from __future__ import annotations
 
+import builtins
 import bz2
+import importlib
 import io
 import json
+import ntpath
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import zipimport
 from collections.abc import Iterator, Mapping
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 
 import pytest
@@ -36,6 +41,7 @@ from archivey import (
 from archivey.cli.version_report import _provider_lines
 from archivey.config import ProcessIsolation
 from archivey.core import list_known_formats, list_supported_formats
+from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -46,13 +52,14 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal import autoload, discovery
-from archivey.internal.codec_adapter import register_codec_hint
+from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.registry import get_registry
-from archivey.internal.streams.codecs import registry as codec_registry
+from archivey.internal.streams.codecs import decoder_worker, registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
+from tests.conftest import requires
 from tests.plugin_packages import RAN, RECORD_RUN, install, zoo_package
 from tests.zip_legacy_build import build_zip, shrink_entry
 
@@ -126,7 +133,7 @@ name = "shrink"
 handler = "toz_plugin.shrink:Shrink"
 """
 METHOD = """
-from archivey.internal.streams.codecs.zip_legacy_codec import ShrinkHandler
+from archivey_legacy_formats.zip_methods import ShrinkHandler
 
 
 class Shrink(ShrinkHandler):
@@ -186,6 +193,8 @@ def _vacate(codec: Codec) -> None:
     codec_registry._STREAM_CODECS.remove(held)
     if held.stream_format is not None:
         del codec_registry._BY_STREAM_FORMAT[held.stream_format]
+    if isinstance(held, PackagedCodec):
+        del get_registry()._hinted_codecs[held.name]
 
 
 @pytest.fixture
@@ -211,7 +220,7 @@ def method_hint(site: Path) -> None:
         Codec.SHRINK,
         OWNER,
         stream=None,
-        method=CompressionAlgorithm.SHRINK,
+        method=CompressionAlgorithm("shrink"),
     )
 
 
@@ -336,6 +345,56 @@ def is_toz(prefix):
         detect_format(io.BytesIO(toz(TEXT)), config=barred)
 
 
+PROBE = """
+import toz_condition
+from archivey.formats import DetectionConfidence
+
+
+def is_toz(prefix):
+    return DetectionConfidence.PROBABLE
+"""
+PROBE_MANIFEST = MANIFEST.replace(
+    'signatures = [{ offset = 0, hex = "544f5a0001" }]',
+    'probe = "toz_plugin.probe:is_toz"',
+)
+
+
+def _named(name: str) -> io.BytesIO:
+    source = io.BytesIO(toz(TEXT))
+    source.name = name
+    return source
+
+
+def test_a_probe_that_did_not_import_is_tried_again(
+    site: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _install(site, _package(PROBE_MANIFEST, more={"toz_plugin/probe.py": PROBE}))
+    for error in ("RuntimeError", "OSError"):
+        (site / "toz_condition.py").write_text(f"raise {error}('not now')")
+        importlib.invalidate_caches()
+        assert detect_format(_named("x.tzz")).detected_by == "extension"
+    levels = [r.levelname for r in caplog.records if "toz_plugin.probe" in r.message]
+    assert levels.count("WARNING") == 1
+    # Another size, so that no compiled file of the first is taken for it.
+    (site / "toz_condition.py").write_text("")
+    importlib.invalidate_caches()
+    assert detect_format(_named("x.tzz")).detected_by == "content_probe"
+
+
+def test_a_probe_does_not_run_without_a_library_the_codec_needs(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(builtins, RAN, ran, raising=False)
+    manifest = PROBE_MANIFEST + 'requires = ["toz_condition"]\n'
+    _install(site, _package(manifest, more={"toz_plugin/probe.py": PROBE}))
+    found = detect_format(_named("x.tzz"))
+    assert (found.format, found.detected_by) == (TOZ, "extension")
+    with pytest.raises(PackageNotInstalledError, match="toz_condition"):
+        open_archive(_named("x.tzz"))
+    assert ran == []
+
+
 NATIVE = """
 import bz2
 import os
@@ -400,6 +459,34 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
     made = [line.split() for line in pids.read_text().splitlines()]
     assert {name for _, name in made} == {"toz_plugin.native"}
     assert {int(pid) != os.getpid() for pid, _ in made} == {child}
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own-file", "another-file"])
+def test_a_worker_module_in_a_zip_is_found_with_mixed_separators(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """On Windows, Python 3.11 gives the file as ``bundle.zip/toz_plugin\\native.py``."""
+    name = "native" if own else "other"
+    spec = ModuleSpec("toz_plugin.native", None)
+    spec.origin = rf"C:\bundle.zip\toz_plugin\{name}.py"
+    folders: list[str] = []
+
+    class Importer:
+        def __init__(self, folder: str) -> None:
+            folders.append(folder)
+
+        def find_spec(self, module_name: str) -> ModuleSpec:
+            assert module_name == spec.name
+            return spec
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "path", ntpath)
+        patch.setattr(zipimport, "zipimporter", Importer)
+        found = decoder_worker._spec_in_zip(
+            spec.name, r"C:\bundle.zip/toz_plugin\native.py"
+        )
+    assert folders == [r"C:\bundle.zip/toz_plugin"]
+    assert found is (spec if own else None)
 
 
 def test_a_worker_module_the_package_does_not_list_is_refused(site: Path) -> None:
@@ -646,16 +733,17 @@ def test_a_method_without_its_package_lists_and_is_refused(site: Path) -> None:
     with open_archive(_zip()) as archive:
         (member,) = archive
         assert member.name == "a.txt"
-        assert member.compression[0].algo is CompressionAlgorithm.SHRINK
+        assert member.compression[0].algo == CompressionAlgorithm("shrink")
         with pytest.raises(PackageNotInstalledError, match="pip install archivey-toz"):
             archive.read(member)
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.usefixtures("method_hint")
 def test_the_package_s_method_decodes_the_members(site: Path) -> None:
     info = _install(site, _package(METHOD_MANIFEST))
     assert (info.status, info.formats) == (ProviderStatus.LOADED, ())
-    assert info.methods == (CompressionAlgorithm.SHRINK,)
+    assert info.methods == (CompressionAlgorithm("shrink"),)
     assert any("shrink (method)" in line for line in _provider_lines([info]))
     with open_archive(_zip()) as archive:
         assert "toz_plugin" not in sys.modules
@@ -665,6 +753,33 @@ def test_the_package_s_method_decodes_the_members(site: Path) -> None:
         pytest.raises(UnsupportedFeatureError, match="providers= does not list"),
     ):
         archive.read("a.txt")
+
+
+def test_providers_changes_no_availability(site: Path) -> None:
+    # What an install can read, and whose code a call may run, are two questions. The
+    # formats include the containers whose members a package's codec may decode.
+    _install(site, _package())
+    assert TOZ in list_supported_formats()
+    barred = _policy(providers={"archivey"})
+    for fmt in list_known_formats():
+        assert format_availability(fmt, config=barred) == format_availability(fmt)
+    assert list_supported_formats(config=barred) == list_supported_formats()
+
+
+@requires("archivey_legacy_formats")
+@pytest.mark.usefixtures("method_hint")
+def test_a_bug_in_the_package_s_method_names_the_package(site: Path) -> None:
+    """A method's handler has no stream format to look its package up by."""
+    broken = """
+class Shrink(ShrinkHandler):
+    def decompressor(self, call):
+        return None
+"""
+    modules = {"toz_plugin/shrink.py": METHOD.partition("\n\n\n")[0] + "\n\n" + broken}
+    _install(site, _package(METHOD_MANIFEST, more=modules))
+    with open_archive(_zip()) as archive, pytest.raises(PluginError) as info:
+        archive.read("a.txt")
+    assert (info.value.plugin, info.value.provider) == ("Shrink", OWNER)
 
 
 @pytest.mark.usefixtures("method_hint")

@@ -79,6 +79,15 @@ catch-all for archive problems never hides a bug. The ones you're most likely to
 object raises `TypeError`, and asking for a member name the archive doesn't have raises `KeyError`,
 as a dictionary would.
 
+### Bugs in a plugin
+
+A format or codec plugin that breaks archivey's plugin interface raises
+`archivey.exceptions.PluginError`. The archive may be fine and so may your code, so it is
+neither an `ArchiveyError` nor an `ArchiveyUsageError`. Report it to the package that ships the
+plugin: the message ends with its name, which is also in `e.provider`, and `e.plugin` is the name
+of the plugin's class. An error in the plugin's own code, such as an `AttributeError`, reaches you
+as it is.
+
 ## Damaged archives
 
 `members()` raises if the archive is damaged partway through its list of members, and gives you
@@ -250,8 +259,8 @@ file's `verifiable` is `CHECKSUM` until a read finds one without a check, and th
 An encrypted member whose password was accepted only on a weak check, such as the one-byte check of
 old ZIP encryption, also depends on a read to the end. Its `stream.verified` stays `NONE` until its checksum
 matches. If you close its stream before the end, or seek past bytes without reading them, archivey
-logs `ENCRYPTED_MEMBER_UNVERIFIED`, since the bytes you read may come from a wrong password. WinZip
-AES members are the exception: their check holds across seeks.
+logs `ENCRYPTED_MEMBER_UNVERIFIED`, since the bytes you read may come from a wrong password.
+Encrypted ZIP members are the exception for seeks: their check holds across them.
 
 A 7z archive can compress several files together in one folder and store one checksum for the
 whole folder and none for each file. Each of those files has `verifiable` at `CHECKSUM`, but

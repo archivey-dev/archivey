@@ -39,6 +39,7 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.types import MemberType
+from tests.conftest import requires
 from tests.streams_util import (
     FailsOnce,
     NonSeekableBytesIO,
@@ -310,6 +311,7 @@ def _ar_header(name: str, size: int) -> bytes:
     return ("".join(fields) + "100644".ljust(8) + str(size).ljust(10)).encode() + b"`\n"
 
 
+@requires("archivey_package_formats")
 def test_a_seek_past_the_end_does_not_count_as_reached() -> None:
     # The second member claims ~10 GB, so the walk seeks far past the end to skip it.
     # Only bytes a read returned count: the target of that seek is not reached.
@@ -741,6 +743,7 @@ def _ar(members: list[tuple[str, bytes]]) -> bytes:
 _STORED_PLUGIN_FORMATS = {"a": _ar, "cpio": _newc}
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("suffix", list(_STORED_PLUGIN_FORMATS))
 def test_stored_plugin_members_are_not_guarded_but_still_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
@@ -762,6 +765,7 @@ def test_stored_plugin_members_are_not_guarded_but_still_counted(
     assert total == sum(len(data) for _, data in members)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("suffix", list(_STORED_PLUGIN_FORMATS))
 def test_a_compressed_stored_plugin_bomb_read_whole_in_a_pass_is_refused(
     tmp_path: Path, suffix: str
@@ -857,8 +861,8 @@ def test_a_members_list_still_reports_an_unmatched_entry_under_unlimited(
 
 
 def test_a_seek_that_raised_part_way_leaves_tell_where_the_next_read_starts() -> None:
-    """A forward seek in a stored ZipCrypto member decrypts what it skips, so a source
-    error can stop it with the decryptor already moved. ``tell()`` follows it."""
+    """A seek to the end of a stored ZipCrypto member decrypts what it skips, so a
+    source error can stop it with the decryptor already moved. ``tell()`` follows it."""
     data = Random(3).randbytes(600_000)
     source = FailsOnce(
         build_zipcrypto_zip(b"pw", b"member.bin", data, compression=zipfile.ZIP_STORED)
@@ -870,6 +874,6 @@ def test_a_seek_that_raised_part_way_leaves_tell_where_the_next_read_starts() ->
         assert stream.read(100) == data[:100]
         source.arm(at=400_000)
         with pytest.raises(OSError, match="failed once"):
-            stream.seek(500_000)
+            stream.seek(0, io.SEEK_END)
         at = stream.tell()
         assert stream.read(50) == data[at : at + 50]

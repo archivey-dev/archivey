@@ -1036,7 +1036,7 @@ def collector_from_config(config: ArchiveyConfig) -> DiagnosticCollector:
     return DiagnosticCollector(
         policy=config.diagnostic_policy,
         max_retained=config.max_retained_diagnostic_references,
-        on_diagnostic=config.on_diagnostic,
+        on_diagnostic=config._on_diagnostic,
     )
 
 

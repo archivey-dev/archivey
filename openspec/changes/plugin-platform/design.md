@@ -88,7 +88,7 @@ Read on 2026-11-24.
   little of their code would move.
 - New diagnostic codes for plugins.
 - A `--plugin` option for the CLI. Installed packages are found without one.
-- Moving rapidgzip, compress-utils or cramjam onto the codec registry's priority rule.
+- Moving rapidgzip or compress-utils onto the codec registry's priority rule.
   Possible later; nothing here needs it.
 - Declaring the plugin API stable. That stays the maintainer's call.
 
@@ -294,7 +294,9 @@ Rules:
   `CompressionAlgorithm` (the four legacy ZIP methods, LZX, LZH, ARJ_FAST, QUANTUM,
   LZFSE, LZVN, ADC, and those of R11). The warning needs a class-level hook that
   both type checkers accept, and core's own code (`FormatPolicy.COMMON`) names the
-  moved methods by string so that importing archivey does not warn.
+  moved methods by string so that importing archivey does not warn. A format's class of
+  `extra` keys (`DmgExtra`) is in its package too (maintainer, 2026-12-25: archivey's
+  packages define what a third party's would).
 
 ### 3. Discovery and loading
 
@@ -514,14 +516,14 @@ to no data phase, and its rule is today's, kept:
   bytes (the two-byte magic, and a name of the declared size that ends in NUL). Core
   runs it wherever the package's probe would run, so recognition is the same on every
   install and under every provider policy, and a missing or barred package means a
-  refusal with the hint, never another reading and never a good file refused. The
-  package's handler names the same function, published in `archivey.formats`, so
-  there is one implementation. The bar for such a check is high: arithmetic over the
-  bytes detection already holds, no decoding, no reading, a few lines, and only where
-  the alternative is a second reading of the same file. Brotli does not qualify (its
-  probe decodes) and does not need it (nothing else reads an unnamed Brotli stream).
-  UDIF needs none: its `koly` trailer and encrypted headers are data, declared by the
-  DMG reader today and listed in the hint table after the move.
+  refusal with the hint, never another reading and never a good file refused. As built,
+  core keeps its probe in place when the package fills the format, so the package names
+  none and there is one implementation, with no public name. The bar for such a check is
+  high: arithmetic over the bytes detection already holds, no decoding, no reading, a
+  few lines, and only where the alternative is a second reading of the same file. Brotli
+  does not qualify (its probe decodes) and does not need it (nothing else reads an
+  unnamed Brotli stream). UDIF needs none: its `koly` trailer and encrypted headers are
+  data, declared by the DMG reader today and listed in the hint table after the move.
 
 **Detect first, judge after (ruling R9).** Every format of an allowed provider takes
 part in detection, whatever the format policy says, and the format policy judges the
@@ -631,6 +633,13 @@ What the ten readers import from `archivey.internal` today, and how each is reso
   arithmetic over bytes the scan already holds, with one chance in 2^32 of a false
   match. The package's validator starts from the same function, published in
   `archivey.formats`.
+  *Done differently (task 4.8):* core runs both checks on every install, with the
+  package and without it, and the entry in the hint table is where they are declared.
+  Two copies would have to agree on every candidate, or one file would be two things on
+  two installs; a manifest key has no user then, and can still be added for an outside
+  plugin. CAB, found inside installers since #2285, has its check here in the same way.
+  LHA's check is core's too: the names alone find the usage text of a stub that
+  lists them.
 - AES and key-derivation primitives and the password error, used by makeself, DMG, ARJ:
   no crypto facade (ruling R29). A package checks for `cryptography` with the generic
   `ReaderContext.require_library("cryptography", purpose=...)` and then calls it
@@ -758,7 +767,7 @@ Seven couplings sit outside the readers (reviews AG7 and F2), and no step may fi
 them by breaking:
 
 - `format_policy.py` holds two tables that name moved formats: `_STREAM_METHODS`
-  (stream format to its method, so that `exclude={CompressionAlgorithm.LZ4}` also
+  (stream format to its method, so that `exclude={CompressionAlgorithm("lz4")}` also
   refuses a `.lz4` file) and `_DECODES_WITH` (LZFSE also decodes LZVN). Both become
   data on the codec entry: which method a stream facet runs, and which other methods
   a decoder also decodes.
@@ -1510,6 +1519,5 @@ For the next rounds of this plan. None blocks the start of step 0.
     before `.Z`: `archivey.formats` has `BlockStart`, `RestartableDecompressor`
     (`block_starts()`), `CodecCall.restart` and the `CodecHandler` flags
     `restart_points` and `holds_back_errors`; core's five block codecs use them. The
-    rule is in the format-plugins spec ("A codec whose stream is a run of blocks
-    restarts a seek at a block"): of two blocks at one output offset the later is the
-    seek point, on every pass.
+    rule is in `docs/adding-a-format.md` ("Seeking to a block"): of two blocks at one
+    output offset the later is the seek point, on every pass.

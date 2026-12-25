@@ -55,6 +55,7 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.streams.codecs import Codec
+from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import decode_to, readinto_via_read
 from archivey.internal.streams.verify import ask_digest_intact
@@ -531,6 +532,9 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
             self._reraise(exc)
         self._unread = b""
         return self._pos
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        return ask_resume_offset(self._inner, target)
 
     def decode_to(self, target: int) -> int:
         """Read forward to ``target`` (``binaryio.decode_to``) and drop the bytes.

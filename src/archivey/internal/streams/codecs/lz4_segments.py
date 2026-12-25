@@ -2,13 +2,14 @@
 by their header (the magic, version 01, the header checksum byte), and the blocks inside
 a frame whose blocks are independent.
 
-**Inside a frame** (design §3 of ``openspec/changes/salvage-stream-segments``). Each
-block is stored behind its size, so the block after a failed one starts where that size
-says. When the frame's flags set block independence (the ``lz4`` tool's default), it
-decodes on its own. ``liblz4`` decodes only from a frame's start, so such a block is
-decoded behind a made-up frame header, with the frame's block size and block checksums:
-the library then checks each block as it does in the whole file. The content checksum
-and content size cover the whole frame, and are left out.
+**Inside a frame** (design §3 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``). Each block is stored
+behind its size, so the block after a failed one starts where that size says. When the
+frame's flags set block independence (the ``lz4`` tool's default), it decodes on its
+own. ``liblz4`` decodes only from a frame's start, so such a block is decoded behind a
+made-up frame header, with the frame's block size and block checksums: the library then
+checks each block as it does in the whole file. The content checksum and content size
+cover the whole frame, and are left out.
 
 The library does not say which block failed. The blocks before the one that holds the
 last byte the frame gave are passed over by their sizes, and the ones after are decoded
@@ -30,7 +31,6 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.base import CodecParams
 from archivey.internal.streams.codecs.frame_segments import FrameSegments
-from archivey.internal.streams.codecs.lz4_codec import LZ4_FRAME_MAGIC
 from archivey.internal.streams.codecs.segments import (
     TRIAL_CHUNK,
     CountedReads,
@@ -41,6 +41,7 @@ from archivey.internal.streams.codecs.segments import (
     Trial,
     decoder_work,
 )
+from archivey.internal.streams.codecs.skippable_frames import skippable_frame_size
 from archivey.internal.streams.decompressor_stream import (
     BlockState,
     Decoder,
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 
 __all__ = ["LZ4_SEGMENTS"]
 
+LZ4_FRAME_MAGIC = b"\x04\x22\x4d\x18"
 # The FLG byte: version 01 in the top two bits.
 _VERSION = 0x40
 _VERSION_MASK = 0xC0
@@ -145,6 +147,15 @@ def _header_size(head: bytes) -> int | None:
     if len(head) <= end or head[end] != _header_checksum(head[4:end]):
         return None
     return end + 1
+
+
+def _blocks_of(head: bytes) -> _Lz4BlockStart:
+    """What the frame header ``head`` says of the frame's blocks."""
+    return _Lz4BlockStart(
+        size_code=head[5],
+        block_checksum=bool(head[4] & _BLOCK_CHECKSUM),
+        content_checksum=bool(head[4] & _CONTENT_CHECKSUM),
+    )
 
 
 class _RestOfFrame:
@@ -379,12 +390,7 @@ class _Lz4Segments(FrameSegments):
         size = _header_size(head)
         if size is None or not head[4] & _INDEPENDENT or head[4] & _DICTIONARY:
             return None
-        blocks = _Lz4BlockStart(
-            size_code=head[5],
-            block_checksum=bool(head[4] & _BLOCK_CHECKSUM),
-            content_checksum=bool(head[4] & _CONTENT_CHECKSUM),
-        )
-        return failed_byte + size, blocks
+        return failed_byte + size, _blocks_of(head)
 
     def _block_output(
         self,
@@ -409,6 +415,28 @@ class _Lz4Segments(FrameSegments):
             config=config,
         )
         return trial.output
+
+    @override
+    def stored_sizes(
+        self, read_at: Callable[[int, int], bytes], start: int
+    ) -> tuple[int, int] | None:
+        """From the frame's content size, when it stores one (the ``lz4`` tool does not
+        unless asked), and its blocks followed by their sizes to the end mark."""
+        head = read_at(start, _MAX_HEADER)
+        skipped = skippable_frame_size(head)
+        if skipped is not None:
+            return skipped, 0
+        header = _header_size(head)
+        if header is None or not head[4] & _CONTENT_SIZE:
+            return None
+        blocks = _blocks_of(head)
+        at = start + header
+        while size := _block_size(read_at, at, blocks):
+            at += size
+        if size is None:
+            return None
+        at += _FIELD + (_FIELD if blocks.content_checksum else 0)
+        return at - start, int.from_bytes(head[6:14], "little")
 
     @override
     def segment_flags(

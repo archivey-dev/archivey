@@ -67,9 +67,10 @@ def test_directory_backend_open_raises(tmp_path: Path) -> None:
     _assert_dir_open_raises(root)
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_directory_open_raises(tmp_path: Path) -> None:
-    from tests.test_iso import _build_iso
+    from tests.iso_util import build_iso as _build_iso
 
     path = tmp_path / "rr.iso"
     path.write_bytes(_build_iso(rock_ridge=True, joliet=True))
@@ -279,7 +280,7 @@ _SHAPES: dict[str, tuple[Callable[[Path, str], Path], dict[str, _Outcome]]] = {
 # declares its size in the data descriptor after its data, so the pass meets the
 # directory before it can know the directory declares data, and yields no stream.
 # The listing still reports MEMBER_DATA_IGNORED once the central directory
-# arrives (``format-zip``, "Two shapes read differently from a pipe").
+# arrives (``zip.md``, "Pipe rules" 10).
 _PIPE_DIFFERS: dict[str, dict[str, _Outcome]] = {"zip-bit3": {"d/": None}}
 
 

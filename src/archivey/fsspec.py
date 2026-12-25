@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
-import warnings
 import weakref
 from collections.abc import ItemsView, Iterator
 from dataclasses import dataclass, field
@@ -29,14 +28,16 @@ from fsspec.archive import AbstractArchiveFileSystem
 from fsspec.core import OpenFile
 from fsspec.mapping import FSMap
 
-from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
+from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.core import open_archive
 from archivey.diagnostics import DiagnosticCode, OnDiagnostic, PathRefusedContext
-from archivey.exceptions import DiagnosticRaisedError, FilterRejectionError
-from archivey.internal.arg_checks import check_config
+from archivey.exceptions import (
+    DiagnosticRaisedError,
+    FilterRejectionError,
+    _UsageTypeError,
+)
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.caller_stop import each_step_public, public_methods
-from archivey.internal.config_copy import copy_config_quietly
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.extraction import hardlink_chain_end
 from archivey.internal.filters import (
@@ -556,9 +557,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     The archive is opened once, with ``seekable_members=True`` and
     ``concurrent_operations=True``, and the reader is :attr:`reader`. ``format``,
     ``password``, ``config`` and ``on_diagnostic`` are :func:`~archivey.open_archive`'s,
-    so a chained URL's options can carry each of them. ``encoding`` is
-    deprecated since 0.6.0: it warns and sets ``config``'s ``fallback_encoding``, and
-    archivey 0.7.0 removes it.
+    so a chained URL's options can carry each of them.
 
     **The tree is what extraction writes.** Each path is the relative path
     ``reader.extract_all(dest, policy=policy)`` gives the member, into an empty
@@ -628,12 +627,17 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         target_options: dict[str, Any] | None = None,
         format: ArchiveFormat | str | None = None,  # open_archive's name
         password: PasswordInput = None,
-        encoding: str | None = None,
         config: ArchiveyConfig | None = None,
         on_diagnostic: OnDiagnostic | None = None,
         policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT,
         **kwargs: Any,
     ) -> None:
+        if "encoding" in kwargs:
+            # fsspec keeps any keyword it does not know, so this one would be ignored.
+            raise _UsageTypeError(
+                "ArchiveyFileSystem() takes no encoding=: pass "
+                "config=ArchiveyConfig(fallback_encoding=...)."
+            )
         super().__init__(**kwargs)
         self.policy = coerce_enum(
             policy, ExtractionPolicy, call="ArchiveyFileSystem()", param="policy="
@@ -649,22 +653,6 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
             )
         else:
             source = fo
-        if encoding is not None:
-            # Checked before the copy below, which would otherwise take a value that
-            # is not a config.
-            check_config(config, call="ArchiveyFileSystem(config=…)")
-            warnings.warn(
-                "ArchiveyFileSystem(encoding=) is deprecated: pass "
-                "config=ArchiveyConfig(fallback_encoding=...). archivey 0.7.0 removes "
-                "it.",
-                DeprecationWarning,
-                # This ``__init__``, then fsspec's caching metaclass ``__call__``.
-                stacklevel=3,
-            )
-            config = copy_config_quietly(
-                DEFAULT_ARCHIVEY_CONFIG if config is None else config,
-                fallback_encoding=encoding,
-            )
         reader = open_archive(
             cast("Any", source),
             format=cast("Any", format),

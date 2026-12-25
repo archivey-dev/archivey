@@ -31,14 +31,15 @@ from archivey import (
 )
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import FormatSupport
+from tests import moved_formats
 from tests.streams_util import NonSeekableBytesIO
 
 # Trailing index or offset-addressed: no forward-only pass exists for these.
 _NEEDS_SEEK = (
-    ArchiveFormat.ISO,
+    ArchiveFormat("iso"),
     ArchiveFormat.SEVEN_Z,
     # Its file table points at folders anywhere in the file.
-    ArchiveFormat.CAB,
+    ArchiveFormat("cab"),
 )
 
 # Read front to back, so a pipe is fine once the caller asks for pipe mode. The
@@ -55,10 +56,10 @@ _READS_FORWARD = (
     ArchiveFormat.BZ2,
     ArchiveFormat.XZ,
     ArchiveFormat.ZST,
-    ArchiveFormat.LZ4,
+    moved_formats.LZ4,
     ArchiveFormat.LZIP,
     ArchiveFormat.ZLIB,
-    ArchiveFormat.BROTLI,
+    moved_formats.BROTLI,
 )
 
 
@@ -171,7 +172,7 @@ def test_seek_only_refusal_reports_an_unused_password_first() -> None:
     with pytest.raises(DiagnosticRaisedError) as excinfo:
         open_archive(
             NonSeekableBytesIO(b""),
-            format=ArchiveFormat.ISO,
+            format=ArchiveFormat("iso"),
             password="x",
             config=_PEDANTIC,
         )
@@ -200,17 +201,19 @@ def test_availability_refusal_emits_no_argument_diagnostic(
     reader is being chosen, before ``password=`` is checked. Under the pedantic preset
     an emitted ``PASSWORD_ARGUMENT_UNUSED`` would raise ``DiagnosticRaisedError``
     instead, so the error type is the proof. ``lz4`` is hidden the way the codec tests
-    hide it (``codecs.deps.lz4_frame = None``), so the case runs with or without it.
+    hide it (an absent ``codecs.deps.lz4``), so the case runs with or without it.
     """
     from archivey.internal.streams import codecs as codecs_module
 
-    monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
-    assert format_availability(ArchiveFormat.TAR_LZ4).support is FormatSupport.NONE
+    monkeypatch.setattr(
+        codecs_module.deps, "lz4", codecs_module.deps.LazyOptional("lz4", present=False)
+    )
+    assert format_availability(moved_formats.TAR_LZ4).support is FormatSupport.NONE
 
     with pytest.raises(PackageNotInstalledError):
         open_archive(
             NonSeekableBytesIO(b""),
-            format=ArchiveFormat.TAR_LZ4,
+            format=moved_formats.TAR_LZ4,
             streaming=False,
             password="x",
             config=_PEDANTIC,

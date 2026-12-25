@@ -136,16 +136,6 @@ def test_the_raised_error_survives_pickle_and_copy(tmp_path: Path) -> None:
         assert [r.status for r in clone.report] == [r.status for r in error.report]
 
 
-def test_an_unknown_on_blocked_is_refused(tmp_path: Path) -> None:
-    # on_blocked= is deprecated (0.6.0): it still checks its value until 0.7.0.
-    with (
-        open_archive(_archive(tmp_path, ("a.txt",))) as reader,
-        pytest.raises(ValueError, match="on_blocked="),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        reader.extract_all(tmp_path / "out", on_blocked="ignore")  # type: ignore[arg-type]
-
-
 def test_a_failed_member_under_finish_is_not_called_extracted(tmp_path: Path) -> None:
     path = tmp_path / "mixed.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:

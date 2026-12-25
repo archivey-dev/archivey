@@ -3,19 +3,21 @@
 Current maintainer truth for SquashFS 4.0 images: snap packages, live-system roots, and
 what `mksquashfs` writes. A SquashFS image is a compressed read-only filesystem with its
 index after the data, so archivey reads it from a source that can seek. The reader is
-written against `archivey.formats`, the API a format added from outside uses, and is
-registered as a built-in the way ISO, CPIO and ar are.
+written against `archivey.formats`, the API a format added from outside uses, and ships
+in [`archivey-disk-images`](../../packages/archivey-disk-images/README.md) with ISO's, a
+package of archivey's own that `[recommended]` installs. Without it archivey still
+recognises an image and refuses it with `pip install archivey-disk-images`.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/squashfs_reader.py`, a `SquashfsHandler` (`IndexedFormatHandler`) and a `SquashfsReader` (`IndexedReader`), registered from core's format table |
+| Read | Yes. `archivey_disk_images/squashfs.py`, a `SquashfsHandler` (`IndexedFormatHandler`) and a `SquashfsReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file or a stream that can seek. Not a pipe: the directory and inode tables come after the data |
 | Listing cost | From the index (the inode and directory tables) |
 | Access cost | `DIRECT`. Small files share a fragment block, which is decoded once and kept (four at a time) |
-| Core dependencies | None for gzip, xz, LZMA and LZO images. Zstandard images need what a `.zst` file needs; LZ4 images need `lz4` (`[recommended]`). LZO is decoded as a `.lzo` file is: `compress-utils` (`[recommended]` on CPython, not Intel macOS) when it is installed, otherwise Python |
+| Dependencies | None beside archivey for gzip, xz, LZMA and LZO images. Zstandard images need what a `.zst` file needs; LZ4 images need `lz4` (`[recommended]`). LZO is decoded as a `.lzo` file is: `compress-utils` (`[recommended]` on CPython, not Intel macOS) when it is installed, otherwise Python |
 | Encryption | None |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | None of its own. A damaged block is found when it does not decode to its length, when its codec's own check fails (zlib's Adler-32, the xz CRC), or when its stored size stops before its stream ends |
@@ -166,8 +168,9 @@ unless it says otherwise.
 1. An image that ends before what it declares raises `TruncatedError`: at the open when
    the superblock declares more bytes than the source holds, whether or not the source's
    size is known, and otherwise naming the structure that the end falls in. A table or a
-   metadata block that would *start* past the declared end is a wrong offset, not a cut,
-   and raises `CorruptionError`.
+   block that would *start* past the declared end is a wrong offset, not a cut, and
+   raises `CorruptionError`. Bytes after the declared end are not the image's, and are
+   never read as part of it.
 2. The superblock must name a known compressor and a block size that is a power of two
    from 4 KiB to 1 MiB.
 3. A metadata block is stored in 1 byte to 8 KiB, the format's metadata block size.
@@ -182,11 +185,12 @@ unless it says otherwise.
 8. An entry's type is its inode's type.
 9. A directory is reached once, so one listed inside itself is left out there.
 10. The files' block lists together take no more bytes than the inode table can decode
-    to (8 KiB for each of its metadata blocks), which is checked before a list longer
-    than that is read. Only a list that fits is counted, so a damaged size that asks for
-    more refuses its own file and not the files after it. In a valid image each list
-    lies in its own bytes of that table. The table's size on disk is no bound: a list of
-    holes compresses to almost nothing.
+    to (8 KiB for each of its metadata blocks; the rest of a table past a damaged block
+    header counts as the smallest blocks, of 3 bytes), which is checked before a list
+    longer than that is read. Only a list that fits is counted, so a damaged size that
+    asks for more refuses its own file and not the files after it. In a valid image each
+    list lies in its own bytes of that table. The table's size on disk is no bound: a
+    list of holes compresses to almost nothing.
 
 Compressor options after the superblock are not read: the zlib, xz, LZMA Alone and
 Zstandard streams carry their own parameters, and the LZ4 and LZO options only name a
@@ -197,7 +201,7 @@ level or variant the same decoder reads.
 Every compressed block goes through `ReaderContext.decompress_block`, so archivey's
 decoder limits, library policy and process isolation apply; an LZ4 block is one raw
 `lz4.block` block, capped at the block's size. LZO blocks
-are raw LZO1X (`CompressionAlgorithm.LZO`), decoded by the codec a `.lzo` file uses:
+are raw LZO1X (`CompressionAlgorithm("lzo")`), decoded by the codec a `.lzo` file uses:
 `archivey-speedups` when it is installed (in the decoder child under `NATIVE_DECODERS`),
 then `compress-utils` when it is installed, in a child process under `NATIVE_DECODERS`,
 and otherwise archivey's port of the kernel's `lzo1x_decompress_safe`.
@@ -307,10 +311,9 @@ offsets the image declares:
 
 ## 6. Decisions
 
-- **Built in, not a separate package.** The maintainer's call (2026-10-28), as for ar
-  and CPIO. It moves to the disk-images package with the plugin split
-  (`openspec/changes/plugin-platform`): it uses public names only, and its LZ4 blocks
-  go through `ReaderContext.decompress_block`, so they follow the PyPy rule,
+- **In `archivey-disk-images`, beside ISO.** Built in until 0.7, when the plugin split
+  (`openspec/changes/plugin-platform`) moved it. It uses public names only, and its LZ4
+  blocks go through `ReaderContext.decompress_block`, so they follow the PyPy rule,
   `exclude_libraries` and process isolation as every other lz4 use does.
 - **SquashFS 4 only.** Big-endian images from SquashFS 3 and older have another layout;
   they are claimed by magic (`sqsh`) so the refusal names them, from a stream too.
@@ -373,7 +376,7 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_squashfs.py tests/test_lzo.py
+./scripts/test.sh packages/archivey-disk-images/tests/test_squashfs.py packages/archivey-compressors/tests/test_lzo.py
 ```
 
 The fixtures in `tests/fixtures/squashfs/` were written by `mksquashfs` 4.6.1, one per
