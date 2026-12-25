@@ -2358,9 +2358,9 @@ class AbortOn(StrEnum):
     The abort is immediate. The triggering member's partial output is removed, no later
     member is processed, and no ``ExtractionReport`` is returned. Output already written
     for earlier members stays on disk, as with ``OnError.STOP``: an abort stops the run,
-    it does not roll it back. The exception is a ZIP read from a pipe, whose pass stops
-    before the central directory says which members are links: it removes the files it
-    wrote that could still be links (see "A ZIP from a pipe" in the extraction guide).
+    it does not roll it back. A ZIP read from a pipe writes nothing to its place
+    before the whole archive is read, so an abort before then leaves the destination as
+    it was.
 
     There is no member for extraction failures, because ``OnError.STOP`` already raises
     on the first one.

@@ -13,7 +13,7 @@ Hardlinks (TAR ordering guarantees the source precedes its links) are resolved b
 selected link's source is not on disk (excluded by a filter or selector, or not
 written), a re-readable (seekable) source gets an empty placeholder file at the link's
 place in archive order, which a single second pass fills; a forward-only source is
-unrecoverable and fails per ``OnError``. See the ``safe-extraction`` spec and
+unrecoverable and fails per ``OnError``. See ``dev-docs/topics/extraction.md`` and
 the Guarantees in ``dev-docs/formats/tar.md``.
 
 The optional *planned single pass* optimization (staging an excluded source during the
@@ -716,7 +716,7 @@ class _HeldLink:
 
     ``transformed`` is the policy/filter-transformed copy from the first pass: it supplies
     the on-disk identity (mode, timestamps) when the source's content lands at this
-    link's path (see the ``safe-extraction`` "copy supplies the identity" rule).
+    link's path (see ``dev-docs/topics/extraction.md`` §4).
     ``path`` is the name it landed on, as the run records it (``source_paths``),
     ``physical`` where that is, its parents resolved, and ``identity`` the file's
     ``(st_dev, st_ino)``. ``live`` turns False once anything else goes to ``path``
@@ -1703,8 +1703,7 @@ class ExtractionCoordinator:
         """The pass of a reader whose walk changes the members it yielded once it ends
         (``_REVISES_YIELDED_MEMBERS``: a ZIP from a pipe learns each member's type,
         mode, host and current copy only from the central directory, after the last
-        member). ``safe-extraction``, "A ZIP extracted from a non-seekable source is
-        settled at the end of the pass", is the contract.
+        member). ``dev-docs/topics/extraction.md`` §7 is the contract.
 
         During the walk each member the selection may take is staged
         (``_stage_member``): its data goes into one private directory under the
@@ -4220,10 +4219,9 @@ class ExtractionCoordinator:
         # os.symlink: until the link exists there is nothing to resolve, and resolving
         # the bare target string only repeats check_universal. A link that cannot be
         # resolved, a loop included on every Python version, counts as an escape: fail
-        # safe rather than crash. This is the third layer of the `safe-extraction`
-        # spec's "Symlink Escape Re-Validated at Extraction Time".
-        # A later member can still change what this link resolves to; the caller
-        # records the link in ``links`` for that.
+        # safe rather than crash. This is the third layer of the link checks in
+        # `dev-docs/topics/extraction.md`. A later member can still change what this
+        # link resolves to; the caller records the link in ``links`` for that.
         # Under TRUSTED a target from the filesystem root is written as stored and
         # may lead out (``is_rooted_link_target``); the parent check keeps every write
         # through it inside the destination.

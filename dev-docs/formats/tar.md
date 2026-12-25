@@ -668,7 +668,7 @@ filesystem can hold, so the offset is past its end either way, and the reader ra
 on every OS (DR-5), and it is GNU tar's answer for the same bytes (`Unexpected EOF in
 archive`). The `except` holds one absolute seek to an archive-chosen offset, which is
 why `EINVAL` is an archive fact here though extraction deliberately does not translate
-it (`openspec/specs/safe-extraction/spec.md`).
+it ([`extraction.md`](../topics/extraction.md) §3).
 
 **A plain tar reads the member's bytes from the source**, at the offset the walk found.
 Random opens cost one seek each, and members can be read in any order.
@@ -738,18 +738,18 @@ tar reader relies on. A plain tar has no such check.
 ### 2.4 Extract
 
 Path safety, collisions, limits and the extraction filter are the shared machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). Three things are
+([`extraction.md`](../topics/extraction.md)). Three things are
 TAR's own.
 
 **Hardlinks are resolved by a pull-based coordinator.** The source always comes first in
 a tar (a hardlink with no earlier source has no target, §2.3), so an unfiltered
 `extract_all()` links every hardlink in one pass with `os.link()`. A `members` selector or `filter` can select a link and exclude its source.
 Then a seekable reader makes the second pass of the Guarantees. When `os.link()` cannot
-link (`safe-extraction`), the coordinator tries the paths already written newest first,
-and copies when each fails with `EXDEV` (another device), or at the first that fails
-with `EMLINK` (the link-count limit; Windows `winerror` 1142, 1024 names on NTFS), so
-chained links on another device link to the first copy there. It never lists the archive
-to plan ahead.
+link ([`extraction.md`](../topics/extraction.md) §4), the coordinator tries the paths
+already written newest first, and copies when each fails with `EXDEV` (another device),
+or at the first that fails with `EMLINK` (the link-count limit; Windows `winerror` 1142,
+1024 names on NTFS), so chained links on another device link to the first copy there. It
+never lists the archive to plan ahead.
 
 **A hardlink gets what its source gets.** The `linkname` is a member name, never a path:
 extraction links to the file the end of the link chain was written to, and does not
@@ -783,9 +783,10 @@ that crosses a cap, before it is written), so a `.tar.gz` is decoded once and no
 is reported. What that gives up is
 knowledge of the future, the same as a streaming pass: a corrupt header raises after the
 members before it are written (no longer fails closed), and the duplicate-name cases
-`safe-extraction` lists as differing in a streaming pass differ here too. A hardlink
-source is always earlier (§2.3), so every source is written or excluded by the time its
-link arrives; one a selector excluded is read again in the orphan second pass.
+[`extraction.md`](../topics/extraction.md) §5 lists as differing in a streaming pass
+differ here too. A hardlink source is always earlier (§2.3), so every source is written
+or excluded by the time its link arrives; one a selector excluded is read again in the
+orphan second pass.
 
 ### 2.5 Write
 
@@ -1017,7 +1018,7 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
   and the differential test's second reader
 - Specs: [`format-tar`](../../openspec/specs/format-tar/spec.md) (member metadata,
   names, header encodings and salvage mode) ·
-  [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
+  [`extraction.md`](../topics/extraction.md) ·
   [`member-streams.md`](../topics/member-streams.md)
 - Registers: [`threat-model.md`](../threat-model.md) O1, O15 ·
   [ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)

@@ -1546,8 +1546,8 @@ def test_an_encrypted_link_says_why_its_target_is_missing(
     instead, and `SYMLINK_TARGET_UNAVAILABLE` being in `ARCHIVE_INTEGRITY_CODES` is what
     lets a strict policy refuse such an archive outright. A backend that returns quietly
     turns an unreadable link into a silent omission, which is the one outcome
-    `safe-extraction` rules out. Listing without a password still has to work, so this
-    is a diagnostic and not a raise.
+    `dev-docs/topics/extraction.md` §5 rules out. Listing without a password still has
+    to work, so this is a diagnostic and not a raise.
 
     Extraction is a different question, and this archive *does* record the target: it
     is locked, not missing. So the link fails the way the encrypted file beside it
@@ -1616,8 +1616,9 @@ def test_a_rar4_link_whose_data_is_out_of_reach_says_why(
     RAR3/4 store a symlink's target as the member's own data, so the reader reads it
     straight out of the archive — and declines to when that data is encrypted, split
     across volumes, compressed rather than stored, or simply absent. Every one of those
-    left `link_target` unset and said nothing, so `safe-extraction`'s promise that a
-    skipped link is always explained held for ZIP and for nothing else.
+    left `link_target` unset and said nothing, so the promise of
+    `dev-docs/topics/extraction.md` §5 that a skipped link is always explained held for
+    ZIP and for nothing else.
 
     Patching the parsed header rather than writing four archives is deliberate: RAR 7
     dropped `-ma4`, so the writer this repo installs cannot produce a RAR4 archive at

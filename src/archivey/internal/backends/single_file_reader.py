@@ -596,8 +596,7 @@ class SingleFileReader(BaseArchiveReader):
         member stream answers it from the same declared length. A ZIP member that holds
         fewer bytes than it declares is refused with ``TruncatedError`` only after its
         payload is decoded, so for a nested archive ``max_extracted_bytes`` is the bound
-        that holds (spec ``safe-extraction``, "Archive-wide decompression ratio for
-        solid containers").
+        that holds (``dev-docs/topics/extraction.md`` §6).
 
         The absolute ``SEEK_END`` is the member's length, not the handle's, because the
         source reaching a reader is already normalized to begin at offset 0 — a caller

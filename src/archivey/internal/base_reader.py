@@ -4290,10 +4290,10 @@ class BaseArchiveReader(ArchiveReader):
         """Report that a link's target could not be read, and why.
 
         Every path that *looks* for a link's target and leaves ``link_target`` unset
-        goes through here. That is the whole guarantee `safe-extraction` and
-        ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome: it says
-        only that extraction wrote nothing, so the *reason* has to reach the caller on
-        the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
+        goes through here. That is the whole guarantee ``dev-docs/topics/extraction.md``
+        and ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome:
+        it says only that extraction wrote nothing, so the *reason* has to reach the
+        caller on the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
         ``ARCHIVE_INTEGRITY_CODES`` so a strict policy refuses the archive outright.
         A backend that returns quietly instead makes that guarantee false.
 
@@ -5084,14 +5084,15 @@ class BaseArchiveReader(ArchiveReader):
         """Byte size of the archive's source when cheaply knowable, else ``None``.
 
         The denominator for extraction's archive-wide decompression-ratio guard (see
-        ``safe-extraction``): for zip/7z/rar/compressed-tar the source size *is* the
-        compressed size, and for a plain tar or other uncompressed container the
-        resulting ~1:1 ratio simply never trips the guard. Cheap only — see
-        ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable source
-        or on an archivey member stream (enabling nested archives), a ``try_get_size()``
-        index scan, or a ``SEEK_END`` probe restricted to provably O(1) types (never a
-        decompressor). Backends record their source in ``self._source``; readers
-        without one (directory) or with an unknowable source report ``None``.
+        ``dev-docs/topics/extraction.md`` §6): for zip/7z/rar/compressed-tar the source
+        size *is* the compressed size, and for a plain tar or other uncompressed
+        container the resulting ~1:1 ratio simply never trips the guard. Cheap only —
+        see ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable
+        source or on an archivey member stream (enabling nested archives), a
+        ``try_get_size()`` index scan, or a ``SEEK_END`` probe restricted to provably
+        O(1) types (never a decompressor). Backends record their source in
+        ``self._source``; readers without one (directory) or with an unknowable source
+        report ``None``.
 
         A caller's **non-seekable** stream reports ``None`` even when it has a ``size``
         attribute: that is the caller's claim, and a pipe has no end to check it
@@ -5136,18 +5137,19 @@ class BaseArchiveReader(ArchiveReader):
         or ``None`` when nothing is being counted.
 
         The **live** denominator for extraction's archive-wide decompression-ratio guard
-        (see ``safe-extraction``), used when ``compressed_source_size`` is ``None`` — a
-        compressed archive whose source size is not cheaply knowable (a non-seekable pipe,
-        with or without a ``size`` attribute, or a seekable stream that is neither a
-        whitelisted O(1)-seek type nor ``.size``-advertising). A backend that
-        decompresses a *stream* source wraps it in a ``CountingReader`` and records it
-        here; readers with a knowable source size (a path, a sizable stream) leave it
-        ``None`` and rely on the cheaper static ratio instead. An uncompressed container
-        read straight from a pipe (a plain TAR, a ZIP, a sequential format such as CPIO
-        or ar) has no such counter: the bytes its source has taken from the pipe stand in
-        (:attr:`ArchiveSource.bytes_pulled`), so its reads and its extraction are held
-        to the ratio as well. Read from a seekable stream of unknown size, the furthest
-        offset the source has reached stands in (:attr:`ArchiveSource.bytes_reached`).
+        (see ``dev-docs/topics/extraction.md`` §6), used when ``compressed_source_size``
+        is ``None`` — a compressed archive whose source size is not cheaply knowable (a
+        non-seekable pipe, with or without a ``size`` attribute, or a seekable stream
+        that is neither a whitelisted O(1)-seek type nor ``.size``-advertising). A
+        backend that decompresses a *stream* source wraps it in a ``CountingReader`` and
+        records it here; readers with a knowable source size (a path, a sizable stream)
+        leave it ``None`` and rely on the cheaper static ratio instead. An uncompressed
+        container read straight from a pipe (a plain TAR, a ZIP, a sequential format
+        such as CPIO or ar) has no such counter: the bytes its source has taken from the
+        pipe stand in (:attr:`ArchiveSource.bytes_pulled`), so its reads and its
+        extraction are held to the ratio as well. Read from a seekable stream of unknown
+        size, the furthest offset the source has reached stands in
+        (:attr:`ArchiveSource.bytes_reached`).
         """
         self._state.require_open("compressed_bytes_consumed")
         consumed = self._live_consumed()

@@ -593,11 +593,12 @@ all three formats. A name that is neither a drive path nor `UNC\` after the pref
 it, spelled `//?/`: a junction to a mounted volume, `\??\Volume{guid}\`, lists as
 `//?/Volume{guid}/`, as `Volume{guid}/` alone would be a relative path the archive never
 stored (DR-1). Extraction refuses a symlink target with a drive letter or a UNC root
-at every policy and on every OS (maintainer ruling 2026-10-06, `safe-extraction`): on
-POSIX `C:/Windows` would otherwise be created as a relative link into a directory named
-`C:`, and on Windows the same archive is refused, so one archive would extract two ways.
-`STRICT` and `STANDARD` also refuse a `:` or a Windows-reserved device name in a target
-segment (`file:stream`, `sub/NUL`), as they do in a member name.
+at every policy and on every OS (maintainer ruling 2026-10-06,
+[`extraction.md`](../topics/extraction.md)): on POSIX `C:/Windows` would otherwise be
+created as a relative link into a directory named `C:`, and on Windows the same archive
+is refused, so one archive would extract two ways. `STRICT` and `STANDARD` also refuse a
+`:` or a Windows-reserved device name in a target segment (`file:stream`, `sub/NUL`), as
+they do in a member name.
 
 The junction path in the reader is therefore correct and unreachable from any archive
 these tools produce. It is kept, and tested against an assembled buffer, because the
@@ -1164,7 +1165,7 @@ extra.
 
 Nothing here is ZIP-specific. Path traversal, symlink escape, name collisions,
 cross-platform name safety and the byte/ratio/member caps are all the shared extraction
-spine — see [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) and
+spine — see [`extraction.md`](../topics/extraction.md) and
 [`threat-model.md`](../threat-model.md). A blocked member does not end the run; the rest of
 the archive still extracts.
 

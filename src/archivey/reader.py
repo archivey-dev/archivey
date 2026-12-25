@@ -889,7 +889,7 @@ class ForwardArchiveReader(ABC):
         on_blocked: OnBlocked | OnBlockedStr | None = None,
         abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
-        """Extract members to ``dest`` (safe-by-default; see ``safe-extraction``).
+        """Extract members to ``dest`` (safe-by-default; see ``docs/extracting.md``).
 
         ``members`` selects which members to extract: any iterable of names or
         ``ArchiveMember``s (read once, so a generator works), a predicate, or ``None``
