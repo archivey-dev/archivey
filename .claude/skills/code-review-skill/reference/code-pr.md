@@ -324,7 +324,7 @@ looking for. Severity: 🔴 blocking / 🟡 important / 🟢 nit.
 ### Safety & hostile input
 
 - [ ] Extract paths: traversal, absolute / UNC, null bytes, symlink and hardlink escape,
-  never write through a symlink (`threat-model`, `safe-extraction`)
+  never write through a symlink (`threat-model`, `dev-docs/topics/extraction.md`)
 - [ ] Bomb and resource limits: output caps, ratios, entry counts, listing limits — and
   reachable from `ArchiveyConfig` (§Coding and contract checks)
 - [ ] Parser bounds: a huge length or count field from a header cannot OOM the process

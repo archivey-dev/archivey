@@ -1,6 +1,6 @@
 """``OnProblem.KEEP_PARTIAL``: a file whose data fails part-way keeps what was written.
 
-The contract is the docstring of :class:`~archivey.types.OnProblem`.
+The contract is ``dev-docs/topics/extraction.md``, "Problems and the report".
 """
 
 from __future__ import annotations
