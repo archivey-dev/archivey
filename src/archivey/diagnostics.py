@@ -966,6 +966,12 @@ class ArchiveStructureContext(_JsonSafeContext):
     - ``"end_record"`` (ZIP): the file holds two usable end of central directory
       records, one inside the other's archive comment, so two tools can list
       different members. ``offset`` is the one not used.
+    - ``"directory"`` (ZIP): the end record's offset points at one central directory,
+      and another ends right before the end record. The second is used, as ``unzip``
+      uses it; ``offset`` is the first.
+    - ``"zip64_end_record"`` (ZIP): the ZIP64 end record and the end record give
+      different directories or entry counts, although the end record does not defer to
+      the ZIP64 one. The ZIP64 values are used; ``offset`` is the end record.
     - ``"start_header"`` (7z): the start header is zero, as 7-Zip leaves it when a
       write stops before it fills it in, so the end header was found by its position,
       as 7-Zip finds it: from the last pair of its first two bytes in the file's last
@@ -1195,6 +1201,11 @@ class HeaderAmbiguityContext(_JsonSafeContext):
       field anyway lists another size or reads other bytes. ``field`` is the first
       value that differs: ``"uncompressed size"``, ``"compressed size"`` or
       ``"local header offset"``.
+    - ``"unicode_path"`` (ZIP): a central directory entry has an Info-ZIP Unicode Path
+      extra field that readers resolve to different names: it has an unknown version,
+      comes twice with two names, sits beside the UTF-8 flag with another name, or
+      gives an ASCII name other than the stored one. A writer adds one, for a name
+      that is not ASCII. ``field`` is ``"name"``.
 
     ``field`` is the PAX keyword (the header field's name for ``"field_tail"``,
     ``"size"`` for ``"size_on_no_data"``, ``"chksum"`` for ``"signed_checksum"`` and
@@ -1229,6 +1240,7 @@ class HeaderAmbiguityContext(_JsonSafeContext):
         "newline_in_value",
         "copies_differ",
         "zip64_unused",
+        "unicode_path",
     ] = "repeated"
     field: str = ""
     more_fields: int = 0
@@ -1373,8 +1385,8 @@ class LocalHeaderContext(_JsonSafeContext):
     """A ZIP member's local header disagrees with its central directory entry, and the
     member is read anyway.
 
-    ``field`` says on what. ``"name"``, ``"method"`` and ``"offset"`` come with
-    ``MEMBER_LOCAL_HEADER_DIFFERS``, ``"crc32"`` with ``MEMBER_LOCAL_CRC_USED``.
+    ``field`` says on what. ``"name"``, ``"method"``, ``"offset"`` and ``"size"`` come
+    with ``MEMBER_LOCAL_HEADER_DIFFERS``, ``"crc32"`` with ``MEMBER_LOCAL_CRC_USED``.
 
     ``"name"``: the local header stores other name bytes (``local_raw_name_base64``),
     such as another code page or ``\\`` for ``/``. The member keeps the central
@@ -1395,6 +1407,11 @@ class LocalHeaderContext(_JsonSafeContext):
     checked as for any member (by its CRC-32, or by its HMAC for a WinZip AE-2
     member). ``STRICT`` refuses the member.
 
+    ``"size"``: the local header gives other sizes than the directory, and no data
+    descriptor defers them. The directory's sizes are used, so a tool that trusts the
+    local header reads more or fewer bytes; ``STRICT`` refuses the member. A read from
+    a pipe has only the local sizes, and fails.
+
     ``"crc32"``: the central directory stores CRC-32 0 and the local header a non-zero
     value (``local_crc32``). The data is checked against the local value, as unzip
     checks it, and ``hashes`` holds it. Every Adobe AIR package stores
@@ -1405,7 +1422,7 @@ class LocalHeaderContext(_JsonSafeContext):
     archive_name: str | None = None
     member_name: str = ""
     member_id: int | None = None
-    field: Literal["name", "method", "crc32", "offset"] = "name"
+    field: Literal["name", "method", "crc32", "offset", "size"] = "name"
     local_raw_name_base64: str | None = None
     local_crc32: int | None = None
     local_method: int | None = None
@@ -2196,7 +2213,7 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
             ),
             DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS: (
                 "field",
-                frozenset({"name", "method", "offset"}),
+                frozenset({"name", "method", "offset", "size"}),
             ),
             DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING: (
                 "declared_encoding",

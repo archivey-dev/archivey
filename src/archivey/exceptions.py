@@ -61,7 +61,7 @@ def _restore_exception(
 ) -> BaseException:
     """Rebuild a pickled or copied exception without calling its ``__init__``.
 
-    ``BaseException``'s own reduce calls ``cls(*self.args)``, which breaks both roots
+    ``BaseException``'s own reduce calls ``cls(*self.args)``, which breaks the roots
     below: ``args[0]`` is the *escaped* message, so a second pass through ``__init__``
     escapes it again, and a subclass with a required keyword argument
     (:class:`DiagnosticRaisedError`) cannot be rebuilt at all. Restoring ``args`` and
@@ -568,6 +568,58 @@ class ArchiveyUsageError(Exception):
         return self.message
 
 
+class PluginError(Exception):
+    """A format or codec plugin broke the interface of ``archivey.formats`` while
+    an archive was read: it yielded something that is not a member span, returned a
+    reader of the wrong type, or called a ``ReaderContext`` method where it may not.
+
+    This is a bug in the plugin, not damage in the archive and not a mistake in the
+    code that opened it. So it is neither an :class:`ArchiveyError`, which code that
+    skips bad archives catches, nor an :class:`ArchiveyUsageError`. Report it to the
+    package that ships the plugin; the message names both.
+
+    A plugin class that ``archivey.formats.register_format()`` or
+    ``register_codec()`` refuses raises ``ArchiveyUsageError``: the
+    call that registers it is the mistake there. An exception the plugin's own code
+    raises propagates as it is, unless its ``translate_exception`` maps it.
+    """
+
+    plugin: str | None
+    """The plugin's handler class, by name, or ``None`` when archivey cannot tell which
+    plugin it was."""
+
+    provider: str | None
+    """The package that ships the plugin, as ``FormatInfo.provider`` reports it:
+    ``None`` for a plugin the program registered without naming one."""
+
+    # Whether a codec raised it (``internal.plugin_errors``).
+    _from_codec: bool = False
+
+    def __init__(self, message: str) -> None:
+        self.raw_message = message
+        self.message = escape_control_chars(message)
+        super().__init__(self.message)
+        self.plugin = None
+        self.provider = None
+
+    def _name(self, plugin: str, provider: str | None) -> None:
+        self.plugin = plugin
+        self.provider = provider
+
+    @override
+    def __reduce__(self) -> tuple[object, ...]:
+        # Pickle and copy without re-running __init__; see _restore_exception.
+        return (_restore_exception, (type(self), self.args), self.__dict__)
+
+    @override
+    def __str__(self) -> str:
+        if self.plugin is None:
+            return self.message
+        package = "" if self.provider is None else f" from {self.provider}"
+        named = escape_control_chars(f"{self.plugin}{package}")
+        return f"{self.message} (a bug in the plugin {named})"
+
+
 class _UsageTypeError(ArchiveyUsageError, TypeError):
     """A public argument of a type the call cannot use.
 
@@ -625,7 +677,7 @@ def raw_message_of(exc: BaseException) -> str:
     catching only third-party types (``lzma.LZMAError``, ``zlib.error``) can
     interpolate the exception directly.
     """
-    if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
+    if isinstance(exc, (ArchiveyError, ArchiveyUsageError, PluginError)):
         return exc.raw_message
     return str(exc)
 
@@ -676,6 +728,7 @@ __all__ = [
     "NameRewrittenError",
     "OpenError",
     "PackageNotInstalledError",
+    "PluginError",
     "ReadError",
     "ResourceLimitError",
     "ResourceUnavailableError",

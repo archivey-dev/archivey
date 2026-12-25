@@ -40,7 +40,7 @@ from archivey import (
 from archivey.config import DecoderLimits
 from archivey.core import list_supported_formats
 from archivey.detection import DetectionConfidence
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -57,6 +57,7 @@ from archivey.formats import (
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import FormatSupport, Verification
+from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api import _compressed_archive, _compressed_plugin
 from tests.test_format_api_sequential import (
@@ -547,7 +548,7 @@ def test_an_end_input_that_returns_output_is_refused() -> None:
             open_stream(
                 io.BytesIO(_endless(b"x")), format=StreamFormat("toyendless")
             ) as s,
-            pytest.raises(TypeError, match="returns no output"),
+            pytest.raises(PluginError, match="returned output"),
         ):
             s.read()
 
@@ -678,6 +679,7 @@ def test_the_tar_pair_has_its_extension(toy: ArchiveFormat, tmp_path: Path) -> N
         assert [m.name for m, _ in reader.stream_members()] == ["a.txt"]
 
 
+@requires("archivey_package_formats")
 def test_a_built_in_sequential_format_is_spelled_with_a_later_codec(
     toy: ArchiveFormat, tmp_path: Path
 ) -> None:
@@ -686,7 +688,9 @@ def test_a_built_in_sequential_format_is_spelled_with_a_later_codec(
     path = tmp_path / "lib.bin"
     path.write_bytes(toy_compress((_FIXTURES / "ar" / "gnu.a").read_bytes()))
     with open_archive(path, format="ar.toy") as reader:
-        assert reader.format == ArchiveFormat(ContainerFormat.AR, StreamFormat("toy"))
+        assert reader.format == ArchiveFormat(
+            ContainerFormat("ar"), StreamFormat("toy")
+        )
         assert reader.members()
     with pytest.raises(ArchiveyUsageError):
         open_archive(path, format="tar.toy")
@@ -1033,7 +1037,7 @@ class _MetadataHeadNotInt(ToyHandler):
         (_NativeErrorsString, "native_errors must be a tuple"),
         (_NativeIsolationTypo, "native_isolation must be"),
         (_MetadataHeadNotInt, "metadata_head must be a non-negative int"),
-        (_with_value(StreamFormat("z")), "is a built-in format's"),
+        (_with_value(StreamFormat("z")), "archivey keeps the name 'Z'"),
         (_with_value(StreamFormat("zip")), "is a built-in format's"),
         (_with_value(StreamFormat("a.b")), "extension '.a.b' must be"),
         (_DottedAlias, "extension '.x.y' must be"),

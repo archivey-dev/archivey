@@ -1,5 +1,5 @@
 //! LZX as Microsoft cabinets store it: a port of archivey's `LzxDecoder`
-//! (`internal/streams/codecs/lzx_decoder.py`), which follows libmspack's `lzxd.c`.
+//! (`archivey_package_formats/lzx_decoder.py`), which follows libmspack's `lzxd.c`.
 //! Same state machine, same checks, same messages, with these intended differences:
 //!
 //! - A literal written at `window_pos == window_size` raises `Corrupt("LZX match runs

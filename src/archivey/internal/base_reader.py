@@ -92,6 +92,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
+    TypeAlias,
     TypeVar,
     assert_never,
     cast,
@@ -808,6 +809,10 @@ def open_at_script_payload(
         left -= len(chunk)
 
 
+RefinementCheck: TypeAlias = Callable[[Callable[[int], bytes], str | None], bool]
+"""``check(peek, name)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`."""
+
+
 class ReadBackend(ABC):
     """Stateless factory for creating ArchiveReader instances.
 
@@ -891,10 +896,10 @@ class ReadBackend(ABC):
     # ``peek(end)`` returns the source's first ``end`` bytes, within detection's read
     # ceiling; on a forward-only one it may return only what detection already holds
     # (the near window), so detection never waits on a pipe for it. The check keeps
-    # its own read small and bounded, as it runs on every hit of that magic.
-    MAGIC_REFINEMENTS: tuple[
-        tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]], ...
-    ] = ()
+    # its own read small and bounded, as it runs on every hit of that magic. ``None`` in
+    # its place is a check whose package is missing: detection then goes by the name's
+    # extension alone, as it does under a policy that bars the package.
+    MAGIC_REFINEMENTS: tuple[tuple[ArchiveFormat, RefinementCheck | None], ...] = ()
     # False when the backend exists so detection can name the format, and open
     # refuses it. Availability is NONE with nothing to install.
     READ_IMPLEMENTED: bool = True
@@ -941,6 +946,10 @@ class ReadBackend(ABC):
     # The distribution that has the reader, when this class only stands in for it: the
     # format is recognised and not read (``format_table.HINTED_FORMATS``).
     READS_FOR: str | None = None
+    # Whether ``CONTENT_PROBES`` is archivey's own check of a format that a package
+    # reads (``hint_checks``). It then runs on every install and under every provider
+    # policy.
+    CORE_PROBES: ClassVar[bool] = False
     # The installed package whose manifest the backend comes from, or None.
     PROVIDER: ClassVar[str | None] = None
 

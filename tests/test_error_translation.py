@@ -38,7 +38,7 @@ from archivey.types import (
     ArchiveMember,
     MemberType,
 )
-from tests.conftest import assert_raised_again, requires, requires_binary
+from tests.conftest import assert_raised_again, requires, requires_binary, requires_for
 from tests.corruption_util import raises_corruption_not_truncation
 
 
@@ -368,6 +368,7 @@ _CLOSED_SOURCE_BUILDERS = [
 ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("build", _CLOSED_SOURCE_BUILDERS)
 @pytest.mark.parametrize("access", ["open", "stream_members"])
 def test_source_closed_before_a_member_opens_is_a_usage_error(
@@ -510,6 +511,7 @@ _TEXTLESS_ERRORS: list[tuple[str, Callable[[], Exception], str]] = [
 ]
 
 
+@requires_for("archivey_compressors", "lz4", "brotli")
 @pytest.mark.parametrize(
     ("codec_name", "prefix", "make_error"),
     _LIBRARY_ERRORS,

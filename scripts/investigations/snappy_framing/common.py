@@ -17,8 +17,7 @@ import random
 import zlib
 from collections.abc import Callable
 
-from archivey import ArchiveyConfig, FormatPolicy, open_stream
-from archivey.internal.streams.codecs.snappy_framed import (
+from archivey_compressors.snappy_framed import (
     MAX_CHUNK_DATA,
     STREAM_IDENTIFIER,
     LocalChunks,
@@ -29,7 +28,9 @@ from archivey.internal.streams.codecs.snappy_framed import (
     decode_raw_python,
     masked_crc,
 )
-from archivey.internal.streams.codecs.snappy_worker import SnappyNative
+from archivey_compressors.snappy_worker import SnappyNative
+
+from archivey import ArchiveyConfig, FormatPolicy, open_stream
 from archivey.types import OptionalLibrary
 
 # Each backend's raw decoder alone, without the Python re-check archivey adds to a

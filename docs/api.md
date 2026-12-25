@@ -155,9 +155,10 @@ See [Diagnostics](errors-and-diagnostics.md#diagnostics).
 
 ## Errors
 
-archivey's exceptions have two roots. `ArchiveyError` covers problems with the archive
+archivey's exceptions have three roots. `ArchiveyError` covers problems with the archive
 or its environment. `ArchiveyUsageError` covers mistakes in the calling code and is
-deliberately outside that tree, so `except ArchiveyError` does not hide them. The
+deliberately outside that tree, so `except ArchiveyError` does not hide them.
+`PluginError` is a bug in a format or codec plugin, outside both. The
 entries below follow the class tree: each group starts with its base class, except the
 group from `ResourceLimitError` to `DiagnosticRaisedError`. Those four are direct
 subclasses of `ArchiveyError` and unrelated to each other, and only `ResourceLimitError`
@@ -187,6 +188,7 @@ has a subclass, `ResourceUnavailableError`, listed after it.
 ::: archivey.exceptions.DiagnosticRaisedError
 
 ::: archivey.ArchiveyUsageError
+::: archivey.exceptions.PluginError
 
 ## Access cost
 

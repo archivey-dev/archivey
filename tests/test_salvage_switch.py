@@ -6,8 +6,8 @@ salvage search (a ``.lzma`` file here) reads exactly as the default and records
 ``SALVAGE_UNAVAILABLE`` once at open; one with a search (TAR, ZIP, CPIO, ar, deb, RAR)
 records none on an intact archive. ``salvage=False`` records none of the salvage codes.
 The searches themselves are tested in ``tests/test_tar_salvage.py``,
-``tests/test_zip_salvage.py``, ``tests/test_salvage_cpio_ar.py`` and
-``tests/test_rar_salvage.py``.
+``tests/test_zip_salvage.py``, ``tests/test_rar_salvage.py`` and, in the
+package-formats package, ``test_salvage_cpio_ar.py``.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
+from tests.conftest import requires, requires_for
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 _RAR_FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "basic_nonsolid__.rar"
@@ -78,21 +79,21 @@ def _rar(path: Path) -> Path:
 
 
 def _cpio(path: Path) -> Path:
-    from tests.test_salvage_cpio_ar import _cpio as build
+    from tests.cpio_samples import cpio as build
 
     path.write_bytes(build("newc")[0])
     return path
 
 
 def _ar(path: Path) -> Path:
-    from tests.test_salvage_cpio_ar import _gnu_ar
+    from tests.ar_samples import gnu_ar as _gnu_ar
 
     path.write_bytes(_gnu_ar()[0])
     return path
 
 
 def _deb(path: Path) -> Path:
-    from tests.test_deb import _deb as build
+    from tests.deb_samples import deb as build
 
     path.write_bytes(build())
     return path
@@ -125,7 +126,7 @@ _SALVAGING = [
     (_xz, "xz"),
     (_gz, "gz"),
 ]
-_SALVAGING_IDS = [suffix for _, suffix in _SALVAGING]
+_SALVAGING_IDS = [make.__name__.strip("_") for make, _ in _SALVAGING]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:
@@ -167,6 +168,7 @@ def test_config_salvage_takes_salvage_limits_or_none(value: object) -> None:
         ArchiveyConfig(salvage=value)  # type: ignore[arg-type]
 
 
+@requires_for("archivey_package_formats", "deb", "cpio", "ar")
 @pytest.mark.parametrize(
     ("make", "suffix"), [(_lzma, "lzma"), *_SALVAGING], ids=["lzma", *_SALVAGING_IDS]
 )
@@ -203,6 +205,7 @@ def test_a_format_without_salvage_records_unavailable_once(
         assert not reader._salvage_mode.enabled
 
 
+@requires_for("archivey_package_formats", "deb", "cpio", "ar")
 @pytest.mark.parametrize(("make", "suffix"), _SALVAGING, ids=_SALVAGING_IDS)
 def test_a_salvage_format_salvages_and_records_no_unavailable(
     make, suffix: str, tmp_path: Path
@@ -216,6 +219,7 @@ def test_a_salvage_format_salvages_and_records_no_unavailable(
         assert reader._salvage_mode.enabled
 
 
+@requires_for("archivey_package_formats", "deb", "cpio", "ar")
 @pytest.mark.parametrize(
     ("make", "suffix"), [(_lzma, "lzma"), *_SALVAGING], ids=["lzma", *_SALVAGING_IDS]
 )
@@ -464,6 +468,7 @@ def test_scan_context_defaults_hold_position_unchecked() -> None:
     assert context.to_dict()["unchecked"] == ["position"]
 
 
+@requires("archivey_package_formats")
 def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
     """A ``.deb``'s control and data tars are read by readers archivey opens itself
     (``ReaderContext.open_nested``): they are asked to salvage when the package is.
@@ -472,7 +477,7 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
     member data records none either.
     ``test_a_deb_with_a_damaged_data_tar_lists_past_the_damage``
     (``tests/test_tar_salvage.py``) shows the inner search runs."""
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     seen: list[DiagnosticCode] = []
     config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))

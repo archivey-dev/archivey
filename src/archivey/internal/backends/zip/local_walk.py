@@ -338,6 +338,10 @@ class DataDescriptor:
     file_size: int
     #: The bytes it occupies, the signature included when it has one.
     length: int
+    #: How many bytes the pass measured before it, the size a sound one states.
+    #: Differs from ``compressed_size`` when that is the damaged field
+    #: (:func:`match_damaged_descriptor`).
+    measured: int
 
 
 def _has_zip64_extra(extra: bytes) -> bool:
@@ -400,6 +404,7 @@ def match_descriptor(
                 if width == 4 and file_size is not None
                 else got_usize,
                 length=end - pos,
+                measured=compressed_size,
             )
     return None
 
@@ -477,6 +482,7 @@ def match_damaged_descriptor(
                 if usize_ok and file_size is not None
                 else got_usize,
                 length=end - pos,
+                measured=compressed_size,
             )
     return None
 
