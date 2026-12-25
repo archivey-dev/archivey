@@ -475,6 +475,8 @@ class Base64Decompressor:
         one at the first character of each ``_BLOCK_CHARS``."""
         before = self._chars
         self._chars = after = before + _count_chars(data, len(data))
+        # The first boundary at or past ``before``: one the last call ended on is this
+        # call's to note. Character 0 is where the decoder starts, not a block.
         at = before - before % -_BLOCK_CHARS or _BLOCK_CHARS
         while at < after:
             # The shortest start of ``data`` that holds character ``at``.
