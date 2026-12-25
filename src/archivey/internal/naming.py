@@ -333,7 +333,8 @@ def normalize_member_name(
 
     ``member.name`` is a faithful presentation of the stored path: a leading ``/`` and any
     ``..`` component are **retained** (they are rejected at extraction time — see
-    ``safe-extraction`` — not silently re-rooted here). Rules, applied in order:
+    ``dev-docs/topics/extraction.md`` — not silently re-rooted here). Rules, applied in
+    order:
 
       1. Replace ``\\`` with ``/`` **only when** ``backslash_is_separator`` is true — the
          backend supplies this per the source format/entry (Windows-origin entries convert;

@@ -5,28 +5,34 @@
 use crate::kernels::error::{corrupt, DecodeError, Result};
 
 const MAX_VARINT: usize = 5;
-/// Room past the declared size for the fixed-size copies below, which write up to
-/// this many bytes for a shorter element.
-const SLACK: usize = 16;
+/// Room past the end of the output, and zeros past the end of the input, for the
+/// fixed-size moves below: they read and write up to this many bytes for a shorter
+/// element.
+const SLACK: usize = 64;
+/// The bytes of one move. A copy from closer than this repeats bytes that the move
+/// itself writes, so it goes another way.
+const PIECE: usize = 16;
 
 const PAST_SIZE: &str = "raw block decodes past its declared length";
 
-/// What a copy's tag byte says.
+/// What an element's tag byte says. Eight bytes, so that one load reads an entry.
 #[derive(Clone, Copy)]
-struct CopyTag {
-    /// The bytes to copy, at most 64.
+#[repr(C, align(8))]
+struct Tag {
+    /// The bytes the element decodes to, at most 64.
     len: u8,
-    /// The bytes of the offset after the tag.
+    /// The bytes of the element in the input: tag, offset and literal data.
     width: u8,
-    /// Bits 8 to 10 of the offset, in the tag of a one-byte offset.
-    high: u32,
+    /// Bits 8 to 10 of the offset, in the tag of a one-byte offset. A literal has no
+    /// offset: `PIECE` here sends it the common way, and 0 sends a literal whose length
+    /// is in the bytes after the tag the other way.
+    high: u16,
     /// The bits of the next four bytes that belong to the offset.
     mask: u32,
 }
 
-/// By tag byte. A literal's entries (kind 0) are not used.
-static COPIES: [CopyTag; 256] = {
-    let mut t = [CopyTag {
+static TAGS: [Tag; 256] = {
+    let mut t = [Tag {
         len: 0,
         width: 0,
         high: 0,
@@ -36,17 +42,18 @@ static COPIES: [CopyTag; 256] = {
     while tag < 256 {
         let long = (tag >> 2) as u8 + 1;
         let (len, width, high, mask) = match tag & 3 {
+            0 if long <= 60 => (long, long + 1, PIECE as u16, 0),
             0 => (0, 0, 0, 0),
             1 => (
                 ((tag >> 2) & 7) as u8 + 4,
-                1,
-                ((tag >> 5) << 8) as u32,
+                2,
+                ((tag >> 5) << 8) as u16,
                 0xFF,
             ),
-            2 => (long, 2, 0, 0xFFFF),
-            _ => (long, 4, 0, u32::MAX),
+            2 => (long, 3, 0, 0xFFFF),
+            _ => (long, 5, 0, u32::MAX),
         };
-        t[tag] = CopyTag {
+        t[tag] = Tag {
             len,
             width,
             high,
@@ -69,12 +76,6 @@ fn declared(block: &[u8]) -> Result<(u64, usize)> {
     corrupt("raw block has no valid decoded-length varint")
 }
 
-/// `N` bytes of `data` at `at`, or `None` where it ends sooner.
-#[inline(always)]
-fn bytes_at<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
-    data.get(at..)?.first_chunk::<N>().copied()
-}
-
 /// Copy `N` bytes inside `data` from `from` to `to`; the two may overlap.
 #[inline(always)]
 fn copy_piece<const N: usize>(data: &mut [u8], from: usize, to: usize) {
@@ -86,36 +87,38 @@ fn copy_piece<const N: usize>(data: &mut [u8], from: usize, to: usize) {
 
 /// Copy the `n` bytes that start `offset` before `at` to `at`, repeating them when
 /// `offset` is less than `n`. The caller checked `1 <= offset <= at`, that `n` is at
-/// most 64, and that `at + n + SLACK` is inside `out`.
+/// most 64, and that `at + n + SLACK` is inside `data`.
 #[inline(always)]
-fn copy_back(out: &mut [u8], at: usize, offset: usize, n: usize) {
+fn copy_near(data: &mut [u8], at: usize, offset: usize, n: usize) {
     let from = at - offset;
-    if offset >= 16 {
-        copy_piece::<16>(out, from, at);
-        let mut done = 16;
-        while done < n {
-            copy_piece::<16>(out, from + done, at + done);
-            done += 16;
-        }
-    } else if offset >= 8 {
+    if offset >= 8 {
         let mut done = 0;
         while done < n {
-            copy_piece::<8>(out, from + done, at + done);
+            copy_piece::<8>(data, from + done, at + done);
             done += 8;
         }
-    } else {
-        // Repeat the last `offset` bytes, each step doubling what there is to copy.
-        let mut done = 0;
-        while done < n {
-            let k = (offset + done).min(n - done);
-            out.copy_within(from..from + k, at + done);
-            done += k;
-        }
+        return;
+    }
+    // Eight bytes of the repeated pattern, written a whole number of repeats apart.
+    let mut repeats = [0u8; 8];
+    for (i, b) in repeats.iter_mut().enumerate() {
+        *b = data[from + i % offset];
+    }
+    let step = 8 - 8 % offset;
+    let mut done = 0;
+    while done < n {
+        data[at + done..at + done + 8].copy_from_slice(&repeats);
+        done += step;
     }
 }
 
 /// Decode one raw block, which must decode to exactly the size it declares, at most
 /// `limit`.
+///
+/// Which kind of element comes next is close to random, so a branch on it is often
+/// mispredicted, and that would cost more than the element. The input is therefore
+/// copied into the output's buffer, after the output: a short literal and a copy are
+/// then the same move inside one buffer, from a place that is computed without a branch.
 pub fn snappy_decompress(block: &[u8], limit: usize) -> Result<Vec<u8>> {
     let (size, mut pos) = declared(block)?;
     let size = match usize::try_from(size) {
@@ -130,18 +133,49 @@ pub fn snappy_decompress(block: &[u8], limit: usize) -> Result<Vec<u8>> {
     // Three input bytes give at most 64 of output, so a block that declares more than
     // this is damaged: it runs out of input or of room, and no more is allocated.
     let most = end.saturating_mul(22).min(size);
-    let mut out: Vec<u8> = Vec::new();
-    if out.try_reserve_exact(most.saturating_add(SLACK)).is_err() {
+    // Where the input starts in the buffer.
+    let input = most.saturating_add(SLACK);
+    let total = input.saturating_add(end).saturating_add(SLACK);
+    let mut data: Vec<u8> = Vec::new();
+    if data.try_reserve_exact(total).is_err() {
         return Err(DecodeError::Memory(format!(
-            "cannot allocate {most} bytes for a raw Snappy block"
+            "cannot allocate {total} bytes for a raw Snappy block"
         )));
     }
-    out.resize(most + SLACK, 0);
+    data.resize(input, 0);
+    data.extend_from_slice(block);
+    data.resize(total, 0);
     let mut at = 0usize;
     while pos < end {
-        let tag = block[pos];
-        pos += 1;
-        if tag & 3 == 0 {
+        let here = input + pos;
+        let tag = data[here];
+        let Tag {
+            len,
+            width,
+            high,
+            mask,
+        } = TAGS[usize::from(tag)];
+        let (n, width) = (usize::from(len), usize::from(width));
+        let mut le = [0u8; 4];
+        le.copy_from_slice(&data[here + 1..here + 5]);
+        let offset = (u32::from(high) | u32::from_le_bytes(le) & mask) as usize;
+        let literal = tag & 3 == 0;
+        if offset >= PIECE && at >= offset.max(PIECE) && width <= end - pos && n <= size - at {
+            let from = if literal { here + 1 } else { at - offset };
+            copy_piece::<PIECE>(&mut data, from, at);
+            copy_piece::<PIECE>(&mut data, from + 16, at + 16);
+            if n > 32 {
+                copy_piece::<PIECE>(&mut data, from + 32, at + 32);
+                copy_piece::<PIECE>(&mut data, from + 48, at + 48);
+            }
+            at += n;
+            pos += width;
+            continue;
+        }
+        // The rest: the start of the output, copies from close by, long literals, and
+        // every error.
+        if literal {
+            pos += 1;
             let mut n = usize::from(tag >> 2);
             if n >= 60 {
                 let width = n - 59;
@@ -162,30 +196,14 @@ pub fn snappy_decompress(block: &[u8], limit: usize) -> Result<Vec<u8>> {
             if n > size - at {
                 return corrupt(PAST_SIZE);
             }
-            match bytes_at::<16>(block, pos) {
-                Some(piece) if n <= 16 => out[at..at + 16].copy_from_slice(&piece),
-                _ => out[at..at + n].copy_from_slice(&block[pos..pos + n]),
-            }
+            data[at..at + n].copy_from_slice(&block[pos..pos + n]);
             at += n;
             pos += n;
             continue;
         }
-        // The three kinds of copy share one path: a branch on the kind would be
-        // mispredicted often, and this is the hot loop.
-        let copy = &COPIES[usize::from(tag)];
-        let width = usize::from(copy.width);
-        let le = match bytes_at::<4>(block, pos) {
-            Some(le) => le,
-            None if width > end - pos => return corrupt("raw block ends inside a copy"),
-            None => {
-                let mut le = [0u8; 4];
-                le[..end - pos].copy_from_slice(&block[pos..]);
-                le
-            }
-        };
-        pos += width;
-        let offset = (copy.high | u32::from_le_bytes(le) & copy.mask) as usize;
-        let n = usize::from(copy.len);
+        if width > end - pos {
+            return corrupt("raw block ends inside a copy");
+        }
         if offset == 0 || offset > at {
             return corrupt(format!(
                 "copy offset {offset} is outside the {at} bytes decoded so far"
@@ -194,16 +212,17 @@ pub fn snappy_decompress(block: &[u8], limit: usize) -> Result<Vec<u8>> {
         if n > size - at {
             return corrupt(PAST_SIZE);
         }
-        copy_back(&mut out, at, offset, n);
+        copy_near(&mut data, at, offset, n);
         at += n;
+        pos += width;
     }
     if at != size {
         return corrupt(format!(
             "raw block decodes to {at} bytes, not the {size} it declares"
         ));
     }
-    out.truncate(size);
-    Ok(out)
+    data.truncate(size);
+    Ok(data)
 }
 
 #[cfg(test)]
