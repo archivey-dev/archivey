@@ -59,12 +59,12 @@ def parse_max_size(text: str) -> MaxSize:
     powers of 1024."""
     if text.lower() == "none":
         return MaxSize(None)
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGT]?)(?:i?B)?", text, re.IGNORECASE)
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGT]?)(?:I?B)?", text.upper())
     if match is None:
         raise argparse.ArgumentTypeError(
             f"{quoted(text)} is not a size. Give one such as 500M or 10G, or none"
         )
-    unit = 1024 ** " KMGT".index(match[2].upper() or " ")
+    unit = 1024 ** " KMGT".index(match[2] or " ")
     return MaxSize(int(Decimal(match[1]) * unit))
 
 
