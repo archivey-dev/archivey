@@ -1792,8 +1792,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         - type: a Rock Ridge symlink, else the record's directory flag, else OTHER when
           a Rock Ridge ``PX`` mode is not a regular file's and the extent is empty,
           else FILE (:meth:`_member_type`);
-        - mode, uid and gid: the Rock Ridge ``PX`` entry; ``None`` without one
-          (:meth:`_px`);
+        - mode, uid and gid: the Rock Ridge ``PX`` entry; ``None`` without one;
         - times: the Rock Ridge ``TF`` entry, with the directory record's date as the
           fallback for the modification time (:meth:`_timestamps`);
         - size and compression: the extents as declared on disc, or the size a zisofs
