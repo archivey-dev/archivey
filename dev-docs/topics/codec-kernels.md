@@ -277,7 +277,7 @@ damage ([`../formats/brotli.md`](../formats/brotli.md) §2.3).
 ### 2.8 Snappy: after the native packages (`archivey_compressors/snappy_framed.py`)
 
 A Snappy chunk has two jobs, its raw block and its CRC-32C, and each picks its own
-backend: a native package (compress-utils or cramjam; google-crc32c or crc32c), else the
+backend: a native package (compress-utils; google-crc32c or crc32c), else the
 kernel (`snappy`, `crc32c`), else Python. The kernels come second here, unlike LZO's,
 because the packages are faster: on text, 580 MB/s for a whole read with the two
 kernels against 1,200 MB/s with compress-utils and google-crc32c, whose CRC uses the

@@ -351,6 +351,11 @@ line. How to write the entry: see
 
 ### Removed
 
+- **Breaking:** archivey no longer reads `.sz` files with `cramjam`, and
+  `OptionalLibrary.CRAMJAM` is gone. `archivey-speedups` or `compress-utils` decodes
+  them fast; without either, archivey decodes them in Python. Naming `cramjam` in
+  `exclude_libraries=` or `only_libraries=` raises when a call uses the policy, so drop
+  it there.
 - **Breaking:** The experimental `FormatInfo.from_plugin` is gone. Use
   `info.provider != "archivey"`.
 - **Breaking:** The experimental `PluginContainer` and `PluginStream` are gone. A plugin

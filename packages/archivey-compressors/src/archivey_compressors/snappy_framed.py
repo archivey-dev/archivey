@@ -31,11 +31,11 @@ Snappy's worst case for 64 KiB is refused before it is buffered. Skippable chunk
 one chunk of input and one decoded chunk, whatever the input declares; nothing is left
 for ``DecoderLimits.max_decoder_memory`` to cap.
 
-**Raw blocks.** ``compress-utils``, else ``cramjam``, decodes a raw block when one is
+**Raw blocks.** ``compress-utils`` decodes a raw block when it is
 installed (``snappy_worker``, through ``call.native(optional=True)``), else
 archivey-speedups (``call.speedup("snappy")``), else :func:`decode_raw_python`. Every
 check of the framing, the sizes and the CRC is done here, the same for all of them, and
-a block a native package refuses is decoded again in Python, which decides
+a block compress-utils refuses is decoded again in Python, which decides
 (:class:`NativeChunks`). So the installed packages change the speed, never which files
 read or what they read to.
 
@@ -300,10 +300,8 @@ class NativeChunks:
     (``snappy_worker.SnappyNative``, here or in a decoder child): one call per chunk,
     whichever of the two jobs has a package; ``local`` does the other.
 
-    The packages are tried in this order. compress-utils first: it matched Google
-    Snappy on every input measured, while cramjam refuses three valid but unusual raw
-    encodings (dev-docs/investigations/snappy-framing-backends.md). cramjam second: it
-    has wheels for more interpreters, PyPy included. A block the package refuses, or
+    compress-utils matched Google Snappy on every input measured
+    (dev-docs/investigations/snappy-framing-backends.md). A block it refuses, or
     decodes to the wrong length, is decoded again here in Python, which decides. So
     which blocks are accepted, and what they decode to, does not depend on the package
     installed (DR-1). A valid block costs nothing more; only a refused one is decoded

@@ -3269,7 +3269,7 @@ class CodecHandler(ABC):
 
     speedups: ClassVar[tuple[str, ...]] = ()
     """Modules that only speed the codec up, by import name, preferred first
-    (``("compress_utils", "cramjam")``): without them the handler decodes in Python.
+    (``("google_crc32c", "crc32c")``): without them the handler decodes in Python.
     A missing one keeps the format readable and is listed in
     ``FormatAvailability.faster_with``. Each goes through the library policy as
     :attr:`requires` does. A :attr:`native` object built with
