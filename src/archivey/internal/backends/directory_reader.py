@@ -318,7 +318,9 @@ class DirectoryReader(BaseArchiveReader):
         # denied, I/O failure) propagates unchanged: silently dropping entries would
         # present an incomplete listing as complete (see the design authority in
         # `openspec/project.md` — no silent guesses — and `topics/errors.md`'s rule that
-        # genuine I/O errors are never swallowed or reclassified).
+        # genuine I/O errors are never swallowed or reclassified). The root itself is
+        # not an entry: gone, it raises too, since an empty listing would say the
+        # directory holds nothing.
         try:
             dir_fd = self._open_listed_directory(directory, rel_prefix, expected)
             try:
@@ -329,7 +331,9 @@ class DirectoryReader(BaseArchiveReader):
                     os.close(dir_fd)
                 raise
         except FileNotFoundError:
-            relative = rel_prefix.rstrip("/") or "."
+            relative = rel_prefix.rstrip("/")
+            if not relative:
+                raise
             self._diagnostics_collector.emit(
                 code=DiagnosticCode.SCAN_ENTRY_VANISHED,
                 message=f"Directory vanished during scan, skipping: {quoted(str(directory))}",
