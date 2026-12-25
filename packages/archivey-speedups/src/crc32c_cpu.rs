@@ -3,8 +3,9 @@
 //!
 //! This module is outside `kernels`, which forbids `unsafe` code: a function compiled
 //! for an instruction that not every processor has can only be called in an `unsafe`
-//! block. That call is the only `unsafe` code here, and it runs right after the check
-//! that this processor has the instruction. The function itself is safe Rust.
+//! block. That call, written once for x86-64 and once for ARM64, is the only `unsafe`
+//! code here, and it runs right after the check that this processor has the
+//! instruction. The function itself is safe Rust.
 
 /// The CRC of `data`, continuing from `crc` (0 to start), or `None` where the processor
 /// has no instruction for it.
