@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib
 import io
 import re
 import sys
 import tomllib
 import typing
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -65,20 +67,40 @@ PACKAGES_SRC = [
         "archivey-dmg",
     )
 ]
-"""The formats that archivey's own packages read, whose keys core declares."""
+"""The formats that archivey's own packages read. Core declares the keys of some, and
+a package may declare its own, as an outside plugin does."""
 REPO_TESTS = Path(__file__).resolve().parents[0]
 
+
+def _class_keys(module: ModuleType) -> dict[str, str]:
+    return {
+        f"{owner.__name__}.{name}": str(value)
+        for owner in vars(module).values()
+        if isinstance(owner, type) and owner.__name__.endswith("Extra")
+        for name, value in vars(owner).items()
+        if name.isupper()
+    }
+
+
+# The keys a package's own top-level module declares (``ZooExtra``). They are not in
+# core's published lists.
+_PACKAGE_CONST_KEYS: dict[str, str] = {
+    name: key
+    for source in PACKAGES_SRC
+    for manifest in source.glob("*/archivey-manifest.toml")
+    if has_package(manifest.parent.name)
+    for name, key in _class_keys(importlib.import_module(manifest.parent.name)).items()
+}
+_PACKAGE_KEYS = frozenset(_PACKAGE_CONST_KEYS.values())
 # ``EXTRA_IS_JUNCTION`` or ``ZipExtra.COMPRESS_TYPE`` to its key.
 _CONST_KEYS: dict[str, str] = {
-    name: str(value)
-    for name, value in vars(archivey_types).items()
-    if name.startswith("EXTRA_")
-} | {
-    f"{owner.__name__}.{name}": str(value)
-    for owner in vars(archivey_types).values()
-    if isinstance(owner, type) and owner.__name__.endswith("Extra")
-    for name, value in vars(owner).items()
-    if name.isupper()
+    **{
+        name: str(value)
+        for name, value in vars(archivey_types).items()
+        if name.startswith("EXTRA_")
+    },
+    **_class_keys(archivey_types),
+    **_PACKAGE_CONST_KEYS,
 }
 
 # Written by tests, not by the library. See tests/test_codec_descriptor.py
@@ -400,7 +422,7 @@ def _assert_keys_match_writes(
     mapping_cls: type, written: set[str], either: set[str]
 ) -> None:
     declared = _bag_keys(mapping_cls)
-    unlisted = written - declared
+    unlisted = written - declared - _PACKAGE_KEYS
     unused = declared - written - (either & declared)
     if unlisted or unused:
         raise AssertionError(
@@ -422,7 +444,7 @@ def test_archive_info_extra_keys_match_src_writers() -> None:
 def test_unannotated_extra_keys_are_in_some_register() -> None:
     declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
     _, _, either = _written_keys(REPO_SRC, *PACKAGES_SRC)
-    unknown = either - declared
+    unknown = either - declared - _PACKAGE_KEYS
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
 
@@ -432,6 +454,7 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
     unexpected = (
         (written_member | written_info | written_either)
         - declared
+        - _PACKAGE_KEYS
         - _TEST_ONLY_EXTRA_KEYS
     )
     assert not unexpected, (
@@ -440,7 +463,7 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
 
 
 def test_the_readers_name_each_key_by_its_constant() -> None:
-    """A key's text is written once, in ``types.py``: a literal elsewhere would keep its
+    """A key's text is written once, in its ``ExtraKey``: a literal elsewhere would keep its
     spelling when the constant's changes."""
     literals = [
         f"{path.name}:{line}: {key}"
@@ -457,8 +480,19 @@ def _literal_keys(source: str) -> list[tuple[int, str]]:
     and any text used as the key of an ``extra`` map. A shared key has no dot, so
     elsewhere the same word may be something else (the attribute ``is_junction``)."""
     own = {key for key in _CONST_KEYS.values() if "." in key}
+    tree = ast.parse(source)
+    declared = {
+        id(arg)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Subscript)
+        and _name_or_attr(node.func.value) == "ExtraKey"
+        for arg in node.args
+    }
     found: list[ast.expr | None] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
+        if id(node) in declared:
+            continue
         if isinstance(node, ast.Constant) and node.value in own:
             found.append(node)
         elif isinstance(node, ast.Subscript) and _is_extra(node.value):
@@ -494,6 +528,7 @@ def _is_extra(node: ast.AST) -> bool:
         ('MemberExtra({"is_file_copy": True})', ["is_file_copy"]),
         ('KEY = "zip.compress_type"', ["zip.compress_type"]),
         ("member.extra[EXTRA_SPECIAL_FILE_TYPE] = kind", []),
+        ('KEY: Final = ExtraKey[int]("zip.compress_type")', []),
         ('getattr(entry, "is_junction", None)', []),
     ],
 )

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from archivey_legacy_formats import ZOO, ZooOptions
+from archivey_legacy_formats import ZOO, ZooExtra, ZooOptions
 
 import archivey
 from archivey import ContainerFormat
@@ -38,7 +38,6 @@ from archivey.types import (
     CreateSystem,
     ExtractionStatus,
     Verification,
-    ZooExtra,
 )
 from tests.lha_util import crc16
 from tests.zoo_util import Entry, build_single_file_zoo, build_zoo

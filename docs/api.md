@@ -85,7 +85,6 @@ name](opening.md#members-with-the-same-name).
 ::: archivey.types.TarExtra
 ::: archivey.types.UuExtra
 ::: archivey.types.ZipExtra
-::: archivey.types.ZooExtra
 
 ## Formats and member types
 

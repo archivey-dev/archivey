@@ -14,10 +14,12 @@ works. The constants are for a call that names the format::
 from __future__ import annotations
 
 import dataclasses
+from typing import Final
 
 from archivey import ArchiveFormat, ContainerFormat, StreamFormat
+from archivey.types import ExtraKey
 
-__all__ = ["ARJ", "LHA", "ZOO", "Z", "ZooOptions"]
+__all__ = ["ARJ", "LHA", "ZOO", "Z", "ZooExtra", "ZooOptions"]
 
 LHA = ArchiveFormat("lha")
 """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs. Header
@@ -36,6 +38,20 @@ Stored, LZW and LZH members are read. Needs a source that can seek."""
 Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 """A Unix ``compress`` file (``.Z``): one file, or the stream around another archive,
 as in ``.tar.Z``."""
+
+
+class ZooExtra:
+    """The ``extra`` keys of Zoo: of a member, and the last of ``ArchiveInfo``."""
+
+    METHOD: Final = ExtraKey[int]("zoo.method")
+    """The method: 0 stored, 1 LZW, 2 LZH."""
+    GENERATION: Final = ExtraKey[int]("zoo.generation")
+    """The generation number (``name;2``) of a member that has one."""
+    DELETED: Final = ExtraKey[bool]("zoo.deleted")
+    """``True`` on a member marked deleted, listed with
+    :attr:`ZooOptions.include_deleted`."""
+    DELETED_COUNT: Final = ExtraKey[int]("zoo.deleted_count")
+    """How many members the archive marks deleted, once it has been listed."""
 
 
 @dataclasses.dataclass(frozen=True)
