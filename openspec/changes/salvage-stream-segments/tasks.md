@@ -174,17 +174,20 @@ treated as unknown until PR 2b.
 
 ## 7. zstd (PR 7)
 
-- [ ] 7.1 Frame finder and header checks; skippable frames.
-- [ ] 7.2 Seek table as the structure step; its entries and `Frame_Content_Size` are
-  hints, known only when the entry equals the failed frame's `Frame_Content_Size`.
-- [ ] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
+- [x] 7.1 Frame finder and header checks; skippable frames.
+- [x] 7.2 Seek table as the structure step (the hints: task 2.8); its entries and
+  `Frame_Content_Size` are hints, known only when the entry equals the failed frame's
+  `Frame_Content_Size`.
+- [x] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
 
 ## 8. LZ4 (PR 8)
 
-- [ ] 8.1 Frame finder and header checksum byte.
-- [ ] 8.2 Independent blocks: the size chain as the structure step, `lz4.block` decode,
-  block checksums; the content size for one lost block.
-- [ ] 8.3 Tests: independent and linked blocks, with and without block checksums; skip
+- [x] 8.1 Frame finder and header checksum byte.
+- [x] 8.2 Independent blocks: the size chain as the structure step, `lz4.block` decode,
+  block checksums; the content size for one lost block (task 2.8). The blocks are
+  decoded by `lz4.frame` behind a made-up frame header, not by `lz4.block`: the library
+  then checks the block checksums.
+- [x] 8.3 Tests: independent and linked blocks, with and without block checksums; skip
   without the `lz4` package.
 
 ## 9. Docs and close (PR 9)
