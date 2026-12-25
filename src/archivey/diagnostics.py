@@ -11,8 +11,7 @@ Callers read the collected records from ``reader.diagnostics``, a stream's
 :class:`MemberListReport`. A raised record is on the error, as
 ``DiagnosticRaisedError.diagnostic``.
 
-See ``openspec/specs/diagnostics`` (and the ``diagnostics-warnings-as-data`` change)
-for the lifecycle, retention, and policy contracts.
+``dev-docs/topics/diagnostics.md`` has the lifecycle, retention and policy contracts.
 
 Layout of this module:
 
@@ -183,7 +182,8 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     ``tar czf a.tar.gz .`` writes, or for a directory gaining its trailing ``/``."""
     MEMBER_NAME_FALLBACK_ENCODING = "member_name_fallback_encoding"
     """A member's name declares no encoding its bytes fit and is not valid UTF-8, so
-    the fallback decoded it: ``ArchiveyConfig.fallback_encoding``, or the format's own
+    the fallback decoded it: ``ArchiveyConfig.fallback_encoding`` (the code page
+    guessed, with ``"auto"``), or the format's own
     (cp437 for ZIP, surrogate escapes for most others). A different
     ``fallback_encoding`` could change the name; the context names the codec used."""
     MEMBER_NAME_ENCODING_MISMATCH = "member_name_encoding_mismatch"
@@ -381,9 +381,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
     and over HTTP so does an answer that names another size, longer included. Over HTTP
     it is recorded when the server, asked for the size, sends no ``ETag`` or
-    ``Last-Modified``, or redirects. An ``OpenFile`` with ``compression=`` records it
-    too: it is read through fsspec's decompressing file, and archivey checks nothing
-    about the object. Advisory: it
+    ``Last-Modified``, or redirects. On S3 and Google Cloud Storage each request is held
+    to the version seen at open, so it is recorded only when the store or the installed
+    ``s3fs`` or ``gcsfs`` cannot tell that version. An ``OpenFile`` with
+    ``compression=`` records it too: it is read through fsspec's decompressing file, and
+    archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
     MEMBER_PATH_REFUSED = "member_path_refused"
     """A member is left out of an ``archivey://`` file system's tree
@@ -441,7 +443,7 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     listing. Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
-    # the placement clause in ``openspec/specs/diagnostics``.
+    # "When to add a code" in ``dev-docs/topics/diagnostics.md``.
 
     @property
     def group(self) -> DiagnosticGroup:
@@ -612,13 +614,14 @@ class NameEncodingContext(_JsonSafeContext):
 
     ``fallback_encoding`` is the codec of the decode that gave ``member_name``, and
     the member's ``name_encoding``: the caller's
-    ``ArchiveyConfig.fallback_encoding`` or the format's own fallback, such as
+    ``ArchiveyConfig.fallback_encoding``, the codec guessed under
+    ``fallback_encoding="auto"``, or the format's own fallback, such as
     ``"cp437"`` for ZIP, or ``"surrogateescape"`` when each byte that is not UTF-8 was
     kept as a lone surrogate. Where a format decodes a path one component at a time
     (ISO, XAR), it is the codec of the deepest component a fallback decoded, which
     the joined bytes need not decode with. It is empty when no decode of the stored
     bytes produced the name: ISO takes a Rock Ridge name that is not UTF-8 from the
-    file's Joliet record instead, unless a ``fallback_encoding`` is set.
+    file's Joliet record instead, unless ``fallback_encoding`` names a codec.
 
     ``raw_name_base64`` is the member's ``raw_name``, the name as stored, kept as
     evidence. A format may decode other bytes than these: RPM decodes its payload's
@@ -683,7 +686,7 @@ class UnusedArgumentContext(_JsonSafeContext):
     """An explicit argument the resolved backend cannot act on, accepted anyway.
 
     Carries no argument *value*: the password variant must never surface candidates
-    (``diagnostics`` §"No diagnostic surface SHALL contain passwords"), and the count
+    (``dev-docs/topics/diagnostics.md``, Guarantees), and the count
     would leak a little of the same thing.
     """
 
@@ -1972,8 +1975,8 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
-- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and ``diagnostics`` forbids
-  treating zero members as an error.
+- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and no check can tell an empty
+  TAR from a file of zeros (ADR 0015).
 - ``ENCODING_ARGUMENT_UNUSED`` / ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
   pipeline that speculatively passes a password to every call would otherwise raise on
   every unencrypted archive.

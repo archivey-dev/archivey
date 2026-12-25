@@ -39,15 +39,6 @@ Each idea carries a status:
   checking it in Python costs about as much as reading; an accelerator or opt-in flag
   would be the shape. Other dump formats (`.ccd`/`.img`/`.sub`, `.mds`/`.mdf`, `.toc`)
   could map onto the same `DiscSource`.
-- **Opt-in legacy name-encoding detection.** *Needs design (post-1.0).* Names with no
-  Unicode marker that are not valid UTF-8 decode via `surrogateescape` today: honest and
-  lossless, but garbled. Codepages have no oracle and filenames are too short for a
-  statistical detector, so a wrong guess would be plausible and silently wrong. If built:
-  off by default, behind an extra, one guess per archive over all such names, with a
-  diagnostic. **The first step is a good first contribution**: a way for users to report
-  names archivey could not decode (a docs note, a one-line CLI hint, or a helper that
-  prints the raw-name samples), with no guessing. That is how we would collect the corpus
-  a detector needs.
 - **`unar` for formats archivey does not decode.** *Open idea.* `unar` reads StuffIt,
   ACE, old Mac archives and codecs that have no Python library. (CAB is read natively,
   and native LHA and ARJ readers are in progress.) The process
