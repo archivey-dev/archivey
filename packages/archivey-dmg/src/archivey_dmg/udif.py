@@ -734,6 +734,14 @@ class UdifImage:
                     f"run {i} of the mish table {quoted(name)} stores "
                     f"{_shown_range(stored_at, length)}, outside the data fork"
                 )
+            if kind in _STORED_NOTHING:
+                stored_at = 0  # never read, so its value is not checked
+            elif stored_at >> 64:
+                # A run of an unknown type, refused only when it is read.
+                raise CorruptionError(
+                    f"run {i} of the mish table {quoted(name)} is stored at an offset "
+                    "past any file's end"
+                )
             codec = RUN_CODECS.get(kind)
             if codec is not None and kind not in _STORED_NOTHING:
                 self.run_codecs.add(codec)
