@@ -27,6 +27,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar.headers import (
     RAR3_UOW_NAME,
+    RAR5_ENCRYPTION_RECORD,
     RAR5_QO_UNMATCHED_COPIES,
     RAR_SERVICE_HEADER_CRC,
     DamagedServiceHeader,
@@ -149,6 +150,11 @@ def emit_skipped_records(
             message = (
                 f"This member's RAR 1.5-4 UOW owner header has {reason}, so "
                 "unrar applies no owner from it; the member is listed without one."
+            )
+        elif member is not None and record == RAR5_ENCRYPTION_RECORD:
+            message = (
+                f"RAR5 extra record {named} is malformed ({reason}); the member is "
+                "encrypted and is listed as such, but its data cannot be decrypted."
             )
         elif member is not None:
             message = (
@@ -522,8 +528,9 @@ def report_unchecked_after_damage(
     if raw.after_damaged_header == "service":
         raise CorruptionError(
             f"RAR member {quoted(member.name)} has no checksum and follows a "
-            "damaged service header in a solid archive: unrar skips that "
-            "header's data, so this member's bytes would come out wrong.",
+            "damaged service header, or a member whose encryption record is damaged, "
+            "in a solid archive: unrar does not decode that header's data, so this "
+            "member's bytes would come out wrong.",
             archive_name=archive_name,
             member_name=member.name,
             source_format=ArchiveFormat.RAR,

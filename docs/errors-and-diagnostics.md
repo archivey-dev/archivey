@@ -32,10 +32,10 @@ the first two.
 
 Damage can look like something else, and then the exception names what it looks like. In an
 encrypted member, a format with no reliable password check can't tell damaged data from a wrong
-password, so it raises `EncryptionError`. That's the case for 7z, and for the old ZIP encryption,
-whose check is a single byte. WinZip AES and RAR 5 check the password on its own, so damage there
-raises `CorruptionError`. A damaged header field that nothing else checks, such as a ZIP entry's
-compression method, can look like a feature archivey doesn't support and raise
+password, so it raises `EncryptionError`. That's the case for 7z, for RAR 4 and older, and for the
+old ZIP encryption, whose check is a single byte. WinZip AES and RAR 5 check the password on its
+own, so damage there raises `CorruptionError`. A damaged header field that nothing else checks, such
+as a ZIP entry's compression method, can look like a feature archivey doesn't support and raise
 `UnsupportedFeatureError`. Either way, you can't use the file.
 
 If reading fails and the format was only a guess, the exception has `format_unconfirmed=True`. That

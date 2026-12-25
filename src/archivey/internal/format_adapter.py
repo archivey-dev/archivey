@@ -458,7 +458,7 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> tuple[BinaryIO, Callable[[CorruptionError], ArchiveyError]]:
         """``stream``, unlocked with ``verdict[0]``, watched while that verdict is
         ``INCONCLUSIVE``: closed before its digest, it reports
-        ``ENCRYPTED_MEMBER_UNVERIFIED``, and a digest archivey checks that fails
+        ``ENCRYPTED_MEMBER_UNVERIFIED``, and data that fails its size or digest
         raises the wrong-password-or-damage ``EncryptionError``. ``verdict`` is a
         cell a respawn of the stream updates."""
 
@@ -471,8 +471,8 @@ class _PluginAdapter(BaseArchiveReader):
             if verdict[0] is not PasswordConfirmVerdict.INCONCLUSIVE:
                 return mismatch
             return unverified_data_error(
-                f"{quoted(member.name)} failed its checksum: the password may be "
-                f"wrong, or the data damaged"
+                f"{quoted(member.name)} does not match its size or checksum: the "
+                f"password may be wrong, or the data damaged"
             )
 
         watched = self._watch_unverified_read(

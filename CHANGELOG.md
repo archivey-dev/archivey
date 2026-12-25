@@ -21,7 +21,8 @@ line. How to write the entry: see
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
-  to. The members an undamaged index leaves out carry the new
+  to. Where a member's own header disagrees with the index on its name, size or CRC-32,
+  both are listed. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
 - Salvage mode reads a damaged `.bz2`, `.lz4`, multi-block `.xz`, multi-member `.gz` or
@@ -245,6 +246,13 @@ line. How to write the entry: see
 - A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
   first command past its data, where it often raised `CorruptionError` from the CRC.
   Valid members read the same.
+- A wrong password on a RAR 1.5-4 member that decodes to some bytes raises
+  `EncryptionError`, saying that the password may be wrong or the data damaged, where it
+  raised `CorruptionError` or `TruncatedError`. Those archives store no password check,
+  so damage under the right password reads the same way.
+- A RAR5 member whose encryption record is damaged no longer refuses the archive: it is
+  listed as encrypted, reading it raises `CorruptionError`, and so does the end of the
+  listing.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
@@ -349,12 +357,24 @@ line. How to write the entry: see
   those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
   `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
   plugin asks for the decoder as `speedup("brotli")`.
+- With archivey-speedups installed, Snappy files (`.sz`) decode and check in Rust where
+  no native package does it: about 30 times faster than Python for the data, and about
+  70 times for the CRC-32C, which had no fast version on free-threaded Python
+  without `google-crc32c` or `crc32c`. compress-utils, cramjam and the CRC packages are
+  still used first, because they are faster. A plugin asks for the two as
+  `speedup("snappy")` and `speedup("crc32c")`.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does
   not apply with `seekable_members=True`, or to a block whose files share one checksum
   or whose password no checksum confirmed. `SOLID_OPEN_REDECOMPRESSES` now reports only
   a 7z read that does start a block over.
+- `open()` and `read()` of a member far into a large solid 7z block no longer decompress
+  the block from its start, when 7-Zip wrote it with several threads (its default) and
+  LZMA2 alone: they start at the last restart point before the member. The last file of
+  a 262 MB block takes 1.4 s instead of 5.7 s. With `seekable_members=True`, seeking
+  back in such a member starts there too. Encrypted and filtered blocks, and archives
+  read from a remote file, are read as before.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
