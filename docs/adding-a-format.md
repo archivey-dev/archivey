@@ -569,6 +569,10 @@ archive; `read_exact(n)`, `read_struct(fmt)` and `skip(n)` raise `TruncatedError
 instead. `offset` is how far the archive has been read, for messages. A walk never reads
 a member's data itself.
 
+On a pipe, `read(n)` waits until all `n` bytes have arrived. `read1(n)` returns up to `n` of
+what has arrived, waits only while there is nothing, and returns `b""` only at the end. Use
+it to feed a decoder of your own, so that members are listed as they come.
+
 archivey takes the first step of the walk when it opens the archive, so a file that is
 not your format fails to open, as a built-in one does. The end of the archive is
 `walk()`'s to check: an end marker, a trailer, or bytes after it. Raise
@@ -604,6 +608,12 @@ holds those attributes and `translate_exception()`. The format's
 that it can be read from a source that cannot seek: its `required_source` is
 `StreamCapability.FORWARD_ONLY`, where a format read through an
 `IndexedFormatHandler` has `SEEKABLE`.
+
+A reader that must know how the file ends before it walks there, to report the cost of
+the listing at open, calls `context.read_tail(n)`. It gives the last `n` bytes without
+moving the walk, or `None` where they cannot be reached cheaply: a pipe, a stream of
+unknown size, a stream whose seeks decode (a compressed member of another archive), or
+an archive inside a compression stream. So your reader must also work without them.
 
 ### Inside a compression stream
 
@@ -1293,8 +1303,8 @@ same results either way. A reader asks for one by name with `context.speedup()`,
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
-`"crc16_arc"` is a checksum, and checksums run in this process under every isolation
-setting, so that one is not affected. Keep a Python decoder with the same interface for
+`"crc16_arc"` and `"crc32c"` are checksums, and checksums run in this process under every
+isolation setting, so those two are not affected. Keep a Python decoder with the same interface for
 the `None` case:
 
 ```python
@@ -1309,11 +1319,13 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | `"adc"` | Apple Data Compression, in old DMG images |
 | `"brotli"` | Brotli |
 | `"crc16_arc"` | The CRC-16/ARC checksum, as LHA uses |
+| `"crc32c"` | The CRC-32C checksum (Castagnoli), as framed Snappy uses |
 | `"lzfse"`, `"lzvn"` | Apple's LZFSE and raw LZVN |
 | `"lzh"` | The LHA and ARJ methods |
 | `"lzo1x"` | One LZO1X block |
 | `"lzw"` | Unix `compress` (`.Z`) |
 | `"lzx"` | Microsoft LZX, in CAB |
+| `"snappy"` | One raw Snappy block |
 | `"zip_legacy"` | ZIP's Shrink, Reduce, Implode and DCL Implode |
 
 `archivey.speedups` has the interface each one returns. A speedup gives

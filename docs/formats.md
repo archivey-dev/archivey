@@ -143,9 +143,16 @@ Archivey reads the index at the end of the file. Members are solid, so reaching 
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
 `stream_members()` pass always decodes each solid block once. By default, opening its members one
 after another in archive order does too, and opening a member before the last one you read decodes
-the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+the block again from its start. Every open starts over with `seekable_members=True`, in a
 block whose files have only one checksum between them, and in an encrypted block with no checksum
 that confirmed the password.
+
+Starting over is cheaper in a large LZMA2 block that 7-Zip wrote with several threads, which it does
+by default: it has a restart point about every four times the dictionary size (every 64 or 128 MiB
+at the default level, depending on the version), and archivey decodes from the last one before the
+member. Blocks that are encrypted, use an executable or Delta filter, or have one checksum for
+several files always decode from the start, and so does any archive read from a remote file or from
+inside another archive.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -199,6 +206,8 @@ RarOptions(decompressor="none")   # run no program
   reading a member with data in the missing volume raises `TruncatedError`.
 - **Encryption:** RAR5 stores a password check, so a list of passwords is tried quickly. RAR 1.5-4
   doesn't, so each wrong candidate costs a decode, and putting the likely password first is faster.
+  For the same reason, a wrong password and a damaged member fail there with the same
+  `EncryptionError`.
 - **File versions:** older revisions are listed under names like `path;1`, as `unrar`
   names them, with the number in `extra["rar.file_version"]` and `is_current=False`. Extraction
   skips them by default.
@@ -258,8 +267,9 @@ Some formats have more to know:
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
 - **lzop** (`.lzo`) and Snappy decode in Python, many times slower, when `archivey-compressors` is
-  installed without what `[recommended]` adds. A `compress-utils` built from source that leaves out
-  LZO1X or Snappy is skipped for that format.
+  installed without what `[recommended]` adds and without
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups). A `compress-utils` built from
+  source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, whose library is in neither `[recommended]` nor `[all]` and
   doesn't install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
@@ -594,6 +604,13 @@ are read directly, or inside a compressor (`.cpio.gz`, …) one after another, a
 - **Supported:** the binary (either byte order), odc, newc and crc variants, plain or inside any
   compressor a TAR can be in. `ArchiveInfo.extra["cpio.variant"]` names the variant as GNU cpio's
   `-H` option does. In crc, each file's checksum is checked as it is read.
+- **Initramfs images:** CPIO archives written one after another in one file are listed as one
+  archive, including a compressed one at the end. That is how Linux distributions build an
+  initramfs. `reader.cost` says from the start that reading such a file needs decompression. A cut
+  or damaged plain CPIO file may say so too. The cost can still change when the listing reaches
+  the compressed part if archivey could not read the end of the file cheaply (a pipe, a stream of
+  unknown size, a compressed member of another archive), or if the end looks like that of a plain
+  archive.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.
@@ -606,7 +623,7 @@ are read directly, or inside a compressor (`.cpio.gz`, …) one after another, a
 
 The [CPIO development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/cpio.md) cover afio's
-large headers, detection inside a compressor, and data after the trailer.
+large headers, detection inside a compressor, and data after the last trailer.
 
 ### ar
 

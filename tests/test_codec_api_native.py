@@ -36,6 +36,7 @@ from archivey.internal import native_codec
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
+from tests.memory_util import wait_for_finalizer
 
 _TEXT = b"the native object decodes this\n" * 200
 
@@ -1116,6 +1117,12 @@ def test_a_failing_close_in_a_reused_child_runs_once(tmp_path: Any) -> None:
     assert second._child._lease.process is None
 
 
+def _closed_mark(folder: Any) -> str | None:
+    """What the fake objects' closes have written so far."""
+    mark = folder / "closed"
+    return mark.read_text() if mark.exists() else None
+
+
 @_PLACES
 @pytest.mark.usefixtures("fake_native")
 def test_an_object_the_codec_drops_is_closed(isolation: str, tmp_path: Any) -> None:
@@ -1129,7 +1136,8 @@ def test_an_object_the_codec_drops_is_closed(isolation: str, tmp_path: Any) -> N
     try:
         assert call.native().probe() is True
         gc.collect()
-        assert (tmp_path / "closed").read_text() == "x"
+        wait_for_finalizer(lambda: _closed_mark(tmp_path) == "x")
+        assert _closed_mark(tmp_path) == "x"
     finally:
         speedups_of(call).lease.release()
     assert (tmp_path / "closed").read_text() == "x"
@@ -1152,7 +1160,8 @@ def test_a_method_kept_past_its_object_keeps_it_open(
         assert reset() is None
         del reset
         gc.collect()
-        assert (tmp_path / "closed").read_text() == "x"
+        wait_for_finalizer(lambda: _closed_mark(tmp_path) == "x")
+        assert _closed_mark(tmp_path) == "x"
     finally:
         speedups_of(call).lease.release()
 

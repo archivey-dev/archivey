@@ -1,5 +1,6 @@
 """Salvage step 6, PR 2b: CPIO and ar walks over the segments of a damaged
-compressed stream (``openspec/changes/salvage-stream-segments``, task 2.5).
+compressed stream (``openspec/changes/archive/2026-12-23-salvage-stream-segments``,
+task 2.5).
 
 Where a damaged bzip2 or xz block ends the decoded stream, the format API's walk
 goes on in the next block that passes, as the TAR walk does: a later segment whose
@@ -25,8 +26,8 @@ from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import StreamFormat
-from tests.ar_samples import header as _ar_header
-from tests.cpio_samples import newc_member as _newc
+from tests.ar_samples import archive_with_offsets as _ar
+from tests.cpio_samples import archive_with_offsets as _cpio
 from tests.salvage_util import salvage_kwargs
 
 CPIO_BZ2 = ArchiveFormat(CPIO.container, StreamFormat.BZIP2)
@@ -46,26 +47,6 @@ def _text(size: int, seed: int) -> bytes:
 
 def _files(count: int = 150) -> list[tuple[str, bytes]]:
     return [(f"dir/f{i:03d}.txt", _text(3000 + 7 * i, i)) for i in range(count)]
-
-
-def _cpio(files: list[tuple[str, bytes]]) -> tuple[bytes, dict[str, int]]:
-    out = bytearray()
-    offsets = {}
-    for ino, (name, data) in enumerate(files, 1):
-        offsets[name] = len(out)
-        out += _newc(name, data, ino)
-    out += _newc("TRAILER!!!", b"", 0)
-    return bytes(out), offsets
-
-
-def _ar(files: list[tuple[str, bytes]]) -> tuple[bytes, dict[str, int]]:
-    out = bytearray(b"!<arch>\n")
-    offsets = {}
-    for name, data in files:
-        short = name.rsplit("/", 1)[-1].encode() + b"/"
-        offsets[short.decode()[:-1]] = len(out)
-        out += _ar_header(short, len(data)) + data + b"\n" * (len(data) % 2)
-    return bytes(out), offsets
 
 
 def _bz2_damaged(raw: bytes, *blocks: int) -> bytes:
