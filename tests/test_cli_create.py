@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import gzip
 import io
 import os
@@ -10,12 +11,17 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from archivey.cli.create_cmd import archive_name
+from archivey.cli import create_cmd
+from archivey.cli.create_cmd import archive_name, parse_max_size
+from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
+from archivey.config import ArchiveyConfig, ExtractionLimits
+from archivey.internal.writing import disk
 
 
 @pytest.fixture
@@ -134,3 +140,76 @@ def test_convert(cwd: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert not Path("w.zip").exists()
     assert main(["convert", "x.zip", "w.7z"]) == EXIT_FAIL
     assert "cannot write" in capsys.readouterr().err
+
+
+def test_a_file_that_grew_makes_the_exit_code_1(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    opened = disk.DiskReader._open_listed_file
+
+    def then_grow(self: Any, *args: Any) -> int:
+        fd = opened(self, *args)
+        with open("a/skip.log", "ab") as file:
+            file.write(b"more")
+        return fd
+
+    monkeypatch.setattr(disk.DiskReader, "_open_listed_file", then_grow)
+    assert main(["create", "x.zip", "a/skip.log"]) == EXIT_FAIL
+    assert "grew while it was read" in capsys.readouterr().err
+    with zipfile.ZipFile("x.zip") as z:
+        assert z.read("a/skip.log") == b"a/skip.log"
+
+
+@pytest.mark.parametrize(
+    ("text", "size"),
+    [
+        ("0", 0),
+        ("123", 123),
+        ("500M", 500 << 20),
+        ("1.5g", 3 << 29),
+        ("2TiB", 2 << 40),
+        ("7kb", 7 << 10),
+        ("none", None),
+    ],
+)
+def test_parse_max_size(text: str, size: int | None) -> None:
+    assert parse_max_size(text).bytes == size
+
+
+def test_convert_max_size(
+    cwd: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Path("a/big").write_bytes(os.urandom(3000))
+    assert main(["create", "x.zip", "a"]) == EXIT_OK
+    assert main(["convert", "x.zip", "y.tar", "--max-size", "2K"]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "--max-size" in err
+    assert "ExtractionLimits" not in err
+    assert not Path("y.tar").exists()
+    for wrong in ("", "2X", "-1", "1 G"):
+        argv = ["convert", "x.zip", "y.tar", f"--max-size={wrong}"]
+        assert main(argv) == EXIT_USAGE
+    assert main(["convert", "x.zip", "y.tar", "--max-size", "4K"]) == EXIT_OK
+
+    # The option replaces the default limit, and "none" removes it.
+    small = ExtractionLimits(max_extracted_bytes=10)
+    config = ArchiveyConfig(extraction_limits=small)
+    options = create_cmd.OutputOptions(None, None, None, "replace", False, False)
+    for max_size, code in ((None, None), ("none", EXIT_OK)):
+        run = functools.partial(
+            create_cmd.run_convert,
+            archive="x.zip",
+            output="y.tar",
+            patterns=[],
+            exclude=[],
+            options=options,
+            sink=None,
+            password=None,
+            max_size=None if max_size is None else parse_max_size(max_size),
+            config=config,
+        )
+        if code is None:
+            with pytest.raises(CliError, match="--max-size"):
+                run()
+        else:
+            assert run() == code

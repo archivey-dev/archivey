@@ -36,8 +36,8 @@ _MERGED = {
 }
 
 
-def test_the_enum_has_51_codes() -> None:
-    assert len(DiagnosticCode) == 51
+def test_the_enum_has_52_codes() -> None:
+    assert len(DiagnosticCode) == 52
     names = {code.name for code in DiagnosticCode}
     assert names.isdisjoint(_MERGED)
     assert {"SCAN_ENTRY_VANISHED", "MEMBER_LOCAL_HEADER_DIFFERS"} <= names

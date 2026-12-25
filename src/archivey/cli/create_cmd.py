@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
+import dataclasses
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Generator
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TextIO
 
 from archivey.cli.common import open_for_cli, reject_empty_path
@@ -17,8 +21,12 @@ from archivey.cli.format import escape_member_name
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig
-from archivey.diagnostics import Diagnostic, MemberNotWrittenContext
-from archivey.exceptions import ArchiveyUsageError
+from archivey.diagnostics import (
+    Diagnostic,
+    MemberNotWrittenContext,
+    MemberSourceGrewContext,
+)
+from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
 
@@ -38,6 +46,26 @@ class OutputOptions(NamedTuple):
     overwrite: str
     reproducible: bool
     stop_on_error: bool
+
+
+class MaxSize(NamedTuple):
+    """``--max-size``: a number of bytes, or ``None`` for no limit."""
+
+    bytes: int | None
+
+
+def parse_max_size(text: str) -> MaxSize:
+    """``500M``, ``10G``, ``1.5TiB``, a plain number of bytes, or ``none``. Units are
+    powers of 1024."""
+    if text.lower() == "none":
+        return MaxSize(None)
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGT]?)(?:i?B)?", text, re.IGNORECASE)
+    if match is None:
+        raise argparse.ArgumentTypeError(
+            f"{quoted(text)} is not a size. Give one such as 500M or 10G, or none"
+        )
+    unit = 1024 ** " KMGT".index(match[2].upper() or " ")
+    return MaxSize(int(Decimal(match[1]) * unit))
 
 
 def archive_name(path: str) -> str:
@@ -101,8 +129,8 @@ def _write(
     config: ArchiveyConfig | None,
     fill: Callable[[ArchiveWriter], None],
 ) -> int:
-    """Write one archive. Members left out for an error make the exit code 1; the
-    library's log lines have named them."""
+    """Write one archive. Members left out for an error, or cut because the file grew,
+    make the exit code 1; the library's log lines have named them."""
     # Imported here, so that no other verb pays for it.
     from archivey.writing import create_archive
 
@@ -111,7 +139,10 @@ def _write(
     def count(diagnostic: Diagnostic) -> None:
         nonlocal failed
         context = diagnostic.context
-        failed += isinstance(context, MemberNotWrittenContext) and context.failed
+        # As in GNU tar, a file that grew makes the exit code 1 too.
+        failed += isinstance(context, MemberSourceGrewContext) or (
+            isinstance(context, MemberNotWrittenContext) and context.failed
+        )
 
     dest = _destination(output, options, sink)
     with _usage_errors():
@@ -214,6 +245,7 @@ def run_convert(
     options: OutputOptions,
     sink: BinaryIO | None,
     password: str | None,
+    max_size: MaxSize | None = None,
     track_io: bool = False,
     hide_progress: bool = False,
     config: ArchiveyConfig | None = None,
@@ -222,6 +254,12 @@ def run_convert(
     """Write the members of ``archive`` into a new archive of another format."""
     err = err if err is not None else sys.stderr
     selection = MemberSelection(patterns, exclude)
+    limits = None
+    if max_size is not None:
+        limits = dataclasses.replace(
+            (config or ArchiveyConfig()).extraction_limits,
+            max_extracted_bytes=max_size.bytes,
+        )
     progress = make_progress_callback(hide_progress=hide_progress, stream=err)
     if progress is not None:
         err = progress.guard(err)
@@ -235,11 +273,23 @@ def run_convert(
     ) as reader:
 
         def fill(writer: ArchiveWriter) -> None:
-            writer.add_members(
-                reader,
-                selection.predicate,
-                on_problem="stop" if options.stop_on_error else "continue",
-            )
+            try:
+                writer.add_members(
+                    reader,
+                    selection.predicate,
+                    limits=limits,
+                    on_problem="stop" if options.stop_on_error else "continue",
+                )
+            except ResourceLimitError as exc:
+                # The library names its own argument.
+                text, found, _ = exc.raw_message.rpartition(
+                    " (ExtractionLimits.max_extracted_bytes)"
+                )
+                if not found:
+                    raise
+                raise CliError(
+                    f"{text}. Pass --max-size to allow more.", code=EXIT_FAIL
+                ) from exc
             if selection.selects_nothing:
                 # Raised in the block, so no archive with nothing in it is left.
                 raise CliError("no member matches the patterns", code=EXIT_FAIL)

@@ -1,0 +1,175 @@
+# Creating archives
+
+`archivey.writing` creates ZIP and TAR archives, converts other archives into them, and compresses
+single files. It's experimental: any release may change it.
+
+## Packing files and folders
+
+```python
+from archivey.writing import create_archive
+
+with create_archive("backup.tar.gz") as archive:
+    archive.add_path("docs")
+    archive.add_path("notes.txt", name="old/notes.txt")
+```
+
+`add_path` adds a file, or a folder with everything in it. The name in the archive is the last part
+of the path unless you give `name`, and `name=""` puts a folder's contents at the top of the
+archive. A symlink is stored as a link, not followed.
+
+`filter` gets each member before it's added. It returns the member, a changed copy, or `None` to
+leave it out. When it leaves out a folder, nothing inside the folder is read:
+
+```python
+def keep(member):
+    if member.name.endswith(("/.git/", ".pyc")):
+        return None
+    return member
+
+with create_archive("project.zip") as archive:
+    archive.add_path("project", filter=keep)
+```
+
+A file that can't be read stops the call with its error. With `on_problem="continue"` the file is
+left out and [reported](#what-was-left-out) instead. If a file gets shorter while it's being read,
+the archive can't be finished, whichever you choose. If it grows, as a log does, the archive holds
+the size it had when the folder was listed, and that is reported too.
+
+## Adding data from your code
+
+```python
+with create_archive("report.zip") as archive:
+    archive.add_bytes("summary.txt", b"All good\n")
+    with open("data.bin", "rb") as f:
+        archive.add_stream("data.bin", f)
+```
+
+A TAR stores each file's size before its data, so for a TAR `add_stream` also needs `size`. A ZIP
+doesn't need it.
+
+Folders, links, and files with an owner or several times go through `add_member`, which takes an
+[`ArchiveMember`][archivey.ArchiveMember]:
+
+```python
+from archivey import ArchiveMember, MemberType
+
+with create_archive("links.tar") as archive:
+    archive.add_bytes("v2/app", b"...")
+    archive.add_member(
+        ArchiveMember(type=MemberType.SYMLINK, name="current", link_target="v2")
+    )
+```
+
+Names use `/` on every system. An absolute name, a name with a `..` part, or one that is already in
+the archive raises `ArchiveyUsageError`.
+
+## Converting an archive
+
+```python
+import archivey
+
+with (
+    archivey.open_archive("old.7z") as reader,
+    create_archive("new.tar.zst") as archive,
+):
+    archive.add_members(reader)
+```
+
+`add_members` takes any archive archivey can read, except a ZIP read from a pipe. It takes `members`
+and `filter`, which work as in [`extract_all`](extracting.md#extracting-all-or-some-members). Names
+are kept exactly as they are, including unsafe and repeated ones.
+
+It stops with `ResourceLimitError` once the members hold more than 2 GiB together, as `extract_all`
+does. For a larger archive from a source you trust, give a higher limit:
+
+```python
+from archivey.config import ExtractionLimits
+
+archive.add_members(reader, limits=ExtractionLimits(max_extracted_bytes=50 * 2**30))
+```
+
+## Formats and compression
+
+The format comes from the file name, or from the second argument, which a stream needs:
+
+| Format | Names | Compression |
+|---|---|---|
+| ZIP | `.zip` | `compression=` is `"deflate"` (default), `"stored"`, `"bzip2"`, `"lzma"` or `"zstd"`, for the whole archive or for one member. Older tools read only the first two |
+| TAR | `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst` | Part of the format |
+
+`level` is `"fast"`, `"default"`, `"max"` or the method's own number.
+
+`reproducible=True` gives the same bytes for the same files on another machine. Every member gets
+one fixed time, no owner and plain permissions. A different version of the compression library can
+still change the bytes.
+
+## If something goes wrong
+
+At a path, the archive is written to a temporary file next to it, and appears only when the `with`
+block ends normally. If an exception leaves the block, the temporary file is removed, and what was
+at the path before is still there. An archive that already exists is replaced only with
+`overwrite="replace"`.
+
+A stream can't be taken back, so there archivey ends the output in a way that makes tools refuse it,
+rather than leaving an archive that looks complete with members missing. That works as long as the
+stream still accepts data.
+
+## What was left out
+
+Some things don't fit in every format, such as a file's Unix owner name in a ZIP or a socket in a
+TAR. Archivey writes what it can and records the rest in `archive.diagnostics`:
+
+```python
+with create_archive("home.zip") as archive:
+    archive.add_path("home", on_problem="continue")
+
+for diagnostic in archive.diagnostics.retained:
+    print(diagnostic.message)
+```
+
+| Code | What it says |
+|---|---|
+| `MEMBER_NOT_WRITTEN` | A member isn't in the archive: it couldn't be read, or the format can't hold it |
+| `MEMBER_SOURCE_GREW` | A file grew while it was read, and only its first part is in the archive |
+| `MEMBER_METADATA_DROPPED` | A member's data is there, but some of its details aren't |
+
+To refuse any of them instead, pass a config whose
+[policy](errors-and-diagnostics.md) raises on it:
+
+```python
+from archivey import ArchiveyConfig
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
+
+lossless = ArchiveyConfig(
+    diagnostic_policy=DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_METADATA_DROPPED})
+)
+with create_archive("exact.tar", config=lossless) as archive:
+    archive.add_path("docs")
+```
+
+## Compressing a single file
+
+`create_stream` returns a stream that compresses what you write to it, as gzip, bzip2, xz or zstd:
+
+```python
+import shutil
+from archivey.writing import create_stream
+
+with open("log.txt", "rb") as source, create_stream("log.txt.gz") as out:
+    shutil.copyfileobj(source, out)
+```
+
+A compressed file normally has to be read from its start to reach something in the middle. With
+`block_size`, which `create_archive` takes for a TAR too, the data is compressed in separate blocks,
+and a reader that supports it can start at the one it needs. Any tool still reads the file as usual.
+Smaller blocks make jumps cheaper and the file larger:
+
+```python
+with create_stream("log.txt.zst", block_size=2**20) as out:
+    ...
+```
+
+## What it can't write yet
+
+Archivey doesn't write 7z, RAR or ISO archives, encrypt anything, or add to an archive that already
+exists.

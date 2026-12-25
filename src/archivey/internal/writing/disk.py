@@ -89,20 +89,24 @@ class DiskReader(DirectoryReader):
     def root_member(self) -> ArchiveMember:
         return self._make_member("./", os.stat(self._root), MemberType.DIRECTORY, None)
 
-    def data(self, member: ArchiveMember) -> tuple[int | None, Iterator[bytes]]:
+    def data(
+        self, member: ArchiveMember, on_grown: Callable[[int], None]
+    ) -> tuple[int | None, Iterator[bytes]]:
         """Open a file, or a hard link's own name, and give its size and its pieces.
 
         A file that grows while it is read, as a log does, is cut at the size it had
-        when it was listed."""
+        when it was listed, and ``on_grown`` gets that size."""
         identity = member._raw if isinstance(member._raw, _Identity) else None
         fd = self._open_listed_file(member.name, member.size, identity)
         size = member.size
         if member.type is MemberType.HARDLINK:
             size = os.fstat(fd).st_size
-        return size, _pieces(fd, size)
+        return size, _pieces(fd, size, on_grown)
 
 
-def _pieces(fd: int, size: int | None) -> Iterator[bytes]:
+def _pieces(
+    fd: int, size: int | None, on_grown: Callable[[int], None]
+) -> Iterator[bytes]:
     with os.fdopen(fd, "rb", buffering=0) as file:
         left = size
         while left is None or left:
@@ -112,6 +116,8 @@ def _pieces(fd: int, size: int | None) -> Iterator[bytes]:
             if left is not None:
                 left -= len(data)
             yield data
+        if size is not None and file.read(1):
+            on_grown(size)
 
 
 def identity_of(member: ArchiveMember) -> tuple[int, int] | None:

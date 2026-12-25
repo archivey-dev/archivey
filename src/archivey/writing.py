@@ -35,6 +35,7 @@ from archivey.diagnostics import (
     DiagnosticSummary,
     MemberMetadataDroppedContext,
     MemberNotWrittenContext,
+    MemberSourceGrewContext,
     OnDiagnostic,
 )
 from archivey.exceptions import (
@@ -183,9 +184,10 @@ def create_archive(
 ) -> ArchiveWriter:
     """Start an archive at ``dest`` and return the :class:`ArchiveWriter` that fills it.
 
-    ```python with create_archive("backup.tar.gz") as archive:
-        archive.add_bytes("notes/hello.txt", b"hello\\n")
-    ```
+    For example::
+
+        with create_archive("backup.tar.gz") as archive:
+            archive.add_bytes("notes/hello.txt", b"hello\\n")
 
     ``dest`` is a path, or a writable binary stream, which is never closed, sought or
     read. ``format`` is taken from the path's ending when left out; a stream needs it.
@@ -338,7 +340,8 @@ class ArchiveWriter:
     def diagnostics(self) -> DiagnosticSummary:
         """What the archive could not hold: ``MEMBER_METADATA_DROPPED`` for a member
         that lost part of its description, and ``MEMBER_NOT_WRITTEN`` for one that
-        :meth:`add_path` or :meth:`add_members` left out. A
+        :meth:`add_path` or :meth:`add_members` left out. ``MEMBER_SOURCE_GREW`` is for
+        a file on disk that grew while it was read. A
         :class:`~archivey.DiagnosticPolicy` that raises on it demands an
         archive that loses nothing."""
         return self._scope.summary()
@@ -528,7 +531,9 @@ class ArchiveWriter:
 
         ``on_problem`` says what a file or folder that cannot be read does. ``"stop"``
         raises its error. ``"continue"`` leaves it out and reports it in
-        ``diagnostics``. An error in the middle of a file always ends the archive.
+        ``diagnostics``. An error in the middle of a file always ends the archive, and
+        so does a file that gets shorter. One that grows, as a log does, is stored with
+        the size it had when it was listed, and is reported.
         """
         call = "add_path()"
         source = destination_path(path, call=call)
@@ -586,7 +591,21 @@ class ArchiveWriter:
         if identity_of(member) in self._writer.output.destination.identities:
             self._report_skipped(named, "it is the archive being written", failed=False)
             return True
-        return transfer.put(member.name, named, lambda: reader.data(member))
+
+        def grown(size: int) -> None:
+            with self._collector.inside(self._scope):
+                self._collector.emit(
+                    code=DiagnosticCode.MEMBER_SOURCE_GREW,
+                    message=(
+                        f"{quoted(name)} grew while it was read. Only its first {size} "
+                        f"bytes are in the archive"
+                    ),
+                    context=MemberSourceGrewContext(
+                        archive_name=self._name, member_name=name, stored_size=size
+                    ),
+                )
+
+        return transfer.put(member.name, named, lambda: reader.data(member, grown))
 
     def add_members(
         self,
@@ -599,11 +618,13 @@ class ArchiveWriter:
     ) -> None:
         """Add the members of another archive, which converts it.
 
-        ```python with ( archivey.open_archive("old.7z") as reader,
-            create_archive("new.tar.zst") as archive,
-        ):
-            archive.add_members(reader)
-        ```
+        For example::
+
+            with (
+                archivey.open_archive("old.7z") as reader,
+                create_archive("new.tar.zst") as archive,
+            ):
+                archive.add_members(reader)
 
         ``reader`` is any open archive. Its data is read once, in the archive's own
         order. ``members`` and ``filter`` choose and change members as in
@@ -817,9 +838,10 @@ def create_stream(
 ) -> BinaryIO:
     """Start a compressed file at ``dest`` and return a stream to write the data to.
 
-    ```python with create_stream("log.txt.zst") as out:
-        shutil.copyfileobj(source, out)
-    ```
+    For example::
+
+        with create_stream("log.txt.zst") as out:
+            shutil.copyfileobj(source, out)
 
     The formats are gzip, bzip2, xz and zstd. The arguments are those of
     :func:`create_archive`.

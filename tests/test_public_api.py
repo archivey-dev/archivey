@@ -454,7 +454,7 @@ def test_niche_names_live_only_in_their_submodule() -> None:
     contexts = [name for name in archivey.diagnostics.__all__ if is_payload(name)]
     # The 40 payload classes the module defines; update the count when one is added
     # or removed, so the loop below cannot pass on a shrunken list.
-    assert len(contexts) == 42, contexts
+    assert len(contexts) == 43, contexts
     gates = [
         "INDEXED_BZIP2_AUTO_MIN_COMPRESSED_SIZE",
         "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE",

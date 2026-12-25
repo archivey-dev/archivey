@@ -39,7 +39,12 @@ from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
 from archivey.cli.common import refuse_salvage_without_seek
-from archivey.cli.create_cmd import OutputOptions, run_convert, run_create
+from archivey.cli.create_cmd import (
+    OutputOptions,
+    parse_max_size,
+    run_convert,
+    run_create,
+)
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
@@ -493,6 +498,7 @@ def _run_convert(args: argparse.Namespace, common: _Common) -> int:
         options=_output_options(args),
         sink=_binary_out(common),
         password=common["password"],
+        max_size=args.max_size,
         track_io=common["track_io"],
         hide_progress=common["hide_progress"],
         config=common["config"],
@@ -790,6 +796,16 @@ def _add_convert_verb(
     p_convert.add_argument("archive", help="archive path")
     p_convert.add_argument("output", help="the archive to write, or - for stdout")
     _add_filter_args(p_convert)
+    p_convert.add_argument(
+        "--max-size",
+        type=parse_max_size,
+        default=None,
+        metavar="SIZE",
+        help=(
+            "stop when the members hold more than this together, such as 500M or 10G, "
+            "or none for no limit (default: 2G)"
+        ),
+    )
     _add_output_args(p_convert)
 
 

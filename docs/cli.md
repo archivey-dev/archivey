@@ -176,6 +176,10 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
   `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
   nothing is written either way.
+- A file that grows while it's read, as a log does, is stored with the size it had when it was
+  listed, with a warning, and the exit code is `1`, as with GNU `tar`.
+- `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
+  `--max-size none` removes it. Archivey's other limits still apply.
 - `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.

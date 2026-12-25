@@ -101,6 +101,37 @@ def test_folder(fmt: str, tree: Path) -> None:
         )
 
 
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("name", ["b.txt", "sub/c", "sub/deep/d"])
+def test_a_file_that_grows_is_cut_and_reported(
+    fmt: str, name: str, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = (tree / name).read_bytes()
+    opened = disk.DiskReader._open_listed_file
+
+    def then_grow(self: Any, member: str, *args: Any) -> int:
+        fd = opened(self, member, *args)
+        if member == name:
+            with open(tree / name, "ab") as file:
+                file.write(b"more")
+        return fd
+
+    monkeypatch.setattr(disk.DiskReader, "_open_listed_file", then_grow)
+    data, archive = _build(fmt, lambda a: a.add_path(tree, name="p"))
+    assert _read(data)[f"p/{name}"][1] == old
+    (record,) = [
+        d
+        for d in archive.diagnostics.retained
+        if d.code is DiagnosticCode.MEMBER_SOURCE_GREW
+    ]
+    assert record.context.to_dict() == {
+        "kind": "member_source_grew",
+        "archive_name": None,
+        "member_name": f"p/{name}",
+        "stored_size": len(old),
+    }
+
+
 def test_names(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def names(fill: Callable[[ArchiveWriter], object]) -> list[str]:
         return list(_read(_build("tar", fill)[0]))
@@ -223,10 +254,10 @@ def test_problems_can_be_passed_over(
     real = disk.DiskReader.data
     walk = disk.DirectoryReader._scan_level
 
-    def data(self: Any, member: ArchiveMember) -> Any:
+    def data(self: Any, member: ArchiveMember, on_grown: Any) -> Any:
         if member.name == "a.txt":
             raise PermissionError("no")
-        return real(self, member)
+        return real(self, member, on_grown)
 
     def scan(self: Any, directory: Any, prefix: str, *args: Any) -> Any:
         if prefix == "sub/deep/":
@@ -252,9 +283,9 @@ def test_a_file_that_changes_while_it_is_read(
     real = disk._pieces
 
     def change(size: int) -> Callable[..., Any]:
-        def pieces(fd: int, left: int | None) -> Any:
+        def pieces(fd: int, left: int | None, on_grown: Any) -> Any:
             os.truncate(big, size)
-            return real(fd, left)
+            return real(fd, left, on_grown)
 
         return pieces
 

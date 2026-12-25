@@ -256,6 +256,7 @@ value archivey.DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED = 'member_name_du
 value archivey.DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE = 'source_change_undetectable'
 value archivey.DiagnosticCode.MEMBER_PATH_REFUSED = 'member_path_refused'
 value archivey.DiagnosticCode.MEMBER_NOT_WRITTEN = 'member_not_written'
+value archivey.DiagnosticCode.MEMBER_SOURCE_GREW = 'member_source_grew'
 value archivey.DiagnosticCode.MEMBER_METADATA_DROPPED = 'member_metadata_dropped'
 value archivey.DiagnosticCode.MEMBER_READERS_DISAGREE = 'member_readers_disagree'
 value archivey.DiagnosticCode.MEMBER_FOUND_BY_SCAN = 'member_found_by_scan'
@@ -1037,7 +1038,7 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'member_directory_data_ignor
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-directory-data-ignored'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_link_data_ignored'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-link-data-ignored'
-alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | SeekTableThinnedContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | MemberNotWrittenContext | MemberMetadataDroppedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
+alias archivey.diagnostics.DiagnosticContext = NameNormalizationContext | NameEncodingContext | MemberNameControlsContext | UnusedArgumentContext | EmptyArchiveContext | UnconfirmedFormatContext | FormatConflictContext | DetectionDecoderLimitContext | ScanRaceContext | ArchiveEofContext | ArchiveStructureContext | UnlistedDataContext | UnreadSessionContext | MemberTimestampContext | MemberHeaderDamageContext | MemberHeaderRecordContext | SymlinkTargetContext | DigestContext | DirectoryDataContext | LinkDataContext | HeaderAmbiguityContext | EncryptedVerificationContext | SeekIndexContext | SeekTableThinnedContext | StreamRewindContext | SolidReopenContext | SelectorUnmatchedContext | SpecialFileDataContext | LocalHeaderContext | OffsetWrapContext | SizeWrapContext | UnknownMemberTypeContext | SourceChangeContext | PathRefusedContext | MemberNotWrittenContext | MemberSourceGrewContext | MemberMetadataDroppedContext | NameDuplicateContext | UnexpectedNameDuplicateContext | ReaderDisagreementContext | SalvageScanContext | RegionSkippedContext | SalvageUnavailableContext
 class archivey.diagnostics.DiagnosticGroup(StrEnum)
 enum archivey.diagnostics.DiagnosticGroup
 value archivey.diagnostics.DiagnosticGroup.DAMAGE = 'damage'
@@ -1182,6 +1183,13 @@ field archivey.diagnostics.MemberNotWrittenContext.kind: Literal['member_not_wri
 field archivey.diagnostics.MemberNotWrittenContext.member_name: str = ''
 field archivey.diagnostics.MemberNotWrittenContext.reason: str = ''
 method archivey.diagnostics.MemberNotWrittenContext.to_dict(self) -> dict[str, object]
+class archivey.diagnostics.MemberSourceGrewContext(_JsonSafeContext)
+init archivey.diagnostics.MemberSourceGrewContext(kind: Literal['member_source_grew'] = 'member_source_grew', archive_name: str | None = None, member_name: str = '', stored_size: int = 0) -> None
+field archivey.diagnostics.MemberSourceGrewContext.archive_name: str | None = None
+field archivey.diagnostics.MemberSourceGrewContext.kind: Literal['member_source_grew'] = 'member_source_grew'
+field archivey.diagnostics.MemberSourceGrewContext.member_name: str = ''
+field archivey.diagnostics.MemberSourceGrewContext.stored_size: int = 0
+method archivey.diagnostics.MemberSourceGrewContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.MemberTimestampContext(_JsonSafeContext)
 init archivey.diagnostics.MemberTimestampContext(kind: Literal['member_timestamp'] = 'member_timestamp', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: str = '', source: str = '', value_repr: str = '') -> None
 field archivey.diagnostics.MemberTimestampContext.archive_name: str | None = None
@@ -1864,6 +1872,7 @@ cli-arg convert archive [action=Store]
 cli-arg convert output [action=Store]
 cli-arg convert patterns [action=Store nargs='*']
 cli-option convert --exclude [action=Append default=[]]
+cli-option convert --max-size [action=Store type=parse_max_size]
 cli-option convert --format [action=Store]
 cli-option convert --compression [action=Store]
 cli-option convert --level [action=Store]
