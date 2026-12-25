@@ -267,8 +267,9 @@ Some formats have more to know:
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
 - **lzop** (`.lzo`) and Snappy decode in Python, many times slower, when `archivey-compressors` is
-  installed without what `[recommended]` adds. A `compress-utils` built from source that leaves out
-  LZO1X or Snappy is skipped for that format.
+  installed without what `[recommended]` adds and without
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups). A `compress-utils` built from
+  source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, whose library is in neither `[recommended]` nor `[all]` and
   doesn't install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them

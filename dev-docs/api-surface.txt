@@ -1704,6 +1704,8 @@ class archivey.speedups.BrotliFactory(Protocol)
 init archivey.speedups.BrotliFactory(*args, **kwargs)
 class archivey.speedups.Crc16(Protocol)
 init archivey.speedups.Crc16(*args, **kwargs)
+class archivey.speedups.Crc32c(Protocol)
+init archivey.speedups.Crc32c(*args, **kwargs)
 class archivey.speedups.LzhDecompressor(Protocol)
 init archivey.speedups.LzhDecompressor(*args, **kwargs)
 method archivey.speedups.LzhDecompressor.close(self) -> None
@@ -1741,7 +1743,7 @@ method archivey.speedups.LzxDecompressor.set_output_size(self, output_size: int,
 property archivey.speedups.LzxDecompressor.total_out: int
 class archivey.speedups.LzxFactory(Protocol)
 init archivey.speedups.LzxFactory(*args, **kwargs)
-alias archivey.speedups.SpeedupName = Literal['adc', 'brotli', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
+alias archivey.speedups.SpeedupName = Literal['adc', 'brotli', 'crc16_arc', 'crc32c', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'snappy', 'zip_legacy']
 class archivey.speedups.ZipLegacyDecompressor(Protocol)
 init archivey.speedups.ZipLegacyDecompressor(*args, **kwargs)
 method archivey.speedups.ZipLegacyDecompressor.close(self) -> None

@@ -35,12 +35,12 @@ class CodecHint:
     ``requirement`` is the library it cannot decode without, ``present`` whether that
     library can be used here, and ``install_both`` the command that installs the package
     and the library, for a listing where the package is missing. ``missing_speedups``
-    gives the absent libraries it would decode faster with. ``speedup_runs`` says whether
-    archivey-speedups can decode it, for a codec that takes that decoder in place of
-    ``requirement``'s library and so needs only one of the two. ``checks_content`` and
-    ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set
-    or not), so a listing runs none of its code. ``codec_name`` is the name messages
-    use, when not the codec's own.
+    gives the absent libraries it would decode faster with. ``speedup_runs`` says
+    whether archivey-speedups can decode it, for a codec that takes that decoder in
+    place of ``requirement``'s library and so needs only one of the two.
+    ``checks_content`` and ``checks_frames`` repeat the handler's ``checks_content`` and
+    ``frame_check`` (set or not), so a listing runs none of its code. ``codec_name`` is
+    the name messages use, when not the codec's own.
     """
 
     requirement: MissingComponent | None = None

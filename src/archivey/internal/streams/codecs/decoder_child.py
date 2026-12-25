@@ -363,6 +363,7 @@ class DecoderChild:
     ``args`` and ``kwargs`` are the constructor's, sent with ``marshal``. ``known``
     maps the exception types the decoder raises to the types rebuilt here. ``reuse``
     lets the child serve another decoder after this one, if it ends cleanly.
+    ``stateless`` says that no call needs an earlier one, so none is run again.
     ``setting`` names the ``process_isolation`` value that put this decoder in a child,
     for the error raised when a fresh child is needed part-way and none can start.
     ``stream`` stands for the stream this decoder decodes a part of: decoders built one
@@ -376,7 +377,8 @@ class DecoderChild:
     The output the caller already has is checked on the way: the re-run's output for
     each request must match it (CRC-32), or the call raises ``ReadError``, since the
     reused child gave wrong bytes that no later read can take back. Neither child's
-    verdict is then charged to the data.
+    verdict is then charged to the data. A ``stateless`` decoder records nothing and
+    stays in the reused child: only the call that failed runs again.
 
     After the child dies, every later call raises the same error again. After a request
     or its reply was interrupted (``KeyboardInterrupt`` part-way through), every later
@@ -400,6 +402,7 @@ class DecoderChild:
         *,
         known: dict[tuple[str, str], type[Exception]] | None = None,
         reuse: bool = True,
+        stateless: bool = False,
         setting: str = "NATIVE_DECODERS",
         native_errors: frozenset[str] = frozenset(),
         stream: object | None = None,
@@ -412,6 +415,7 @@ class DecoderChild:
         self._known = known or {}
         self._native_errors = native_errors
         self._reuse = reuse
+        self._stateless = stateless
         self._state: dict[str, object] = {}
         self._input = b""
         self._unused = b""
@@ -573,6 +577,7 @@ class DecoderChild:
         self._check_usable()
         if (
             self._log is not None
+            and not self._stateless
             and self._log_size + sum(len(part) for part in parts) > REPLAY_LIMIT
         ):
             # Past the record's bound: move before sending, so the reused child never
@@ -590,7 +595,7 @@ class DecoderChild:
             self._lease.reusable = False
             raise rebuild_error(output, self._known, native=self._native_errors)
         self._state = state
-        if self._log is not None:
+        if self._log is not None and not self._stateless:
             self._log.append((tag, arg, parts, zlib.crc32(output)))
             self._log_size += sum(len(part) for part in parts)
         return output

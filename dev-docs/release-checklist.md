@@ -11,8 +11,7 @@ Package version is the static `[project].version` in `pyproject.toml` (not deriv
 from the git tag). Six more packages are published from the same tag and repeat it:
 `packages/archivey-cli/pyproject.toml` in its `version` and its
 `archivey[recommended]==` pin, and `packages/archivey-compressors/pyproject.toml`,
-`packages/archivey-disk-images/pyproject.toml`,
-`packages/archivey-dmg/pyproject.toml`,
+`packages/archivey-disk-images/pyproject.toml`, `packages/archivey-dmg/pyproject.toml`,
 `packages/archivey-legacy-formats/pyproject.toml` and
 `packages/archivey-package-formats/pyproject.toml` in their `version` and their
 `archivey~=` requirement, which archivey's extras mirror.

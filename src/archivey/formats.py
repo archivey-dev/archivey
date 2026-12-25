@@ -125,6 +125,7 @@ from archivey.speedups import (
     BlockDecompress,
     BrotliFactory,
     Crc16,
+    Crc32c,
     LzhFactory,
     LzwFactory,
     LzxFactory,
@@ -1661,8 +1662,10 @@ class ReaderContext:
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
+    def speedup(self, name: Literal["crc32c"]) -> Crc32c | None: ...
+    @overload
     def speedup(
-        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn", "snappy"]
     ) -> BlockDecompress | None: ...
     @overload
     def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
@@ -1684,11 +1687,11 @@ class ReaderContext:
 
         ``None`` when archivey-speedups is not installed, too old for this speedup, or
         excluded by the caller's library policy, and, for a decoder (every name but the
-        ``"crc16_arc"`` checksum, which runs in this process under every setting),
-        under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child can run it. The
-        names and their interfaces are in :mod:`archivey.speedups`. archivey gives
-        back the decoder child of every object made from the result when the
-        reader closes. Another name raises ``ArchiveyUsageError``."""
+        ``"crc16_arc"`` and ``"crc32c"`` checksums, which run in this process under
+        every setting), under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child
+        can run it. The names and their interfaces are in :mod:`archivey.speedups`.
+        archivey gives back the decoder child of every object made from the result when
+        the reader closes. Another name raises ``ArchiveyUsageError``."""
         # Checked here, not by ``_while_open``: the decorator would hide the
         # overloads' signatures.
         closed = self._closed
@@ -2810,8 +2813,10 @@ class CodecCall:
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
+    def speedup(self, name: Literal["crc32c"]) -> Crc32c | None: ...
+    @overload
     def speedup(
-        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn", "snappy"]
     ) -> BlockDecompress | None: ...
     @overload
     def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
