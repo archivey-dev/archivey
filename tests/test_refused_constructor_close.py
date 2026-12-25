@@ -311,6 +311,9 @@ _CLOSE_STATE_FIRST = {
         "DelegatingStream.__init__ first; close() reads nothing assigned after it"
     ),
     "archivey.internal.bomb_tracker.DecodeRatioGuard": "plain assignments only",
+    "archivey.internal.streams.streamtools.binaryio._CallersRaw": (
+        "plain assignments only"
+    ),
     "archivey.internal.streams.counting.CountingReader": "plain assignments only",
     "archivey.internal.streams.counting.OutputCountingStream": "plain assignments only",
     "archivey.internal.streams.counting.BudgetDrawStream": "plain assignments only",

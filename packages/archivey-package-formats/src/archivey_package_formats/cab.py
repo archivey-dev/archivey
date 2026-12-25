@@ -824,7 +824,8 @@ class CabReader(IndexedReader[_Location]):
             if record.raw in stored:
                 repeated.add(index)
             stored.add(record.raw)
-            name = context.normalize_name(self._slashed(record.raw), MemberType.FILE)
+            text, _ = context.decode_name_and_encoding(record.raw)
+            name = context.normalize_name(text.replace("\\", "/"), MemberType.FILE)
             earlier = last.get(name)
             if earlier is not None:
                 superseded.add(earlier)

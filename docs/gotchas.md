@@ -32,8 +32,9 @@ operation on closed file`.
 ## Reading
 
 **Read each `stream_members` stream inside the loop.** Each stream works only until the loop moves
-on. A stream kept in a list and read after the loop raises `ValueError`. Without `streaming=True`,
-`archive.open(member)` opens a member again later. [Reading once](reading.md#reading-once)
+on. A stream kept in a list and read after the loop raises `ArchiveyUsageError`. Without
+`streaming=True`, `archive.open(member)` opens a member again later. [Reading
+once](reading.md#reading-once)
 
 **Put a `stream_members()` loop that can stop early in a `with` block.**
 

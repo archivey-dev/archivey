@@ -66,16 +66,14 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `format-*` | Per-format behavioral contracts, for the formats that still have a spec here |
 | (every other format) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/<format>.md`) is the contract, and the format's tests check it. Where another spec names `format-<x>` or "the format's capability spec" for such a format, read that section |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
-| `format-dmg` | macOS disk images: UDIF, partitions, HFS+ and APFS |
 | `testing-contract` | Equivalence matrix, adversarial corpus, round-trip and non-seekable coverage |
 | `fsspec-integration` | Remote archives through fsspec, and an archive as an fsspec file system |
 | `cli` | The `archivey` command-line interface |
 | `packaging-and-extras` | Install-time contract: zero-dep core (incl. native 7z read + RAR metadata), extras→capability mapping, Python/OS matrix, `__version__` |
-| `documentation` | Source-derived API reference (MkDocs + mkdocstrings/Griffe extensions); strict docs build in CI |
 
 **7z and RAR are read by archivey's own parsers**, not by `py7zr` or `rarfile`, which
-serve only as test oracles (`testing-contract`). 7z reading needs nothing beyond the
-standard library for the common codecs; PPMd, Deflate64 and AES come from the
+serve only as test oracles (`dev-docs/topics/testing.md`). 7z reading needs nothing
+beyond the standard library for the common codecs; PPMd, Deflate64 and AES come from the
 `[recommended]` extra. RAR headers are parsed natively and the outside program decodes
 only the compressed data. ADRs 0001 and 0002 have the reasons.
 

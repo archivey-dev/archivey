@@ -17,12 +17,55 @@ the format.
 | Write | **Not shipped** |
 | Source | Seekable only (`required_source` is `SEEKABLE`): the run tables are at the end of the image and the filesystem metadata anywhere in the disk. A pipe is refused, or spooled by the caller |
 | Listing cost | The open reads the `koly` block, the property list and its run tables, the partition map, a 4 KiB probe of each partition, each HFS+ volume header (plus two 512-byte journal reads) and each APFS container's block 0; the first listing walks each HFS+ catalog twice and the attributes tree once, and for APFS scans the checkpoint ring, reads the object maps whole and walks each filesystem tree once |
+| Contract | [Guarantees](#guarantees) below. DMG has no OpenSpec spec of its own |
 | Dependencies | None beside archivey. ADC, LZFSE and LZVN are decoded in Python, or all three by the `archivey-speedups` kernels when that package is installed (in the decoder child under `NATIVE_DECODERS`; same bytes and errors); zlib, bzip2 and xz through `ReaderContext.decompress`. An encrypted image needs `cryptography` (the `[recommended]` extra) |
 | Refuses | Version 1 encrypted images (`cdsaencr`), encrypted images locked only by a certificate or keychain key, encrypted read-write (raw disk) images, segmented images, images with no property list, HFS wrappers, HFS+ volumes whose journal may hold changes, APFS Fusion and prerelease-layout containers, encrypted and sealed APFS volumes, unknown run types (at read), directory hard links (at read) |
 | `format=` | `format="dmg"` opens a file as UDIF; one with no `koly` block is `CorruptionError` |
 
 The `.dmg` suffix is not registered: many files with that name are raw disks
 (`hdiutil` UDRW) or renamed zips. The `koly` block is the claim.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows, and the numbered rules they link to by name:
+[Encrypted image rules](#encrypted-image-rules), [Run rules](#run-rules), [Open bound
+rules](#open-bound-rules), [Volume rules](#volume-rules), [HFS+ rules](#hfs-rules),
+[APFS rules](#apfs-rules), [APFS damage rules](#apfs-damage-rules), [Compressed file
+rules](#compressed-file-rules) and [Checksum rules](#checksum-rules). Rows also promised
+in `docs/formats.md` ("Disk images") change only together with it. Anything else on this
+page describes how the reader behaves today and may change. Behaviour every reader
+shares (how passwords are asked for, the key-derivation budget, the ratio guard) is not
+repeated here.
+
+**Opening an image**
+
+| Guarantee | Why |
+| --- | --- |
+| The source must be able to seek | The run tables are at the end of the image, and the filesystem anywhere in it |
+| Opening does a bounded amount of work, whatever the image's size ([Open bound rules](#open-bound-rules)) | An image of a few KB can declare a disk of many TB (DR-9) |
+| An encrypted image opens with its password, and then reads as an unencrypted one ([Encrypted image rules](#encrypted-image-rules)) | A caller handles it as any encrypted archive |
+| A segmented image, an image with no property list, a version 1 encrypted image (`cdsaencr`), an encrypted image with no password entry (only a certificate or keychain key), and an image with no HFS+ or APFS volume raise `UnsupportedFeatureError`, which names what was found | "Needs another tool" and "broken" are different answers (DR-4) |
+| Non-zero bytes that no structure of the image covers are reported as `ARCHIVE_TRAILING_DATA`. A code signature is a structure, and it is not verified | Every signed image has one, so a report would be noise (DR-3) |
+
+**Volumes and members**
+
+| Guarantee | Why |
+| --- | --- |
+| Each HFS+, HFSX and APFS volume is listed. One volume is at the root; several are in a folder each, with the names macOS gives them ([Volume rules](#volume-rules)) | Two volumes can hold the same paths |
+| The members are what the Mac shows when it mounts the image: folders, files, symlinks, hard links and special files, without the folders and files the filesystem keeps for itself ([HFS+ rules](#hfs-rules), [APFS rules](#apfs-rules)) | A caller compares the extracted tree with the mounted one |
+| A file that the Mac stores compressed (`decmpfs`) lists its real size and reads as its content ([Compressed file rules](#compressed-file-rules)) | The compression is invisible on the Mac |
+| Extended attribute names, and values up to 1 KiB, are in `extra`. Extraction does not write them | They hold metadata a caller may want. Most systems have no place for them |
+| `extra` of `archive_info()` has the volume names, the filesystem, the partition scheme, the run codecs and the encryption under keys that start with `dmg.` | A caller can tell what it opened |
+
+**Damage**
+
+| Guarantee | Why |
+| --- | --- |
+| A damaged run fails the members whose data is in it, and the others read ([Run rules](#run-rules)) | DR-2 |
+| A damaged HFS+ catalog gives the members before the damage and then raises `CorruptionError`. A damaged APFS object costs only what it holds ([APFS damage rules](#apfs-damage-rules)) | The intact members are worth having, and the listing must not look whole (DR-1, DR-2) |
+| Where another volume of the image can be listed, a volume that archivey cannot read does not stop the open. One that is refused is reported as `ARCHIVE_UNLISTED_DATA`; one that is damaged raises after the other members | One bad volume must not cost the good one (DR-2) |
+| `verify_all()` checks the checksums of the image's tables, over whole tables ([Checksum rules](#checksum-rules)) | The CRC of a table covers free space and metadata too, so no single member read can prove it |
 
 ## 1. Shape
 
@@ -65,6 +108,32 @@ reads the longest trailer once and matches the shorter ones against its end, so 
 receipt is still one 512-byte tail read.
 
 ### 2.1.1 Encrypted images
+
+#### Encrypted image rules
+
+These rules are part of the guarantee about encrypted images: each numbered rule is a
+promise.
+
+1. An image that starts with `encrcdsa` takes the caller's `password=`. With none, the
+   open raises `EncryptionError`, and with none that is right, the `EncryptionError` for
+   a wrong password.
+2. A password is right when it decrypts the image's `koly` block, or, when there is
+   none, when the unwrapped key ends in the mark `CKIE`. An image that opens by the mark
+   alone is a read-write image and raises `UnsupportedFeatureError`.
+3. The image and each member have `is_encrypted`, and `extra["dmg.encryption"]` names
+   the cipher: `"AES-128"`, `"AES-192"` or `"AES-256"`.
+4. Every length in the header is checked before anything is read by it, and before a
+   password is asked for. These raise `UnsupportedFeatureError`: a data block size other
+   than 512 or 4096, a block IV size other than 16, and more than 2^31 - 1 iterations.
+   These raise `CorruptionError`: a length past the header or its field, and no key
+   entries or iterations. These raise `ResourceLimitError`: more than 16 key entries,
+   and an entry over 4 KiB.
+5. An image with no password entry (only a certificate or keychain key) raises
+   `UnsupportedFeatureError`.
+6. Each password that is tried charges the entry's iteration count to the key-derivation
+   budget. Without `cryptography`, the open raises `PackageNotInstalledError`.
+
+#### How encrypted images are read
 
 `encrypted_image.py`. `hdiutil -encryption` encrypts the whole UDIF image (data fork,
 property list, `koly` block) and puts the `encrcdsa` header in front, so the handler's
@@ -120,23 +189,135 @@ later block for its own IV. It keeps the first and last block of each read's spa
 in a cache of at most 16 blocks, so a later read that starts or ends in one of them
 does not decrypt it again.
 
-Every length is checked before the bytes it names are read: the version (2), cipher
-(AES), block IV size (16 bytes), HMAC key size (160 bits), block size (512 or 4096)
-and PBKDF2 iteration count (at most 2^31 - 1, `hashlib`'s limit) are
-`UnsupportedFeatureError` otherwise; more than 16 key entries, or an entry over 4 KiB,
-is `ResourceLimitError`; no key entries, an entry outside the header (between the entry
-table and the encrypted data), 0 PBKDF2 iterations, a salt over 32 bytes, an IV over the
-cipher's block, or a wrapped key that is not a whole number of blocks inside its entry
-is `CorruptionError`; a file shorter than the encrypted data is `TruncatedError`. A
-password entry that fails these checks is skipped when another password entry passes
-them, and reported (`ARCHIVE_STRUCTURE_INCONSISTENT`, `structure="key_entry"`): a
-password for it is rejected as wrong. With none left, the first entry's refusal is
-raised. Non-zero bytes after the encrypted data are `ARCHIVE_TRAILING_DATA` (the first
-MiB is looked at, as for an unencrypted image; `observed_bytes` counts from the end of
-the last encrypted block). All of this runs before a password is asked for. Only the
-blocks that hold the last and the first 512 bytes are decrypted to check a password.
+Beside rule 4, another version than 2, another cipher than AES and another HMAC key size
+than 160 bits are `UnsupportedFeatureError`. The iteration limit is `hashlib`'s. An
+entry lies between the entry table and the encrypted data; a salt over 32 bytes, an IV
+over the cipher's block, or a wrapped key that is not a whole number of blocks inside
+its entry is `CorruptionError`. A file shorter than the encrypted data is
+`TruncatedError`. A password entry that fails these checks is skipped when another
+password entry passes them, and reported (`ARCHIVE_STRUCTURE_INCONSISTENT`,
+`structure="key_entry"`): a password for it is rejected as wrong. With none left, the
+first entry's refusal is raised. Non-zero bytes after the encrypted data are
+`ARCHIVE_TRAILING_DATA` (the first MiB is looked at, as for an unencrypted image;
+`observed_bytes` counts from the end of the last encrypted block). All of this runs
+before a password is asked for. Only the blocks that hold the last and the first 512
+bytes are decrypted to check a password.
 
 ### 2.2 Open and list
+
+#### Run rules
+
+These rules are part of the guarantees about the runs of an image: each numbered rule is
+a promise.
+
+1. Runs of type zero fill, raw, ignore (free space), ADC, zlib, bzip2, LZFSE (with its
+   LZVN blocks) and xz are read. Comments are skipped, and a terminator ends the table.
+   A sector that no run covers reads as zeros.
+2. A run's stored bytes start at the sum of the data fork's offset, the table's data
+   offset and the run's own.
+3. These raise `CorruptionError` at open: a table that declares more runs than its data
+   holds, runs or tables that overlap, a run that leaves its table, and stored bytes
+   outside the data fork.
+4. A run is checked before any byte of it is read. A raw run whose stored length is not
+   its decoded one raises `CorruptionError`. A compressed run that stores more than
+   twice its decoded size plus 64 KiB raises `ResourceLimitError`, which is a limit of
+   archivey and does not say that the image is damaged.
+5. A compressed run must decode to exactly its sectors. The decoder is never asked for
+   more than one byte over that, and another length raises `CorruptionError` at the read
+   of a member that needs the run.
+6. An unknown run type, and a compressed run over 16 MiB decoded, raise
+   `UnsupportedFeatureError` at the read that needs them. Beside another volume, one in
+   the first bytes of a partition leaves that partition out, with a report.
+7. A file that ends inside a run or the property list raises `TruncatedError`.
+8. The decoders in Python and those of `archivey-speedups` give the same bytes and
+   errors.
+9. A listing decodes only the runs that hold filesystem metadata.
+
+#### Open bound rules
+
+These rules are part of the guarantee about the work of an open: each numbered rule is a
+promise. Past a bound the open raises `ResourceLimitError`, unless the rule says
+otherwise.
+
+1. The property list is at most 64 MiB, which is checked before a byte of it is read.
+   The runs count against `max_metadata_bytes` before they are kept.
+2. Past the property list, the bytes read and the bytes decoded are together at most
+   64 MiB.
+3. A GPT of over 128 entries or with entries of over 512 bytes, or an Apple partition
+   map of over 64 entries, is reported and not read: its size is checked from its header
+   first. The ranges of the run tables take its place.
+4. An image has at most 128 candidate partitions. One more is refused and not left out
+   in silence.
+5. No checksum is computed at open.
+
+#### Volume rules
+
+These rules are part of the guarantee about the volumes of an image: each numbered rule
+is a promise.
+
+1. The candidates come from a valid GPT or Apple partition map, else from the ranges of
+   the run tables, else from the whole disk.
+2. The bytes of a candidate decide what it is: `H+` or `HX` at offset 1024 is HFS+, and
+   `NXSB` at offset 32 is APFS. Partition names and types only describe.
+3. Several volumes list in partition order, each in a top-level folder with the volume's
+   name. An empty name is `Untitled`, and a name already taken gets the first free ` 1`,
+   ` 2`, and so on. Links stay inside their volume.
+
+#### HFS+ rules
+
+These rules are part of the guarantee about the members of an HFS+ or HFSX volume: each
+numbered rule is a promise.
+
+1. The type comes from the hard-link marks of the Finder (`hlnk`/`hfs+`) first, then
+   from the BSD mode, then, when the mode is 0, from the Finder's symlink mark
+   (`slnk`/`rhap`). A device, FIFO or socket is `OTHER`.
+2. The first path of a hard-linked file in listing order is the `FILE` with the data,
+   and each later one a `HARDLINK` to it. A hard link to a folder raises
+   `UnsupportedFeatureError` when it is read.
+3. A `/` in a stored name lists as `:`. The Unicode form of a name is kept as stored.
+4. The folders that hold hard-link data (`\0\0\0\0HFS+ Private Data` and
+   `.HFS+ Private Directory Data\r`) and the journal files are not listed.
+5. A journaled volume with pending changes or with an external journal is refused with
+   `UnsupportedFeatureError`, which names the journal. A volume with a clean journal is
+   read.
+6. The mode, the owner, and the modification and birth times come from the catalog.
+7. A B-tree node or folder that is reached twice, an extent outside the volume and a
+   record outside its node are damage. Of two folders with one id, the first holds the
+   contents.
+
+#### APFS rules
+
+These rules are part of the guarantee about the members of an APFS volume: each numbered
+rule is a promise.
+
+1. The newest complete checkpoint is read: its superblock and each block of its
+   checkpoint map must be valid. A newer one that is not complete is passed over.
+2. The scan for it, at the first listing, reads and decodes at most 64 MiB together, and
+   raises `ResourceLimitError` past that.
+3. The live files of each volume are listed, and no snapshot.
+4. The type comes from the inode's mode, a symlink's target from its
+   `com.apple.fs.symlink` attribute, and hard links are as in HFS+ rule 2. A name is
+   kept as stored.
+5. A hole in a sparse file reads as zeros.
+6. An encrypted volume, a sealed volume and a Fusion container are refused with
+   `UnsupportedFeatureError`, which names the feature.
+
+#### APFS damage rules
+
+These rules are part of the guarantee about a damaged APFS volume: each numbered rule is
+a promise.
+
+1. The Fletcher-64 checksum of each object is checked when it is read. An object that
+   fails is not used.
+2. A damaged node costs the range of keys that its parent gives it. The listing goes on
+   with the other nodes, and ends in `CorruptionError`.
+3. A member does not list when its inode, the directory record that names it, or its
+   symlink or `decmpfs` attribute may be in such a range.
+4. When only a file's extents may be, the file lists. A read that needs one of them
+   raises `CorruptionError`: a lost extent is never read as a hole.
+5. A lookup in an object map that needs a damaged node raises `CorruptionError`.
+
+#### How an image is opened and listed
 
 The open is a fixed amount of work (design §7), bounded on top by an open budget: the
 physical bytes read plus the bytes decoded between the property list and the end of the
@@ -150,14 +331,13 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
    (`structure="code_signature"`) and ignored. Non-zero bytes no structure covers are
    `ARCHIVE_TRAILING_DATA`.
 2. Property list: at most 64 MiB, checked before a byte is read. Each `mish` table is
-   checked (signature, version, run count against the `Data` length, every run inside
-   the table and the data fork, a compressed run's stored length at most twice its
-   decoded size plus 64 KiB, a decoded size at most 16 MiB) before its runs are kept,
-   as packed arrays. Before they are allocated, they are weighed against
-   `max_metadata_bytes`: 256 bytes per kept table (an empty table counts too) plus its
-   name, and 36 bytes per declared run (terminators, comments and empty runs included).
-   The weight is kept for the reader's life with what the listing holds, as APFS's
-   trees are (`ReaderContext._keep_metadata`); a context without that hook holds the
+   checked (signature, version, [Run rules](#run-rules) 3) and its runs are kept as
+   packed arrays. The bounds of a single run (Run rules 4 and 6) are checked when it is
+   read. Before they are allocated, they are weighed against `max_metadata_bytes`: 256
+   bytes per kept table (an empty table counts too) plus its name, and 36 bytes per
+   declared run (terminators, comments and empty runs included). The weight is kept for
+   the reader's life with what the listing holds, as APFS's trees are
+   (`ReaderContext._keep_metadata`); a context without that hook holds the
    tables to the limit alone. Overlapping tables are `CorruptionError`.
 3. Partitions: a GPT whose header and entry array pass their CRCs and whose geometry is
    sound (primary, else the backup at the last sector), else an Apple partition map
@@ -278,6 +458,25 @@ design and are left out.
 
 ### 2.3 Member data
 
+#### Compressed file rules
+
+These rules are part of the guarantee about files that the Mac stores compressed: each
+numbered rule is a promise. They are the same on HFS+ and APFS.
+
+1. A file with the `UF_COMPRESSED` flag is read through its `com.apple.decmpfs`
+   attribute. The types are 1 and 9 (stored in the attribute), 3 and 4 (zlib, in the
+   attribute or in the resource fork), 7 and 8 (LZVN), 10 (stored in the resource fork),
+   and 11 and 12 (LZFSE). Any other raises `UnsupportedFeatureError` when that member is
+   read.
+2. The member's size is the one the attribute declares, and the data must decode to
+   exactly that. A resource fork holds one chunk for each 64 KiB, the last one for the
+   rest. Any other length raises `CorruptionError`.
+3. When the attribute or the resource fork is missing, the file lists and its read
+   raises `CorruptionError`.
+4. The attribute and the resource fork of such a file are not in `extra`.
+
+#### How member data is read
+
 A file's data fork is a `block_stream` of 1 MiB pieces over its extents; each piece
 reads the virtual disk through `UdifSource`, which decodes the runs it covers (eight
 decoded runs are cached).
@@ -336,6 +535,23 @@ blocks and need nothing special. A compressed file (`UF_COMPRESSED`) reads throu
 `com.apple.decmpfs` and the `com.apple.ResourceFork` attribute.
 
 ### 2.4 Verify
+
+#### Checksum rules
+
+These rules are part of the guarantee about `verify_all()`: each numbered rule is a
+promise.
+
+1. `verifiable` is known at the listing: `CHECKSUM` for a file whose whole partition is
+   covered by tables that have a CRC-32, and `LENGTH` for any other.
+2. `verify_all()` decodes each table with a CRC-32 that overlaps a partition covered as
+   rule 1 says: every run but the ignore runs, also those outside the partition, once
+   per reader. A normal read of a member does not do this.
+3. A file's `verified` is `CHECKSUM` only when every table that covers its partition
+   matches. A mismatch or damage in a table fails each file of every such partition
+   that the table overlaps.
+4. A zero-fill run costs time by the logarithm of its length.
+
+#### How the checksums are checked
 
 Each `blkx` table stores a CRC-32 of its runs: every run but the ignore runs, decoded,
 in sector order, zero fill included. That CRC covers the filesystem's metadata and free

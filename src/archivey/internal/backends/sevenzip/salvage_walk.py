@@ -1133,19 +1133,25 @@ def _walk_from(
     result: WalkResult,
     header: HeaderBudget,
     cap: DecoderCap,
+    *,
+    lost_start: bool = False,
 ) -> int | None:
     """Walk from ``pos`` while a stream starts at each walk position, adding to
     ``result``. Gives where the search goes on from, or ``None`` when the walk
-    reached the area's end, ran into a cut stream, or found the header copy."""
+    reached the area's end, ran into a cut stream, or found the header copy.
+    ``lost_start`` is :func:`walk_packed_area`'s."""
+    # The first packed stream's place, known by position alone.
+    first = None if lost_start else SIGNATURE_HEADER_SIZE
     while pos < end:
-        copy = copy_at(read_at, pos, end, result.streams, header, cap)
-        if copy is not None:
-            result.copy = copy
-            return None
+        if not lost_start:
+            copy = copy_at(read_at, pos, end, result.streams, header, cap)
+            if copy is not None:
+                result.copy = copy
+                return None
         chain = scan_chain(reader, pos, end)
         if (
             chain is not None
-            and pos == SIGNATURE_HEADER_SIZE
+            and pos == first
             and _cut_in_first_plain_chunk(reader, chain)
         ):
             # At a later walk position, the stream before it ending there confirms
@@ -1164,7 +1170,7 @@ def _walk_from(
                 return chain.broken_at
             pos = chain.end
             continue
-        if pos == SIGNATURE_HEADER_SIZE and lzma1_starts_at(read_at, pos, end, cap):
+        if pos == first and lzma1_starts_at(read_at, pos, end, cap):
             # Unconfirmed: only its position says it is a stream (LZMA1 has no end
             # marker and no chunk headers to check).
             stream = ContentStream(
@@ -1186,6 +1192,7 @@ def walk_packed_area(
     max_members: int | None,
     refused: RefusedHeaders,
     max_header: int = MAX_NEXT_HEADER_SIZE,
+    lost_start: bool = False,
 ) -> WalkResult:
     """Walk the packed area from offset 32 to ``end``: the streams at walk positions
     and the header copy; when the walk stops before the area's end, the copy in the
@@ -1196,19 +1203,26 @@ def walk_packed_area(
     is passed over, and the first such error is kept in ``refused`` for the caller to
     raise when no header loads. More than :data:`STREAMS_PER_MEMBER` streams for each
     of them raise ``ResourceLimitError``; the caller holds the streams it lists to
-    ``max_members`` (:func:`check_stream_count`)."""
+    ``max_members`` (:func:`check_stream_count`).
+
+    With ``lost_start`` the archive's first bytes are gone, so nothing starts at
+    offset 32: the search runs from offset 0, and only LZMA2 streams are found. A
+    header copy is not looked for, since its pack positions count from bytes the
+    source no longer has."""
     reader = CachedReader(read_at, end)
     result = WalkResult()
     header = HeaderBudget(max_header, max_members=max_members, refused=refused)
-    resume = _walk_from(
-        reader, read_at, SIGNATURE_HEADER_SIZE, end, result, header, cap
-    )
-    if resume is None:
-        return result
-    copy = tail_copy_search(read_at, end, result.streams, claim, header, cap)
-    if copy is not None:
-        result.copy = copy
-        return result
+    resume: int | None = 0
+    if not lost_start:
+        resume = _walk_from(
+            reader, read_at, SIGNATURE_HEADER_SIZE, end, result, header, cap
+        )
+        if resume is None:
+            return result
+        copy = tail_copy_search(read_at, end, result.streams, claim, header, cap)
+        if copy is not None:
+            result.copy = copy
+            return result
     finder = StreamFinder(read_at, end, cap)
     while resume is not None and resume < end:
         finder.begin()
@@ -1228,7 +1242,9 @@ def walk_packed_area(
             resume = found + 1
             continue
         _add_stream(result, stream_from_chain(chain, end), max_members)
-        resume = _walk_from(reader, read_at, chain.end, end, result, header, cap)
+        resume = _walk_from(
+            reader, read_at, chain.end, end, result, header, cap, lost_start=lost_start
+        )
     result.work_cut = finder.work_cut
     return result
 
