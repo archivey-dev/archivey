@@ -159,17 +159,24 @@ class HeaderSearch:
     header that straddles a window's end is found once, in the window where it fits.
 
     ``unaligned``, for a step above 1, is the same search at every byte: what a walk
-    over a later segment of a damaged compressed stream runs where the step's phase
-    is not proven, since the bytes lost before the segment have no known size
-    (``internal.salvage_segments``). ``None`` means the format has no such search,
-    and such a segment is searched at the step from its first byte. A layer whose
-    codec can hand out a wrong count of bytes before its check fails runs it too
+    over a later segment of a damaged compressed stream runs where the step's phase is
+    not proven, since the bytes lost before the segment have no known size
+    (``internal.salvage_segments``), and what a look at a hinted offset runs over the
+    bytes before it. ``None`` means the format has no such search, and such a segment is
+    searched at the step from its first byte. A layer whose codec can hand out a wrong
+    count of bytes before its check fails runs it too
     (``salvage_segments.counts_exactly``).
 
     ``find_header_at``, when given, is called in place of ``find_header``, with the
     offset of ``window[0]`` in the layer as a fourth argument: a search at every byte
     that looks for some headers only at their step (TAR's v7 headers, which have no
     magic).
+
+    ``next_header``, when given, takes a header the search accepts and returns how far
+    after its start the next header starts, by the sizes it states; ``None`` when they
+    do not read. Two headers in a row confirm where a segment of a damaged compressed
+    stream starts (``SalvageSegments.confirm_hint``). ``end_mark``: what may stand there
+    in place of the next header, at the archive's end.
     """
 
     find_header: Callable[[bytes, int, int], int | None]
@@ -177,6 +184,8 @@ class HeaderSearch:
     max_header_size: int
     unaligned: HeaderSearch | None = None
     find_header_at: Callable[[bytes, int, int, int], int | None] | None = None
+    next_header: Callable[[bytes], int | None] | None = None
+    end_mark: bytes | None = None
 
     def __post_init__(self) -> None:
         # A header at least as long as the step keeps every window's next position
@@ -1083,14 +1092,15 @@ class WalkSalvage:
         On a layer read over the segments of a damaged compressed stream
         (``internal.salvage_segments``), codec damage the search meets ends the
         segment: the search goes on in the next segment the codec's segment search
-        finds (design §5 of ``openspec/changes/salvage-stream-segments``). A segment
-        whose decoded start is not known counts its records from its first byte and
-        is searched at every byte (``HeaderSearch.unaligned``); a header found there
-        realigns the walk for the chain it starts, since the walk reads on from it.
-        One whose decoded start is known counts in the decoded stream's offsets and is
-        searched at the step from ``base``. There, when this search starts at a
-        header the walk expected and that header lies past the lost bytes, the walk
-        goes on at it, without a search, when it passes (:meth:`_go_on_at`).
+        finds (design §5 of
+        ``openspec/changes/archive/2026-12-23-salvage-stream-segments``). A segment
+        whose decoded start is not known counts its records from its first byte and is
+        searched at every byte (``HeaderSearch.unaligned``); a header found there
+        realigns the walk for the chain it starts, since the walk reads on from it. One
+        whose decoded start is known counts in the decoded stream's offsets and is
+        searched at the step from ``base``. There, when this search starts at a header
+        the walk expected and that header lies past the lost bytes, the walk goes on at
+        it, without a search, when it passes (:meth:`_go_on_at`).
 
         On a layer whose codec may hand out a wrong count of bytes before its check
         fails (``counts_exactly``), every search runs at every byte."""
@@ -1124,6 +1134,7 @@ class WalkSalvage:
             if origin is None:
                 return SearchResult(None, segments.codec_limit)
             if expected is not None:
+                segments.confirm_hint(expected, origin, search, self.state)
                 at = self._go_on_at(segments, search, expected, origin)
                 if at is not None:
                     return SearchResult(at)
@@ -1261,7 +1272,9 @@ class WalkSalvage:
         if self._segment_of(position)[0] != key:
             position = origin
         start = max(position, self._held.get(key, origin))
-        if offset <= start:
+        segments = self._segments
+        read_ahead = segments is not None and segments.stream.remembers(offset)
+        if offset <= start or read_ahead:
             data = self._read_at_refused_as_nothing(offset, n)
         else:
             data = self._read_forward(key, start, offset, n)

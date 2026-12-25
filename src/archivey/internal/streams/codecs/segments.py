@@ -9,16 +9,16 @@ and :func:`open_segment` reads the segment that starts there through a stream of
 own, whose offsets count from the segment's first byte.
 
 **Finding the next segment** (design §2 of
-``openspec/changes/salvage-stream-segments``). The search starts one bit after the start
-of the unit that failed (``after_bit``, from ``DecompressorStream.damaged_unit_bit``).
-The codec's finder gives each position where a unit header passes its check (for bzip2,
-the 48-bit block magic at any bit). Each candidate is then **trial-decoded** to the end
-of its first unit: when the unit passes its check, it starts the next segment; when it
-fails, the candidate claims nothing and the search goes on after it, since an end
-computed from damaged data could step over a real unit. The compressed bytes from the
-failed unit to the next segment are one ``ARCHIVE_REGION_SKIPPED`` with
-``reason="undecodable"``, in the layer of the codec's input; when no unit passes before
-the input ends, that record runs to the end.
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``). The search starts one
+bit after the start of the unit that failed (``after_bit``, from
+``DecompressorStream.damaged_unit_bit``). The codec's finder gives each position where a
+unit header passes its check (for bzip2, the 48-bit block magic at any bit). Each
+candidate is then **trial-decoded** to the end of its first unit: when the unit passes
+its check, it starts the next segment; when it fails, the candidate claims nothing and
+the search goes on after it, since an end computed from damaged data could step over a
+real unit. The compressed bytes from the failed unit to the next segment are one
+``ARCHIVE_REGION_SKIPPED`` with ``reason="undecodable"``, in the layer of the codec's
+input; when no unit passes before the input ends, that record runs to the end.
 
 **What it costs** (design §7). The codec's input is searched once per layer, forward
 only: the search position of the input's layer is ``SalvageState``'s, so a second search
@@ -180,10 +180,13 @@ class StreamSegment:
     and decodes as a stream from its start. ``decoded_start``: the offset of its first
     byte in the decoded stream, or ``None`` when the decoded size of the bytes lost
     before it is not known (always, for bzip2: block sizes are not stored).
-    ``every_unit_checked``: each of its units in the stream it starts in carries a
-    data check. ``sizes_stored``: its first unit stores its decoded size (where a
-    later unit's size is needed, it is read from that unit's own header). A segment
-    runs on into the streams after that one, which the search did not read:
+    ``decoded_hint``: where sizes no check covers put that first byte, when
+    ``decoded_start`` is ``None``. A container walk that finds the header it expected at
+    the place the hint gives makes it the ``decoded_start`` (design §4); nothing else
+    reads it. ``every_unit_checked``: each of its units in the stream it starts in
+    carries a data check. ``sizes_stored``: its first unit stores its decoded size
+    (where a later unit's size is needed, it is read from that unit's own header). A
+    segment runs on into the streams after that one, which the search did not read:
     the flags say nothing of them, and the segment's ``CheckedSpans`` (its
     ``DecompressorStream.checked_spans``) cover only the output a check passed.
     ``trial_output``: the decoded bytes of its first unit, which the trial that found it
@@ -196,6 +199,7 @@ class StreamSegment:
     every_unit_checked: bool
     sizes_stored: bool
     trial_output: int
+    decoded_hint: int | None = None
 
 
 @dataclass(frozen=True)
@@ -319,6 +323,20 @@ class StructuredCodec(SegmentCodec, Protocol):
         when a field a check covers gives it (design §4); else ``None``."""
         ...
 
+    def decoded_hint(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int,
+        found_start: int,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """Where the sizes stored in the lost units put the decoded offset of a
+        segment found at ``found_start``, when the units they frame run from
+        ``failed_byte`` up to it exactly; ``None`` when they do not say. No check
+        covers those sizes (:attr:`StreamSegment.decoded_hint`)."""
+        ...
+
     def segment_flags(
         self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
     ) -> tuple[bool, bool]:
@@ -384,7 +402,9 @@ def find_next_segment(
     from archivey.internal.config import StreamConfig
 
     config = config or StreamConfig()
-    failed_byte = max(0, after_bit) // 8
+    # Where the unit that failed starts; ``failed_byte`` moves on to the part of it that
+    # failed, once a structure step finds it.
+    unit_byte = failed_byte = max(0, after_bit) // 8
     # The search position is in whole bytes: the bits of a byte the position has
     # passed were examined. Bytes before it are not examined again (Q7).
     counted_to = max(failed_byte, state.position(layer, volume_index))
@@ -436,10 +456,15 @@ def find_next_segment(
         skipped(compressed_start)
         if decoded is None and isinstance(codec, StructuredCodec) and after_bit >= 0:
             decoded = codec.decoded_start(
-                read_at, failed_byte, failed_decoded, compressed_start, token, memo
+                read_at, unit_byte, failed_decoded, compressed_start, token, memo
             )
         checked, sizes = codec.every_unit_checked, codec.sizes_stored
+        hint = None
         if isinstance(codec, StructuredCodec):
+            if decoded is None and after_bit >= 0 and failed_decoded is not None:
+                hint = codec.decoded_hint(
+                    read_at, unit_byte, failed_decoded, compressed_start, memo
+                )
             checked, sizes = codec.segment_flags(read_at, compressed_start, token)
         return StreamSegment(
             number=number,
@@ -449,6 +474,7 @@ def find_next_segment(
             every_unit_checked=checked,
             sizes_stored=sizes,
             trial_output=trial.output,
+            decoded_hint=hint,
         )
 
     def overworked() -> bool:
@@ -1142,6 +1168,17 @@ class _XzSegments:
         end = failed_byte + header_size + compressed
         end += -(end - failed_byte) % 4 + _check_size(token.check)
         return failed_decoded + uncompressed if end == found_start else None
+
+    def decoded_hint(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int,
+        found_start: int,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """None: every size xz stores is under a CRC-32 (:meth:`decoded_start`)."""
+        return None
 
     def segment_flags(
         self, read_at: Callable[[int, int], bytes], start: int, token: Hashable

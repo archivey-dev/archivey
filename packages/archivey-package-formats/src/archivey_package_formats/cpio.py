@@ -194,10 +194,25 @@ def _header_search(magics: frozenset[bytes], step: int) -> HeaderSearch:
                 return i
             at = i + 1
 
+    def next_header(header: bytes) -> int | None:
+        name_size = _name_size(header, 0, magics)
+        if name_size is None:
+            return None
+        fixed = _fixed_size(header[:6])
+        if header[:6] == _ODC:
+            return fixed + name_size + int(header[65:76], 8)
+        if header[:6] == _AFIO_LARGE:
+            # Its size fields are read only by the walk (``_read_header``).
+            return None
+        size = int(header[54:62], 16)
+        data = fixed + name_size + _pad(fixed + name_size, 4)
+        return data + size + _pad(size, 4)
+
     return HeaderSearch(
         find_header,
         step,
         _AFIO_HEADER_SIZE + MAX_NAME_BYTES,
+        next_header=next_header,
         unaligned=_header_search(magics, 1) if step > 1 else None,
     )
 

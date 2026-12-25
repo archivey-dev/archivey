@@ -1126,4 +1126,19 @@ def iter_target_specs() -> list[dict]:
                 "per_input_timeout": 4 * stream_timeout,
             }
         )
+
+    # Salvage targets (salvage.py): four reads of the input, two of which search it.
+    from tests.atheris_fuzz.salvage import SALVAGE_TARGETS, make_salvage_one
+
+    for name, codec, stream, seeds_fn in SALVAGE_TARGETS:
+        specs.append(
+            {
+                "name": name,
+                "fn": make_salvage_one(stream),
+                "seeds": seeds_fn,
+                "fixup": None,
+                "per_input_timeout": 8 * stream_timeout,
+                "skip_unless": _codec_available(codec),
+            }
+        )
     return specs

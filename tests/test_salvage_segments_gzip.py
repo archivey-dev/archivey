@@ -1,5 +1,6 @@
 """gzip, BGZF and mgzip segments (salvage step 6, PR 5 of
-``openspec/changes/salvage-stream-segments``, tasks 2.2 and 5.1 to 5.4).
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``, tasks 2.2 and
+5.1 to 5.4).
 
 A gzip member after a damaged one decodes on its own. The segment codec finds it by its
 header, or by the size a BGZF or mgzip member stores, and checks it by its CRC-32 and

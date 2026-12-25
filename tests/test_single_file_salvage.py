@@ -1,6 +1,6 @@
 """The later segments of a damaged single-file stream as members, in salvage mode
-(salvage step 6, PR 3 of ``openspec/changes/salvage-stream-segments``, design §6, §9
-and §10).
+(salvage step 6, PR 3 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``, design §6, §9 and §10).
 
 The default member comes first, unchanged; each later segment is a
 ``<name>.segment-<n>`` member flagged ``MEMBER_NAME_UNKNOWN``; the listing ends in the
