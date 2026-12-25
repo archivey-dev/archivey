@@ -790,10 +790,10 @@ Joliet name. `raw_name` is the stored bytes without the compression ID, joined b
 (type 5, or 0), a symlink (12), or `OTHER` with `extra["special_file_type"]` for a
 device, FIFO or socket with no data. `mode` is the permission bits: UDF keeps execute 1,
 write 2 and read 4 for other, group and owner at bits 0, 5 and 10, the POSIX order.
-setuid, setgid and sticky live in an extended attribute that is not read. A uid or gid
-of `0xFFFFFFFF` ("not specified") is `None`. The times are the File Entry's
-modification, access and attribute times (`ctime`), plus the creation time of an
-Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
+setuid, setgid and sticky are bits 6, 7 and 8 of the ICB tag's flags (ECMA-167
+4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is `None`. The times are the
+File Entry's modification, access and attribute times (`ctime`), plus the creation time
+of an Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
 symlink's target is its path components, read at open (at most 64 KiB). Hidden File
 Identifiers are listed; deleted ones and the parent entry are not. Two File Identifiers
 naming one File Entry (a hard link) list as two files with the same data, as ISO 9660

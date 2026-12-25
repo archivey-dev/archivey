@@ -20,7 +20,9 @@ whose header passes the codec's header check. Either way the first unit SHALL th
 decode to its end and pass its check (or, without a check, end where its structure
 says). When a structure target fails its header check or that decode, the search SHALL
 run from the byte after the failed unit's start, over the bytes the jump would have
-stepped over. A candidate whose unit ends but fails its check SHALL claim its bytes only
+stepped over. (An LZ4 block that fails still gives the size to the block after it: the
+search runs only once no block of the frame passes or a size is not one a writer
+stores.) A candidate whose unit ends but fails its check SHALL claim its bytes only
 when a size field lands on a header that passes (a BGZF BSIZE, an mgzip `MZ` size, an
 lzip member size, an xz block header's compressed size); otherwise it, and a candidate
 whose decode fails before its unit ends, SHALL claim nothing, and the search SHALL go on
@@ -33,9 +35,12 @@ hands out and raises. Its offsets SHALL count from its first byte; its seek poin
 be its unit starts. `DecoderLimits` and `process_isolation` SHALL apply to it and to
 each trial decode. Every decode a salvage listing does on its own (trial decodes, later
 segments, the single-file listing decode) SHALL count toward `max_decoded_bytes` and the
-archive-wide ratio as one running total over the listing, not one count per trial. A
-limit error inside a trial decode SHALL end the segment search with that error; it SHALL
-NOT count as a failed candidate.
+archive-wide ratio as one running total over the listing, not one count per trial. The
+first unit of a segment, which its trial and its read both decode, SHALL count once
+toward the archive-wide ratio and twice toward `max_decoded_bytes`. The same SHALL hold
+for the good blocks of a failed LZ4 frame that the search decodes again. A limit error
+inside a trial decode SHALL end the segment search with that error; it SHALL NOT count
+as a failed candidate.
 
 #### Scenario: segments
 
@@ -62,7 +67,7 @@ The finders and checks SHALL be:
 | gzip | member | `1f 8b 08`, reserved flag bits zero, header CRC-16 when `FHCRC` is set | CRC-32 and ISIZE |
 | BGZF / mgzip | member | as gzip, with a `BC` (SLEN 2) / `MZ` (SLEN 4) subfield | CRC-32 and ISIZE |
 | lzip | member | `LZIP`, version 1, coded dictionary size 2¹² to 2²⁹ | CRC-32, data size, member size |
-| zstd | frame | magic, reserved bit zero, window within `max_decoder_memory`, a block chain ending in a last block | content checksum, when present |
+| zstd | frame | magic, reserved bit zero, a block chain ending in a last block | content checksum, when present |
 | LZ4 | frame | magic, version `01`, header checksum byte | block and content checksums, when present |
 | LZ4 | independent block | inside a frame with block independence | block checksum, when present |
 
@@ -74,6 +79,10 @@ bytes: None, CRC-32, CRC-64, SHA-256) SHALL only order the types tried, and the 
 type whose check verifies SHALL be taken; `Check=None` SHALL be taken only at a distance
 of 0 with the next header passing its CRC-32. When no type verifies, the unit has
 failed. zstd skippable frames SHALL be passed over.
+In a segment after the first, a unit that asks for what archivey does not support SHALL
+end the segment as a damaged unit does: a damaged header reads the same way. (DR-4,
+"unsupported is not corrupt", covers a valid file; past damage, a header that reads as
+unsupported is more likely damaged.)
 
 #### Scenario: restart points
 
