@@ -273,7 +273,11 @@ def test_zip_zstd_without_backend_raises(monkeypatch: pytest.MonkeyPatch) -> Non
     # presence is gated.
     compressed = b"not-real-zstd"  # never decoded — open fails on missing backend first
     data = _build_minimal_zip(b"z.txt", compressed, b"x" * 10, 93)
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     with open_archive(io.BytesIO(data)) as ar:
         (member,) = ar.members()
         with pytest.raises(PackageNotInstalledError):

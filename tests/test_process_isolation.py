@@ -264,7 +264,7 @@ def _two_parts(fmt: str) -> bytes:
         import lz4.frame
 
         return lz4.frame.compress(first) + lz4.frame.compress(second)
-    zstd = deps.zstd
+    zstd = deps.zstd.load()
     if zstd is None:
         pytest.skip("no zstd module")
     return zstd.compress(first) + zstd.compress(second)
