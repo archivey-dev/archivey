@@ -144,8 +144,8 @@ caller's own stream that fails or is closed mid-read:
   exception itself, marked as the caller's, so an `EOFError` from a dropped network
   stream stays an `EOFError`. The decoder took the fault for the end of its input, so the
   stream is then given up for good: every later `read`, `seek` and `tell()` raises
-  `ReadError`, even after the caller's source recovers (`compressed-streams`, the
-  accelerated-decoder paragraph).
+  `ReadError`, even after the caller's source recovers
+  ([`topics/member-streams.md`](topics/member-streams.md) §3).
 
 Pinned by `tests/test_accelerator_bug3_trap.py`. The stdlib codec fallbacks raise an
 ordinary `ValueError`.

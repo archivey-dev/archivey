@@ -253,7 +253,7 @@ def test_readinto_refuses_an_over_count_on_the_follow_up_fill(
 def test_sized_read_past_eof_returns_the_remainder() -> None:
     """Stop-on-empty, not raise: a sized read past EOF is a short return.
 
-    ``read(0)`` is a no-op (``compressed-streams``).
+    ``read(0)`` is a no-op (member-streams.md).
     """
     source = ShortReadNonSeekable(b"abcde", 1)
     wrapped = ArchiveSource.for_stream(source)

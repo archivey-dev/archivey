@@ -1,5 +1,5 @@
-"""Tests for the ``compressed-streams`` capability: the codec layer, crypto wrapper, and
-the digest-verification stage."""
+"""Tests for the codec layer, the crypto wrapper and the digest-verification stage
+(``dev-docs/topics/member-streams.md``)."""
 
 from __future__ import annotations
 
@@ -1705,7 +1705,7 @@ def test_archive_stream_passthrough_read_stops_on_short_inner() -> None:
     """Unverified ArchiveStream.read(n) forwards one inner read, short included.
 
     The full count comes from the inner being fill-or-EOF, not from a gather here
-    (ADR 0014 / ``compressed-streams``): retrying a short would pull a decoder's
+    (ADR 0014, member-streams.md §1): retrying a short would pull a decoder's
     deferred truncation into the same call and drop the recoverable prefix. An inner
     that shorts mid-stream is fixed by the ``ArchiveSource`` in front.
     """

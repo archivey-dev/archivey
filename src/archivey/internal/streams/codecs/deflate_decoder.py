@@ -130,12 +130,13 @@ class _KeepsOutputBeforeErrors(BaseDecoder):
     freed (``dev-docs/known-issues.md`` §"PyPy: native decoder memory").
 
     Only a bounded step uses the copy: an unbounded ``read()`` raises without the
-    prefix (``compressed-streams``), and replaying a whole unbounded step one byte per
-    call could cost millions of calls; such a step drops the copy. Only a zlib error
-    is replayed; any other error, ``MemoryError`` included, raises at once. A source
-    that can seek is decoded again instead, so it never takes a copy. A decompressor
-    in a decoder child has no ``copy()``, and keeps the stream's behaviour; so does
-    every decompressor where a copy leaks (``ZLIB_COPY_LEAKS``: PyPy).
+    prefix (``dev-docs/topics/member-streams.md``, Guarantees), and replaying a whole
+    unbounded step one byte per call could cost millions of calls; such a step drops the
+    copy. Only a zlib error is replayed; any other error, ``MemoryError`` included,
+    raises at once. A source that can seek is decoded again instead, so it never takes a
+    copy. A decompressor in a decoder child has no ``copy()``, and keeps the stream's
+    behaviour; so does every decompressor where a copy leaks (``ZLIB_COPY_LEAKS``:
+    PyPy).
     """
 
     _decomp: Any
