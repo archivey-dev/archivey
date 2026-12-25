@@ -55,7 +55,7 @@ class DiskReader(DirectoryReader):
                 directory, rel_prefix, expected, pending, first_names
             )
         except OSError as exc:
-            if not rel_prefix or self.on_unreadable is None:
+            if self.on_unreadable is None:
                 raise
             self.on_unreadable(rel_prefix, exc)
 

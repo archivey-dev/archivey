@@ -20,6 +20,7 @@ from archivey.types import MemberType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from typing import Protocol
 
     from archivey.config import ExtractionLimits
     from archivey.internal.writing.writer import MemberWriter
@@ -27,6 +28,11 @@ if TYPE_CHECKING:
 
     #: Opens a member's data: its size, when known, and its pieces.
     OpenData = Callable[[], tuple[int | None, Iterator[bytes]]]
+
+    class ReportSkipped(Protocol):
+        def __call__(
+            self, member: ArchiveMember, reason: str, *, failed: bool = True
+        ) -> None: ...
 
 
 class Transfer:
@@ -40,7 +46,7 @@ class Transfer:
         filter: MemberFilter | None,
         go_on: bool,
         keep_duplicates: bool,
-        report_skipped: Callable[[ArchiveMember, str], None],
+        report_skipped: ReportSkipped,
         report_dropped: Callable[[ArchiveMember, tuple[str, ...]], None],
         limits: ExtractionLimits | None = None,
     ) -> None:
@@ -77,7 +83,7 @@ class Transfer:
             # No choice of the caller's helps: the format has no place for it.
             refusal = backend.refusal(member)
             if refusal is not None:
-                self._report_skipped(member, refusal)
+                self._report_skipped(member, refusal, failed=False)
                 return True
         try:
             self._put(key, member, data)

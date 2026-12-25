@@ -1519,12 +1519,17 @@ class PathRefusedContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class MemberNotWrittenContext(_JsonSafeContext):
-    """Which member a writer left out, and why, in ``reason``."""
+    """Which member a writer left out, and why, in ``reason``.
+
+    ``failed`` is ``True`` when the member could not be read, so that something is
+    missing. It is ``False`` when nothing went wrong: the format has no entry for a
+    socket, and an archive does not hold itself."""
 
     kind: Literal["member_not_written"] = "member_not_written"
     archive_name: str | None = None
     member_name: str = ""
     reason: str = ""
+    failed: bool = True
 
 
 @dataclass(frozen=True)

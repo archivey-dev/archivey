@@ -1,0 +1,136 @@
+"""``archivey create`` and ``archivey convert``."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import os
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from archivey.cli.create_cmd import archive_name
+from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
+from archivey.cli.main import main
+
+
+@pytest.fixture
+def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name in ("a/README.md", "b/README.md", "a/skip.log"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(name)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("a/README.md", "a/README.md"),
+        ("./a//b/", "a/b"),
+        ("/etc/x", "etc/x"),
+        ("../../x/y", "x/y"),
+        ("a/../b", "b"),
+        (".", ""),
+        ("..", ""),
+        ("/", ""),
+    ],
+)
+def test_archive_name(path: str, name: str) -> None:
+    assert archive_name(path) == name
+
+
+def test_create_keeps_paths_as_typed(cwd: Path) -> None:
+    argv = ["create", "x.zip", "a/README.md", "b", "./a/skip.log"]
+    assert main(argv) == EXIT_OK
+    with zipfile.ZipFile("x.zip") as z:
+        assert z.namelist() == ["a/README.md", "b/", "b/README.md", "a/skip.log"]
+
+
+def test_create_options(cwd: Path) -> None:
+    argv = ["c", "x.tar.gz", "--exclude", "*/*.log", "--level", "max", "."]
+    assert main([*argv, "--reproducible"]) == EXIT_OK
+    with tarfile.open("x.tar.gz") as tar:
+        assert tar.getnames() == ["a", "a/README.md", "b", "b/README.md"]
+        assert {i.mtime for i in tar} == {315532800}
+    argv = ["create", "y", "--format", "zip", "--compression", "bzip2", "a"]
+    assert main([*argv, "--level", "3"]) == EXIT_OK
+    with zipfile.ZipFile("y") as z:
+        assert z.getinfo("a/README.md").compress_type == zipfile.ZIP_BZIP2
+
+
+def test_create_refuses_to_replace(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("x.zip").write_bytes(b"old")
+    assert main(["create", "x.zip", "a"]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "--overwrite replace" in err
+    assert "overwrite=" not in err
+    assert Path("x.zip").read_bytes() == b"old"
+    assert main(["create", "x.zip", "a", "--overwrite", "replace"]) == EXIT_OK
+    assert zipfile.is_zipfile("x.zip")
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["x.zip"], "nothing to pack"),
+        (["x.bin", "a"], "cannot tell the format"),
+        (["x.zip", "a", "a"], "second time"),
+        (["x.tar", "a", "--compression", "deflate"], "as a whole"),
+        (["x.zip", "a", "--level", "11"], "from 0 to 9"),
+        (["-", "a"], "needs --format"),
+        (["x.gz", "a"], "holds one file"),
+        (["x.zip", "a", "--salvage"], "--salvage"),
+    ],
+)
+def test_create_usage_errors(
+    argv: list[str], message: str, cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["create", *argv]) == EXIT_USAGE
+    assert message in capsys.readouterr().err
+    assert sorted(os.listdir(cwd)) == ["a", "b"]
+
+
+def test_create_goes_on_past_a_missing_file(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["create", "x.zip", "gone", "a"]) == EXIT_FAIL
+    assert "gone" in capsys.readouterr().err
+    with zipfile.ZipFile("x.zip") as z:
+        assert "a/README.md" in z.namelist()
+    argv = ["create", "y.zip", "gone", "a", "--stop-on-error"]
+    assert main(argv) == EXIT_FAIL
+    assert not Path("y.zip").exists()
+
+
+def test_create_a_compressed_file(cwd: Path) -> None:
+    assert main(["create", "r.gz", "a/README.md"]) == EXIT_OK
+    assert gzip.decompress(Path("r.gz").read_bytes()) == b"a/README.md"
+
+
+def test_create_to_stdout(cwd: Path) -> None:
+    argv = [sys.executable, "-m", "archivey", "create", "-", "a", "--format", "tar.gz"]
+    data = subprocess.run(argv, check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert "a/README.md" in tar.getnames()
+
+
+def test_convert(cwd: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["create", "x.zip", "a", "b"]) == EXIT_OK
+    assert main(["convert", "x.zip", "y.tar.xz"]) == EXIT_OK
+    with tarfile.open("y.tar.xz") as tar:
+        assert tar.getnames() == ["a", "a/README.md", "a/skip.log", "b", "b/README.md"]
+    assert main(["convert", "y.tar.xz", "z.zip", "a", "nope"]) == EXIT_OK
+    assert "nope" in capsys.readouterr().err
+    with zipfile.ZipFile("z.zip") as z:
+        assert z.namelist() == ["a/", "a/README.md", "a/skip.log"]
+    assert main(["convert", "x.zip", "w.zip", "nope"]) == EXIT_FAIL
+    assert not Path("w.zip").exists()
+    assert main(["convert", "x.zip", "w.7z"]) == EXIT_FAIL
+    assert "cannot write" in capsys.readouterr().err

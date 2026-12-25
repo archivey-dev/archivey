@@ -1175,8 +1175,9 @@ field archivey.diagnostics.MemberNameControlsContext.member_name: str = ''
 field archivey.diagnostics.MemberNameControlsContext.raw_name_base64: str | None = None
 method archivey.diagnostics.MemberNameControlsContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.MemberNotWrittenContext(_JsonSafeContext)
-init archivey.diagnostics.MemberNotWrittenContext(kind: Literal['member_not_written'] = 'member_not_written', archive_name: str | None = None, member_name: str = '', reason: str = '') -> None
+init archivey.diagnostics.MemberNotWrittenContext(kind: Literal['member_not_written'] = 'member_not_written', archive_name: str | None = None, member_name: str = '', reason: str = '', failed: bool = True) -> None
 field archivey.diagnostics.MemberNotWrittenContext.archive_name: str | None = None
+field archivey.diagnostics.MemberNotWrittenContext.failed: bool = True
 field archivey.diagnostics.MemberNotWrittenContext.kind: Literal['member_not_written'] = 'member_not_written'
 field archivey.diagnostics.MemberNotWrittenContext.member_name: str = ''
 field archivey.diagnostics.MemberNotWrittenContext.reason: str = ''
@@ -1717,7 +1718,7 @@ method archivey.writing.ArchiveWriter.add_path(self, path: str | PathLike[str], 
 method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None, compression: _Compression | None = None, level: _Level | None = None) -> None
 method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
-function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: _Compression | None = None, level: _Level = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None) -> ArchiveWriter
+function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: _Compression | None = None, level: _Level = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None) -> ArchiveWriter
 function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: _Level = 'default', overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
@@ -1822,6 +1823,23 @@ cli-option (global) --track-io [action=StoreTrue nargs=0 default=False]
 cli-option (global) --probe-content [action=StoreTrue nargs=0 default=False]
 cli-option (global) --salvage [action=StoreTrue nargs=0 default=False]
 cli-option (global) --version [action=StoreTrue nargs=0 default=False]
+cli-verb c
+cli-option c --help, -h [action=Help nargs=0]
+cli-option c --password [action=Store]
+cli-option c --verbose, -v [action=StoreTrue nargs=0]
+cli-option c --hide-progress [action=StoreTrue nargs=0]
+cli-option c --track-io [action=StoreTrue nargs=0]
+cli-option c --probe-content [action=StoreTrue nargs=0]
+cli-option c --salvage [action=StoreTrue nargs=0]
+cli-arg c archive [action=Store]
+cli-arg c patterns [action=Store nargs='*']
+cli-option c --exclude [action=Append default=[]]
+cli-option c --format [action=Store]
+cli-option c --compression [action=Store]
+cli-option c --level [action=Store]
+cli-option c --overwrite [action=Store choices={error, replace} default='error']
+cli-option c --reproducible [action=StoreTrue nargs=0 default=False]
+cli-option c --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb cat
 cli-option cat --help, -h [action=Help nargs=0]
 cli-option cat --password [action=Store]
@@ -1842,7 +1860,16 @@ cli-option convert --hide-progress [action=StoreTrue nargs=0]
 cli-option convert --track-io [action=StoreTrue nargs=0]
 cli-option convert --probe-content [action=StoreTrue nargs=0]
 cli-option convert --salvage [action=StoreTrue nargs=0]
-cli-arg convert archive [action=Store nargs='?']
+cli-arg convert archive [action=Store]
+cli-arg convert output [action=Store]
+cli-arg convert patterns [action=Store nargs='*']
+cli-option convert --exclude [action=Append default=[]]
+cli-option convert --format [action=Store]
+cli-option convert --compression [action=Store]
+cli-option convert --level [action=Store]
+cli-option convert --overwrite [action=Store choices={error, replace} default='error']
+cli-option convert --reproducible [action=StoreTrue nargs=0 default=False]
+cli-option convert --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb create
 cli-option create --help, -h [action=Help nargs=0]
 cli-option create --password [action=Store]
@@ -1851,7 +1878,15 @@ cli-option create --hide-progress [action=StoreTrue nargs=0]
 cli-option create --track-io [action=StoreTrue nargs=0]
 cli-option create --probe-content [action=StoreTrue nargs=0]
 cli-option create --salvage [action=StoreTrue nargs=0]
-cli-arg create archive [action=Store nargs='?']
+cli-arg create archive [action=Store]
+cli-arg create patterns [action=Store nargs='*']
+cli-option create --exclude [action=Append default=[]]
+cli-option create --format [action=Store]
+cli-option create --compression [action=Store]
+cli-option create --level [action=Store]
+cli-option create --overwrite [action=Store choices={error, replace} default='error']
+cli-option create --reproducible [action=StoreTrue nargs=0 default=False]
+cli-option create --stop-on-error [action=StoreTrue nargs=0 default=False]
 cli-verb detect
 cli-option detect --help, -h [action=Help nargs=0]
 cli-option detect --password [action=Store]

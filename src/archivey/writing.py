@@ -41,6 +41,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.arg_checks import (
     check_bool,
+    check_callable,
     check_config,
     check_extraction_limits,
     check_instance,
@@ -48,7 +49,7 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.backends.zip.forward_reader import ZipForwardReader
 from archivey.internal.base_reader import BaseArchiveReader
-from archivey.internal.diagnostics_collector import collector_from_config
+from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.format_args import (
     coerce_archive_format,
@@ -96,10 +97,8 @@ if TYPE_CHECKING:
     from typing import BinaryIO, Final, Self
 
     from archivey.config import ExtractionLimits
-    from archivey.internal.diagnostics_collector import (
-        DiagnosticCollector,
-        DiagnosticScope,
-    )
+    from archivey.diagnostics import OnDiagnostic
+    from archivey.internal.diagnostics_collector import DiagnosticScope
     from archivey.internal.writing.backend import WriteBackend
     from archivey.internal.writing.encoders import Encoder
     from archivey.reader import ArchiveStream, MemberSelector
@@ -138,6 +137,17 @@ _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
 }
 
 
+def _readable_format(path: str) -> ArchiveFormat | None:
+    """The format whose name ``path`` ends in, for a clear refusal of one that archivey
+    reads and cannot write."""
+    try:
+        return coerce_archive_format(
+            os.path.splitext(path)[1].lstrip("."), call="", allow_none=True
+        )
+    except ArchiveyUsageError:
+        return None
+
+
 def _format_from_name(
     dest: object, suffixes: Mapping[str, _FormatT], *, call: str
 ) -> _FormatT:
@@ -164,6 +174,7 @@ def create_archive(
     overwrite: Literal["error", "replace"] = "error",
     reproducible: bool = False,
     config: ArchiveyConfig | None = None,
+    on_diagnostic: OnDiagnostic | None = None,
 ) -> ArchiveWriter:
     """Start an archive at ``dest`` and return the :class:`ArchiveWriter` that fills it.
 
@@ -190,17 +201,26 @@ def create_archive(
     every time becomes ``SOURCE_DATE_EPOCH`` from the environment (1980-01-01 when
     unset), owners are cleared, and permissions become 0644 or 0755.
 
-    ``config`` sets the diagnostic policy; see ``ArchiveWriter.diagnostics``.
+    ``config`` sets the diagnostic policy, and ``on_diagnostic`` is called with each
+    diagnostic as it is recorded; see ``ArchiveWriter.diagnostics``.
     """
     call = "create_archive()"
     replace = coerce_overwrite(overwrite, call=call)
     check_bool(reproducible, call=f"{call} reproducible=")
     if config is not None:
         check_config(config, call=call)
+    check_callable(on_diagnostic, call=f"{call} on_diagnostic=")
+    config = config or ArchiveyConfig()
     destination_path(dest, call=call)
     fmt = coerce_archive_format(format, call=call, allow_none=True)
     if fmt is None:
-        fmt = _format_from_name(dest, _ARCHIVE_SUFFIXES, call=call)
+        try:
+            fmt = _format_from_name(dest, _ARCHIVE_SUFFIXES, call=call)
+        except ArchiveyUsageError:
+            path = destination_path(dest, call=call)
+            fmt = None if path is None else _readable_format(path)
+            if fmt is None:
+                raise
     if fmt.container == ContainerFormat.RAW_STREAM:
         raise _UsageValueError(
             f"{fmt.display_name} holds one stream and no names. Use create_stream(), or "
@@ -236,7 +256,7 @@ def create_archive(
         else:
             backend = TarWriteBackend(output, naive_as_utc=reproducible)
         return ArchiveWriter._create(
-            fmt, backend, output, config or ArchiveyConfig(), reproducible=reproducible
+            fmt, backend, output, config, on_diagnostic, reproducible=reproducible
         )
     except BaseException:
         output.destination.discard()
@@ -274,6 +294,7 @@ class ArchiveWriter:
         backend: WriteBackend,
         output: EncodedOutput,
         config: ArchiveyConfig,
+        on_diagnostic: OnDiagnostic | None,
         *,
         reproducible: bool,
     ) -> ArchiveWriter:
@@ -281,7 +302,11 @@ class ArchiveWriter:
         self._format = fmt
         self._name = output.destination.name
         self._config = config
-        self._collector = collector_from_config(config)
+        self._collector = DiagnosticCollector(
+            policy=config.diagnostic_policy,
+            max_retained=config.max_retained_diagnostic_references,
+            on_diagnostic=on_diagnostic,
+        )
         self._scope = self._collector.new_scope()
         self._writer = MemberWriter(
             backend,
@@ -300,7 +325,7 @@ class ArchiveWriter:
         """What the archive could not hold: ``MEMBER_METADATA_DROPPED`` for a member
         that lost part of its description, and ``MEMBER_NOT_WRITTEN`` for one that
         :meth:`add_path` or :meth:`add_members` left out. A
-        :class:`~archivey.diagnostics.DiagnosticPolicy` that raises on it demands an
+        :class:`~archivey.DiagnosticPolicy` that raises on it demands an
         archive that loses nothing."""
         return self._scope.summary()
 
@@ -482,14 +507,14 @@ class ArchiveWriter:
         not end in ``/``. A second name of the same file becomes a hard link in a TAR,
         and a second copy in a ZIP. The archive being written is left out when it is
         inside the folder, and so is a socket, a pipe or a device that the format has no
-        entry for; :attr:`diagnostics` lists both.
+        entry for; ``diagnostics`` lists both.
 
         ``filter`` gets each member, named as in the archive, and returns it, a changed
         copy, or ``None`` to leave it out. A folder left out is not entered.
 
         ``on_problem`` says what a file or folder that cannot be read does. ``"stop"``
         raises its error. ``"continue"`` leaves it out and reports it in
-        :attr:`diagnostics`. An error in the middle of a file always ends the archive.
+        ``diagnostics``. An error in the middle of a file always ends the archive.
         """
         call = "add_path()"
         source = destination_path(path, call=call)
@@ -499,7 +524,14 @@ class ArchiveWriter:
         self._writer.check_open()
         folder, leaf = split_path(source)
         reader = DiskReader(folder, self._config, self._collector)
-        member = None if leaf is None else reader.single(leaf)
+        try:
+            member = None if leaf is None else reader.single(leaf)
+        except OSError as exc:
+            if not go_on:
+                raise
+            shown = ArchiveMember(type=MemberType.OTHER, name=name or source)
+            self._report_skipped(shown, str(exc))
+            return
         if leaf is not None and member is None:
             reader = DiskReader(source, self._config, self._collector)
         if name is None:
@@ -523,7 +555,9 @@ class ArchiveWriter:
                 return
             if go_on:
                 reader.on_unreadable = lambda folder, exc: self._report_skipped(
-                    ArchiveMember(type=MemberType.DIRECTORY, name=prefix + folder),
+                    ArchiveMember(
+                        type=MemberType.DIRECTORY, name=(prefix + folder) or "./"
+                    ),
                     f"what it holds cannot be read: {exc}",
                 )
             for member in reader._iter_members():
@@ -536,7 +570,7 @@ class ArchiveWriter:
     ) -> bool:
         named = _named(member, name)
         if identity_of(member) in self._writer.output.destination.identities:
-            self._report_skipped(named, "it is the archive being written")
+            self._report_skipped(named, "it is the archive being written", failed=False)
             return True
         return transfer.put(member.name, named, lambda: reader.data(member))
 
@@ -551,9 +585,7 @@ class ArchiveWriter:
     ) -> None:
         """Add the members of another archive, which converts it.
 
-        ```python
-        with (
-            archivey.open_archive("old.7z") as reader,
+        ```python with ( archivey.open_archive("old.7z") as reader,
             create_archive("new.tar.zst") as archive,
         ):
             archive.add_members(reader)
@@ -561,15 +593,15 @@ class ArchiveWriter:
 
         ``reader`` is any open archive. Its data is read once, in the archive's own
         order. ``members`` and ``filter`` choose and change members as in
-        :meth:`~archivey.ArchiveReader.extract_all`. Names are kept as the archive has
-        them, unsafe and repeated ones too.
+        :meth:`~archivey.ForwardArchiveReader.extract_all`. Names are kept as the
+        archive has them, unsafe and repeated ones too.
 
         A hard link becomes a copy in a ZIP. When its data has gone by in the pass, the
         copy goes at the end, or is a problem on a ``streaming=True`` reader.
 
         ``limits`` stops an archive that expands to too much, by default at
         ``ArchiveyConfig.extraction_limits``. ``on_problem`` is as in :meth:`add_path`.
-        What the new format cannot hold is reported in :attr:`diagnostics`.
+        What the new format cannot hold is reported in ``diagnostics``.
         """
         call = "add_members()"
         if not isinstance(reader, ForwardArchiveReader):
@@ -644,13 +676,18 @@ class ArchiveWriter:
             limits=limits,
         )
 
-    def _report_skipped(self, member: ArchiveMember, reason: str) -> None:
+    def _report_skipped(
+        self, member: ArchiveMember, reason: str, *, failed: bool = True
+    ) -> None:
         with self._collector.inside(self._scope):
             self._collector.emit(
                 code=DiagnosticCode.MEMBER_NOT_WRITTEN,
                 message=f"Left out {quoted(member.name)}: {reason}",
                 context=MemberNotWrittenContext(
-                    archive_name=self._name, member_name=member.name, reason=reason
+                    archive_name=self._name,
+                    member_name=member.name,
+                    reason=reason,
+                    failed=failed,
                 ),
             )
 
