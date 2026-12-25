@@ -8,6 +8,7 @@ import importlib.util
 import io
 import random
 import struct
+import sys
 import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -1130,6 +1131,100 @@ def test_a_data_block_shorter_than_the_file_needs(tmp_path: Path) -> None:
         archive.read("dir/blocks.bin")
 
 
+def _one_block_file(number: int, start: int, size: int) -> bytes:
+    """A file inode of one uncompressed block of ``size`` bytes at ``start``."""
+    return (
+        _inode_header(2, number)
+        + struct.pack("<IIII", start, 0xFFFFFFFF, 0, size)
+        + struct.pack("<I", size | 1 << 24)
+    )
+
+
+@pytest.mark.parametrize("trailing", [b"", b"OUTSIDE!" * 8], ids=["exact", "padded"])
+@pytest.mark.parametrize(
+    ("back", "error", "match"),
+    [
+        (0, CorruptionError, "a data block at .* starts past the image end"),
+        (4, TruncatedError, "a data block at .* runs past the image end"),
+    ],
+    ids=["starts-past", "runs-past"],
+)
+def test_a_data_block_past_the_declared_end_is_refused(
+    tmp_path: Path, trailing: bytes, back: int, error: type[Exception], match: str
+) -> None:
+    """Bytes after the declared end (padding, a hash tree, another partition) are not
+    the image's, so a block that points there fails as it does with none there."""
+    entries = [(b"f", 2, 0, 0)]
+    used = len(_flat_image(_metadata(_one_block_file(2, 0, 8)), entries))
+    image = _flat_image(_metadata(_one_block_file(2, used - back, 8)), entries)
+    assert len(image) == used
+    with (
+        open_archive(_image(tmp_path, image + trailing)) as archive,
+        pytest.raises(error, match=match) as caught,
+    ):
+        archive.read("f")
+    assert type(caught.value) is error
+
+
+def test_a_fragment_block_past_the_declared_end_is_refused(tmp_path: Path) -> None:
+    data = _uncompressed()
+    used = _superblock_field(data, 40, "<Q")
+    table = _superblock_field(data, 80, "<Q")
+    entries = _superblock_field(data, table, "<Q") + 2
+    data[entries : entries + 8] = struct.pack("<Q", used)
+    with (
+        open_archive(_image(tmp_path, bytes(data[:used]) + b"OUTSIDE!")) as archive,
+        pytest.raises(CorruptionError, match="fragment block at .* starts past"),
+    ):
+        archive.read("a.txt")
+
+
+@pytest.mark.parametrize(
+    ("back", "error", "match"),
+    [
+        (0, CorruptionError, "a metadata header at .* starts past the image end"),
+        (1, TruncatedError, "a metadata header at .* runs past the image end"),
+    ],
+)
+def test_a_metadata_block_at_the_declared_end(
+    tmp_path: Path, back: int, error: type[Exception], match: str
+) -> None:
+    """One that starts at the image's last byte is a cut, not a wrong offset."""
+    data = _uncompressed()
+    used = _superblock_field(data, 40, "<Q")
+    table = _superblock_field(data, 80, "<Q")  # the fragment table index
+    data[table : table + 8] = struct.pack("<Q", used - back)
+    with (
+        open_archive(_image(tmp_path, bytes(data[:used]) + b"OUTSIDE!")) as archive,
+        pytest.raises(error, match=match) as caught,
+    ):
+        archive.read("a.txt")
+    assert type(caught.value) is error
+
+
+def test_a_damaged_inode_block_header_costs_only_the_files_in_it(
+    tmp_path: Path,
+) -> None:
+    """The check of the block lists counts the inode table's blocks by their headers.
+    One damaged header made every file with data fail it, in blocks before the damage
+    and after it."""
+    data = b"ok-data!"
+    before = _metadata(_one_block_file(2, 0, len(data)))
+    damaged = struct.pack("<H", 0) + bytes(32)
+    after = _metadata(_one_block_file(4, 0, len(data)))
+    entries = [
+        (b"a", 2, 0, 0),
+        (b"bad", 2, len(before), 0),
+        (b"c", 2, len(before) + len(damaged), 0),
+    ]
+    image = _flat_image(before + damaged + after, entries)
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+        assert [(m.name, m.size) for m in report.members] == [("a", 8), ("c", 8)]
+        assert type(report.error) is CorruptionError
+        assert "'bad'" in str(report.error)
+
+
 def _blocks_bin_start(data: bytes) -> int:
     """Where ``dir/blocks.bin``'s first data block starts in the uncompressed image."""
     return data.index(CONTENT["dir/blocks.bin"][:64])
@@ -1329,18 +1424,18 @@ def test_lz4_turned_off_by_the_policy_reads_as_not_installed_at_open() -> None:
 
 
 def test_lz4_excluded_as_a_method_is_refused_at_open() -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZ4}))
-    with pytest.raises(UnsupportedFeatureError, match="LZ4"):
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm("lz4")}))
+    with pytest.raises(UnsupportedFeatureError, match="'lz4'"):
         open_archive(DATA / "lz4.sqfs", config=config)
 
 
-@pytest.mark.skipif(deps.lz4_block is None, reason="needs lz4.block")
+@pytest.mark.skipif(not deps.lz4.available(), reason="needs lz4")
 def test_lz4_without_its_frame_module_still_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # SquashFS decodes raw blocks, which need lz4.block only: no lz4.frame is no
     # refusal at open.
-    monkeypatch.setattr(deps, "lz4_frame", None)
+    monkeypatch.setitem(sys.modules, "lz4.frame", None)
     with open_archive(DATA / "lz4.sqfs") as archive:
         for _member, stream in archive.stream_members():
             if stream is not None:
@@ -1351,10 +1446,10 @@ def test_lz4_under_pypy_gives_the_reason_not_install_advice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reason = "archivey does not use lz4 under PyPy, for the test"
-    # What deps does under PyPy: no lz4.block, and the reason on the requirement.
+    # What deps does under PyPy: no lz4, and the reason on the requirement.
     # The open asks for the raw-block entry (``check_compression_allowed``), as the
     # blocks decode.
-    monkeypatch.setattr(deps, "lz4_block", None)
+    monkeypatch.setattr(deps, "lz4", deps.LazyOptional("lz4", present=False))
     entry = registry._BY_CODEC[Codec.LZ4_BLOCK]
     assert entry.requirement is not None
     requirement = dataclasses.replace(entry.requirement, reason=reason)

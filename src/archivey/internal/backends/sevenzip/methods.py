@@ -136,8 +136,8 @@ _METHODS: tuple[SevenZipMethod, ...] = (
     _single(b"\x04\x01\x09", CompressionAlgorithm.DEFLATE64, Codec.DEFLATE64),
     _single(b"\x04\x02\x02", CompressionAlgorithm.BZIP2, Codec.BZIP2),
     _single(b"\x04\xf7\x11\x01", CompressionAlgorithm.ZSTD, Codec.ZSTD),
-    _single(b"\x04\xf7\x11\x02", CompressionAlgorithm.BROTLI, Codec.BROTLI),
-    _single(b"\x04\xf7\x11\x04", CompressionAlgorithm.LZ4, Codec.LZ4),
+    _single(b"\x04\xf7\x11\x02", CompressionAlgorithm("brotli"), Codec.BROTLI),
+    _single(b"\x04\xf7\x11\x04", CompressionAlgorithm("lz4"), Codec.LZ4),
     _single(b"\x03\x04\x01", CompressionAlgorithm.PPMD, Codec.PPMD),
     # Encryption, not a codec: UNKNOWN is deliberate, and folder listing skips AES
     # entries via is_aes before looking the algorithm up.

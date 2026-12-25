@@ -28,7 +28,7 @@ from archivey.formats import (
     NativeError,
     StoredMetadata,
 )
-from archivey.types import LzopExtra
+from archivey_compressors import LzopExtra
 from archivey_compressors.lzo_decoder import (
     LZOP_BLOCK_SIZE,
     LZOP_MAGIC,

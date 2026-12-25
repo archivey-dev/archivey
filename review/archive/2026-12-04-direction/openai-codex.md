@@ -122,7 +122,7 @@ name handling, limits, partial reads and resource cleanup through public imports
 Have one author wrap an existing parser and another write one directly. Measure time
 to first usable plugin, how much glue it took, and how many private imports it needed.
 Re-run the unchanged packages against the next host minor before promising stability.
-[Plugin spec](../../../openspec/specs/format-plugins/spec.md) · Corpus contract
+Plugin spec · Corpus contract
 
 Keep explicit opt-in. Installed packages contain executable code, and a plugin's probe
 and parser can run on untrusted input. Host checks can constrain member records and

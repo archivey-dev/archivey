@@ -1388,9 +1388,9 @@ where an ordinary directory lists at about 5 ns, because each signature is check
 swallowed entry ([ZIP §2.2](formats/zip.md#22-open-and-list)). An LZX stream in a
 cabinet made of nothing but block headers decodes at about 2 µs an input byte (0.5 MB/s),
 producing nothing, since each header builds its trees
-([CAB §2.4](formats/cab.md#24-the-lzx-decoder)); an LHA member made of blocks with no
+([CAB §2.3](formats/cab.md#the-lzx-decoder)); an LHA member made of blocks with no
 commands and full tables does the same, at about 2 µs an input byte
-([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). A CPIO file made of nothing but
+([LHA §2.3](formats/lha.md#the-lzh-decoder)). A CPIO file made of nothing but
 trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
 CPython 3.13), because the padding is read in steps of one header; where a compressed
 archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before

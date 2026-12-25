@@ -37,7 +37,8 @@ libraries that make lzop and Snappy faster, and archivey's other optional parts.
 is apart: `pip install "archivey[bzip3]"`.
 
 Where a call takes a format, use `archivey_compressors.LZ4`, `.MOZLZ4`, `.BROTLI`,
-`.LZOP`, `.BZIP3` or `.SNAPPY`.
+`.LZOP`, `.BZIP3` or `.SNAPPY`. `archivey_compressors.LzopExtra` has the key a `.lzo`
+file adds to its member's `extra`.
 
 It is released together with archivey, under the same version number. The [formats
 page](https://archivey-dev.github.io/archivey/formats/) says what is supported.

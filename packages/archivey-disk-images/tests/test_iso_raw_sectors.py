@@ -194,6 +194,35 @@ def test_a_form2_sector_in_a_member_is_refused(tmp_path: Path) -> None:
 
 
 @requires("pycdlib")
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(slice(0, 2352), id="overwritten"),
+        pytest.param(slice(5, 6), id="sync"),
+        pytest.param(slice(15, 16), id="mode"),
+    ],
+)
+def test_a_damaged_mode_2_sector_is_corruption_whatever_its_form_bit_says(
+    tmp_path: Path, edit: slice
+) -> None:
+    """Without its sync or its mode byte a sector is no Mode 2 one, so byte 18 is not
+    a submode that names a video sector."""
+    iso = _plain_iso()
+    raw = bytearray(to_raw(iso, mode=2))
+    sector = iso.index(_PAYLOAD) // 2048 + 1
+    at = sector * 2352
+    raw[at + 18] |= 0x20
+    raw[at + edit.start : at + edit.stop] = b"a" * (edit.stop - edit.start)
+    path = tmp_path / "disc.bin"
+    path.write_bytes(bytes(raw))
+    with (
+        open_archive(path) as archive,
+        pytest.raises(CorruptionError, match=f"sector {sector} is not a Mode 2 Form 1"),
+    ):
+        archive.open("sub/big.dat").read()
+
+
+@requires("pycdlib")
 def test_a_cut_image_fails_the_member_at_the_cut(tmp_path: Path) -> None:
     iso = _plain_iso()
     start = iso.index(_PAYLOAD) // 2048

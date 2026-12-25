@@ -259,7 +259,7 @@ def _alone_header_plausible(prefix: bytes) -> bool:
       refuse real input. It is independent of the size field above (a
       dictionary-zeroed stream of 700 bytes decodes fine). A zero-filled ISO system
       area does not need this gate either: far-magic detection runs before the content
-      probes and answers that source itself (``format-detection``).
+      probes and answers that source itself (``dev-docs/topics/detection.md`` §2.3).
     """
     if len(prefix) < _ALONE_HEADER_SIZE or not _alone_props_plausible(prefix[0]):
         return False

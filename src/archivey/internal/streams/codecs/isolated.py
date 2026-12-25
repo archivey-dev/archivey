@@ -77,7 +77,7 @@ PPMD_ERRORS: dict[tuple[str, str], type[Exception]] = {
 
 
 def _zstd_errors() -> dict[tuple[str, str], type[Exception]]:
-    zstd = deps.zstd
+    zstd = deps.zstd.loaded()
     return _known(getattr(zstd, "ZstdError", None)) if zstd is not None else {}
 
 
@@ -116,7 +116,7 @@ def _zstd_decoder_memory(options: Mapping[int, int] | None) -> int:
     ``max_decoder_memory``), and nothing frees it before a collection. Reporting the
     cap would force a major collection per decoder, so the estimate stays typical.
     """
-    zstd = deps.zstd
+    zstd = deps.zstd.load()
     assert zstd is not None
     log_max = (options or {}).get(zstd.DecompressionParameter.window_log_max)
     if log_max is None:
@@ -296,7 +296,7 @@ class Natives:
     ) -> Decompressor:
         """Needs zstd installed (``deps.zstd``); the codec checks first."""
         if not self.isolated:
-            zstd = deps.zstd
+            zstd = deps.zstd.load()
             assert zstd is not None
             decoder = zstd.ZstdDecompressor(options=options)
             note_native_memory(decoder, _zstd_decoder_memory(options))

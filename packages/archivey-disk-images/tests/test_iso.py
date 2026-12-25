@@ -8,6 +8,7 @@ import builtins
 import contextlib
 import io
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -62,6 +63,7 @@ from tests.iso_util import (
 )
 from tests.streams_util import (
     FactSizedReadRecorder,
+    FailsOnce,
     NonSeekableBytesIO,
     ReadSizeRecorder,
     assert_seek_underflow_matches_bytesio,
@@ -2254,6 +2256,28 @@ def test_a_zisofs_member_seeks_across_blocks() -> None:
         for offset in (70_000, 5, 54_000, len(_ZISOFS_PLAIN) - 3):
             stream.seek(offset)
             assert stream.read(10) == _ZISOFS_PLAIN[offset : offset + 10]
+
+
+def test_a_zisofs_read_that_raised_starts_again_at_the_same_byte() -> None:
+    """The source fails once inside a later block, after the first was decoded: the
+    read returns nothing, so the next one starts where it did."""
+    # Incompressible, and the block is 256 KiB in: past any read-ahead made at the open
+    # (128 KiB from Python 3.15).
+    failing = 8
+    plain = random.Random(3).randbytes(300_000)
+    data = _zisofs_image(plain)
+    stored = _zisofs(plain)
+    start = struct.unpack_from("<I", stored, 16 + 4 * failing)[0]
+    source = FailsOnce(data)
+    with (
+        open_archive(source, seekable_members=True) as ar,
+        ar.open("zzz") as stream,
+    ):
+        source.arm(data.index(stored) + start)
+        with pytest.raises(OSError):
+            stream.read(len(plain))
+        assert stream.tell() == 0
+        assert stream.read(len(plain)) == plain
 
 
 def test_a_zisofs_member_seeks_relative_and_clamps_underflow_to_zero() -> None:

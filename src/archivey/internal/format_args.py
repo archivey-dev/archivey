@@ -63,7 +63,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
-from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from archivey.internal.format_table import CORE_FORMATS, HandlerEntry, packaged_methods
 from archivey.internal.open_names import (
     OpenName,
     _MovedConstant,
@@ -275,11 +275,11 @@ def unknown_library(
 
 
 def unknown_method(name: CompressionAlgorithm) -> str | None:
-    """What is wrong with ``name`` as a method to turn off, or ``None``. Only
-    archivey names methods: a package that decodes one fills the place kept for it."""
-    if is_core_name(name):
+    """What is wrong with ``name`` as a method to turn off, or ``None``. The methods are
+    archivey's and those of its packages, installed or not."""
+    if is_core_name(name) or name in packaged_methods():
         return None
-    for known in core_names(CompressionAlgorithm):
+    for known in (*core_names(CompressionAlgorithm), *packaged_methods()):
         if known.value == normalize_spelling(name.value):
             return f"{name!r}, which nothing decodes; did you mean {known!r}?"
     return f"{name!r}, a method no decoder of archivey's or a plugin's goes by."

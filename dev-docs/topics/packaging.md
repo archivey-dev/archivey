@@ -36,7 +36,7 @@ a user what to install.
 | The error and `format_availability()` give the same advice, which names the extra that brings the package, and not the format that is read | Methods are shared: Deflate64 is in ZIP and in 7z. A user should not find two answers |
 | A package that is installed but fails to import counts as missing. `format_availability()` does not see that, since it imports nothing; `archivey --version -v` does | A broken wheel must not stop `import archivey` |
 | Under PyPy, archivey does not use `lz4`, `pyppmd`, `inflate64` or `rapidgzip`, also when they are installed. The report gives that as the reason, and no install advice | They misread data or crash there. Installing them again would not help |
-| `import archivey` and the calls that list formats do not import `pyppmd`, `inflate64`, `brotli` or `rapidgzip`. The first three are imported when something is decoded with them, in the process that decodes, and `rapidgzip` never in the caller's | Importing one turns the GIL back on in a free-threaded build. Having it installed should not be enough for that |
+| `import archivey` and the calls that list formats import no optional package. Each is imported when something is decoded with it: `pyppmd`, `inflate64` and `brotli` only in the process that decodes, and `rapidgzip` never in the caller's | Importing `pyppmd`, `inflate64`, `brotli` or `rapidgzip` turns the GIL back on in a free-threaded build. Having it installed should not be enough for that |
 
 **Turning a package off (`exclude_libraries=`, `only_libraries=`)**
 
@@ -45,6 +45,7 @@ A caller does this to keep a native decoder away from hostile data.
 | Guarantee | Why |
 | --- | --- |
 | A package that is turned off decodes nothing in the call, inside archives too, and everything else is as if it were not installed. The `reason` in the error and in `format_availability(config=)` names the policy | It is a package that the caller does not trust with this file. A user who reads "install pyppmd" with pyppmd installed would look in the wrong place |
+| archivey does not import a package that is turned off. It can still be loaded by a call whose config allows it, by the caller's own code, or by a plugin that uses it without saying so, and Python itself may import `compression.zstd` | Importing a package already runs its code |
 | Other calls in the process, in any thread, are not affected | The setting is part of the config, not of the process |
 | `only_libraries=` turns off everything it does not list, also a package that a later release adds. `set()` allows none. On Python 3.14 that includes `compression.zstd`, the only standard library module that can be turned off | An allowlist must not grow by itself |
 | A name that turns nothing off raises `ArchiveyUsageError` before anything is read: a misspelled one, a module inside a package (`lz4.block`), or a standard library module. So does a package in both sets | A typo would leave the package on, and nobody would notice |
@@ -94,7 +95,9 @@ What is read without a program, and with which options, is in
 | Such a package has archivey's version and is published with it. It needs that minor of archivey (`~=`) and no other package | A user never has to find out which versions go together |
 | `[recommended]` and `[free-threaded]` bring it, and so do `[all]` and `archivey-cli`. No extra is named after a package | It is installed alone by its own name |
 | `[bzip3]` brings `archivey-compressors` with the library | An extra has to make its format open |
-| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) work for one minor release after the move, with a `DeprecationWarning` that names the package | [DR-12a](../design-rules.md) |
+| A package defines what only its formats have: a constant for each format, and a class with the format's keys of `extra` (`archivey_dmg.DmgExtra`) | A third party's package does the same, since archivey cannot hold its names |
+| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) or a method that only a package decodes (`CompressionAlgorithm.LZFSE`) work for one minor release after the move, with a `DeprecationWarning` that names the package. `OptionalLibrary` keeps its constants | [DR-12a](../design-rules.md). archivey's own extras install every library that `OptionalLibrary` names |
+| `FormatPolicy(exclude=)` takes such a method by its name (`CompressionAlgorithm("lzfse")`), whether the package is installed or not | A policy reads the same on every install |
 
 **What can be imported**
 
@@ -141,10 +144,10 @@ functions, so a program that uses them gets the same names and the same selectio
 
 ## 2. How packages are loaded
 
-`internal/streams/codecs/deps.py` finds each package once. `lz4` and the zstd module
-are imported at that point. The others are only looked up, and imported when a stream
-needs them. A package that archivey does not use on this interpreter is marked absent
-there, with the reason.
+`internal/streams/codecs/deps.py` looks each package up once, without importing it. It
+is imported when a stream needs it, after the policy has allowed it, and one that then
+fails to import counts as missing. A package that archivey does not use on this
+interpreter is marked absent there, with the reason.
 
 `FormatPolicy` keeps one set of what is off, computed from both settings, and every
 check reads that set. A name may be written in any case and with `-` for `_`.

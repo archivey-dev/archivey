@@ -396,11 +396,10 @@ class FormatPolicy:
     the second names no method. ``only`` takes no methods.
 
     Use it to keep slow or rarely used decoders from running on files you did not
-    make: ``{CompressionAlgorithm.SHRINK, CompressionAlgorithm.IMPLODE,
-    CompressionAlgorithm.REDUCE, CompressionAlgorithm.DCL_IMPLODE}`` turns off the ZIP
-    methods only PKZIP 1.x and earlier wrote, which archivey decodes in pure Python.
-    To turn off a package wherever it decodes, use ``exclude_libraries`` or
-    ``only_libraries``."""
+    make: ``{CompressionAlgorithm("shrink")}`` turns off a ZIP method only PKZIP 1.x and
+    earlier wrote. ``FormatPolicy.COMMON`` turns off all four such methods, which are
+    decoded in pure Python. To turn off a package wherever it decodes, use
+    ``exclude_libraries`` or ``only_libraries``."""
 
     providers: frozenset[str] | None
     """The distributions whose code may run in this call, by name, or ``None`` for any.
@@ -897,10 +896,10 @@ FormatPolicy.COMMON = FormatPolicy(
         StreamFormat.ZSTD,
     },
     exclude={
-        CompressionAlgorithm.SHRINK,
-        CompressionAlgorithm.IMPLODE,
-        CompressionAlgorithm.REDUCE,
-        CompressionAlgorithm.DCL_IMPLODE,
+        CompressionAlgorithm("shrink"),
+        CompressionAlgorithm("implode"),
+        CompressionAlgorithm("reduce"),
+        CompressionAlgorithm("dcl_implode"),
     },
     providers={CORE_PROVIDER},
 )
