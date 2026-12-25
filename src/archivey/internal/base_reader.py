@@ -1507,7 +1507,7 @@ class BaseArchiveReader(ArchiveReader):
           permitted;
         - any archivey-owned byte-range access MUST go through a
           :class:`~archivey.internal.streams.streamtools.SharedSource` view (see
-          *Multiple concurrently-open member streams* in ``archive-reading``).
+          ``dev-docs/topics/concurrency.md``).
 
         Immutable, already-materialized state (the member list / name index) MAY be read
         read-only. Backends whose member addressing is owned by an external library that
@@ -1886,8 +1886,8 @@ class BaseArchiveReader(ArchiveReader):
           after one seek back to the first member.
 
         The yielded stream is only valid until the iterator advances (see the
-        ``stream_members`` contract in ``archive-reading``); it is ``None`` for every
-        member :func:`pass_has_data` rejects. A member with data gets
+        ``stream_members`` rows in ``dev-docs/topics/reading-members.md``); it is
+        ``None`` for every member :func:`pass_has_data` rejects. A member with data gets
         :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
 
         A backend whose members share one decoder or process across the pass (7z's
@@ -6785,7 +6785,7 @@ class BaseArchiveReader(ArchiveReader):
         from archivey.internal.extraction import ExtractionCoordinator
 
         # The reader's open config applies to the whole reader lifetime; only the
-        # extraction limits have a per-call override (see archive-reading).
+        # extraction limits have a per-call override (`dev-docs/topics/limits.md`).
         effective_limits = (
             limits if limits is not None else self._config.extraction_limits
         )

@@ -53,8 +53,8 @@ table-driven Python CRC runs at about 20 MB/s.
 **Speed.** With a native decoder and the Python CRC, the CRC bounds the decode. With
 nothing installed, the Python decoder costs about as much again as the Python CRC, and
 a read runs at about 10 MB/s; with native code for both, at hundreds of MB/s. On text,
-archivey-speedups alone gives about half the speed of compress-utils with
-google-crc32c, so the packages come first.
+archivey-speedups alone gives about 80% of the speed of compress-utils with
+google-crc32c (60% before its version 0.2.1), so the packages come first.
 """
 
 from __future__ import annotations
@@ -357,8 +357,7 @@ def has_crc(used: Sequence[str]) -> bool:
 def chunk_decoder(call: CodecCall) -> ChunkDecoder:
     """What decodes ``call``'s data chunks and computes their CRC-32C. For each of the
     two jobs: a native package, else archivey-speedups, else Python. The packages come
-    first because they are faster: Google's decoder, and CRCs that use the processor's
-    CRC instruction."""
+    first because they are faster (the module's "Speed" section)."""
     native = call.native(optional=True)
     used = () if native is None else native.libraries_used()
     block = None if has_decoder(used) else call.speedup("snappy")

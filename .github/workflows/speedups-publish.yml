@@ -28,7 +28,7 @@ name: archivey-speedups wheels
 # musllinux_1_2 image, whose interpreters live in /opt/python. No 3.13t wheel: PyO3
 # 0.29 and later refuse free-threaded CPython below 3.14, where free threading was
 # still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
-# `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
+# `archivey[recommended]` falls back to the sdist, which PyO3 refuses to build.
 # Each wheel, on every platform, is installed in a clean environment with archivey and
 # its packages archivey-compressors, archivey-dmg, archivey-legacy-formats and
 # archivey-package-formats (they have the Python twins of some kernels) from this
