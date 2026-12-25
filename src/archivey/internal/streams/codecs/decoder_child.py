@@ -58,8 +58,9 @@ from archivey.internal.streams.kept_errors import unraised
 
 WORKER = Path(__file__).with_name("decoder_worker.py")
 
-# The most idle children the pool keeps. Members are mostly read one after another, so
-# one or two are reused in turn; more than this serve only many threads at once.
+# The most idle children the pool keeps for any stream to take. Members are mostly read
+# one after another, so one or two are reused in turn; more than this serve only many
+# threads at once. A search's own child (``_Process.bound``) is not counted.
 MAX_IDLE = 4
 # Decoders one child serves before it is ended. A fault that corrupts a child's memory
 # without crashing it at once can surface on a later decoder; a bound on how many it
@@ -242,10 +243,19 @@ class _Pool:
             process.end()
             raise
         with self._lock:
-            if process.alive() and len(self._idle) < MAX_IDLE:
+            if process.alive() and self._has_room(process):
                 self._idle.append(process)
                 return
         process.end()
+
+    def _has_room(self, process: _Process) -> bool:
+        """Whether the pool keeps ``process``: called under the lock. The children that
+        serve one search each are apart from the others: with one limit for both, the
+        open searches of other threads would leave no place for this one's child, and
+        it would start a process for every trial."""
+        if process.bound:
+            return not any(p.bound and p.stream is process.stream for p in self._idle)
+        return sum(not p.bound for p in self._idle) < MAX_IDLE
 
     def close_idle(self) -> None:
         """End every idle child. The pool stays usable."""

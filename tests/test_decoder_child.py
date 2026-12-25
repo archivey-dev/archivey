@@ -417,6 +417,41 @@ def test_a_child_whose_trial_failed_serves_no_other_stream() -> None:
     assert POOL.idle_count() == 1
 
 
+def test_searches_open_at_once_keep_a_child_each() -> None:
+    """Such a child waits for its own search only, so it takes no place from the idle
+    children any stream may use, nor they from it."""
+    other = DecoderChild("zlib")
+    searches = [
+        natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+        for _ in range(decoder_child.MAX_IDLE + 1)
+    ]
+    pids = [{_fail_a_trial(natives) for natives in searches} for _ in range(3)]
+    assert len(pids[0]) == len(searches)
+    assert pids[0] == pids[1] == pids[2]
+    assert other._lease.process is not None
+    pid = other._lease.process.proc.pid
+    other.close()
+    assert pid in {process.proc.pid for process in POOL._idle}
+    for natives in searches:
+        natives.end_trials()
+    assert [process.proc.pid for process in POOL._idle] == [pid]
+
+
+def test_a_search_keeps_one_child() -> None:
+    """Also when it had two decoders at once."""
+    natives = natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+    decoders = [
+        natives.lzma_decompressor(lzma.FORMAT_RAW, **_NOT_LZMA2) for _ in range(2)
+    ]
+    for decoder in decoders:
+        with pytest.raises(lzma.LZMAError):
+            decoder.decompress(b"\xff" * 8)
+    for decoder in decoders:
+        assert isinstance(decoder, ChildDecompressor)
+        decoder.close()
+    assert POOL.idle_count() == 1
+
+
 def test_a_trial_in_a_child_others_used_is_judged_by_a_fresh_one() -> None:
     """A child that served another stream may carry damage from it, so the first
     failure there is run again in a fresh child, which the search then keeps. Another
