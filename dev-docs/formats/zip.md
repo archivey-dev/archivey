@@ -590,7 +590,8 @@ not its ZIP structure, which is single-disk.
 #### Name rules
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
-`fallback_encoding="auto"` guesses is in `archive-reading`.
+`fallback_encoding="auto"` guesses is in
+[`topics/member-model.md`](../topics/member-model.md#2-guessed-names).
 
 1. A name with the UTF-8 flag (bit 11) reads as UTF-8 when its bytes are valid UTF-8.
 2. An unflagged name is the text of the central directory's Unicode Path field
@@ -870,7 +871,7 @@ where the directory would start. The signature is not checked.
 
 These rules are part of the guarantees about reading from a pipe: each numbered rule is
 a promise. They hold for `pipe=True` with any source. What holds for every format read
-so is in `archive-reading` and
+so is in [`topics/reading-members.md`](../topics/reading-members.md) and
 [`topics/access-modes.md`](../topics/access-modes.md#guarantees).
 
 1. `stream_members()` gives each member with what its local header has: no `mode`, host,
@@ -1474,7 +1475,7 @@ writing phase rather than edited around. The format-level fact it rested on surv
 
 These rules are part of the guarantee about salvage mode: each numbered rule is a
 promise. What salvage mode does in every format, and that it needs a seekable source, is
-in `archive-reading`.
+in [`topics/salvage.md`](../topics/salvage.md).
 
 1. The search looks for local headers in the bytes that nothing accounts for: neither a
    listed member, nor the directory, nor the end records. A header counts when it passes
