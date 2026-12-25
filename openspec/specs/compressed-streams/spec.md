@@ -158,8 +158,8 @@ The system SHALL decompress supported codecs through these default backends:
 | raw Deflate | stdlib `zlib` (`-15`) | core |
 | Copy/STORED | pass-through | core |
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
-| lz4 | `lz4` | optional `[recommended]` |
-| Brotli | `archivey-speedups` when it can run, else `brotli` | optional (`brotli`: `[recommended]`) |
+| lz4 | `lz4` | `archivey-compressors` and `lz4`, both in `[recommended]` |
+| Brotli | `archivey-speedups` when it can run, else `brotli` | `archivey-compressors` and `brotli`, both in `[recommended]` |
 | unix-compress `.Z` | native LZW `DecompressorStream` | `archivey-legacy-formats`, in `[recommended]` |
 | PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |
@@ -180,6 +180,7 @@ raw LZMA1/LZMA2 remain container-only.
 | 7z folder LZMA2 raw stream | `lzma` in `FORMAT_RAW` mode |
 | Default unix-compress `.Z` stream | native LZW stream; no `uncompresspy` import |
 | Core-only install opens `.Z` | `PackageNotInstalledError` with `pip install archivey-legacy-formats` |
+| Core-only install opens `.lz4` or `.br` | `PackageNotInstalledError` with `pip install archivey-compressors lz4` (or `brotli`) |
 
 ### Requirement: AES decryption is one wrapped pipeline stage
 
@@ -1248,18 +1249,20 @@ chunks.
 - **WHEN** it is read with `read()`
 - **THEN** it raises and returns no bytes
 
-### Requirement: LZO is a built-in codec
+### Requirement: LZO needs no library
 
-archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat("lzo")`) as a
-single compressed file and around a TAR (`.tar.lzo`, `.tzo`), and SHALL decode raw
-LZO1X (`CompressionAlgorithm("lzo")`) through `ReaderContext.decompress` with `size` as
-the most it may decode to. LZO1X SHALL decode with `compress-utils` when it is installed
-and not excluded (`OptionalLibrary.COMPRESS_UTILS`), and otherwise in Python, with the
-same results; neither is a requirement, so the formats are available in a core install.
-An LZO1X end marker whose length is not 3 SHALL raise `CorruptionError`, as the kernel's
-decoder does; no writer produces one. An lzop header's checksum, and each block checksum
-its flags ask for, SHALL be checked. An lzop method other than LZO1X (1 to 3), or a
-filter, SHALL raise `UnsupportedFeatureError`.
+With `archivey-compressors` installed, archivey SHALL read the `.lzo` file format `lzop`
+writes (`StreamFormat("lzo")`) as a single compressed file and around a TAR (`.tar.lzo`,
+`.tzo`), and SHALL decode raw LZO1X (`CompressionAlgorithm("lzo")`) through
+`ReaderContext.decompress` with `size` as the most it may decode to. LZO1X SHALL decode
+with `compress-utils` when it is installed and not excluded
+(`OptionalLibrary.COMPRESS_UTILS`), and otherwise in Python, with the same results;
+neither is a requirement, so the formats need only that package. A core-only install
+raises `PackageNotInstalledError` naming it. An LZO1X end marker whose length is not 3
+SHALL raise `CorruptionError`, as the kernel's decoder does; no writer produces one. An
+lzop header's checksum, and each block checksum its flags ask for, SHALL be checked. An
+lzop method other than LZO1X (1 to 3), or a filter, SHALL raise
+`UnsupportedFeatureError`.
 
 #### Scenario: lzop files
 

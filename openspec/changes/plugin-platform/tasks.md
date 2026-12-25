@@ -10,20 +10,19 @@
   refinement, the LHA and ARJ stub scans) is data in the table entry, as in step 1's
   entries; `override` is a shim in each ported module. The test of 0.1 then drops its
   two allowed names
-- [x] 0.2 For each of the other ten readers, one pull request: the reader still lives
-  in core, the public interface gains what it needs (tasks 0.4 to 0.9, the probe
-  context), and its module joins the list of 0.1. What each
-  still takes from `archivey.internal` is listed in design.md §5. LHA is done: its
-  reader and its two decoders on the list as one package, the CRC-16 from
-  `context.speedup("crc16_arc")` with the Python twin in the reader, LZH with its own
-  copy of the Huffman table builder (LZX keeps core's for CAB), and the stub scan's
-  names (`internal.sfx`) allowed by the test until core runs the scan from the
-  entry (task 4.8). ARJ is done: its reader joins LHA's package on the list (it
-  decodes with LHA's LZH and ARJ fast decoders), its times through `set_unix_time`
-  and `set_dos_time`, its password full check drawn through `skip_decoded`, a
-  member a garbled password fails to decode raising a plain `EncryptionError`
-  (ARJ keeps no link target in member data, so core's private mark for that case
-  changes nothing), and the same stub-scan names allowed
+- [x] 0.2 For each of the other ten readers, one pull request: the reader still lives in
+  core, the public interface gains what it needs (tasks 0.4 to 0.9, the probe context),
+  and its module joins the list of 0.1. What each still takes from `archivey.internal`
+  is listed in design.md §5. LHA is done: its reader and its two decoders on the list as
+  one package, the CRC-16 from `context.speedup("crc16_arc")` with the Python twin in
+  the reader, LZH with its own copy of the Huffman table builder (LZX keeps core's for
+  CAB), and the stub scan's names (`internal.sfx`) allowed by the test (core runs the
+  scan from the entry since 4.8; what the messages still take from it is in 5.1b). ARJ
+  is done: its reader joins LHA's package on the list (it decodes with LHA's LZH and ARJ
+  fast decoders), its times through `set_unix_time` and `set_dos_time`, its password
+  full check drawn through `skip_decoded`, a member a garbled password fails to decode
+  raising a plain `EncryptionError` (ARJ keeps no link target in member data, so core's
+  private mark for that case changes nothing), and the same stub-scan names allowed
 - [x] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
   whose xz chunks come from `CodecCall` as capped core decoders), onto `CodecHandler`
   with the hooks of R15; `.Z` goes first among those that need the richer decoder (its
@@ -44,26 +43,26 @@
   `CodecCall.check_decoder_memory`, and core's table giving the extension aliases and
   the lz4 requirement. The seek-point hooks of the 12-14 ruling are public
   (`CodecHandler.further_stream_restarts` for lz4's further frames,
-  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is done:
-  `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
+  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is
+  done: `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
   `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
-  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the content
-  checksum as the public `StreamChecksumError` (davi 12-14); core's table gives the
-  requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
+  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the
+  content checksum as the public `StreamChecksumError` (davi 12-14); core's table gives
+  the requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
   `seek_index` for its header walk, its decoder from `call.native()`
   (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
   `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
-  it still sets the decoder's `checks_output`, which no public name documents yet.
-  `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi 12-14):
-  `None` when no speed-up module can run, else the object built with `libraries=`; a
-  missing one is listed in `faster_with`; core's table entries keep their own
-  `missing_speedups` reports. Snappy is done: `SnappyHandler` with four `speedups`
-  (`compress_utils`, `cramjam` for blocks; `google_crc32c`, `crc32c` for the CRC)
-  built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which reports
-  the ones it uses (`libraries_used`); a block a package refuses is decided in Python. lzop is
-  done for `.lzo` files: `LzopHandler` with `stored_metadata` (name, time, mode),
-  archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils from
-  `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
+  it still sets the decoder's `checks_output`, which no public name documents yet
+  (5.1b). `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi
+  12-14): `None` when no speed-up module can run, else the object built with
+  `libraries=`; a missing one is listed in `faster_with`; core's table entries keep
+  their own `missing_speedups` reports. Snappy is done: `SnappyHandler` with four
+  `speedups` (`compress_utils`, `cramjam` for blocks; `google_crc32c`, `crc32c` for the
+  CRC) built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which
+  reports the ones it uses (`libraries_used`); a block a package refuses is decided in
+  Python. lzop is done for `.lzo` files: `LzopHandler` with `stored_metadata` (name,
+  time, mode), archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils
+  from `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
   (SquashFS blocks) is done: `Lzo1xHandler` in `lzo_codec`, on lzop's package of the
   list, with no restart points; its decompressor holds the input (bounded by the most
   LZO1X takes to store `call.size` bytes) and decodes at `end_input()`, after
@@ -92,7 +91,7 @@
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
   `archivey.speedups`
 - [x] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
-  block call (SquashFS, DMG). The block call is done:
+  block call (SquashFS, DMG). Both are done: xar's by-name call with `one_stream=`, and
   `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)`, bytes in
   and at most `max_size` bytes out, `LZ4` as one raw block
   (`lz4_block_codec.Lz4BlockHandler`, on mozlz4's package of the list, through
@@ -129,7 +128,8 @@
   `formats.DEFAULT_TRAILING_SCAN` (the trailing scan; CPIO and makeself use it too),
   `will_read` and `max_read_hints` (range hints), `read_progress` and
   `ReadProgress.report` (a cue sheet's track files); zisofs blocks decode through
-  `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG waits for its own port
+  `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG's came with its port
+  (0.6)
 - [x] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
 - [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass
@@ -395,7 +395,7 @@
   install an LHA stub and an ARJ stub are both refused with the hint
   (`tests/test_hint_checks.py`)
 - [x] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
-  (as 3.11)
+  (as 3.11, except `compressed-streams`, which is still a spec and was changed directly)
 
 ## 5. The other moves, one pack at a time
 
@@ -412,10 +412,11 @@
 - [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
   behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
   for whether a byte after it is the program's (CAB), for a taken range whose bytes the
-  reader also follows (`internal.watched_take`, makeself's digests), and for a codec to
-  say that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`),
-  then archivey's own packages use public names only, and the list of 5.1 goes
-  (maintainer ruling, 2026-12-23)
+  reader also follows (`internal.watched_take`, makeself's digests), for a codec to say
+  that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`), and for
+  a decoder to say it checks every byte it returns (bzip3's `checks_output`, which core
+  reads by `getattr`), then archivey's own packages use public names only, and the list
+  of 5.1 goes (maintainer ruling, 2026-12-23)
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
   refused with the hint without it (`tests/test_hint_checks.py`). The package names no
