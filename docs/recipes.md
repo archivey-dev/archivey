@@ -276,9 +276,7 @@ reaches the end raises if the data is damaged. No password is given, so an encry
 - `extraction_limits` caps what one `extract_all` writes: 500 MiB and 10,000 entries.
 - `ProcessIsolation.NATIVE_DECODERS` runs every native decoder, such as zlib, bz2 and lzma, in a
   child process, so a crash in one raises `CorruptionError` for that member instead of ending your
-  server. AES decryption and checksums still run in your process, and so do [five small
-  decodes](https://github.com/archivey-dev/archivey/blob/main/dev-docs/known-issues.md) for now,
-  small Deflate members of a ZIP among them. Reading a large stream is about
+  server. AES decryption and checksums still run in your process. Reading a large stream is about
   1.05 to 6 times slower depending on the compression, and each member with its own decoder adds
   about 1 ms (2 ms for PPMd), which is most of the cost for an archive of many small members
   ([Decoders in a child process](security.md#decoders-in-a-child-process)).
