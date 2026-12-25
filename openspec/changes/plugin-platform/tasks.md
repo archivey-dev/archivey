@@ -408,10 +408,11 @@
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
 - [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
   behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
-  for whether a byte after it is the program's (CAB), and for
-  a taken range whose bytes the reader also follows (`internal.watched_take`, makeself's
-  digests), then archivey's own packages use public names only, and the list of
-  5.1 goes (maintainer ruling, 2026-12-23)
+  for whether a byte after it is the program's (CAB), for a taken range whose bytes the
+  reader also follows (`internal.watched_take`, makeself's digests), and for a codec to
+  say that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`),
+  then archivey's own packages use public names only, and the list of 5.1 goes
+  (maintainer ruling, 2026-12-23)
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
   refused with the hint without it (`tests/test_hint_checks.py`). The package names no
