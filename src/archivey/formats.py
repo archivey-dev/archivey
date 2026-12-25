@@ -1903,6 +1903,8 @@ class ReaderContext:
         catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
         ``ResourceLimitError`` past it. Call it before decoding them, or right after,
         with the length they had, when the archive does not store their decoded size.
+        Then cap the decode yourself (``max_size`` of :meth:`decompress_block`) at the
+        most the format allows, since nothing is counted until it is done.
 
         The reader charges its listing work, whatever decodes it: its own code, a
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of

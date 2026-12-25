@@ -834,7 +834,7 @@ These habits keep a crafted file from doing more than raising one of archivey's 
   `ListingLimits.max_decoded_bytes`. Then decode it with `decompress_block()`, which stops at
   `max_size`. When the format does not store the decoded size, decode first, with the most the
   format allows as `max_size`, and then charge the length you got. If the format sets no maximum
-  either, choose one, no higher than `config.decoder_limits.max_decoder_memory`.
+  either, choose one, no higher than `config.decoder_limits.max_decoder_memory` when that is set.
   You can do this in the handler's `open()` or in `iter_members()`. If you keep the
   decoded index in memory, also charge that toward `max_metadata_bytes`: with
   `charge_metadata(size, what="the index")` when `iter_members()` reads it and lets it go, or
@@ -1918,7 +1918,10 @@ object, not `bytes`: put a damaged copy you hold in memory in an `io.BytesIO`.
 If the tests read through the [installed package](#a-package-archivey-finds-by-itself), install it
 with `pip install -e .`. Python must not find another copy of the package first, such as `src/` on
 `sys.path` beside an ordinary install: archivey runs only the installed files, so it refuses the
-plugin, and the error names the copy it found.
+plugin, and the error names the copy it found. It also refuses an editable install that adds an
+import hook, since that doesn't say which files are the package's own. Hatchling adds a directory
+instead, and so does setuptools for a `src/` layout, but not for a package at the top of the
+project.
 
 ## Registration and trust
 
