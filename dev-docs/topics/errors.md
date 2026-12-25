@@ -2,7 +2,8 @@
 
 **In one minute.** An `ArchiveyError` is about the archive, or about something archivey
 needs to read it. An `ArchiveyUsageError` is a mistake in the calling code, and is
-deliberately not an `ArchiveyError`. Disk and network errors keep their own type. The
+deliberately not an `ArchiveyError`. A `PluginError` is a bug in a format or codec
+plugin, and is neither. Disk and network errors keep their own type. The
 guide's [errors and diagnostics](../guide/09-errors-and-diagnostics.md) page draws the
 tree and says how a library's error is translated, [blind exception
 handlers](exception-handlers.md) says when code may catch everything, and users read
@@ -21,6 +22,7 @@ a *member* raises when it is damaged, encrypted or cut is on its format's page.
 | Guarantee | Why |
 | --- | --- |
 | A problem with the archive, a missing package or program, a limit and a diagnostic the policy raises on are all `ArchiveyError`s, and a mistake in the calling code is an `ArchiveyUsageError`, which is not | A program that skips bad archives with `except ArchiveyError` must not skip its own bugs |
+| [**A bug in a plugin is a `PluginError`**](#a-plugins-bug), neither an `ArchiveyError` nor an `ArchiveyUsageError`. It names the plugin's class and the package that ships it | A program that skips bad archives must not skip a good one because of a broken plugin, and its user must know whom to tell |
 | An error of the disk, the network or the caller's own source keeps its type: `FileNotFoundError` for a missing archive or volume, `PermissionError`, the `OSError` of a failed read. So do `MemoryError` and `KeyboardInterrupt`. Opening a volume with no file descriptor left is the exception: it raises `ResourceUnavailableError`, with the `OSError` as its cause | A dropped connection reported as a damaged archive makes the caller throw away a good file |
 | A public type exists only where a caller would act differently, and each stays under the parent it has | `except ReadError` keeps catching what it catches today |
 | `CorruptionError` covers every kind of damage. `TruncatedError` under it is a best guess that the data was cut short | A caller may fetch the file again on a `TruncatedError`, and must catch the parent to handle damage at all, since a cut and damage can look the same |
@@ -56,6 +58,35 @@ a *member* raises when it is damaged, encrypted or cut is on its format's page.
 | An empty path raises, for a source and for a destination | It is usually an unset variable, and Python reads it as the current directory |
 | What Python users expect keeps its type: `KeyError` for a name the archive does not have, `io.UnsupportedOperation` for a seek a stream cannot do, `ValueError` for a closed stream | Member streams and lookups work with code written for files and dictionaries |
 | `ArchiveyUsageError.refused_member_type` is the member's type when `open()` or `read()` refused it because it is not a file | A caller can skip a directory without asking first or reading the message |
+
+### A plugin's bug
+
+`PluginError` is raised when a format or codec plugin breaks the interface of
+`archivey.formats` while an archive is detected, opened, listed or read: a walk that
+yields something else than a `MemberSpan`; a reader, listing, member data, metadata
+record, decompressor or decompressed output of the wrong type; a `ReaderContext` call
+where it may not be made. Not every value is checked: a decompressor's `eof` and
+`needs_input`, and what `translate_exception()` returns, are used as they are.
+
+- `plugin` is the name of the handler class, and `provider` the package that ships it,
+  as `FormatInfo.provider` says it. Each is `None` when archivey does not know it, and
+  the message ends with them. A codec's bug names the codec's handler, also when a format
+  plugin's member uses that codec.
+- No `translate_exception()` is asked about it, so a plugin cannot turn its own bug into
+  a `CorruptionError`.
+- The command line prints it as one line and exits with status 1.
+
+These keep their own errors:
+
+- a class that `register_format()` or `register_codec()` refuses, a call on a context
+  that archivey did not build, and a call after the reader closed: `ArchiveyUsageError`;
+- a negative size given to the walk's stream, and a value `StoredMetadata` cannot hold:
+  `ValueError`, which `translate_exception()` may map, since the value may come from a
+  damaged file;
+- a stream that returns more than it was asked for: `ValueError`, since it may be the
+  caller's own source;
+- an exception that the plugin's own code raises: that exception, or what
+  `translate_exception()` makes of it.
 
 ### A guessed format
 
@@ -132,5 +163,5 @@ same helper.
 ```bash
 ./scripts/test.sh tests/test_argument_boundary.py tests/test_error_context.py \
     tests/test_escaping.py tests/test_enum_arguments.py \
-    tests/test_probe_provenance_unconfirmed.py
+    tests/test_probe_provenance_unconfirmed.py tests/test_plugin_error.py
 ```

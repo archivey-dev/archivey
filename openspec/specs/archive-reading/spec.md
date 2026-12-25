@@ -933,13 +933,13 @@ cumulative snapshot without being retained twice. A standalone `ArchiveStream`
 the pass reaches it, which holds in every format and both access modes but one: a ZIP
 directory whose local header defers its sizes to a data descriptor (bit 3, which every
 writer to a pipe sets), read as a pipe (`pipe=True`), is paired with `None`,
-since its data has gone past before the descriptor says it is data (`format-zip`, "Two
-shapes read differently from a pipe"). That stream SHALL deliver the bytes `open()`
-delivers for the directory, under the same checks (the stored digest,
-`DIGEST_UNVERIFIABLE` where there is none), and SHALL raise on its first read what
-`open()` raises for it (RAR: `UnsupportedFeatureError` for compressed or encrypted
-directory data). For every directory but that ZIP one, the pass and `open()` SHALL
-agree: a stream where `open()` reads, `None` where it refuses.
+since its data has gone past before the descriptor says it is data (the ZIP handbook
+page, Pipe rule 10). That stream SHALL deliver the bytes `open()` delivers for the
+directory, under the same checks (the stored digest, `DIGEST_UNVERIFIABLE` where there
+is none), and SHALL raise on its first read what `open()` raises for it (RAR:
+`UnsupportedFeatureError` for compressed or encrypted directory data). For every
+directory but that ZIP one, the pass and `open()` SHALL agree: a stream where `open()`
+reads, `None` where it refuses.
 
 #### Scenario: non-file stream matrix
 
