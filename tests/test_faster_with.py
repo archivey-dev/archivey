@@ -12,6 +12,7 @@ from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
+from tests.conftest import has_package
 
 
 def _absent(monkeypatch: pytest.MonkeyPatch, *names: OptionalLibrary) -> None:
@@ -56,12 +57,10 @@ def test_payload_and_member_containers_report_rapidgzip(
     codecs, so they gain from rapidgzip too; makeself's lzop payload from
     compress-utils."""
     _absent(monkeypatch, OptionalLibrary.RAPIDGZIP, OptionalLibrary.COMPRESS_UTILS)
-    for fmt in (
-        ArchiveFormat.XAR,
-        ArchiveFormat.PKG,
-        ArchiveFormat.RPM,
-        ArchiveFormat.DEB,
-    ):
+    formats = [ArchiveFormat.XAR, ArchiveFormat.PKG, ArchiveFormat.DEB]
+    if has_package("archivey_package_formats"):
+        formats.append(ArchiveFormat("rpm"))
+    for fmt in formats:
         assert _names(fmt) == ["rapidgzip"], fmt
     assert _names(ArchiveFormat.MAKESELF) == ["rapidgzip", "compress_utils"]
 

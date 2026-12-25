@@ -265,8 +265,9 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 `max_metadata_bytes` with what the listing holds, at any time, until the reader closes,
 and SHALL raise `ResourceLimitError` when they would cross it; on a context archivey did
 not build it SHALL bound the kept bytes alone. `ReaderContext.charge_listing_decoded(n)`
-SHALL count `n` toward `max_decoded_bytes` while archivey lists the archive and SHALL do
-nothing during a member read; `decompress()` and `decompress_block()` SHALL NOT draw
+SHALL count `n` toward `max_decoded_bytes` while archivey opens or lists the archive
+(what the open decodes is part of the first listing) and SHALL do nothing during a
+member read; `decompress()` and `decompress_block()` SHALL NOT draw
 that budget themselves.
 `ReaderContext.check_archive_ratio(total, archive_size=, what=)` SHALL raise
 `ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
@@ -291,6 +292,7 @@ return `False` on a context archivey did not build.
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
 | `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `charge_retained_metadata` raises `ResourceLimitError` |
 | `charge_listing_decoded(n)` during a member read | Nothing counted |
+| `max_decoded_bytes=1000`, 600 charged in `open()` and 600 in the first listing | `ResourceLimitError` in the listing |
 | `exclude={LZVN}`, `check_compression_allowed(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
 | `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` whose message names `what` |
 | A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |
@@ -643,15 +645,17 @@ A handler declares a `StreamFormat` of its own as its `stream_format`, and its
 `decompressor(call)` returns a decoder with the interface of `bz2.BZ2Decompressor`.
 The `CodecCall` it is given SHALL carry the `size` and `properties` a format reader
 passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, during a
-detection probe only, the probe's output bound.
-After `register_codec()`, archivey SHALL read the format as a single compressed file,
-around a TAR, around each sequential plugin format registered before or after it, in
-`open_stream()` and in `ReaderContext.decompress()`, and `detect_format`,
-`format_availability`, the format lists and `format=` SHALL know it. The decoder's
-output SHALL be held to the decoder limits and the ratio guard, and its end of data
-SHALL follow the rules of the built-in one-stream codecs (truncation, zero padding,
-further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar the codec
-unless it lists its provider.
+detection probe only, the probe's output bound. For a ZIP member it SHALL also carry the
+member's method number (`method_id`) and general-purpose flags (`method_flags`), and
+`input_runs_on` SHALL be true where the input goes on after a member whose size the
+reader does not know. After `register_codec()`, archivey SHALL read the format as a
+single compressed file, around a TAR, around each sequential plugin format registered
+before or after it, in `open_stream()` and in `ReaderContext.decompress()`, and
+`detect_format`, `format_availability`, the format lists and `format=` SHALL know it.
+The decoder's output SHALL be held to the decoder limits and the ratio guard, and its
+end of data SHALL follow the rules of the built-in one-stream codecs (truncation, zero
+padding, further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar
+the codec unless it lists its provider.
 
 #### Scenario: a registered codec
 
@@ -663,6 +667,8 @@ unless it lists its provider.
 | A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat("lha", "toy")` |
 | The stream cut short | `TruncatedError` |
 | `ReaderContext.decompress(data, StreamFormat("toy"), size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
+| A ZIP member of method 5 (Reduce, factor 4) | `CodecCall.method_id == 5`, `method_flags` the member's flags; `None` and `0` for a file, and for `ReaderContext.decompress` |
+| A Shrink member with a data descriptor, read from a pipe | `CodecCall.input_runs_on`, `size` `None`: the decoder raises `UnsupportedFeatureError` |
 | The inner-TAR probe decodes the codec | `CodecCall.probe_bound` set; `None` on a read |
 | A module in `requires` missing | `FormatSupport.NONE` with the handler's install hint |
 | `open_stream(format=StreamFormat("toy"))` before `register_codec()` | `ArchiveyUsageError` before the source is read, as `open_archive` refuses an unregistered format |
@@ -962,3 +968,30 @@ can start then.
 | a reader made an LZW decompressor in a decoder child; the reader closes | the child is given back |
 | the same, the object is in this process | it is closed, which does nothing: it keeps decoding |
 | a reader closes its LZW decompressor when the member is done | the child is given back then, and closing again at reader close is harmless |
+
+### Requirement: Published checks for a plugin's reader
+
+`archivey.testing` SHALL give a plugin's author checks that need no test framework and
+raise `AssertionError` (R19 of the plugin plan for the checks themselves).
+`check_sample()` SHALL run every check of `SAMPLE_CHECKS` on a `FormatSample`: an
+archive, the format that reads it, and its files. The checks SHALL use archivey's public
+API only, take no network access, and give the same result on every run. archivey's own
+format packages SHALL run them on their readers.
+
+#### Scenario: what the checks refuse
+
+| Reader | Check | Expected |
+| --- | --- | --- |
+| Raises something other than `ArchiveyError` on a damaged copy | `cut_short`, `damaged` | `AssertionError` with the exception and the place of the damage |
+| Gives wrong bytes for a file of an archive that ends early, without an error | `cut_short` | `AssertionError` |
+| Reads differently from a pipe or in short reads | `pipe`, `short_reads` | `AssertionError` |
+| Refuses a pipe at the open with `StreamNotSeekableError` | `pipe` | Passes |
+| Has a probe and no signature, and the probe refuses the format's own archive | `detection` | `AssertionError` |
+| Is detected as its own format, while the sample says `detected=False` | `detection` | `AssertionError` |
+| Known by its extension only, and its bytes are detected as another format; the sample says `detected=False` | `detection` | Passes |
+| Raises when it is closed with a file open, or with a pass suspended | `early_close` | `AssertionError` |
+| Lists or passes a file twice | `reads`, `short_reads`, `pipe` | `AssertionError` |
+| Any reader that works, on an archive with no members | every check | Passes |
+| Has a probe that takes a text file | `check_not_detected()` | `AssertionError` naming the kind of file |
+| Any, given by a name no format goes by | `check_not_detected()` | `ArchiveyUsageError` |
+| Writes a file by itself outside the destination, by an absolute name in the temporary directory or a relative one | `check_extraction_stays_inside()` | `AssertionError` with the path |
