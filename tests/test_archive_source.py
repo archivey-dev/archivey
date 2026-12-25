@@ -1904,7 +1904,8 @@ def test_an_eof_error_from_on_source_read_keeps_its_type() -> None:
 def _small_members_tar_gz() -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for i in range(40):
+        # More than a few buffers: Python 3.15 reads a source 128 KiB at a time.
+        for i in range(200):
             info = tarfile.TarInfo(f"m{i}")
             info.size = 4000
             tar.addfile(info, io.BytesIO(random.Random(i).randbytes(4000)))
