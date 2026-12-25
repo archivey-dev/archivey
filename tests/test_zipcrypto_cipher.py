@@ -18,6 +18,7 @@ import pytest
 from archivey import open_archive
 from archivey.internal.backends.zip import zipcrypto as zip_backend
 from archivey.internal.kernels.python import zipcrypto
+from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
 from archivey.types import OptionalLibrary
 from tests.streams_util import NonSeekableBytesIO
 from tests.zipcrypto import _encrypt, _Keys, build_zipcrypto_zip
@@ -166,8 +167,12 @@ def test_a_member_that_was_read_jumps_both_ways(
     monkeypatch.setattr(zip_backend.ZipCryptoDecryptStream, "_decrypt", counted)
     payload = random.Random(5).randbytes(4_000_000)
     blob = build_zipcrypto_zip(b"pw", b"a.bin", payload, compression=compression)
-    # Stored: one spacing. Compressed: from a zlib restart point, about every MiB.
-    most = 80_000 if compression == zipfile.ZIP_STORED else 1_600_000
+    # Stored: one spacing. Compressed: from a zlib restart point, about every MiB, or
+    # from the start where zlib gives none (PyPy, whose ``copy()`` leaks).
+    if compression == zipfile.ZIP_STORED:
+        most = 80_000
+    else:
+        most = len(blob) if ZLIB_COPY_LEAKS else 1_600_000
     with (
         open_archive(io.BytesIO(blob), password=b"pw", seekable_members=True) as reader,
         reader.open("a.bin") as stream,
