@@ -39,10 +39,10 @@ ones moved to the agents. These still go to the maintainer:
   limit, removing a reviewer or a check from the review process, and reversing an earlier decision.
 
 Decisions are recorded in the repository, in the design rules, the [architecture decision
-records](https://github.com/archivey-dev/archivey/tree/main/dev-docs/decisions), the [behaviour
-specs](https://github.com/archivey-dev/archivey/tree/main/openspec/specs) and a [handbook page for
-each format](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/README.md), which
-says what callers can rely on and why.
+records](https://github.com/archivey-dev/archivey/tree/main/dev-docs/decisions) and a [handbook page
+for each format and
+topic](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/README.md), which says
+what callers can rely on and why.
 
 ## How a change gets made
 
@@ -167,7 +167,7 @@ AI changes what is practical to do.
 
 You don't have to take this page's word for it. The history is public: every [pull
 request](https://github.com/archivey-dev/archivey/pulls?q=is%3Apr), its review threads and the decisions
-behind it are on GitHub, next to the decision records, specs and threat model linked above.
+behind it are on GitHub, next to the decision records, handbook and threat model linked above.
 
 Reviews are welcome, whether you read the code yourself or point an agent at it. So are bug reports,
 questions and pull requests; see

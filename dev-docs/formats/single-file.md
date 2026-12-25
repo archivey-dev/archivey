@@ -35,7 +35,7 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Packages | Core recognises every file on this page, and names the package to install when it is missing. LZ4, mozlz4, Brotli, lzop, bzip3 and Snappy are read by `archivey-compressors`, `.Z` by `archivey-legacy-formats` and pbzx by `archivey-package-formats`, all in `[recommended]` ([`plugin-packages.md`](../topics/plugin-packages.md)) |
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
-| Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). |
+| Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees) |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 
 **Five things a reader might expect and will not find.** `member.size` is `None` for most
@@ -792,8 +792,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 
 ## 9. References
 
-- Pages and specs:
-  [`member-streams.md`](../topics/member-streams.md) ·
+- Pages: [`member-streams.md`](../topics/member-streams.md) ·
   [`seeking.md`](../topics/seeking.md) ·
   [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
