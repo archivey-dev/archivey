@@ -52,7 +52,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | INV-9 | After `reader.close()`, every reader call raises a plain `ArchiveyUsageError` (not a `TypeError` or `ValueError`), an open member stream reports `closed` and its `read` raises `ValueError`, and a second `close()` is quiet | [errors](topics/errors.md), [concurrency](topics/concurrency.md) | **tested**: `ReaderLifecycle` |
 | INV-14 | A refused call (overlap, misuse) fails before it changes state: the earlier operation or stream stays usable | [concurrency](topics/concurrency.md) | partly (INV-7); next: overlapping passes |
 | INV-15 | A second listing matches the first | DR-5 ("a call that works once works every time") | **tested**: `ReaderLifecycle` |
-| INV-16 | A caller's source is borrowed: archivey never closes it, and a caller who closes it early gets `ArchiveyUsageError` on member I/O | [stream ownership](topics/stream-ownership.md) | next |
+| INV-16 | A caller's source is borrowed: archivey never closes it, and a caller who closes it early gets `ArchiveyUsageError` on member I/O | [reading members](topics/reading-members.md) | next |
 
 ## Limits and safety
 

@@ -76,12 +76,11 @@ docstring that no longer matches the code, a cross-platform trap (`CONTRIBUTING.
 
 **Stop and ask** — `address-review-findings` §6, one at a time — when the fix needs a
 contract or product call that no rule in `dev-docs/design-rules.md` settles (a VISION
-trade-off, a guarantee that would have to move, a
-threat-model residual crossing between "closed" and "accepted"), when two authoritative
-sources conflict, when the fix is out of proportion to the PR and you want a scope
-ruling, or when you substantively disagree with a human reviewer. Meanwhile, do
-everything that does not depend on the answer, and say in the escalation what you have
-already done.
+trade-off, a guarantee that would have to move, a threat-model residual crossing between
+"closed" and "accepted"), when two authoritative sources conflict, when the fix is out
+of proportion to the PR and you want a scope ruling, or when you substantively disagree
+with a human reviewer. Meanwhile, do everything that does not depend on the answer, and
+say in the escalation what you have already done.
 
 ## The gate, before every push
 

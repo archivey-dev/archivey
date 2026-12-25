@@ -153,9 +153,8 @@ def _patched_data_zip(payload: bytes) -> bytes:
 def test_compressed_patched_data_member_is_refused() -> None:
     # The body is a patch against some other file, not the file. stdlib zipfile
     # refuses it (NotImplementedError "compressed patched data (flag bit 5)"); an
-    # unsupported entry gets UnsupportedFeatureError and no guessed
-    # output. Here the stored CRC is the one of the bytes returned, so no check
-    # notices.
+    # unsupported entry gets UnsupportedFeatureError and no guessed output. Here the
+    # stored CRC is the one of the bytes returned, so no check notices.
     blob = _patched_data_zip(b"patch-stream-bytes " * 20)
     with zipfile.ZipFile(io.BytesIO(blob)) as zf, pytest.raises(NotImplementedError):
         zf.read("a.txt")
