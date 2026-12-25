@@ -2657,16 +2657,18 @@ with `reason="no_salvage_search"`.
 `SalvageLimits` (`ArchiveyConfig.salvage`) SHALL be frozen, with
 `max_search_bytes: int | None = None` and `max_reported_regions: int = 1000`. Every byte
 a salvage search examines SHALL count against `max_search_bytes`, for all layers of one
-walk, and a walk's searches SHALL examine each byte of a layer at most once. A walk
-started again from the start to reach member data SHALL count from zero against the
-same cap and record nothing. When the budget
-runs out, the search SHALL stop, record `ARCHIVE_REGION_SKIPPED` with `length=None` and
-`reason="search_limit"`, list nothing further, and the pass SHALL end in the damage
-error, whose message names the limit. `max_reported_regions` SHALL cap the
-`ARCHIVE_REGION_SKIPPED` records, not the walk: past it, one last record with
-`reason="report_limit"` SHALL count the rest. The `search_limit` and `report_limit`
-records SHALL NOT count against `max_reported_regions`. Decoding and extraction limits
-SHALL apply to salvaged members unchanged.
+walk, and a walk's searches SHALL examine each byte of a layer at most once, except the
+bytes that a look ahead to confirm an offset examined: when it does not confirm the
+offset, a search examines and counts them again (`dev-docs/topics/salvage-segments.md`).
+A walk started again from the start to reach member data SHALL count from zero against
+the same cap and record nothing. When the budget runs out, the search SHALL stop, record
+`ARCHIVE_REGION_SKIPPED` with `length=None` and `reason="search_limit"`, list nothing
+further, and the pass SHALL end in the damage error, whose message names the limit.
+`max_reported_regions` SHALL cap the `ARCHIVE_REGION_SKIPPED` records, not the walk:
+past it, one last record with `reason="report_limit"` SHALL count the rest. The
+`search_limit` and `report_limit` records SHALL NOT count against
+`max_reported_regions`. Decoding and extraction limits SHALL apply to salvaged members
+unchanged.
 
 #### Scenario: search limits
 

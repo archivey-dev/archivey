@@ -403,7 +403,8 @@ class MemberData(NamedTuple):
 
     bounded: bool = False
     """The stream never returns more than ``ArchiveMember.size`` bytes: a decoder
-    that stops at the size, or a library stream with the same promise. archivey sets
+    that stops at the size, or a library stream with the same promise, with nothing
+    left to check after the last byte (an end marker, say). archivey sets
     it itself for a :meth:`ReaderSource.view` or a :func:`block_stream` no longer than
     the member. archivey then skips the
     one-byte read past the end that looks for extra data, which is a measurable part
@@ -726,7 +727,9 @@ class ReaderSource:
         For a format whose structure says where the archive ends: bytes after that
         end that are not zero padding are reported as
         ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
-        archivey's own readers report them. The scan reads in bounded chunks.
+        archivey's own readers report them, with an
+        :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
+        ``"zeros_to_eof"``. The scan reads in bounded chunks.
         """
         from archivey.internal.trailing_scan import first_nonzero_offset
 
@@ -1624,7 +1627,9 @@ class ReaderContext:
         counts toward the same ``max_metadata_bytes``, what it decodes during this
         archive's listing counts toward the same ``max_decoded_bytes``, its decoders
         get the ``max_decoder_memory`` this archive's decoders left, and its
-        ``max_ratio`` is to the compressed size of the archive the caller opened.
+        ``max_ratio`` is to the compressed size of the archive the caller opened. It
+        reads names with the caller's ``ArchiveyConfig.fallback_encoding`` when this
+        format's handler sets ``uses_encoding``, and otherwise as if none was given.
 
         Yield every span, in order, from :meth:`SequentialReader.walk` before taking
         the next one: the inner reader numbers its members as the outer listing will,
@@ -1665,8 +1670,9 @@ class ReaderContext:
         is a symlink at the path of a directory or of another symlink: where such a
         member lands depends on the members a caller extracts. Following the inner
         archive's symlinks costs one step per path segment against
-        ``ListingLimits.max_members``. Folders are relative to the listing's root, and
-        a rooted one or one with ``..`` raises ``PluginError``.
+        ``ListingLimits.max_members``. Folders are relative to the listing's root. A
+        rooted one, one with ``..``, an empty one, and a ``keep_out`` that is a single
+        ``str`` raise ``PluginError``.
 
         The caller's ``FormatPolicy`` holds as for :meth:`decompress`: a replaced
         format is read by its replacement, ``exclude_libraries`` and ``only_libraries``
@@ -2048,7 +2054,8 @@ class ReaderContext:
     def mark_checked(self, member: ArchiveMember) -> None:
         """Say, while listing, that a read of ``member`` to its end checks every byte,
         though ``member.hashes`` holds no checksum: the reader checks a checksum per
-        block itself, or returns a stream with :attr:`MemberData.checked`. Its
+        block itself, returns a stream with :attr:`MemberData.checked`, or gives a
+        checksum of its own kind in :attr:`MemberData.digests`. Its
         ``verifiable`` is then ``CHECKSUM`` from the listing on.
 
         Call it before yielding the member. A member with a checksum in ``hashes``
@@ -2386,8 +2393,11 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
         | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
     ):
         """Yield every member once, in archive order. The order must be the same on a
-        second call. Where the listing itself is encrypted, yield a
-        :class:`NeedsPassword` (with no ``then``) and take its winner back from the
+        second call. The last current member of a name is its current version. A reader
+        whose format marks old versions or deleted files itself sets
+        ``is_current = False`` on them before yielding them, and archivey keeps that.
+        Where the listing itself is encrypted, yield a :class:`NeedsPassword` (with no
+        ``then``) and take its winner back from the
         yield: ``unlocked, verdict = yield NeedsPassword(...)``."""
 
     @abstractmethod
@@ -2506,9 +2516,11 @@ class FormatHandler(ABC):
 
     uses_encoding: ClassVar[bool] = False
     """Whether the reader applies the caller's fallback encoding (through
-    :meth:`ReaderContext.decode_name`). When ``False``, the deprecated
-    ``open_archive(encoding=)`` is reported as unused. A member's fallback codec is
-    reported from its :attr:`~archivey.ArchiveMember.name_encoding`
+    :meth:`ReaderContext.decode_name`). When ``False``, :attr:`ReaderContext.encoding`
+    is ``None``, and ``decode_name()``, ``decode_name_and_encoding()`` and
+    ``open_nested()`` ignore ``ArchiveyConfig.fallback_encoding``. A
+    member's fallback codec is reported from its
+    :attr:`~archivey.ArchiveMember.name_encoding`
     (:meth:`ReaderContext.decode_name_and_encoding`)."""
 
     # Private: a built-in reader that reports MEMBER_NAME_FALLBACK_ENCODING itself, so
@@ -2604,7 +2616,8 @@ def register_format(
     :attr:`FormatInfo.provider <archivey.detection.FormatInfo.provider>` and
     ``FormatPolicy(providers=)``. Without one, the format runs only in a call whose
     policy does not restrict providers: no value of ``providers=`` allows it.
-    ``"archivey"`` is refused.
+    ``"archivey"``, the name of an installed package that adds formats of its own, and
+    anything that is not a distribution name are refused.
 
     Raises ``ArchiveyUsageError`` when ``handler`` subclasses neither
     :class:`IndexedFormatHandler` nor :class:`SequentialFormatHandler`, when the format
@@ -3302,11 +3315,12 @@ class CodecHandler(ABC):
         it reads its header, then returns the data's decoded size when the headers
         prove it (the last block ends exactly at the end of the data), else ``None``.
 
-        archivey calls it once, when the caller declared seek demand
-        (``seekable=True``), and seeks from those blocks before any decode has
-        reached them. It takes the blocks one at a time and keeps a spaced subset
-        when there are very many, so yield each block rather than build a list: then
-        a file of millions of tiny blocks costs no more memory than one of a few.
+        archivey calls it at most once for a stream, when the caller declared seek
+        demand (``seekable=True``) and a seek needs the blocks, and seeks from them
+        before any decode has reached them. It takes the blocks one at a time and keeps
+        a spaced subset when there are very many, so yield each block rather than build
+        a list: then a file of millions of tiny blocks costs no more memory than one of
+        a few.
 
         Each block holds its offsets in the whole data and the state a decompressor
         built at it needs, as :attr:`CodecCall.restart` will pass it back. Yield
@@ -3317,8 +3331,8 @@ class CodecHandler(ABC):
         a block a decode reported before.
 
         ``source`` is at offset 0 of the compressed data, wherever a decode has
-        reached, and archivey puts it back afterwards. It can seek; read only headers
-        from it, and stop at the first header
+        reached, and archivey puts it back afterwards, also when the walk raises. It can
+        seek; read only headers from it, and stop at the first header
         that looks wrong: the blocks before it stand, and the decode raises when it
         gets there. An ``ArchiveyError`` or an error :meth:`translate_exception` maps,
         raised from the walk, drops the whole index and reports
@@ -3362,7 +3376,8 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     :attr:`FormatInfo.provider <archivey.detection.FormatInfo.provider>` and
     ``FormatPolicy(providers=)``. Without one, the codec runs only in a call whose
     policy does not restrict providers: no value of ``providers=`` allows it.
-    ``"archivey"`` is refused.
+    ``"archivey"``, the name of an installed package that adds formats of its own, and
+    anything that is not a distribution name are refused.
 
     Raises ``ArchiveyUsageError`` when the stream format is registered already, when
     its value is a built-in's or another codec's, or when one of its extensions is

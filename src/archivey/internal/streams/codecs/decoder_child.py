@@ -58,8 +58,9 @@ from archivey.internal.streams.kept_errors import unraised
 
 WORKER = Path(__file__).with_name("decoder_worker.py")
 
-# The most idle children the pool keeps. Members are mostly read one after another, so
-# one or two are reused in turn; more than this serve only many threads at once.
+# The most idle children the pool keeps for any stream to take. Members are mostly read
+# one after another, so one or two are reused in turn; more than this serve only many
+# threads at once. A search's own child (``_Process.bound``) is not counted.
 MAX_IDLE = 4
 # Decoders one child serves before it is ended. A fault that corrupts a child's memory
 # without crashing it at once can surface on a later decoder; a bound on how many it
@@ -126,11 +127,19 @@ class _Process:
         self.served = 0
         # The stream the last decoder belonged to, or ``None`` when it named none.
         self.stream: object | None = None
+        # Whether a trial of ``stream`` failed here (``DecoderChild``'s ``trial``): the
+        # child then serves no other stream, as one that reported any other error
+        # serves nothing more.
+        self.bound = False
 
     def owned(self) -> bool:
         """Whether this process started the child: a process created by ``fork``
         inherits the pipes, and must not write to them or reap the child."""
         return self.pid == os.getpid()
+
+    def served_only(self, stream: object | None) -> bool:
+        """Whether every decoder this child served belonged to ``stream``."""
+        return stream is not None and self.stream is stream and self.served == 1
 
     def alive(self) -> bool:
         return self.owned() and self.proc.poll() is None
@@ -183,7 +192,7 @@ class _Pool:
     def take(self, *, fresh: bool = False, stream: object | None = None) -> _Process:
         """An idle child, or a new one; always a new one when ``fresh``. The child that
         last served ``stream`` is taken first, so two streams read in turn keep one
-        each."""
+        each. One bound to another stream is never taken."""
         if fresh:
             return _Process()
         while True:
@@ -197,13 +206,22 @@ class _Pool:
 
     def _pop_idle(self, stream: object | None) -> _Process | None:
         """The idle child to take for ``stream``: called under the lock."""
-        if not self._idle:
-            return None
         if stream is not None:
             for index, process in enumerate(self._idle):
                 if process.stream is stream:
                     return self._idle.pop(index)
-        return self._idle.pop()
+        for index in reversed(range(len(self._idle))):
+            if not self._idle[index].bound:
+                return self._idle.pop(index)
+        return None
+
+    def end_bound(self, stream: object) -> None:
+        """End the idle children bound to ``stream``, which is done."""
+        with self._lock:
+            done = [p for p in self._idle if p.bound and p.stream is stream]
+            self._idle = [p for p in self._idle if p not in done]
+        for process in done:
+            process.end()
 
     def give_back(self, process: _Process, stream: object | None = None) -> None:
         if not process.owned():
@@ -225,10 +243,19 @@ class _Pool:
             process.end()
             raise
         with self._lock:
-            if process.alive() and len(self._idle) < MAX_IDLE:
+            if process.alive() and self._has_room(process):
                 self._idle.append(process)
                 return
         process.end()
+
+    def _has_room(self, process: _Process) -> bool:
+        """Whether the pool keeps ``process``: called under the lock. The children that
+        serve one search each are apart from the others: with one limit for both, the
+        open searches of other threads would leave no place for this one's child, and
+        it would start a process for every trial."""
+        if process.bound:
+            return not any(p.bound and p.stream is process.stream for p in self._idle)
+        return sum(not p.bound for p in self._idle) < MAX_IDLE
 
     def close_idle(self) -> None:
         """End every idle child. The pool stays usable."""
@@ -368,6 +395,13 @@ class DecoderChild:
     for the error raised when a fresh child is needed part-way and none can start.
     ``stream`` stands for the stream this decoder decodes a part of: decoders built one
     after another with the same object count as one toward ``MAX_DECODERS_PER_CHILD``.
+    ``trial`` is for a search that builds a decoder per candidate of one ``stream`` and
+    expects most to fail: an error in ``known`` is the library's answer about the data,
+    so the child goes on to the next candidate of the same search, and no other stream
+    (``_Process.bound``; the search ends it with ``Natives.end_trials``). In a child
+    that served nothing but this stream the error is taken without the re-run below.
+    Otherwise every failed candidate would cost a new process or two, and hostile input
+    chooses how many fail.
 
     A child that served earlier decoders may carry damage one of them left without
     crashing, so its crash or error is not blamed on this decoder at once: the decoder
@@ -406,9 +440,11 @@ class DecoderChild:
         setting: str = "NATIVE_DECODERS",
         native_errors: frozenset[str] = frozenset(),
         stream: object | None = None,
+        trial: bool = False,
     ) -> None:
         self._codec = codec
         self._stream = stream
+        self._trial = trial
         self._setting = setting
         message: tuple[Any, ...] = (codec, args, kwargs or {})
         self._open_message = marshal.dumps(message)
@@ -437,7 +473,7 @@ class DecoderChild:
         self._holder = [_Lease(process, reuse, stream)]
         self._finalizer = weakref.finalize(self, _release, self._holder)
         try:
-            if process.served:
+            if process.served and not (trial and process.served_only(stream)):
                 self._log = []
             try:
                 self._open()
@@ -592,8 +628,17 @@ class DecoderChild:
         if reply != OK:
             if self._log is not None:
                 return self._rerun_fresh(tag, arg, parts)
-            self._lease.reusable = False
-            raise rebuild_error(output, self._known, native=self._native_errors)
+            exc = rebuild_error(output, self._known, native=self._native_errors)
+            process = self._lease.process
+            if (
+                self._trial
+                and process is not None
+                and isinstance(exc, tuple(self._known.values()))
+            ):
+                process.bound = True
+            else:
+                self._lease.reusable = False
+            raise exc
         self._state = state
         if self._log is not None and not self._stateless:
             self._log.append((tag, arg, parts, zlib.crc32(output)))

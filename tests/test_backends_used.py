@@ -86,8 +86,9 @@ def test_a_package_codec_is_listed(tmp_path: Path) -> None:
     from archivey.internal.streams.codecs import deps
 
     path = tmp_path / "a.txt.zst"
-    assert deps.zstd is not None
-    path.write_bytes(deps.zstd.compress(b"z" * 1000))
+    zstd = deps.zstd.load()
+    assert zstd is not None
+    path.write_bytes(zstd.compress(b"z" * 1000))
     with open_archive(path) as reader:
         _read_first_file(reader)
         reader_use, library = reader.backends_used
@@ -174,8 +175,9 @@ def test_a_detection_probe_decode_is_not_listed() -> None:
     # recorder: fails if ``_open_backend`` records without checking the bound.
     from archivey.internal.streams.codecs import deps
 
-    assert deps.zstd is not None
-    data = deps.zstd.compress(b"z" * 1000)
+    zstd = deps.zstd.load()
+    assert zstd is not None
+    data = zstd.compress(b"z" * 1000)
     for bound, expected in ((64, 0), (None, 1)):
         usage = ResourceUsageRecorder()
         config = StreamConfig(probe_read_bound=bound, usage=usage)
@@ -213,8 +215,9 @@ def test_a_nested_archive_lists_in_the_outer_reader(
     from archivey.internal.streams.codecs import deps
     from tests import test_format_api_nested as nested
 
-    assert deps.zstd is not None
-    inner = deps.zstd.compress(nested._tar([("a.txt", b"abc")]))
+    zstd = deps.zstd.load()
+    assert zstd is not None
+    inner = zstd.compress(nested._tar([("a.txt", b"abc")]))
     tar_zstd = ArchiveFormat(ContainerFormat.TAR, StreamFormat.ZSTD)
     monkeypatch.setitem(nested._KINDS, b"S", tar_zstd)
     with registration_scope():

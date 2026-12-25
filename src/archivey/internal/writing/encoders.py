@@ -205,7 +205,8 @@ class ZstdEncoder(_MagicOnAbandon):
 
 
 def _zstd_module() -> ModuleType:
-    if deps.zstd is None:
+    zstd = deps.zstd.load()
+    if zstd is None:
         from archivey.exceptions import PackageNotInstalledError
         from archivey.internal.streams.codecs.zstd_codec import ZstdCodec
 
@@ -215,7 +216,7 @@ def _zstd_module() -> ModuleType:
             component.message("writing zstd", note=ZstdCodec.missing_note),
             missing=(component,),
         )
-    return deps.zstd
+    return zstd
 
 
 #: Each method's levels: the lowest and highest number, then what the names mean.

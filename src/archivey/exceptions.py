@@ -136,8 +136,8 @@ class ArchiveyError(Exception):
     report: ExtractionReport | None = None
     """The :class:`~archivey.ExtractionReport` of the whole call, when
     ``extract_all()`` raised this error at its end, after trying every member (under
-    the default ``on_problem="finish"``, or the deprecated ``on_blocked="raise"``):
-    what happened to each one, the failed and refused ones included. ``None`` on an
+    the default ``on_problem="finish"``): what happened to each one, the failed and
+    refused ones included. ``None`` on an
     error raised any other way."""
 
     def __init__(
@@ -356,9 +356,8 @@ class FilterRejectionError(ExtractionError):
 
     ``report`` is the :class:`~archivey.ExtractionReport` of the whole call when
     ``extract_all()`` raised this at its end, after extracting every member it could
-    (under the default ``on_problem="finish"``, or the deprecated
-    ``on_blocked="raise"``): every refused member is in it as ``BLOCKED``.
-    It is ``None`` when the error stopped the call at the first refusal
+    (under the default ``on_problem="finish"``): every refused member is in it as
+    ``BLOCKED``. It is ``None`` when the error stopped the call at the first refusal
     (``on_problem="stop"``), and on the error a ``BLOCKED`` result holds.
     """
 
@@ -382,28 +381,6 @@ class FilterRejectionError(ExtractionError):
             format_unconfirmed=format_unconfirmed,
         )
         self.report = report
-
-
-class NameCollisionError(ExtractionError):
-    """A member resolved to a destination another member of this run already claimed.
-
-    Raised only when the caller opted in with the deprecated ``AbortOn.NAME_COLLISION``;
-    without that opt-in a collision is not an error at all — ``OverwritePolicy``
-    resolves it and both members' ``ExtractionResult`` records the outcome. It is raised
-    for *every* non-``TRUSTED`` collision regardless of how the policy would have
-    resolved it, since the trigger is the collision itself, not its resolution.
-    """
-
-
-class NameRewrittenError(ExtractionError):
-    """A member name was rewritten: to its portable spelling, or re-rooted inside the
-    destination.
-
-    Raised only when the caller opted in with the deprecated ``AbortOn.NAME_SANITIZED``
-    — a narrow escape hatch for callers who require the on-disk name to match the
-    archive's byte for byte. Without the opt-in the rewrite is a success, recorded as
-    ``ExtractionResult.presented_name``.
-    """
 
 
 class ResourceLimitError(ArchiveyError):
@@ -724,8 +701,6 @@ __all__ = [
     "FormatDetectionError",
     "LinkTargetNotFoundError",
     "LinkTargetNotFoundReason",
-    "NameCollisionError",
-    "NameRewrittenError",
     "OpenError",
     "PackageNotInstalledError",
     "PluginError",

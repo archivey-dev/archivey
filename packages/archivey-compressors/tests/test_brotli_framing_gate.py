@@ -251,11 +251,10 @@ def test_br_cut_above_completion_window_does_not_set_unconfirmed(
     path = tmp_path / "x.br"
     path.write_bytes(truncated_brotli(BALANCED_BUDGET.completion_window_bytes + 4096))
     diagnostics: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=diagnostics.append)
     # The failure may come from open_archive's one-byte probe or from the read.
     with (
         pytest.raises(CorruptionError) as caught,
-        open_archive(path, config=config) as reader,
+        open_archive(path, on_diagnostic=diagnostics.append) as reader,
     ):
         reader.open(next(iter(reader))).read()
     assert caught.value.format_unconfirmed is False
@@ -273,10 +272,9 @@ def test_br_cut_below_completion_window_is_extension_only(tmp_path: Path) -> Non
     path = tmp_path / "x.br"
     path.write_bytes(full[: len(full) // 3])
     diagnostics: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=diagnostics.append)
     with (
         pytest.raises(CorruptionError) as caught,
-        open_archive(path, config=config) as reader,
+        open_archive(path, on_diagnostic=diagnostics.append) as reader,
     ):
         reader.open(next(iter(reader))).read()
     assert caught.value.format_unconfirmed is True

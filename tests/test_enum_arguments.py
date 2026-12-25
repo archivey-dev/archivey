@@ -10,7 +10,7 @@ worked.
 **The bugs it closes.** The consuming code tests these with ``is``, so before coercion an
 unrecognised value was not refused — it silently took the other branch.
 ``extract(overwrite="skip")`` (the one-shot call, since removed) fell through to
-REPLACE and deleted the file the caller asked to keep; ``extract(on_error="stop")``
+REPLACE and deleted the file the caller asked to keep; ``extract(on_problem="stop")``
 behaved as CONTINUE and swallowed a corruption error. Both have a red-green test here.
 
 The collision guards matter more than they look: coercion is only safe while no two
@@ -21,7 +21,6 @@ ambiguity, rather than leaving it to resolve silently to the wrong member.
 from __future__ import annotations
 
 import ast
-import contextlib
 import os
 import struct
 import warnings
@@ -48,7 +47,7 @@ from archivey.config import (
     RarDecompressorStr,
 )
 from archivey.detection_cost import DetectionBudgetPreset, DetectionBudgetPresetStr
-from archivey.diagnostics import _MERGED_IN_0_6, DiagnosticCode, DiagnosticCodeStr
+from archivey.diagnostics import DiagnosticCode, DiagnosticCodeStr
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.enum_args import (
     coerce_enum,
@@ -57,14 +56,8 @@ from archivey.internal.enum_args import (
     spelling_table,
 )
 from archivey.types import (
-    AbortOn,
-    AbortOnStr,
     ExtractionPolicyStr,
     ExtractionStatus,
-    OnBlocked,
-    OnBlockedStr,
-    OnError,
-    OnErrorStr,
     OnProblem,
     OnProblemStr,
     OverwritePolicy,
@@ -76,9 +69,6 @@ from tests.extract_util import open_and_extract
 PUBLIC_ENUMS: tuple[type[Enum], ...] = (
     ExtractionPolicy,
     OverwritePolicy,
-    OnError,
-    OnBlocked,
-    AbortOn,
     OnProblem,
     AcceleratorMode,
     ProcessIsolation,
@@ -159,21 +149,23 @@ def test_an_unknown_spelling_names_the_ones_that_work(enum_cls: type[Enum]) -> N
 
 
 def test_a_member_of_the_wrong_enum_is_a_type_error_not_a_spelling_error() -> None:
-    """``AbortOn`` mixes in ``str``, so it would otherwise land in the string branch."""
+    """``OnProblem`` mixes in ``str``, so it would otherwise land in the string branch."""
     with pytest.raises(ArchiveyUsageError) as exc_info:
-        coerce_enum(AbortOn.BLOCKED_MEMBER, OverwritePolicy, call="t()", param="p=")
+        coerce_enum(OnProblem.STOP, OverwritePolicy, call="t()", param="p=")
 
     message = str(exc_info.value)
-    assert "AbortOn.BLOCKED_MEMBER" in message
+    assert "OnProblem.STOP" in message
     assert "OverwritePolicy" in message
 
 
 def test_a_bare_string_is_not_a_collection_of_one() -> None:
-    """``abort_on="blocked_member"`` is a typo, not eleven single-character members."""
+    """``raise_on="empty_archive"`` is a typo, not nine single-character members."""
     with pytest.raises(ArchiveyUsageError) as exc_info:
-        coerce_enum_collection("blocked_member", AbortOn, call="t()", param="abort_on=")
+        coerce_enum_collection(
+            "empty_archive", DiagnosticCode, call="t()", param="raise_on="
+        )
 
-    assert "['blocked_member']" in str(exc_info.value)
+    assert "['empty_archive']" in str(exc_info.value)
 
 
 def test_usage_errors_escape_archiveyerror_handlers() -> None:
@@ -223,11 +215,11 @@ def test_overwrite_as_a_string_agrees_with_the_member(
     assert results["str"] == results["enum"]
 
 
-def test_on_error_as_a_string_stops_instead_of_continuing(tmp_path: Path) -> None:
-    """Red-green: every site is ``is OnError.STOP``, so a string took the CONTINUE path.
+def test_on_problem_as_a_string_stops_instead_of_continuing(tmp_path: Path) -> None:
+    """Red-green: every site is ``is OnProblem.STOP``, so a string took the CONTINUE path.
 
     A STORED member with its data bytes flipped fails its CRC on read and nothing else,
-    which is the per-member failure ``on_error`` governs.
+    which is the per-member failure ``on_problem`` governs.
     """
     path = tmp_path / "bad.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
@@ -263,20 +255,13 @@ def test_on_error_as_a_string_stops_instead_of_continuing(tmp_path: Path) -> Non
         ("policy", "nonsense"),
         ("overwrite", "nonsense"),
         ("on_problem", "nonsense"),
-        ("on_error", "nonsense"),
     ],
 )
 def test_extract_refuses_a_bad_spelling_with_a_usage_error(
     archive: Path, tmp_path: Path, param: str, value: str
 ) -> None:
     """Not a ``KeyError`` from a transform table, and not silence."""
-    # on_error= is deprecated (0.6.0) but still checks its value until 0.7.0.
-    with (
-        pytest.raises(ArchiveyUsageError) as exc_info,
-        pytest.warns(DeprecationWarning)
-        if param == "on_error"
-        else contextlib.nullcontext(),
-    ):
+    with pytest.raises(ArchiveyUsageError) as exc_info:
         open_and_extract(archive, tmp_path / "out", **{param: value})
 
     assert param in str(exc_info.value)
@@ -362,10 +347,7 @@ def test_a_wrong_typed_budget_message_names_every_type_it_accepts() -> None:
 LITERAL_ALIASES: tuple[tuple[type[Enum], object], ...] = (
     (ExtractionPolicy, ExtractionPolicyStr),
     (OverwritePolicy, OverwritePolicyStr),
-    (OnError, OnErrorStr),
     (OnProblem, OnProblemStr),
-    (AbortOn, AbortOnStr),
-    (OnBlocked, OnBlockedStr),
     (DiagnosticCode, DiagnosticCodeStr),
     (AcceleratorMode, AcceleratorModeStr),
     (ProcessIsolation, ProcessIsolationStr),
@@ -463,10 +445,6 @@ def _expected_literal_spellings(enum_cls: type[Enum]) -> set[str]:
         spellings.add(value)
         if "_" in value:
             spellings.add(value.replace("_", "-"))
-    if enum_cls is DiagnosticCode:
-        # The codes merged in 0.6.0 stay in the alias while they convert (DR-12a).
-        for old in _MERGED_IN_0_6:
-            spellings |= {old.lower(), old.lower().replace("_", "-")}
     return spellings
 
 
@@ -508,7 +486,6 @@ def test_every_literal_spelling_actually_coerces(
 CLI_ENUM_OPTIONS = [
     ("--policy", ExtractionPolicy),
     ("--overwrite", OverwritePolicy),
-    ("--abort-on", AbortOn),
 ]
 
 
@@ -536,8 +513,8 @@ def test_the_cli_offers_every_member_of_its_enum(
 ) -> None:
     """The CLI's spellings are derived from the enum, so a new member reaches it at once.
 
-    These were three hand-written lists, with nothing checking them against the enums
-    they mirror. They happened to agree, but a member added to ``AbortOn`` would have
+    These were hand-written lists, with nothing checking them against the enums they
+    mirror. They happened to agree, but a member added to ``OverwritePolicy`` would have
     been accepted by the library, promised by the ``Literal`` alias and documented — and
     then refused by ``archivey extract`` with an argparse invalid-choice error, with
     nothing in this suite going red.
@@ -555,7 +532,7 @@ def test_the_cli_accepts_every_spelling_the_library_accepts(
 
     Driven through the real parser rather than through the fold helper, because the
     property is about argparse's wiring: ``type=`` runs before ``choices=``, which is
-    the whole reason ``--abort-on blocked_member`` gets through. Calling the helper and
+    the whole reason ``--policy STRICT`` gets through. Calling the helper and
     then checking membership would pass with the ``type=`` removed, which is the
     pre-fix state where the CLI refused a spelling the library accepts.
     """

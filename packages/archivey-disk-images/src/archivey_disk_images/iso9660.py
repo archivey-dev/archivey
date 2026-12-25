@@ -738,6 +738,11 @@ class IsoVolume:
     ) -> RockRidge | None:
         """The Rock Ridge entries of a record's System Use area, or ``None`` when it
         carries none."""
+        # The root's ``SP`` skip count applies to every other area, before its
+        # first entry (SUSP 1.12 5.3). It counts from the start of the area, so it
+        # covers an XA record there: ``genisoimage -R -xa`` writes 14, that record's
+        # size.
+        skip = 0 if root_dot else self._sp_skip
         if self._xa:
             # An XA system use record comes first, right after the identifier or
             # (Windows 98 SE) after as many bytes again as the identifier, rounded up
@@ -745,10 +750,8 @@ class IsoVolume:
             for at in (0, ident_length + ident_length % 2):
                 if len(area) >= at + _XA_SIZE and area[at + 6 : at + 8] == b"XA":
                     area = area[at + _XA_SIZE :]
+                    skip = max(0, skip - at - _XA_SIZE)
                     break
-        # The root's ``SP`` skip count applies to every other area, before its
-        # first entry (SUSP 1.12 5.3).
-        skip = 0 if root_dot else self._sp_skip
         if area[skip : skip + 2] not in _RR_FIRST_TAGS:
             return None
         self._has_rr_entries = True

@@ -54,7 +54,7 @@ from archivey.types import CompressionAlgorithm
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
-# Default amount detection peeks (``format-detection``'s DETECTION_LIMIT). A peek grows
+# Default amount detection peeks (``dev-docs/topics/detection.md`` §2). A peek grows
 # past it on demand — 32 774 bytes when the ISO probe is triggered — so this is the
 # typical case, not a cap on what a non-seekable source's replay prefix may hold.
 DETECTION_LIMIT = 4096
@@ -75,6 +75,29 @@ class CandidateView(Protocol):
     """
 
     def __call__(self, end: int, start: int = 0, /) -> bytes: ...
+
+
+class RefinementPeek:
+    """The ``peek`` detection gives a ``refines`` check: ``peek(end)``, and where the
+    check has to decode what it reads (:func:`peek_isolation`, for archivey's own
+    packages: the plugin guide documents ``peek(end)`` alone)."""
+
+    __slots__ = ("_view", "isolation")
+
+    def __init__(self, view: Callable[..., bytes], isolation: ProcessIsolation) -> None:
+        self._view = view
+        self.isolation = isolation
+
+    def __call__(self, end: int, start: int = 0, /) -> bytes:
+        return self._view(end, start)
+
+
+def peek_isolation(peek: object) -> ProcessIsolation:
+    """The caller's ``process_isolation`` for a ``refines`` check that decodes what
+    ``peek`` gives it; the default for a ``peek`` detection did not make."""
+    if isinstance(peek, RefinementPeek):
+        return peek.isolation
+    return ProcessIsolation.KNOWN_CRASHES
 
 
 #: What :meth:`PrefixWorkspace.seek_view` reads on its first peek: more than a 7z

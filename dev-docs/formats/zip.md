@@ -1142,8 +1142,7 @@ after it can differ.
   run, though the directory may then not list or select it. A refusal of the local
   header's name by the universal checks or the name policy stops the run the same way.
   Under the other values the refusal blocks the member, as a refusal at placement
-  does, and the run goes on, as from a file. The deprecated
-  `abort_on={"name_sanitized"}` stops it on a rewrite.
+  does, and the run goes on, as from a file.
 - A member refused on its local header's name and accepted on the directory's (a
   crafted pair of names, or a `filter` that renames an unsafe name such as
   `../evil.txt`) fails at placement, its data not staged, where the file read writes it.
@@ -1157,7 +1156,7 @@ after it can differ.
   name the destination already holds under `SKIP` or `ERROR` is staged without an entry
   counted, for at most `max_entries` such members. So extracting into the same folder
   again counts only what is missing, unless the folder already holds more than that.
-- A run stopped before placement (`on_problem="stop"`, `abort_on`, a limit, a `STRICT`
+- A run stopped before placement (`on_problem="stop"`, a limit, a `STRICT`
   refusal at the directory) leaves nothing of its own in the destination, where the
   file read keeps every member it wrote before the stop, links made.
 - An archive-wide refusal that the directory or the end record makes comes from a file
@@ -1848,7 +1847,7 @@ ZIP-specific only. General extraction and name hazards are §2.4.
   amplification shape (DR-9a). The guard runs before the local name is compared, so a
   refused entry reports only the overlap, under every policy, and no
   `MEMBER_LOCAL_HEADER_DIFFERS`. The refusal is a per-member `CorruptionError`, never
-  the always-stop `DiagnosticRaisedError`, so under `OnError.CONTINUE` the rest of the
+  the always-stop `DiagnosticRaisedError`, so under `OnProblem.CONTINUE` the rest of the
   archive still extracts, `STRICT` included.
 - **Confirming a ZipCrypto password costs time that depends on the archive, and that cost
   is observable**: the one-byte verifier cannot decide between candidates, so a STORED
@@ -2050,7 +2049,7 @@ fixture would skip on every machine that matters and prove nothing about the ref
   (`0x0017`) · §4.3.11 archive extra data record · §6 traditional encryption · §7 strong
   encryption · §8 splitting and spanning · Appendix D CP437
 - Specs: [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
-  [`format-detection`](../../openspec/specs/format-detection/spec.md)
+  [`topics/detection.md`](../topics/detection.md)
 - Code: `internal/backends/zip/reader.py` · `internal/backends/zip/forward_reader.py`
   and `internal/backends/zip/local_walk.py` (the forward pass) ·
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·

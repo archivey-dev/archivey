@@ -9,10 +9,13 @@ cannot write (Deflate64, PPMd, BCJ filters).
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
+import lzma
 import random
 import warnings
+import zipfile
 import zlib
 from dataclasses import replace
 from pathlib import Path
@@ -26,7 +29,7 @@ from archivey.config import (
     DecoderLimits,
     ProcessIsolation,
 )
-from archivey.exceptions import ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import decoder_child, deps
 from archivey.internal.streams.codecs.bzip2_codec import _bzip2_wanted
@@ -38,8 +41,18 @@ from archivey.internal.streams.codecs.gzip_codec import (
 from archivey.internal.streams.codecs.isolated import ISOLATED
 from archivey.internal.streams.codecs.rapidgzip_select import _rapidgzip_wanted
 from tests.conftest import importorskip, requires, requires_binary, run_7z
+from tests.isolation_util import (
+    ISOLATED as ISOLATED_CONFIG,
+    refuse_decoders_in_this_process,
+)
+from tests.salvage_util import with_salvage
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
-from tests.streams_util import make_multi_member_lzip, make_multi_stream_xz
+from tests.sevenzip_salvage_util import fix_start_crc, next_header_span, write_7z
+from tests.streams_util import (
+    NonSeekableBytesIO,
+    make_multi_member_lzip,
+    make_multi_stream_xz,
+)
 
 _ENTRIES = {"basic", "zip-compression-methods", "large", "compressed", "single-file"}
 _PARAMS = [
@@ -264,7 +277,7 @@ def _two_parts(fmt: str) -> bytes:
         import lz4.frame
 
         return lz4.frame.compress(first) + lz4.frame.compress(second)
-    zstd = deps.zstd
+    zstd = deps.zstd.load()
     if zstd is None:
         pytest.skip("no zstd module")
     return zstd.compress(first) + zstd.compress(second)
@@ -328,3 +341,97 @@ def test_a_zisofs_block_decoder_gives_its_child_back(
         assert ar.read("zzz") == _ZISOFS_PLAIN
         assert made
         assert not _leased(made)
+
+
+# --- decodes made outside the codec layer -------------------------------------------
+
+
+@pytest.mark.parametrize("size", [100, 300_000], ids=["small", "large"])
+@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
+def test_a_zip_member_of_any_size_decodes_in_a_child(
+    monkeypatch: pytest.MonkeyPatch, size: int, piped: bool
+) -> None:
+    """A small member has a shortcut past the codec layer, which must not decode in
+    the caller's process."""
+    content = random.Random(1).randbytes(size // 2) * 2
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as writer:
+        writer.writestr("a.bin", content)
+        writer.writestr("b.bin", content)
+    data = raw.getvalue()
+    source = NonSeekableBytesIO(data) if piped else io.BytesIO(data)
+    refuse_decoders_in_this_process(monkeypatch)
+    with open_archive(source, pipe=piped, config=ISOLATED_CONFIG) as archive:
+        read = {m.name: s.read() for m, s in archive.stream_members() if s is not None}
+    assert read == {"a.bin": content, "b.bin": content}
+
+
+def test_a_7z_salvage_search_of_failing_candidates_starts_one_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each candidate here passes the header checks and fails to decode, as a file can
+    be crafted to do: the search must not start a process for each."""
+    rng = random.Random(3)
+    head = bytearray(write_7z({"a": b"a" * 50})[:32])
+    head[12:20] = (1 << 30).to_bytes(8, "little")  # the end header is past the end
+    filters = [{"id": lzma.FILTER_LZMA2, "dict_size": 4096}]
+    candidates: list[bytes] = []
+    while len(candidates) < 40:
+        chunk = b"\xe0\x00\x0f\x00\x1f\x5d\x00" + rng.randbytes(31)
+        with contextlib.suppress(lzma.LZMAError):
+            lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=filters).decompress(chunk)
+            continue
+        candidates.append(chunk)
+    # The junk byte first: the search, not the walk, meets the candidates.
+    data = fix_start_crc(bytes(head)) + b"\x07" + b"".join(candidates)
+    decoder_child.POOL.close_idle()
+    started: list[object] = []
+    init = decoder_child._Process.__init__
+
+    def count(self: decoder_child._Process) -> None:
+        started.append(self)
+        init(self)
+
+    monkeypatch.setattr(decoder_child._Process, "__init__", count)
+    made = _keep_every_child(monkeypatch)
+    config = with_salvage(ISOLATED_CONFIG)
+    with (
+        open_archive(io.BytesIO(data), config=config) as archive,
+        pytest.raises(ArchiveyError),
+    ):
+        list(archive)
+    assert len(made) >= len(candidates)
+    assert len(started) == 1
+    assert decoder_child.POOL.idle_count() == 0  # it met data it refused
+
+
+def test_the_7z_salvage_search_decodes_in_a_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search for streams and header copies tries LZMA and LZMA2 on many offsets
+    of a damaged archive: the data least to be trusted."""
+    files = {name: name.encode() * 5000 for name in ("one", "two", "three")}
+    # The end header is gone, with its LZMA1 copy left in the packed area, and the
+    # first stream's start is damaged: the streams after it are searched for.
+    data = write_7z(files)
+    start, _ = next_header_span(data)
+    cut = bytearray(data[:start])
+    cut[32:40] = bytes(8)
+    config = with_salvage(ISOLATED_CONFIG)
+
+    def outcome(config: ArchiveyConfig) -> tuple[list[tuple[str, int | None]], str]:
+        found: list[tuple[str, int | None]] = []
+        try:
+            with open_archive(io.BytesIO(bytes(cut)), config=config) as archive:
+                found.extend((member.name, member.size) for member in archive)
+        except ArchiveyError as exc:
+            return found, str(exc)
+        return found, ""
+
+    expected = outcome(with_salvage(ArchiveyConfig()))
+    made = _keep_every_child(monkeypatch)
+    refuse_decoders_in_this_process(monkeypatch)
+    assert outcome(config) == expected
+    assert expected[0]
+    assert made
+    assert not _leased(made)

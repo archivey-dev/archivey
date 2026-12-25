@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import functools
+import gc
 import io
 import random
 import shutil
 import struct
 import subprocess
+import weakref
 from pathlib import Path
 from typing import BinaryIO
 
@@ -54,6 +56,7 @@ from tests.cab_util import (
     code_lengths,
     write_cab,
 )
+from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process
 from tests.kernels_util import use_python_twin
 from tests.streams_util import ShortReadBytesIO
 
@@ -169,8 +172,8 @@ def test_every_method_lists_and_reads(case: str) -> None:
         expected = {
             "stored": CompressionAlgorithm.STORED,
             "mszip": CompressionAlgorithm.DEFLATE,
-        }.get(case, CompressionAlgorithm.LZX)
-        assert algo is expected
+        }.get(case, CompressionAlgorithm("lzx"))
+        assert algo == expected
         assert not reader.diagnostics.retained
 
 
@@ -193,7 +196,7 @@ def test_cabextract_reads_what_the_test_writer_writes(
     [
         ("test_read_format_cab_1.cab", CompressionAlgorithm.STORED),
         ("test_read_format_cab_2.cab", CompressionAlgorithm.DEFLATE),
-        ("test_read_format_cab_3.cab", CompressionAlgorithm.LZX),
+        ("test_read_format_cab_3.cab", CompressionAlgorithm("lzx")),
     ],
 )
 def test_makecab_cabinets(fixture: str, method: CompressionAlgorithm) -> None:
@@ -202,7 +205,7 @@ def test_makecab_cabinets(fixture: str, method: CompressionAlgorithm) -> None:
     file2 = b" " * 26 + b"file 2 contents\n" + b"hello\n" * 6
     with open_archive(LIBARCHIVE / fixture) as reader:
         members = {m.name: m for m in reader.members()}
-        assert members["dir1/file1"].compression[0].algo is method
+        assert members["dir1/file1"].compression[0].algo == method
         assert reader.read("dir1/file1") == file1
         assert reader.read("dir2/file2") == file2
         assert reader.read("empty") == b""
@@ -507,7 +510,7 @@ def test_quantum_lists_but_does_not_read() -> None:
     raw = _cab(CabFolder("quantum", 10), [CabFile("q", b"data")])
     with open_archive(io.BytesIO(raw)) as reader:
         (member,) = reader.members()
-        assert member.compression[0].algo is CompressionAlgorithm.QUANTUM
+        assert member.compression[0].algo == CompressionAlgorithm("quantum")
         with pytest.raises(UnsupportedFeatureError, match="Quantum"):
             reader.read("q")
 
@@ -2146,6 +2149,38 @@ def test_a_read_after_an_interrupted_lzx_decode_refuses(
         # A seek back opens the folder again, with a new decoder.
         stream.seek(0)
         assert stream.read() == data
+
+
+def test_mszip_decodes_in_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under ``NATIVE_DECODERS`` no zlib decoder runs in the caller's process, and each
+    block still gets the output before it as its dictionary."""
+    raw = _case("mszip")
+    damaged = bytearray(_cab(CabFolder("mszip", checksums=False), FILES[-1:]))
+    damaged[-20:] = b"\xff" * 20
+    with open_archive(io.BytesIO(raw)) as archive:
+        expected = {m.name: archive.read(m) for m in archive.members()}
+    refuse_decoders_in_this_process(monkeypatch)
+    with open_archive(io.BytesIO(raw), config=ISOLATED) as archive:
+        assert {m.name: archive.read(m) for m in archive.members()} == expected
+    with open_archive(io.BytesIO(bytes(damaged)), config=ISOLATED) as archive:
+        (member,) = archive.members()
+        with pytest.raises(CorruptionError, match="MSZIP data block"):
+            archive.read(member)
+
+
+def test_an_idle_decoder_child_keeps_no_closed_cabinet_alive() -> None:
+    """The pool keeps the key of the last stream a child served, so that key must not
+    lead to the caller's source."""
+    source = io.BytesIO(_case("mszip"))
+    kept = weakref.ref(source)
+    with open_archive(source, config=ISOLATED) as archive:
+        for member in archive.members():
+            archive.read(member)
+    del source, archive, member
+    # PyPy frees an object with a finalizer, and what it holds, over several passes.
+    for _ in range(5):
+        gc.collect()
+    assert kept() is None
 
 
 def test_a_cabinet_lists_guessed_names() -> None:

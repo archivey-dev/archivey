@@ -3471,7 +3471,7 @@ def test_extract_stop_on_error_reports_members_extracted(
     assert not (tmp_path / "out" / "later.txt").exists()
 
 
-# --- --abort-on / OVERWRITTEN reporting -------------------------------------
+# --- OVERWRITTEN reporting ------------------------------------------------
 
 
 def _collide_zip(path: Path) -> Path:
@@ -3491,105 +3491,6 @@ def test_extract_reports_overwritten_member(
     err = capsys.readouterr().err
     assert "overwritten:" in err
     assert sorted(p.name for p in dest.iterdir()) == ["README"]
-
-
-def test_extract_abort_on_name_collision(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    archive = _collide_zip(tmp_path / "c.zip")
-    dest = tmp_path / "out"
-    code = main(
-        [
-            "x",
-            str(archive),
-            "-d",
-            str(dest),
-            "--overwrite",
-            "replace",
-            "--abort-on",
-            "name-collision",
-        ]
-    )
-    assert code == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "Name collision" in err
-    assert "extraction stopped" in err
-
-
-def test_extract_abort_on_blocked_member(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    archive = _zip(tmp_path / "t.zip", {"../escape.txt": b"x", "ok.txt": b"y"})
-    dest = tmp_path / "out"
-    code = main(["x", str(archive), "-d", str(dest), "--abort-on", "blocked-member"])
-    assert code == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "extraction stopped" in err
-    assert "--abort-on is deprecated; use --stop-on-error for blocked-member" in err
-    assert not (dest / "ok.txt").exists()
-
-
-def test_extract_abort_on_name_event_still_counts_blocked_members(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Until 0.7.0 a name event keeps its old meaning: refusals before it are skipped.
-    archive = _zip(
-        tmp_path / "t.zip",
-        {"ok.txt": b"y", "../escape.txt": b"x", "foo.": b"z", "later.txt": b"w"},
-    )
-    dest = tmp_path / "out"
-    code = main(["x", str(archive), "-d", str(dest), "--abort-on", "name-sanitized"])
-    assert code == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "1 member(s) extracted, 1 blocked before the stop" in err
-    assert "--abort-on is deprecated" in err
-    # --stop-on-error checks failures and refusals, not names: no replacement to give.
-    assert "--stop-on-error" not in err
-    assert "no replacement" in err
-    assert (dest / "ok.txt").read_bytes() == b"y"
-    assert not (dest / "later.txt").exists()
-
-
-def test_extract_abort_on_both_kinds_warns_about_each(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # --stop-on-error replaces blocked-member only: the name event has no replacement,
-    # and the warning says so whenever one is given.
-    archive = _zip(tmp_path / "t.zip", {"ok.txt": b"y"})
-    main(
-        [
-            "x",
-            str(archive),
-            "-d",
-            str(tmp_path / "out"),
-            "--abort-on",
-            "blocked-member",
-            "--abort-on",
-            "name-collision",
-        ]
-    )
-    err = capsys.readouterr().err
-    assert "use --stop-on-error for blocked-member" in err
-    assert "name-collision and name-sanitized have no replacement" in err
-
-
-def test_extract_unknown_abort_on_event_is_usage_error(tmp_path: Path) -> None:
-    archive = _zip(tmp_path / "t.zip", {"a.txt": b"x"})
-    assert (
-        main(["x", str(archive), "-d", str(tmp_path / "o"), "--abort-on", "nonsense"])
-        == EXIT_USAGE
-    )
-
-
-def test_extract_abort_on_name_sanitized(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    archive = _zip(tmp_path / "t.zip", {"foo.": b"x", "later.txt": b"y"})
-    dest = tmp_path / "out"
-    code = main(["x", str(archive), "-d", str(dest), "--abort-on", "name-sanitized"])
-    assert code == EXIT_FAIL
-    assert "extraction stopped" in capsys.readouterr().err
-    assert not (dest / "later.txt").exists()
 
 
 def test_extract_reports_nested_rewrite_with_full_relative_names(
@@ -4673,23 +4574,27 @@ def test_log_escaping_leaves_ordinary_messages_alone() -> None:
     assert out == "WARNING: Skipping file 'dir/file.txt': plain reason\n"
 
 
+_STOP_AT_COLLISION = ("--stop-on-error", "--overwrite", "error")
+
+
 def test_abort_notice_escapes_the_error_message(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The abort path prints the exception itself, not a report line.
 
-    ``NameCollisionError``'s message embeds the already-written path, which is built
-    from the member name — the same spoof class as the log path, reached through a
-    different print site. Uses the Windows-legal spoof so the print site is covered on
-    every platform; the ANSI variant below is the real erase-and-rewrite sequence.
+    The message of a collision under ``--overwrite error`` embeds the already-written
+    path, which is built from the member name — the same spoof class as the log path,
+    reached through a different print site. Uses the Windows-legal spoof so the print
+    site is covered on every platform; the ANSI variant below is the real
+    erase-and-rewrite sequence.
     """
     archive = _zip(
         tmp_path / "c.zip", {_SPOOF_PORTABLE: b"A", _SPOOF_PORTABLE.upper(): b"B"}
     )
     dest = tmp_path / "out"
-    main(["x", str(archive), "-d", str(dest), "--abort-on", "name-collision"])
+    main(["x", str(archive), "-d", str(dest), *_STOP_AT_COLLISION])
     err = capsys.readouterr().err
-    assert "Name collision" in err
+    assert "Destination already exists" in err
     assert " " not in err
     assert "\\u2028" in err
 
@@ -4699,21 +4604,18 @@ def test_abort_notice_escapes_an_ansi_spoof(
 ) -> None:
     """The real spoof through the abort print site.
 
-    STANDARD writes the control bytes as %XX, so the path in the notice is
-    already safe; the member name it also carries is the stored one, raw bytes and
-    all. With the bytes escaped on disk the member is written on Windows too, so this
-    runs on every platform.
+    STANDARD writes the control bytes as %XX, so the path and the member name in the
+    notice both hold that spelling, never the raw bytes. The member is written on
+    Windows too, so this runs on every platform.
     """
     archive = _zip(tmp_path / "c.zip", {_SPOOF_ANSI: b"A", _SPOOF_ANSI.upper(): b"B"})
     dest = tmp_path / "out"
-    main(
-        ["x", str(archive), "-d", str(dest), "--abort-on", "name-collision", *_REWRITE]
-    )
+    main(["x", str(archive), "-d", str(dest), *_STOP_AT_COLLISION, *_REWRITE])
     err = capsys.readouterr().err
-    assert "Name collision" in err
+    assert "Destination already exists" in err
     assert "\x1b" not in err
     assert "\r" not in err
-    assert "EV\\x1b[2KIL\\rSUCCESS.TXT" in err
+    assert "EV%1B[2KIL%0DSUCCESS.TXT" in err
 
 
 def test_test_verb_escapes_failure_detail(
@@ -4798,7 +4700,7 @@ def test_inject_default_list_skips_only_pre_verb_option_values() -> None:
 
 @pytest.mark.parametrize(
     "flag",
-    ["--abort-on", "--policy", "--overwrite", "-d", "--dest", "--exclude"],
+    ["--policy", "--overwrite", "-d", "--dest", "--exclude"],
 )
 def test_verb_option_before_verb_is_named_as_unrecognized(
     flag: str, capsys: pytest.CaptureFixture[str]

@@ -1253,6 +1253,9 @@ class _Restarts:
     def jumps(self, target: int) -> bool:
         return self.ahead
 
+    def remembers(self, target: int) -> bool:
+        return False
+
 
 @pytest.mark.parametrize("indexed", [True, False])
 def test_the_window_seeks_to_a_restart_point_and_otherwise_reads_through(
@@ -1830,8 +1833,11 @@ def test_a_deb_s_damaged_data_tar_records_its_salvage_once() -> None:
         (b"data.tar", _zeroed(tar.data, tar.offsets[4], BLOCKSIZE)),
     )
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
-    with open_archive(io.BytesIO(raw), config=with_salvage(config)) as reader:
+    with open_archive(
+        io.BytesIO(raw),
+        config=with_salvage(ArchiveyConfig()),
+        on_diagnostic=lambda d: seen.append(d.code),
+    ) as reader:
         files = [m for m in reader.members_report().members if m.is_file]
         listed = list(seen)
         assert listed.count(DiagnosticCode.ARCHIVE_REGION_SKIPPED) == 1

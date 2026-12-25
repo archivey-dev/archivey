@@ -97,9 +97,11 @@ def test_each_method_decodes(method: int) -> None:
             assert member.verified is Verification.CHECKSUM
         words = members["words.txt"]
         expected = (
-            CompressionAlgorithm.ARJ_FAST if method == 4 else CompressionAlgorithm.LZH
+            CompressionAlgorithm("arj_fast")
+            if method == 4
+            else CompressionAlgorithm("lzh")
         )
-        assert words.compression[0].algo is expected
+        assert words.compression[0].algo == expected
         # ARJ for Unix stores Unix times.
         assert words.modified is not None
         assert words.modified.tzinfo is not None
@@ -656,6 +658,29 @@ def test_a_missing_middle_volume(tmp_path: Path) -> None:
                     reader.read(member)
 
 
+@pytest.mark.parametrize(
+    ("last_start", "names"),
+    [(5, ["cut"]), (7, ["cut", "cut"])],
+    ids=["contiguous", "gap"],
+)
+def test_parts_after_a_missing_first_volume_join_only_where_they_meet(
+    last_start: int, names: list[str]
+) -> None:
+    """Without the first volume, a member's parts still join only where one ends and
+    the next starts: past another missing volume it is listed again."""
+    volumes = [
+        io.BytesIO(_volume(1, (b"cut", b"de", 0x0C, 3))),
+        io.BytesIO(_volume(3, (b"cut", b"hi", 0x08, last_start), last=True)),
+    ]
+    with open_archive(volumes, format="arj") as reader:
+        listed = reader.members_report().members
+        assert [member.name for member in listed] == names
+        for member in listed:
+            assert member.size is None
+            with pytest.raises(TruncatedError, match="is missing"):
+                reader.read(member)
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_any_volumes_of_a_set_read_what_they_hold(tmp_path: Path, seed: int) -> None:
     """A random set with random volumes missing: every member with all its parts there
@@ -913,10 +938,19 @@ def test_zero_padding_after_the_end_header_is_not_reported() -> None:
         assert not reader.diagnostics.retained
 
 
-def test_a_unix_special_header_cut_short_is_corruption() -> None:
+@pytest.mark.parametrize(
+    "extended",
+    [
+        pytest.param(b"U\x00" + bytes([0x45]) + b"ab", id="target"),
+        pytest.param(b"U\x00", id="no-kind"),
+        pytest.param(b"U", id="only-tag"),
+    ],
+)
+def test_a_unix_special_header_cut_short_is_corruption(extended: bytes) -> None:
     out = _header(b"test.arj", file_type=2)
-    # A symlink header that says its target is 5 bytes but holds 2.
-    out += _header(b"link", file_type=6, extended=(b"U\x00" + bytes([0x45]) + b"ab",))
+    # A symlink header that says its target is 5 bytes but holds 2, or that ends before
+    # it says so.
+    out += _header(b"link", file_type=6, extended=(extended,))
     out += b"\x60\xea\0\0"
     with pytest.raises(CorruptionError, match="cut short"):
         _read_all(io.BytesIO(out))

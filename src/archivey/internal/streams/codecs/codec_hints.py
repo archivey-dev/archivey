@@ -33,18 +33,21 @@ class CodecHint:
     """What archivey knows of one packaged codec.
 
     ``requirement`` is the library it cannot decode without, ``present`` whether that
-    library can be used here, and ``install_both`` the command that installs the package
-    and the library, for a listing where the package is missing. ``missing_speedups``
-    gives the absent libraries it would decode faster with. ``speedup_runs`` says whether
-    archivey-speedups can decode it, for a codec that takes that decoder in place of
-    ``requirement``'s library and so needs only one of the two. ``checks_content`` and
-    ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set
-    or not), so a listing runs none of its code. ``codec_name`` is the name messages
-    use, when not the codec's own.
+    library is installed and used here, and ``loads``, called when a stream opens and
+    not for a listing, whether it also imports: given ``isolated``, it leaves the import
+    to a decoder child where that is where it runs. ``install_both`` is the command that
+    installs the package and the library, for a listing where the package is missing.
+    ``missing_speedups`` gives the absent libraries it would decode faster with.
+    ``speedup_runs`` says whether archivey-speedups can decode it, for a codec that
+    takes that decoder in place of ``requirement``'s library and so needs only one of
+    the two. ``checks_content`` and ``checks_frames`` repeat the handler's
+    ``checks_content`` and ``frame_check`` (set or not), so a listing runs none of its
+    code. ``codec_name`` is the name messages use, when not the codec's own.
     """
 
     requirement: MissingComponent | None = None
     present: Callable[[], bool] | None = None
+    loads: Callable[[bool], bool] | None = None
     install_both: str | None = None
     missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]] | None = (
         None
@@ -67,6 +70,18 @@ LZ4_REQUIREMENT = MissingComponent(
 )
 
 
+# Both checks also run for a decoder child: a broken build then reads as absent, and lz4
+# keeps the GIL disabled.
+def _lz4_block_loads(isolated: bool) -> bool:
+    del isolated
+    return deps.lz4_block.load() is not None
+
+
+def _lz4_loads(isolated: bool) -> bool:
+    # A legacy stream decodes through ``lz4.block``. One package, warned about once.
+    return deps.lz4.load() is not None and _lz4_block_loads(isolated)
+
+
 def _brotli_kernel_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
     # Imported here: the kernels import the codecs package.
     from archivey.internal import kernels
@@ -77,7 +92,8 @@ def _brotli_kernel_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
 CODEC_HINTS: Mapping[Codec, CodecHint] = {
     Codec.LZ4: CodecHint(
         requirement=LZ4_REQUIREMENT,
-        present=lambda: deps.lz4_frame is not None and deps.lz4_block is not None,
+        present=lambda: deps.lz4.available(),
+        loads=_lz4_loads,
         install_both="pip install archivey-compressors lz4",
         checks_frames=True,
         skippable_frames=True,
@@ -85,13 +101,15 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
     ),
     Codec.LZ4_BLOCK: CodecHint(
         requirement=LZ4_REQUIREMENT,
-        present=lambda: deps.lz4_block is not None,
+        present=lambda: deps.lz4.available(),
+        loads=_lz4_block_loads,
         install_both="pip install archivey-compressors lz4",
         codec_name="lz4",
     ),
     Codec.MOZLZ4: CodecHint(
         requirement=LZ4_REQUIREMENT,
-        present=lambda: deps.lz4_block is not None,
+        present=lambda: deps.lz4.available(),
+        loads=_lz4_block_loads,
         install_both="pip install archivey-compressors lz4",
         codec_name="mozlz4",
     ),
@@ -100,6 +118,7 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
             OptionalLibrary.BROTLI, "pip install archivey[recommended]", ("brotli",)
         ),
         present=lambda: deps.brotli.available(),
+        loads=lambda isolated: isolated or deps.brotli.load() is not None,
         speedup_runs=_brotli_kernel_runs,
         install_both="pip install archivey-compressors brotli",
         codec_name="brotli",

@@ -43,7 +43,7 @@ rules](#sparse-rules). Rows also promised in the
 public docs (`docs/formats.md`, TAR; the `DiagnosticCode` reference) change only
 together with them. Anything else on this page describes how the reader behaves today
 and may change. Behaviour every reader shares (how a listing that ends in an error
-delivers its members, listing limits, path safety, `OnError`, which member a hard link
+delivers its members, listing limits, path safety, `OnProblem`, which member a hard link
 names and how it is extracted, concurrent reads) is not repeated here. "Both modes"
 means random access and a streaming pass, from a file or a pipe. The rows describe the
 default listing, except the one on salvage mode.
@@ -388,14 +388,17 @@ promise. What salvage mode does in every format is in `archive-reading`.
 6. Each range with no header in it is reported once, with `ARCHIVE_REGION_SKIPPED`.
 7. A compressed tar is searched in its decoded bytes. Where the compressed stream itself
    is damaged, the walk goes on in the next part of it that decodes, for the compressors
-   that salvage mode can restart (bzip2 and xz; [`single-file.md`](single-file.md)
-   §2.2). For any other compressor the walk ends there.
-8. When the stream shows how many bytes were lost, the walk goes on at the place where
-   it expects the next header, and searches by rule 2 when there is none. The member's
-   report then has `method="stream_segment"`, or `"header_search"` after a search.
-9. When it does not, a header can start at any byte. Every byte is tried, and only a
+   that salvage mode can restart: gzip, lzip, zstd, LZ4, bzip2 and xz. For any other
+   compressor the walk ends there. What such a part is, and when its place counts as
+   known, is on [`salvage-segments.md`](../topics/salvage-segments.md).
+8. When the place of the next header is known or confirmed, the walk goes on there, and
+   searches by rule 2 when there is none. The member's report then has
+   `method="stream_segment"`, or `"header_search"` after a search.
+9. When it is not, a header can start at any byte. Every byte is tried, and only a
    header with the `ustar` magic is taken; from there the walk goes in steps of 512
-   bytes again. The report has `decoded_offset_known=False`.
+   bytes again. The report has `decoded_offset_known=False`. gzip, lzip, zstd and LZ4
+   can give a wrong number of bytes before their check fails, so there every byte is
+   tried at any damage.
 10. A PAX `x` header or a GNU long name that such a gap separates from its member is
     dropped, and the member lists by its own header.
 

@@ -66,9 +66,10 @@ def _damage(data: bytes, at: float) -> bytes:
 
 
 def _zstd(data: bytes) -> bytes:
-    if deps.zstd is None:
+    zstd = deps.zstd.load()
+    if zstd is None:
         pytest.skip("no zstd module")
-    return deps.zstd.compress(data)
+    return zstd.compress(data)
 
 
 CODECS: dict[str, tuple[Codec, Callable[[bytes], bytes]]] = {
@@ -840,7 +841,7 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
     """A damaged frame, its codec, the bytes before the damage, and the content."""
     kind, _, variant = name.partition(" ")
     if kind == "zstd":
-        zstd = deps.zstd
+        zstd = deps.zstd.load()
         if zstd is None:
             pytest.skip("no zstd module")
         block = 128 << 10
@@ -915,7 +916,7 @@ def test_an_intact_frame_block_before_the_damage_reads_whole(
             ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
         ),
     )
-    compress = deps.zstd.compress if codec is Codec.ZSTD else _lz4_frame
+    compress = _zstd if codec is Codec.ZSTD else _lz4_frame
     first = compress(b"first" * 1000) + b"\x50\x2a\x4d\x18\x03\0\0\0abc"
     for ahead, before in ((b"", b""), (first, b"first" * 1000)):
         content = before + data[:whole]

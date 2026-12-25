@@ -186,7 +186,34 @@ class WholeUnitSegments(ABC):
         memo: dict[str, Any],
     ) -> int | None:
         """Never known: a size the failed unit stores is a field no check covers
-        (design §4 of ``openspec/changes/salvage-stream-segments``)."""
+        (design §4 of
+        ``openspec/changes/archive/2026-12-23-salvage-stream-segments``)."""
+        return None
+
+    def decoded_hint(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int,
+        found_start: int,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """The failed unit's decoded start and the sizes of the lost units, added up
+        (:meth:`stored_sizes`)."""
+        at, decoded = failed_byte, failed_decoded
+        while at < found_start:
+            sizes = self.stored_sizes(read_at, at)
+            if sizes is None:
+                return None
+            at += sizes[0]
+            decoded += sizes[1]
+        return decoded if at == found_start else None
+
+    def stored_sizes(
+        self, read_at: Callable[[int, int], bytes], start: int
+    ) -> tuple[int, int] | None:
+        """The compressed (above 0) and decoded sizes the unit at ``start`` states,
+        read without decoding it; ``None`` when it does not state both."""
         return None
 
     def segment_flags(

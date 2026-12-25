@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import inspect
 import io
 import os
 import re
@@ -21,12 +22,19 @@ import pytest
 
 from archivey import (
     ArchiveFormat,
+    ArchiveyUsageError,
     ContainerFormat,
+    FormatPolicy,
     StreamFormat,
     detect_format,
     format_availability,
 )
-from archivey.internal.format_table import CORE_CODECS, HINTED_FORMATS, HandlerEntry
+from archivey.internal.format_table import (
+    CORE_CODECS,
+    HINTED_FORMATS,
+    HandlerEntry,
+    packaged_methods,
+)
 from archivey.internal.manifest import read_manifest
 from archivey.types import CompressionAlgorithm
 from tests.conftest import has_package
@@ -71,7 +79,7 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     the copy has to be right. ``speedup_codecs`` and ``optional_codecs`` are
     archivey's alone, and so are ``probe``, a check of its own that stands in for a
     signature, the search behind a stub, which archivey runs itself, what it says of
-    a replacement reader, a trailer, and which methods one method decodes too."""
+    a replacement reader, a trailer, and the methods it decodes itself."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
@@ -90,6 +98,7 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
             refused_for_replacement=None,
             trailers=(),
             also_decodes=(),
+            methods=(),
         )
         for hint in HINTED_FORMATS
         if hint.handler == name
@@ -278,6 +287,71 @@ def test_a_moved_constant_works_and_warns(
         package = "archivey-package-formats"
     assert package in str(warning.message)
     assert warning.filename == __file__
+
+
+def _moved_methods() -> dict[str, CompressionAlgorithm]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        constants = dict(CompressionAlgorithm.__members__)
+    return {
+        name: method
+        for name, method in constants.items()
+        if method in _PACKAGED_METHODS
+    }
+
+
+_PACKAGED_METHODS = packaged_methods()
+
+
+def _packages_of_methods() -> dict[CompressionAlgorithm, set[str]]:
+    """The package that decodes each method, from the format table."""
+    packages: dict[CompressionAlgorithm, set[str]] = {}
+    for codec in CORE_CODECS:
+        if codec.package and codec.method in _PACKAGED_METHODS:
+            packages.setdefault(codec.method, set()).add(codec.package)
+    for entry in HINTED_FORMATS:
+        for method in entry.methods:
+            packages.setdefault(method, set()).add(str(entry.handler))
+    return packages
+
+
+def test_a_moved_method_works_and_warns() -> None:
+    """The methods only a package decodes: their constants warn, and name the package."""
+    moved = _moved_methods()
+    assert set(moved.values()) == _PACKAGED_METHODS
+    packages = _packages_of_methods()
+    for constant, method in moved.items():
+        with pytest.warns(DeprecationWarning) as caught:
+            assert getattr(CompressionAlgorithm, constant) == method
+        [warning] = caught
+        assert f'Use CompressionAlgorithm("{method.value}")' in str(warning.message)
+        package = re.search(r"package (archivey-[a-z-]+)", str(warning.message))
+        assert package is not None and {package[1]} == packages[method]
+        assert warning.filename == __file__
+
+
+def test_the_class_names_the_package_of_each_method() -> None:
+    doc = inspect.getdoc(CompressionAlgorithm) or ""
+    listed = {
+        CompressionAlgorithm(name): {package}
+        for names, package in re.findall(r"([^()]*)\(``(archivey-[a-z-]+)``\)", doc)
+        for name in re.findall(r'``"([a-z0-9_]+)"``', names)
+    }
+    assert listed == _packages_of_methods()
+
+
+@pytest.mark.parametrize("method", sorted(m.value for m in _PACKAGED_METHODS))
+def test_a_packages_method_can_be_turned_off_on_every_install(method: str) -> None:
+    """``exclude=`` takes the name whether its package is there or not, so a policy
+    reads the same everywhere, and a misspelt one still says what was meant."""
+    listed = CompressionAlgorithm(method)
+    policy = FormatPolicy(exclude={listed})
+    assert policy.allows(ArchiveFormat.ZIP)
+    assert policy._codec_refusal(listed) is not None
+    with pytest.raises(ArchiveyUsageError, match=f"did you mean.*'{method}'"):
+        FormatPolicy(exclude={CompressionAlgorithm(method.upper())}).allows(
+            ArchiveFormat.ZIP
+        )
 
 
 def test_a_moved_name_is_a_plugins_name() -> None:

@@ -329,9 +329,7 @@ def test_a_hardlink_placed_by_the_orphan_pass_rechecks(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("streaming", [False, True])
-def test_abort_on_blocked_member_stops_on_a_revised_link(
-    tmp_path: Path, streaming: bool
-) -> None:
+def test_stop_stops_on_a_revised_link(tmp_path: Path, streaming: bool) -> None:
     with pytest.raises(FilterRejectionError, match="escapes"):
         _extract(
             tmp_path,

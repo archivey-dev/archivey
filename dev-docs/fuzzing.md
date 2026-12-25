@@ -51,5 +51,10 @@ the liblzma branch filters directly. The TAR target recomputes header checksums 
 parsing. 7z, RAR and ISO open targets read a few member payloads, and the ZIP target
 also opens the same bytes as a pipe.
 
+`salvage_bzip2`, `salvage_xz`, `salvage_gzip`, `salvage_lzip`, `salvage_zstd` and
+`salvage_lz4` read a damaged stream of several units with salvage off and on, as a
+single file and as a TAR. They fail when salvage changes a member the default listing
+gives.
+
 On a crash the harness writes the input under `artifacts/atheris/` and prints a one-line
 repro command.

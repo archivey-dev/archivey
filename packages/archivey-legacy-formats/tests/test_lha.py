@@ -11,6 +11,7 @@ import struct
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from archivey_legacy_formats import LHA, lha
@@ -31,6 +32,7 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, FormatPolicy
 from archivey.cost import ListingCost
+from archivey.formats import ReaderContext
 from archivey.internal import hint_checks
 from archivey.internal.sfx import PeekSource
 from archivey.types import (
@@ -100,9 +102,9 @@ def test_every_method_and_level_reads(method: str, level: int) -> None:
             expected = (
                 CompressionAlgorithm.STORED
                 if method == "-lh0-"
-                else CompressionAlgorithm.LZH
+                else CompressionAlgorithm("lzh")
             )
-            assert algo is expected
+            assert algo == expected
         assert read == FILES
         assert not reader.diagnostics.retained
 
@@ -440,6 +442,31 @@ def test_the_crc_covers_the_whole_wrapper(method: str) -> None:
             reader.read(member)
 
 
+@pytest.mark.parametrize("method", ["-lh0-", "-lh5-"])
+@pytest.mark.parametrize("read_size", [-1, 0, 7])
+def test_the_crc_covers_a_wrapper_with_two_empty_forks(
+    method: str, read_size: int
+) -> None:
+    # The member reads as no bytes, and the 128-byte header is still checked.
+    wrapped = _macbinary(data=b"")
+    for crc, error in ((crc16(wrapped), None), (crc16(wrapped) ^ 1, CorruptionError)):
+        raw = archive([_mac_member(wrapped, method=method, crc=crc)])
+        with open_archive(io.BytesIO(raw)) as reader:
+            (member,) = reader.members()
+            assert member.size == 0
+            assert "lha.mac_type" in member.extra
+            if error is None:
+                assert reader.read(member) == b""
+                assert member.verified is Verification.CHECKSUM
+            else:
+                with (
+                    pytest.raises(error, match="crc16"),
+                    reader.open(member) as stream,
+                ):
+                    stream.read(read_size)
+                    stream.read()
+
+
 def _one_literal_block(method: str) -> bytes:
     """One block of 65 535 commands that each write ``A``, with every table a single
     symbol coded with no bits: a few bytes that decode to 64 KiB, then end."""
@@ -494,12 +521,26 @@ def test_the_macbinary_probe_decodes_only_the_header(
     assert decoded.count(0) == 3
 
 
+def _unused(*args: Any) -> Any:
+    raise AssertionError("not used by a member stream")
+
+
 def _cut_stream(cut: int) -> io.RawIOBase:
     wrapped = _macbinary()
     locator = lha._Location(
         0, len(wrapped), "-lh0-", crc16(wrapped), len(wrapped), len(_HELLO)
     )
-    return lha._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator)
+    context = ReaderContext(
+        encoding=None,
+        archive_name="t",
+        config=ArchiveyConfig(),
+        decompress=_unused,
+        report=_unused,
+        link_target_unavailable=_unused,
+        hold=_unused,
+        charge_metadata=_unused,
+    )
+    return lha._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator, context)
 
 
 @pytest.mark.parametrize(
@@ -547,6 +588,33 @@ def test_the_dropped_fork_honours_the_reader_ratio_limit(os_id: bytes) -> None:
         (member,) = reader.members()
         with pytest.raises(archivey.ResourceLimitError, match="max_ratio"):
             reader.read(member)
+
+
+@pytest.mark.parametrize("method", ["-lh0-", "-lh5-"])
+def test_the_dropped_bytes_draw_the_decoded_byte_budget(method: str) -> None:
+    """The wrapper's header, which the listing decodes too, and the other fork count
+    toward the nest's cap as the returned fork does."""
+    wrapped = _macbinary(data=b"0123456789", resource=b"A" * 10_000)
+    raw = archive([_mac_member(wrapped, method=method)])
+
+    def config(cap: int) -> ArchiveyConfig:
+        return ArchiveyConfig(
+            decoder_limits=archivey.config.DecoderLimits(max_nest_decoded_bytes=cap)
+        )
+
+    with open_archive(io.BytesIO(raw), config=config(len(wrapped) + 128)) as reader:
+        assert reader.read("hello.txt") == b"0123456789"
+    match = "max_nest_decoded_bytes"
+    with (
+        open_archive(io.BytesIO(raw), config=config(len(wrapped) + 127)) as reader,
+        pytest.raises(archivey.ResourceLimitError, match=match),
+    ):
+        reader.read("hello.txt")
+    with (
+        pytest.raises(archivey.ResourceLimitError, match=match),
+        open_archive(io.BytesIO(raw), config=config(127)) as reader,
+    ):
+        reader.members()
 
 
 def test_an_amiga_directory_is_an_empty_nameless_member() -> None:
@@ -597,6 +665,19 @@ def test_an_amiga_note_follows_the_name() -> None:
     assert (got.name, got.comment) == ("file", "a note")
 
 
+@pytest.mark.parametrize(
+    ("name", "comment"),
+    [(b"file\0", "a record"), (b"file\0a note", "a note"), (b"file", "a record")],
+)
+def test_a_nul_that_only_ends_the_name_keeps_the_comment_record(
+    name: bytes, comment: str
+) -> None:
+    member = Member(name, b"x", method="-lh0-", level=1, comment=b"a record")
+    with _open(archive([member])) as reader:
+        (got,) = reader.members()
+    assert (got.name, got.comment) == ("file", comment)
+
+
 def test_a_symlink_without_a_target() -> None:
     member = Member(b"link", method="-lhd-", level=2, mode=0o120777)
     with _open(archive([member])) as reader:
@@ -631,7 +712,9 @@ def test_a_cp932_symlink_keeps_its_stored_name() -> None:
     # The second byte of ポ is 0x7C, so the bytes cannot be cut where the name was.
     stored = "ポ|t".encode("cp932")
     member = Member(stored, method="-lhd-", level=2, mode=0o120777)
-    with _open(archive([member]), encoding="cp932") as reader:
+    with _open(
+        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
+    ) as reader:
         (got,) = reader.members()
     assert (got.name, got.link_target) == ("ポ", "t")
     assert got.raw_name == stored
@@ -676,7 +759,9 @@ def test_an_invalid_dos_time_is_reported() -> None:
 
 def test_a_name_decodes_with_encoding() -> None:
     member = Member("表.txt".encode("cp932"), b"x", method="-lh0-", level=1)
-    with _open(archive([member]), encoding="cp932") as reader:
+    with _open(
+        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
+    ) as reader:
         assert [m.name for m in reader.members()] == ["表.txt"]
 
 
@@ -920,7 +1005,7 @@ def test_data_after_the_end_byte_is_reported() -> None:
 
 @pytest.mark.parametrize(
     ("method", "algo"),
-    [("-lh2-", CompressionAlgorithm.LZH), ("-pm1-", CompressionAlgorithm.UNKNOWN)],
+    [("-lh2-", CompressionAlgorithm("lzh")), ("-pm1-", CompressionAlgorithm.UNKNOWN)],
 )
 def test_an_unknown_method_lists_but_does_not_read(
     method: str, algo: CompressionAlgorithm
@@ -928,7 +1013,7 @@ def test_an_unknown_method_lists_but_does_not_read(
     member = Member(b"f", b"x", method=method, stored=b"\0" * 4)
     with _open(archive([member])) as reader:
         (got,) = reader.members()
-        assert got.compression[0].algo is algo
+        assert got.compression[0].algo == algo
         with pytest.raises(UnsupportedFeatureError, match=method):
             reader.read(got)
 

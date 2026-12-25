@@ -492,9 +492,7 @@ def test_tar_zst_probe_caps_the_window(
         windows.append(opts.get(zstd.DecompressionParameter.window_log_max, 0))
         return real(*args, **kwargs)
 
-    from archivey.internal.streams.codecs import deps
-
-    monkeypatch.setattr(deps.zstd, "ZstdDecompressor", spy)
+    monkeypatch.setattr(zstd, "ZstdDecompressor", spy)
     info = detect_format(io.BytesIO(written))
     want = _tar_of(StreamFormat.ZSTD) if expected else ArchiveFormat.ZST
     assert info.format == want

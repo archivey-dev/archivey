@@ -6,7 +6,6 @@ import io
 import os
 import stat
 import sys
-import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -83,11 +82,7 @@ def outer_format(
         )
     # Every content probe runs, as open_stream's detection does for cat --outer: the
     # flag says the source is a compressed stream, so a probe only says which codec.
-    # The caller's config already warned about any deprecated field it sets; the
-    # copy passes it on and must not warn again (the CLI is single-threaded).
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        probing = replace(config or DEFAULT_ARCHIVEY_CONFIG, always_probe_content=True)
+    probing = replace(config or DEFAULT_ARCHIVEY_CONFIG, always_probe_content=True)
     fmt = detect_format(source, config=probing).format
     if fmt.outer_stream is None:
         raise no_compression_layer(shown, fmt, verb=verb)

@@ -35,8 +35,8 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Packages | Core recognises every file on this page, and names the package to install when it is missing. LZ4, mozlz4, Brotli, lzop, bzip3 and Snappy are read by `archivey-compressors`, `.Z` by `archivey-legacy-formats` and pbzx by `archivey-package-formats`, all in `[recommended]` ([`plugin-packages.md`](../topics/plugin-packages.md)) |
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
-| Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). Members found after damage in salvage mode: the open change [`salvage-stream-segments`](../../openspec/changes/salvage-stream-segments/specs/format-single-file-compressors/spec.md) |
-| Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) · `encoding=` (`ENCODING_ARGUMENT_UNUSED`) |
+| Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). |
+| Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 
 **Five things a reader might expect and will not find.** `member.size` is `None` for most
 codecs: only xz and lzip (from their index, on a seekable source) and an LZMA Alone header
@@ -61,22 +61,22 @@ zlib, bzip2, xz, lzip, LZMA Alone, zstd, LZ4, Brotli, `.Z`, lzop, mozlz4, bzip3,
 pbzx, uuencode and base64. The contract is these rows and the exact rules a row links to
 by name: [Member name rules](#member-name-rules), [Compression
 rules](#compression-rules), [Size rules](#size-rules), [Rules for bytes after the
-data](#rules-for-bytes-after-the-data), [Snappy rules](#snappy-rules) and [pbzx
-rules](#pbzx-rules). bzip3 has rows of its own on [its page](bzip3.md#guarantees), and
-so have [uuencode and base64](uu-base64.md#guarantees). A link to a section for its
-reasoning does not make that section binding, so the rest of this page describes how the
-reader behaves today and may change. Rows also promised in the public docs
-(`docs/formats.md`, Single-file compressors) change only together with that page.
-Behaviour shared with other readers and streams (the reader API, detection, seeking and
-its costs, when a cut or damaged stream raises, digests checked while reading, decoder
-memory, where native decoders run, what `member_state_final` says while a size is
-missing, a missing package) is not repeated here.
+data](#rules-for-bytes-after-the-data), [Segment rules](#segment-rules), [Snappy
+rules](#snappy-rules) and [pbzx rules](#pbzx-rules). bzip3 has rows of its own on [its
+page](bzip3.md#guarantees), and so have [uuencode and base64](uu-base64.md#guarantees).
+A link to a section for its reasoning does not make that section binding, so the rest of
+this page describes how the reader behaves today and may change. Rows also promised in
+the public docs (`docs/formats.md`, Single-file compressors) change only together with
+that page. Behaviour shared with other readers and streams (the reader API, detection,
+seeking and its costs, when a cut or damaged stream raises, digests checked while
+reading, decoder memory, where native decoders run, what `member_state_final` says while
+a size is missing, a missing package) is not repeated here.
 
 **The one member**
 
 | Guarantee | Why |
 | --- | --- |
-| The source lists as exactly one member, a `FILE`, with `INDEXED` listing and `DIRECT` access. Salvage mode is the exception: it can list more parts of a damaged stream (§2.2) | Callers handle a `.gz` and a `.zip` with the same code, and learn from the receipt that listing costs nothing here (DR-10) |
+| The source lists as exactly one member, a `FILE`, with `INDEXED` listing and `DIRECT` access. Salvage mode is the exception: it can list more parts of a damaged stream, and its listing has to decode, by [Segment rules](#segment-rules) | Callers handle a `.gz` and a `.zip` with the same code, and learn from the receipt that listing costs nothing here (DR-10) |
 | The member's name comes from the source's filename, never from a name stored in the stream. [Member name rules](#member-name-rules) has every case | It is the name the caller chose, it exists for every codec, and it is not bytes an attacker picked (§6) |
 | `compression` is the one method the stream decodes with, by [Compression rules](#compression-rules). It is `()` for uuencode, base64 and a plugin codec with no method of its own. A file inside the file names only its own layer, and the members of a `.tar.gz` do not name the gzip around them | A caller can sort members by method without a special case for single files. `UNKNOWN` would be wrong for `()`: it means a method archivey cannot decode |
 | Each of these formats can be read forward from a pipe | Compressed files often arrive as a stream, and none of the formats needs its end first |
@@ -202,6 +202,33 @@ container's own rules hold.
    `CorruptionError`.
 8. A `.Z` file has no end marker: bytes after its data decode as more data.
 
+### Segment rules
+
+These rules are part of the guarantee about the one member: each numbered rule is a
+promise. They hold in salvage mode only, for gzip, lzip, zstd, LZ4, bzip2 and xz. What a
+segment is, and what holds for its offsets and limits, is on
+[`salvage-segments.md`](../topics/salvage-segments.md).
+
+1. The default member comes first and does not change: the same name, fields and bytes,
+   and the same error where its decode stops. The listing ends in that error.
+2. Each later segment is one `FILE` member after it, named after the default member with
+   the segment's number: `data.txt.segment-0002` is the first. The number has at least
+   four digits.
+3. Such a member carries `MEMBER_NAME_UNKNOWN` with `method="content"` and the number in
+   `segment`. It has no `modified`, and a name or time in a later gzip member's header
+   is not used.
+4. Its `size` is given when the stream's structure gives the size of each of its own
+   units, and is `None` otherwise. A size that the failed unit stores is never used.
+5. Its `verifiable` is `CHECKSUM` when each of its units carries a check of its data,
+   `LENGTH` when each stores its size without one, and `UNLOCKED` otherwise.
+6. When the first unit is damaged and the codec's magic is intact, the default member is
+   listed with no bytes and raises when it is read. When the magic is lost too, there is
+   no default member.
+7. The default member is listed before anything more is decoded, and the stream is
+   decoded up to the next damage only when the next member is asked for.
+8. `cost.listing_cost` is `REQUIRES_DECOMPRESSION` in salvage mode, on an intact stream
+   too: only decoding the stream shows whether there is a second member.
+
 ### Snappy rules
 
 What `.sz` files promise beyond the rows above. Each numbered rule is a promise. Snappy
@@ -316,12 +343,12 @@ refuses raises `ResourceLimitError`, which detection reads as "can't tell", not 
 this format": it records `content_probe` as `CAPABILITY_UNAVAILABLE` and reports
 `DETECTION_DECODER_LIMITED`. The shared machinery around the probes (the sample size,
 the whole-source re-check, the decode allowance, and the `format_unconfirmed` stamp on a
-probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.4 and §4.1.
+probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.6 and §4.1.
 
 Every match is then offered to the **inner-TAR probe** (`_probe_inner_tar`; its bounds are
 on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound is sized for
 bzip2, which emits no output until a whole block of up to 900 kB has been read. A pre-POSIX
-tar has no `ustar`, so a v7 tar inside gzip is reported as `GZ` even when named `.tar.gz`
+tar has no `ustar`, and its first header is recognised by its checksum instead
 ([`tar.md`](tar.md) §2.1).
 
 The extension is the last resort (`GUESS`): `.gz`, `.zz`, `.bz2`, `.xz`, `.lz`, `.lzma`,
@@ -524,9 +551,8 @@ target when it is a resume point, or the nearest resume point and how far before
 target it is. For the DEFLATE family and bzip2 it also names `rapidgzip`, and suggests
 installing it only when it is absent.
 
-**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2; the
-deprecated `use_indexed_bzip2` decides bzip2 alone while it is set) is an
-`AcceleratorMode`. `OFF` never uses `rapidgzip`; `ON` always does, and raises
+**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2) is
+an `AcceleratorMode`. `OFF` never uses `rapidgzip`; `ON` always does, and raises
 `PackageNotInstalledError` without it and `StreamNotSeekableError` on a source that
 cannot seek; `AUTO` uses it only when seeking was declared (`seekable_members=True`,
 `open_stream(seekable=True)`) and it is installed. For the DEFLATE family `AUTO` adds
@@ -696,7 +722,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A backward seek is slow, and the log says so | **format** | Decoding restarts from the start (no resume point before the target), or from a resume point that is still at least 1 MiB behind the previous position (§2.3). Use `stream_members()` or read forward once; for gzip and bzip2, `rapidgzip`; for xz and lzip, smaller blocks or members |
 | A second `open()` of the member of a pipe raises `StreamNotSeekableError` | **format** | The one pass is spent; buffer the source to re-read it |
 | A file that is not the claimed codec fails at `open_archive`, a damaged one only at the read | **archivey** | Open decodes one byte (§2.2) |
-| `password=` or `encoding=` is accepted and has no effect | **archivey** | Shared behaviour for formats without encryption or stored names |
+| `password=` is accepted and has no effect | **archivey** | Shared behaviour for formats without encryption |
 
 ## 6. Decisions
 
@@ -768,7 +794,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 - Pages and specs:
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
   [`seeking.md`](../topics/seeking.md) ·
-  [`format-detection`](../../openspec/specs/format-detection/spec.md)
+  [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
   (codec descriptors, accelerators, probes) · `internal/streams/decompressor_stream.py`
   (the engine and seek table) · `internal/streams/archive_stream.py` (translation, rewind

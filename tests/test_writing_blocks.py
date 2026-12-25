@@ -25,7 +25,9 @@ FORMATS = [
     "xz",
     pytest.param(
         "zst",
-        marks=pytest.mark.skipif(deps.zstd is None, reason="zstd is not installed"),
+        marks=pytest.mark.skipif(
+            not deps.zstd.available(), reason="zstd is not installed"
+        ),
     ),
 ]
 _RANDOM = random.Random(0)
@@ -50,7 +52,7 @@ def _whole(packed: bytes, fmt: str) -> bytes:
         return bz2.decompress(packed)
     if fmt == "xz":
         return lzma.decompress(packed)
-    return deps.zstd.decompress(packed)
+    return deps.zstd.load().decompress(packed)
 
 
 @pytest.mark.parametrize("block_size", [4096, 65_280, 65_281, 300_000, 5_000_000])

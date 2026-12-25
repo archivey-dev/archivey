@@ -40,7 +40,9 @@ from archivey.writing import ArchiveWriter, create_archive, create_stream
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-needs_zstd = pytest.mark.skipif(deps.zstd is None, reason="zstd is not installed")
+needs_zstd = pytest.mark.skipif(
+    not deps.zstd.available(), reason="zstd is not installed"
+)
 #: GNU tar on Linux, bsdtar on Windows and macOS.
 TAR = shutil.which("tar")
 GNU_TAR = (
@@ -72,7 +74,7 @@ def _decompress(data: bytes, fmt: str) -> bytes:
     if fmt.endswith("xz"):
         return lzma.decompress(data)
     if fmt.endswith("zst"):
-        return deps.zstd.decompress(data)
+        return deps.zstd.load().decompress(data)
     return data
 
 

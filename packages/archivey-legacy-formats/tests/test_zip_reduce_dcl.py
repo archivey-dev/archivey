@@ -135,9 +135,9 @@ def test_members_decode_from_a_file(legacy_zip: tuple[Path, dict]) -> None:
             seen[member.name] = stream.read()
             algo = member.compression[0].algo
             if member.name.startswith("reduce-"):
-                assert algo is CompressionAlgorithm.REDUCE
+                assert algo == CompressionAlgorithm("reduce")
             else:
-                assert algo is CompressionAlgorithm.DCL_IMPLODE
+                assert algo == CompressionAlgorithm("dcl_implode")
     assert seen == expected
 
 

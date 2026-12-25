@@ -39,15 +39,15 @@ _ZIP_MASK_STRONG_ENCRYPTION = 0x40
 # than raising, matching the open-ended CompressionAlgorithm contract.
 _ZIP_COMPRESSION_ALGOS: dict[int, CompressionAlgorithm] = {
     0: CompressionAlgorithm.STORED,
-    1: CompressionAlgorithm.SHRINK,
-    2: CompressionAlgorithm.REDUCE,
-    3: CompressionAlgorithm.REDUCE,
-    4: CompressionAlgorithm.REDUCE,
-    5: CompressionAlgorithm.REDUCE,
-    6: CompressionAlgorithm.IMPLODE,
+    1: CompressionAlgorithm("shrink"),
+    2: CompressionAlgorithm("reduce"),
+    3: CompressionAlgorithm("reduce"),
+    4: CompressionAlgorithm("reduce"),
+    5: CompressionAlgorithm("reduce"),
+    6: CompressionAlgorithm("implode"),
     8: CompressionAlgorithm.DEFLATE,
     9: CompressionAlgorithm.DEFLATE64,
-    10: CompressionAlgorithm.DCL_IMPLODE,
+    10: CompressionAlgorithm("dcl_implode"),
     12: CompressionAlgorithm.BZIP2,
     14: CompressionAlgorithm.LZMA,
     # 20: Zstandard's id in APPNOTE 6.3.7, deprecated for 93 in 6.3.8; same data.

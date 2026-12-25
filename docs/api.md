@@ -6,11 +6,9 @@ links to the page that explains it, where there is one.
 
 The most used names come straight from `archivey`: `open_archive`, the reader, member, format
 and policy types, and the errors you are most likely to catch. Every other name comes from its
-submodule, such as `from archivey.config import DecoderLimits`. Until 0.6.0, 67 of those names
-also came from `archivey`. For 65 of them that spelling still works in the 0.6 releases, with a
-`DeprecationWarning` that names the new import. The other two, the experimental
-`PluginContainer` and `PluginStream`, are gone: a plugin's format is a `ContainerFormat` or a
-`StreamFormat` too.
+submodule, such as `from archivey.config import DecoderLimits`. Code that
+imports such a name from `archivey` itself, which 0.6 still allowed with a warning, needs the
+submodule's name instead.
 
 ## Opening
 
@@ -68,20 +66,9 @@ name](opening.md#members-with-the-same-name).
 ::: archivey.types.EXTRA_SIZE_MOD_2_32
 ::: archivey.types.EXTRA_SPECIAL_FILE_TYPE
 ::: archivey.types.EXTRA_RAR_EXTRACT_VERSION
-::: archivey.types.ArExtra
-::: archivey.types.ArjExtra
-::: archivey.types.CpioExtra
-::: archivey.types.DebExtra
-::: archivey.types.DmgExtra
 ::: archivey.types.GzipExtra
-::: archivey.types.IsoExtra
-::: archivey.types.LhaExtra
-::: archivey.types.LzopExtra
-::: archivey.types.MakeselfExtra
 ::: archivey.types.RarExtra
-::: archivey.types.RpmExtra
 ::: archivey.types.SevenZExtra
-::: archivey.types.SquashfsExtra
 ::: archivey.types.TarExtra
 ::: archivey.types.UuExtra
 ::: archivey.types.ZipExtra
@@ -98,6 +85,18 @@ See [Format](opening.md#format).
 ::: archivey.types.CompressionAlgorithm
 ::: archivey.types.CreateSystem
 
+## Format packages
+
+Each package has a constant for every format it reads, and a class with the keys that format adds to
+`ArchiveMember.extra` or `ArchiveInfo.extra`. They import from the package, which `[recommended]`
+installs. See [Formats and extras](formats.md).
+
+::: archivey_compressors
+::: archivey_disk_images
+::: archivey_dmg
+::: archivey_legacy_formats
+::: archivey_package_formats
+
 ## Extraction
 
 See [Extracting](extracting.md).
@@ -110,9 +109,6 @@ See [Extracting](extracting.md).
 ::: archivey.ExtractionPolicy
 ::: archivey.types.OverwritePolicy
 ::: archivey.OnProblem
-::: archivey.types.OnError
-::: archivey.types.AbortOn
-::: archivey.types.OnBlocked
 ::: archivey.types.MemberFilter
 ::: archivey.paths.sanitize_names
 
@@ -178,8 +174,6 @@ has a subclass, `ResourceUnavailableError`, listed after it.
 ::: archivey.exceptions.SourceChangedError
 ::: archivey.exceptions.ExtractionError
 ::: archivey.exceptions.FilterRejectionError
-::: archivey.exceptions.NameCollisionError
-::: archivey.exceptions.NameRewrittenError
 
 ::: archivey.ResourceLimitError
 ::: archivey.exceptions.ResourceUnavailableError

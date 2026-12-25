@@ -39,7 +39,9 @@ METHODS = [
     "lzma",
     pytest.param(
         "zstd",
-        marks=pytest.mark.skipif(deps.zstd is None, reason="zstd is not installed"),
+        marks=pytest.mark.skipif(
+            not deps.zstd.available(), reason="zstd is not installed"
+        ),
     ),
 ]
 WHEN = datetime(2024, 5, 6, 7, 8, 9, tzinfo=UTC)

@@ -869,8 +869,7 @@ def test_a_link_resolution_diagnostic_cannot_call_the_reader(
                 seen[name].append(exc)
 
     blob = _zip64_header_offset_zip(2**63, symlink=True)
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    with open_archive(io.BytesIO(blob), config=config) as reader:
+    with open_archive(io.BytesIO(blob), on_diagnostic=on_diagnostic) as reader:
         holder.append(reader)
         if outer == "extract_all":
             reader.extract_all(tmp_path / "out", on_problem="continue")

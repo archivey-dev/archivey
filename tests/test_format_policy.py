@@ -897,33 +897,20 @@ def test_providers_do_not_turn_a_replacement_off(tmp_path: Path) -> None:
     assert _opened == ["StdlibZipPlugin"]
 
 
-def test_unused_arguments_name_the_replacement_not_the_format(tmp_path: Path) -> None:
+def test_an_unused_password_names_the_replacement_not_the_format(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "a.zip"
     path.write_bytes(_zip_bytes())
-    with (
-        pytest.warns(DeprecationWarning, match="encoding"),
-        open_archive(
-            path, password="secret", encoding="cp437", config=_REPLACE_ZIP
-        ) as reader,
-    ):
-        found = {
-            d.code: d
+    with open_archive(path, password="secret", config=_REPLACE_ZIP) as reader:
+        (record,) = [
+            d
             for d in reader.diagnostics.retained
-            if d.code
-            in (
-                DiagnosticCode.PASSWORD_ARGUMENT_UNUSED,
-                DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
-            )
-        }
-    assert set(found) == {
-        DiagnosticCode.PASSWORD_ARGUMENT_UNUSED,
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
-    }
-    for record in found.values():
-        assert "StdlibZipPlugin reads it" in record.message
-        assert "carries no encryption" not in record.message
-        assert "decodes member names without it" not in record.message
-        assert "replacement reader" in record.context.reason  # type: ignore[union-attr]
+            if d.code is DiagnosticCode.PASSWORD_ARGUMENT_UNUSED
+        ]
+    assert "StdlibZipPlugin reads it" in record.message
+    assert "carries no encryption" not in record.message
+    assert "replacement reader" in record.context.reason  # type: ignore[union-attr]
 
 
 class _RecordingIsoPlugin(IndexedFormatHandler):

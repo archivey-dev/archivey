@@ -75,9 +75,9 @@ needle hit suppresses the content probes; a weak one does not.
 
 **The cue does two jobs, and only one of them is about cost.** Deciding whether to spend
 the scan window is a cost question (§3). Suppressing the content probes, which only a
-`STRONG` cue does, is a correctness one, recorded in
-[`format-detection`](../../openspec/specs/format-detection/spec.md) §"Executable-looking
-prefixes must not silently become a wrong stream format" and settled by measurement in the
+`STRONG` cue does, is a correctness one, a guarantee on
+[`detection.md`](detection.md) ("A program with no archive inside is not taken for a
+compressed stream") and settled by measurement in the
 archived `sfx-format-detection` design. The failure that one prevents is not a wrong *error* but
 a wrong *success*: a content probe claims a stream codec on a stub, and `open_archive`
 returns a fabricated single-file member — `installer.uncompressed` — with no complaint. So
@@ -86,8 +86,8 @@ outright: it is not a compressed stream, and saying so costs nothing.
 
 It has to be graded rather than a flat "skip probing executables", because two or four
 bytes are not proof. Refusing a probe on a bare `MZ` would reject a genuine Brotli stream
-whose first bytes happen to look executable, and the spec forbids fixing that by tightening
-the probe instead: measured, a 16× larger prefix moves the false-positive rate 8.27% →
+whose first bytes happen to look executable, and tightening the probe instead costs real
+files: measured, a 16× larger prefix moves the false-positive rate 8.27% →
 8.13%, and demanding decoded output loses real streams roughly one for one.
 
 Worth knowing what the measurements did **not** show. Real PE binaries do not trip the
@@ -146,13 +146,22 @@ DLL with nothing appended past its sections other than a certificate never pays;
 other bytes there (an unstripped MinGW build's symbol table, padding, debug data) pays the
 read and is declined. The six `PK\x05\x06`
 false positives of §4 are ELF, so the gate excludes them, and the record checks
-(`zip.parser.confirm_tail_record`) reject them anyway. A remote source pays one more round
-trip on a gated file. The hit reports the base the end record implies as
-`payload_offset`, which is 0 for a ZIP whose offsets count from the start of the file,
-so `FormatInfo.prefixed`, not the offset, says that detection found a prefix. It is
-`False` for an answer taken from the name, which comes with no search on a file that gives no
-cue, and after a search that was off or missed on an executable. ELF, Mach-O and non-executables (a
-JPEG with a ZIP appended) still get no tail probe.
+(`zip.parser.confirm_tail_record`) reject them anyway: one disk, equal entry counts
+above zero, no ZIP64 placeholder, a central header where the record says the directory
+starts, and a local header at or past the overlay start where that central header
+points. A remote source pays one more round trip on a gated file. The hit reports the
+base the end record implies as `payload_offset`, which is 0 for a ZIP whose offsets
+count from the start of the file, so `FormatInfo.prefixed`, not the offset, says that
+detection found a prefix. It is `False` for an answer taken from the name, which comes
+with no search on a file that gives no cue, and after a search that was off or missed on
+an executable. ELF, Mach-O and non-executables (a JPEG with a ZIP appended) still get no
+tail probe.
+
+The probe needs a known length and a cheap read of the end.
+`FormatInfo.unavailable_tiers` names it `sfx_tail`, and only for a source that passes
+the gate: *not enabled by policy* when `max_scan_bytes` is 0, and *capability
+unavailable* on a pipe that runs past the window and on a member stream that would have
+to be decoded again to reach its end.
 
 ## 4. Validate the hit, do not trust the magic
 
@@ -170,6 +179,9 @@ structural match and open at a decoy; they now call the same validators.
 ZIP's other two magics are deliberately **not** needles;
 [`formats/zip.md`](../formats/zip.md) §2.1 has the reasoning, which is ZIP's own. The survey
 below is the evidence behind it.
+
+A validator sees the candidate from its own first byte, not from the start of the
+source, so its offsets are the format's own.
 
 Validators return a `HitOutcome` rather than a boolean, so a later policy can treat a
 damaged-but-identified payload as identified without changing any signature. `VALID_SHORT`
@@ -256,7 +268,7 @@ produced a confidently wrong one.
 | A ZIP tail probe gated on the PE's layout, with no budget field (`pe-aware-sfx-location` §1, the IRPF 2026 installer: a ZIP at 35 MB behind a 34 MB block) | The PE header says for free whether anything was appended, so only a large installer pays, and the gate does the cost work a budget field would | A probe on every strong cue (pays on every large signed program); an installer allowlist; a `max_tail_bytes` field (can come later, additively) |
 | One shared `SFX_MAX` for the detector and the native parsers' scans | Separate bounds drift into a file that opens under `format=` and fails under auto-detect | A bound per call site |
 | `scan_for_magic` takes an optional `HitValidator` (same `(peek_more, remaining)` shape as the detector), returns earliest VALID, else earliest VALID_SHORT, else earliest identified, and caps rejected candidates at 256 | Parser scans had no hook, so a decoy ahead of the real payload made forced `format=` fail. Peek is served from the scan window (forward-only; source need not be seekable) | Seeking back to the origin to validate |
-| The detector's scan uses the same 256-rejection cap (`MAX_VALIDATED_CANDIDATES`) for RAR and 7z, the formats whose parsers scan (`ReadBackend.SFX_PARSER_SCANS`), counted per format. Once a format is capped the scan stops searching for its needles, and a capped scan records `sfx_scan` as *budget exhausted* even when it answers. ZIP is never capped | Uncapped, a window of RAR decoys each declaring a 60 KB header cost 4-5 s per detection, and a file of decoys meant one thing to detection and another to forced `format=` (DR-23a). Each parser counts only its own format, so a pooled count let 256 ZIP decoys hide a RAR that `format=RAR` opens. The seekable ZIP reader finds the end of central directory from the tail and runs no scan, and the forward walk's scan is bounded by the window alone (its validator reads only the header and computes no CRC), so a ZIP cap refused a file `format=ZIP` lists. The cost: 2 MiB of back-to-back `PK\x03\x04` decoys still takes about 2 s per detection, one validation each, as before the cap existed. Skipping a capped format's hits one by one walked a one-format carpet hit by hit (0.19-0.25 s for 2 MiB of RAR decoys); not searching for its needles takes 0.015 s. A capped scan holding a short 7z hit answers with it, as the 7z parser does, but candidates past the cap were never judged | A budget field charging validator bytes; leaving the detector uncapped because its needle search is linear; one cap pooled across formats; capping ZIP too and accepting that detection refuses what `format=ZIP` opens |
+| The detector's scan uses the same 256-rejection cap (`MAX_VALIDATED_CANDIDATES`) for the formats whose parsers scan (RAR, 7z, LHA, ARJ and CAB; `ReadBackend.SFX_PARSER_SCANS`), counted per format. Once a format is capped the scan stops searching for its needles, and a capped scan records `sfx_scan` as *budget exhausted* even when it answers. ZIP is never capped | Uncapped, a window of RAR decoys each declaring a 60 KB header cost 4-5 s per detection, and a file of decoys meant one thing to detection and another to forced `format=` (DR-23a). Each parser counts only its own format, so a pooled count let 256 ZIP decoys hide a RAR that `format=RAR` opens. The seekable ZIP reader finds the end of central directory from the tail and runs no scan, and the forward walk's scan is bounded by the window alone (its validator reads only the header and computes no CRC), so a ZIP cap refused a file `format=ZIP` lists. The cost: 2 MiB of back-to-back `PK\x03\x04` decoys still takes about 2 s per detection, one validation each, as before the cap existed. Skipping a capped format's hits one by one walked a one-format carpet hit by hit (0.19-0.25 s for 2 MiB of RAR decoys); not searching for its needles takes 0.015 s. A capped scan holding a short 7z hit answers with it, as the 7z parser does, but candidates past the cap were never judged | A budget field charging validator bytes; leaving the detector uncapped because its needle search is linear; one cap pooled across formats; capping ZIP too and accepting that detection refuses what `format=ZIP` opens |
 | The window bounds where a magic may *start*; a validator may read `validator_allowance(budget)` past it, the smaller of `VALIDATOR_PEEK_MAX` (132 KiB) and `max_scan_bytes`, charged to the prefix | A view clamped at the window end made RAR accept a header it could not CRC, so the same bytes were `RAR` at the window end, rejected 1 MiB earlier, rejected on a pipe, and then `CorruptionError` at open. With every header in hand, no validator needs a "clamped, not evidence" branch. Scaling with `max_scan_bytes` keeps the budget field a bound (`detection.md` §4.1): a header that does not fit a small budget is rejected and the tier recorded as cut short | Treating a short peek as a clamp when `remaining` covers it; a constant allowance, which let an 8 KiB scan budget read 68 KB |
 | An archive that ends inside one PE resource's data has its trailing-data check skip the rest of the program from that resource's end, in ZIP, 7z, RAR and CAB: it goes on from the last section to the certificate table, and past that table (`openspec/changes/archive/2026-11-11-program-resource-archives`; `internal/pe_resources.py`). A cabinet that ends in the resource section past every resource has it skip from the cabinet's end | Squirrel's ZIP fills a resource exactly, and the icons, `.reloc` and certificate after it are the program's own: reporting them made `STRICT` refuse every Squirrel installer. Bytes after the program are nobody's, so they are reported as after any archive (DR-3); until December 2026 the check ended at the resource and hid them. The resource table comes from the program's headers, so detected and forced opens agree, and it is read only after a reader found non-zero bytes | A Squirrel special case; "any byte inside the program image is the program's" (an archive in `.text` is not a deliberate container); LHA, whose plugin-API reader would need a public `ReaderContext` member. CAB's reaches the resources through a private `ReaderSource` attribute, as the file offset does. The section rule needs a cabinet past every resource, since inside a resource the resource says where the room ends; Microsoft's update packages leave a checksum there, and `STRICT` refused each of them without the rule. ZIP, 7z and RAR do not have it: no installer is known to put one of those there |
 | Every offset an error or diagnostic names counts from the file's first byte, stub included. RAR's parser reads in place, so its offsets always did. The LHA and ARJ readers see the archive alone through a `ReaderSource` and add where it starts (`sfx.file_offset`); the ZIP reader adds its region's start (`ZipReader._at`), except in `OffsetWrapContext`, whose two offsets are values the archive stores. The 7z messages name no position in the file: a 7z offset is a stored distance, and its message says from where. A compressed stream behind a `#!` script is decoded from a source that starts at the stream, and its codec adds where that is (`StreamConfig.source_origin`, from `ArchiveSource.payload_origin`) to every compressed offset it names: trailing data, a damaged stream, an xz, lzip or zstd index scan. Ruled 2026-11-12, for every format | A person who checks a message opens the file in a hex editor, where "offset 0" of a self-extractor's payload can be 17 KB in. One rule for every format, so a message never says which origin it counts from | Naming both ("offset N in the archive, file offset M"): longer messages, and two numbers to pick from; a public `ReaderSource.origin` for plugins, which are never handed a region |
@@ -300,13 +312,13 @@ behaviour a test holds.
 | Forced-format scan falls back to a damaged or empty payload so the parser names the damage |
 | 7z's declared end is checked against the source length, not the peek window, and costs one 32-byte peek |
 | A candidate near the window end is judged on its whole header: a decoy is rejected there as it is inside the window and on a pipe, a real payload is found within budget, and every validator's largest peek fits `VALIDATOR_PEEK_MAX` |
-| Detection and forced `format=` stop at the same per-format rejected-candidate cap for RAR and 7z; ZIP decoys never cap the scan, so a real RAR or ZIP after 256 of them is found as the forced format opens it; a capped scan holding a short 7z hit answers with it and records the scan as cut short; a capped format's needles are no longer searched |
+| Detection and forced `format=` stop at the same per-format rejected-candidate cap for RAR, 7z, LHA, ARJ and CAB; ZIP decoys never cap the scan, so a real RAR or ZIP after 256 of them is found as the forced format opens it; a capped scan holding a short 7z hit answers with it and records the scan as cut short; a capped format's needles are no longer searched |
 | A held short 7z hit is displaced only by a later 7z that ends at end of source; a real ZIP after it does not displace it, since the end-of-source preference never reorders formats |
 | Under a small scan budget the validator reads at most `max_scan_bytes` past the window |
 | ZIP self-corrects from the tail, so a decoy hit does not move the answer (§5) |
 | 7z and RAR are opened *at* the offset, and a format with no stub story refuses one (§5) |
 | The shapes in §1 detect end to end: `zipapp`, a shebang concatenation, a real SFX |
-| An uncued prefix (JPEG polyglot) is **not** detected — the §6 gap |
+| An uncued prefix (JPEG polyglot) is detected inside the window, and not past it (§6) |
 | Among CRC-valid 7z hits, one that ends exactly at EOF beats an earlier one that ends short |
 
 **Building fixtures.** Most stubs here are synthetic — `MZ` plus filler, a seven-byte ELF
@@ -320,8 +332,8 @@ the full stub matrix is task 4.3 of `prefixed-archive-detection`.
 
 ## 9. References
 
-- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) · the
-  budget: [`detection.md`](detection.md) Guarantees and §4.1
+- What callers can rely on, and the budget: [`detection.md`](detection.md) Guarantees
+  and §4.1
 - Archived undone: `openspec/changes/archive/2026-11-05-prefixed-archive-detection/` (the four implementation blocks;
   Block 1 ships today; Block 2 and `prefix_kind` were struck on 2026-09-25) · shipped:
   `openspec/changes/archive/2026-11-11-pe-aware-sfx-location/` (a PE's layout: `prefixed`,

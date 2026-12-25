@@ -202,9 +202,10 @@ def _refused_with_format_confirmed(
     failure under an unconfirmed format: the end record that names the set is a ZIP's,
     though the last part starts inside member data and only its name chose ZIP."""
     diagnostics: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=diagnostics.append, **kwargs)  # type: ignore[arg-type]
     with pytest.raises(TruncatedError, match=match) as excinfo:
-        open_archive(source, config=config)  # type: ignore[arg-type]
+        open_archive(
+            source, on_diagnostic=diagnostics.append, config=ArchiveyConfig(**kwargs)
+        )  # type: ignore[arg-type]
     error = excinfo.value
     assert type(error) is TruncatedError
     assert error.format_unconfirmed is False
