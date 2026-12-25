@@ -48,6 +48,7 @@ from tests.cpio_samples import (
     TRAILER,
     afio_large_member as _afio_large_member,
     newc as _newc,
+    newc_member,
 )
 from tests.lzop_build import make_lzop
 from tests.salvage_util import SALVAGE
@@ -453,6 +454,40 @@ def test_a_crc_mismatch_raises(tmp_path: Path) -> None:
         assert reader.read("dir/sub/text.txt") == CONTENT["dir/sub/text.txt"]
         with pytest.raises(CorruptionError, match="cpio-crc"):
             reader.read("dir/blocks.bin")
+
+
+def _crc_link(name: bytes, check: int, data: bytes = b"") -> bytes:
+    """A crc member with two links, its sum field ``check``."""
+    header = bytearray(_newc((name, _FILE, 7, 2, data)))
+    header[:6] = b"070702"
+    header[102:110] = b"%08X" % check
+    return bytes(header[: header.index(b"070701")])
+
+
+def test_an_empty_hard_linked_crc_file_is_checked() -> None:
+    """The first name of a group whose data never comes is a FILE, so its sum counts
+    as any other file's does."""
+    trailer = newc_member(TRAILER.decode(), b"", 0, magic=b"070702")
+    for check in (0, 1):
+        data = _crc_link(b"a", check) + _crc_link(b"b", check) + trailer
+        with open_archive(io.BytesIO(data)) as reader:
+            first, second = reader.members()
+            assert (first.name, first.type) == ("a", MemberType.FILE)
+            assert (second.type, second.link_target) == (MemberType.HARDLINK, "a")
+            if check:
+                with pytest.raises(CorruptionError, match="cpio-crc"):
+                    reader.read(first)
+            else:
+                assert reader.read(first) == b""
+                assert first.verified is archivey.types.Verification.CHECKSUM
+
+
+def test_a_held_crc_link_to_a_data_name_is_checked_by_that_names_sum() -> None:
+    trailer = newc_member(TRAILER.decode(), b"", 0, magic=b"070702")
+    # The empty name's own sum is no FILE's, so nothing is checked against it.
+    data = _crc_link(b"a", 1) + _crc_link(b"b", sum(b"hi"), b"hi") + trailer
+    with open_archive(io.BytesIO(data)) as reader:
+        assert [reader.read(member) for member in reader.members()] == [b"hi", b"hi"]
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])

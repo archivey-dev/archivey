@@ -7,7 +7,7 @@ Detection is **magic-first** (an exact magic-byte match at the expected offset �
 ``CERTAIN``) with an extension fallback (``GUESS``). The magic and extension tables are
 not hand-maintained here: each registered backend declares its ``MAGIC`` / ``EXTENSIONS``
 as data and the detector aggregates them, so a new format becomes detectable by
-registering its backend (see ``format-detection``).
+registering its backend (see ``dev-docs/topics/plugin-packages.md`` §1).
 
 Detection never consumes bytes from the source: paths keep one detection handle; a
 seekable stream is restored to its **starting position** (the archive is taken to begin
@@ -57,8 +57,7 @@ evidence archivey has, and one asked to judge arbitrary bytes will sometimes say
   validator rejects a decoy. With no cue the same scan runs last, as the
   **leading-bytes scan**, so only a source every other step declined pays for it: an
   archive behind an image, zeros or text, as 7-Zip, unrar and unzip find one. See
-  ``executable_cue`` and ``format-detection``'s "Executable-looking prefixes must not
-  silently become a wrong stream format".
+  ``executable_cue`` and ``dev-docs/topics/prefixed-archives.md`` §2.
 - **Far magic** is exact magic whose end offset lies outside the default window (today
   ISO 9660's ``CD001`` at 32 769), so it needs an extended peek taken on demand. It runs
   before the probes because a bootable or hybrid ISO reserves its first 32 KiB for
