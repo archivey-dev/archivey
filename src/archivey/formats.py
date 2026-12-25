@@ -1901,7 +1901,8 @@ class ReaderContext:
     def charge_listing_decoded(self, nbytes: int) -> None:
         """Count ``nbytes`` the reader decodes to list the archive (a compressed
         catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
-        ``ResourceLimitError`` past it. Call it before decoding them.
+        ``ResourceLimitError`` past it. Call it before decoding them, or right after,
+        with the length they had, when the archive does not store their decoded size.
 
         The reader charges its listing work, whatever decodes it: its own code, a
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
