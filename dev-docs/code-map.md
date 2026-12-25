@@ -119,7 +119,9 @@ Three things about this path are worth knowing before you debug it:
   a caller-misuse fault cannot be produced by a translator that can only return archive
   errors. A wrong argument raises one of its two private subclasses, `_UsageTypeError`
   or `_UsageValueError`, which are also `TypeError` / `ValueError` (DR-15); mode misuse
-  and closed readers raise it plain.
+  and closed readers raise it plain. A plugin that breaks the plugin interface raises
+  `PluginError`, outside both; the check raises it unnamed, and the first translator
+  that knows the plugin names it (`internal/plugin_errors.py`).
 
 ---
 
