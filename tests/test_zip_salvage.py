@@ -9,6 +9,7 @@ import random
 import struct
 import warnings
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
@@ -473,15 +474,17 @@ def test_salvage_never_changes_which_listed_copy_is_current(found: str | None) -
 
 def test_a_found_copy_is_current_when_the_listed_one_overlaps_the_next() -> None:
     """The overlap guard refuses every read of the listed copy, as it does one with no
-    local header, so the found copy is the one extraction writes."""
+    local header, so a found copy is the one extraction writes: the last one, what the
+    listed copy's own local header says."""
     end = bytearray(_make({"a.txt": b"new copy", "b.txt": b"bee"}, method=0))
     entry = _directory_at(bytes(end))
     struct.pack_into("<I", end, entry + 20, 40)
     read = _Read(_make({"a.txt": b"old but intact"}, method=0) + bytes(end))
-    assert read.names == ["a.txt", "a.txt", "b.txt"]
-    assert [m.is_current for m in read.members] == [True, False, True]
+    assert read.names == ["a.txt", "a.txt", "a.txt", "b.txt"]
+    assert [m.is_current for m in read.members] == [False, False, True, True]
     assert read.data[0] == b"old but intact"
     assert isinstance(read.data[1], CorruptionError)
+    assert read.data[2] == b"new copy"
 
 
 def test_a_member_whose_last_size_is_damaged_does_not_hide_the_ones_after() -> None:
@@ -756,3 +759,296 @@ def test_a_small_file_of_failing_descriptor_lookups_is_cheap(
     read = _Read(crafted + _make({"z.txt": b"z"}))
     assert read.members[-1].name == "z.txt"
     assert calls < 100_000
+
+
+# Second copies: a local header that disagrees with its directory entry ------------------
+
+
+def _rename_local(data: bytes, name: str, new: str) -> bytes:
+    """``data`` with ``name``'s local header naming it ``new``, of the same length."""
+    assert len(new.encode()) == len(name.encode())
+    at = _header_at(data, name) + 30
+    return data[:at] + new.encode() + data[at + len(name.encode()) :]
+
+
+def _patch_central(data: bytes, name: str, offset: int, value: int) -> bytes:
+    """``data`` with the 32-bit field at ``offset`` of ``name``'s directory entry set."""
+    out = bytearray(data)
+    at = data.index(name.encode(), _directory_at(data)) - 46
+    struct.pack_into("<I", out, at + offset, value)
+    return bytes(out)
+
+
+def _copies(read: _Read) -> list[SalvageScanContext]:
+    return [
+        d.context
+        for d in read.records
+        if isinstance(d.context, SalvageScanContext)
+        and d.context.method == "second_copy"
+    ]
+
+
+@pytest.mark.parametrize("descriptors", [False, True], ids=["sizes", "bit 3"])
+def test_a_local_header_with_another_name_is_listed_too(descriptors: bool) -> None:
+    members = {"a.txt": b"a" * 50, "b.txt": b"b" * 60, "c.txt": b"c" * 70}
+    data = _rename_local(_make(members, descriptors=descriptors), "b.txt", "x.exe")
+    default = _Read(data, ArchiveyConfig())
+    assert [m.name for m in default.members] == list(members)
+    read = _Read(data)
+    assert read.error is None
+    assert [m.name for m in read.members] == ["a.txt", "b.txt", "x.exe", "c.txt"]
+    assert read.data == [b"a" * 50, b"b" * 60, b"b" * 60, b"c" * 70]
+    assert all(m.is_current for m in read.members)
+    [context] = _copies(read)
+    assert context.member_name == "x.exe"
+    assert context.confirmed
+    assert context.offset == _header_at(data, "x.exe")
+    [record] = [d for d in read.records if d.code is HIDDEN]
+    assert "(name)" in record.message
+
+
+@pytest.mark.parametrize(
+    ("offset", "value", "field", "overlaps"),
+    [
+        (16, 0x12345678, "CRC-32", False),
+        (24, 7, "sizes", False),
+        (20, 7, "sizes", True),
+    ],
+    ids=["crc", "size", "compressed size"],
+)
+def test_a_damaged_directory_entry_still_gives_its_data(
+    offset: int, value: int, field: str, overlaps: bool
+) -> None:
+    """The directory's CRC or a size is wrong, so the default's member fails; the
+    local header's copy reads whole. It is current only when the overlap guard
+    refuses every read of the listed one."""
+    data = _patch_central(
+        _make({"a.txt": b"a" * 50, "b.txt": b"b" * 60, "c.txt": b"c"}),
+        "b.txt",
+        offset,
+        value,
+    )
+    default = _Read(data, ArchiveyConfig())
+    assert isinstance(default.data[1], ArchiveyError)
+    read = _Read(data)
+    assert [m.name for m in read.members] == ["a.txt", "b.txt", "b.txt", "c.txt"]
+    assert isinstance(read.data[1], ArchiveyError)
+    assert read.data[2] == b"b" * 60
+    assert [m.is_current for m in read.members] == [True, not overlaps, overlaps, True]
+    assert any(field in d.message for d in read.records if d.code in (HIDDEN, SCAN))
+
+
+def test_headers_that_say_the_same_differently_are_one_member() -> None:
+    """A separator, or fields one copy leaves zero."""
+    plain = _make({"d/a.txt": b"a" * 50, "b.txt": b"b" * 60})
+    zeroed = bytearray(plain)
+    at = _header_at(plain, "b.txt")
+    _zero(zeroed, at + 14, at + 26)
+    for data in (
+        _rename_local(plain, "d/a.txt", "d\\a.txt"),
+        bytes(zeroed),
+        _patch_central(plain, "b.txt", 16, 0),
+    ):
+        read = _Read(data)
+        assert [m.name for m in read.members] == ["d/a.txt", "b.txt"]
+        assert _copies(read) == []
+
+
+def test_two_entries_over_one_local_header_give_no_third_member() -> None:
+    """One of the entries agrees with the local header: it is listed already."""
+    data = _make({"a.txt": b"a" * 50, "b.txt": b"b" * 60})
+    end_at = data.rindex(b"PK\x05\x06")
+    start = _directory_at(data)
+    entry = data[start : data.index(b"PK\x01\x02", start + 1)]
+    alias = entry.replace(b"a.txt", b"z.txt")
+    directory = alias + data[start:end_at]
+    end = bytearray(data[end_at:])
+    struct.pack_into("<HHI", end, 8, 3, 3, len(directory))
+    read = _Read(data[:start] + directory + bytes(end))
+    assert sorted(m.name for m in read.members) == ["a.txt", "b.txt", "z.txt"]
+    assert _copies(read) == []
+
+
+def test_second_copies_count_against_the_listing_limits() -> None:
+    names = {f"m{i}.txt": b"x" * 40 for i in range(6)}
+    data = _make(names)
+    for i in range(6):
+        data = _rename_local(data, f"m{i}.txt", f"n{i}.txt")
+    config = replace(SALVAGE, listing_limits=ListingLimits(max_members=8))
+    with (
+        pytest.raises(ResourceLimitError, match="max_members"),
+        open_archive(io.BytesIO(data), config=config) as reader,
+    ):
+        reader.members()
+    assert len(_Read(data).members) == 12
+
+
+def test_a_bit_3_member_with_a_damaged_directory_crc_has_no_second_copy() -> None:
+    """Its local header holds no CRC-32 or sizes, so nothing in it disagrees."""
+    data = _make({"a.txt": b"a", "b.txt": b"b" * 60}, descriptors=True)
+    read = _Read(_patch_central(data, "b.txt", 16, 0x12345678))
+    assert read.names == ["a.txt", "b.txt"]
+    assert isinstance(read.data[1], CorruptionError)
+    assert _copies(read) == []
+
+
+_UTF8, _ENCRYPTED, _STRONG = 0x800, 0x1, 0x41
+
+
+def _two_headers(
+    local: bytes,
+    central: bytes,
+    *,
+    local_flags: int = _UTF8,
+    central_flags: int = _UTF8,
+    local_extra: bytes = b"",
+    central_extra: bytes = b"",
+    local_method: int = 0,
+    central_method: int = 0,
+) -> bytes:
+    """A ZIP of one stored member, named ``local`` in its local header and ``central``
+    in the directory."""
+    content = b"content of the member"
+    crc, size = zlib.crc32(content), len(content)
+    head = struct.pack(
+        "<4sHHHHHIIIHH",
+        *(b"PK\x03\x04", 20, local_flags, local_method, 0, 0x21, crc),
+        *(size, size, len(local), len(local_extra)),
+    )
+    body = head + local + local_extra + content
+    entry = struct.pack(
+        "<4sHHHHHHIIIHHHHHII",
+        *(b"PK\x01\x02", 20, 20, central_flags, central_method, 0, 0x21, crc),
+        *(size, size, len(central), len(central_extra), 0, 0, 0, 0, 0),
+    )
+    directory = entry + central + central_extra
+    end = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(directory), len(body), 0
+    )
+    return body + directory + end
+
+
+@pytest.mark.parametrize(
+    ("local", "local_flags"),
+    [("e\u0301.txt".encode(), _UTF8), (b"\x82.txt", 0)],
+    ids=["another Unicode form", "another encoding"],
+)
+def test_a_name_that_decodes_to_the_same_text_is_one_member(
+    local: bytes, local_flags: int
+) -> None:
+    data = _two_headers(local, "\u00e9.txt".encode(), local_flags=local_flags)
+    read = _Read(data)
+    assert read.names == ["\u00e9.txt"]
+    assert _copies(read) == []
+
+
+def test_a_header_that_differs_only_in_encryption_is_listed_too() -> None:
+    read = _Read(_two_headers(b"a", b"a", local_flags=_UTF8 | _ENCRYPTED))
+    assert read.names == ["a", "a"]
+    assert len(_copies(read)) == 1
+    assert any("(encryption)" in d.message for d in read.records)
+
+
+@pytest.mark.parametrize("bits", [0x40, _STRONG])
+def test_strong_encryption_in_the_local_header_alone_hides_nothing(bits: int) -> None:
+    """The directory says the member is not encrypted, and it reads. One planted bit in
+    the local header must not keep that header's own name out of the listing."""
+    read = _Read(_two_headers(b"x.exe", b"b.txt", local_flags=_UTF8 | bits))
+    assert read.names == ["b.txt", "x.exe"]
+    assert len(_copies(read)) == 1
+    # Bit 6 marks strong encryption only with bit 0 set.
+    fields = "(name, encryption)" if bits & 1 else "(name)"
+    assert any(fields in d.message for d in read.records)
+
+
+def test_strong_encryption_in_the_directory_alone_is_a_disagreement() -> None:
+    data = _two_headers(b"a", b"a", central_flags=_UTF8 | _STRONG)
+    read = _Read(data)
+    assert read.names == ["a", "a"]
+    assert isinstance(read.data[0], ArchiveyError)
+    assert read.data[1] == b"content of the member"
+
+
+@pytest.mark.parametrize(
+    ("local_flags", "central_flags", "local_extra"),
+    [
+        (_ENCRYPTED, _STRONG, b""),
+        (_STRONG, _ENCRYPTED, b""),
+        (_ENCRYPTED, _ENCRYPTED, struct.pack("<HH", 0x0017, 8) + bytes(8)),
+    ],
+    ids=["directory bit 6", "local bit 6", "local extra field"],
+)
+def test_strong_encryption_against_another_kind_is_a_disagreement(
+    local_flags: int, central_flags: int, local_extra: bytes
+) -> None:
+    """Both headers say the member is encrypted, and one of them says it is strongly."""
+    data = _two_headers(
+        b"a",
+        b"a",
+        local_flags=_UTF8 | local_flags,
+        central_flags=_UTF8 | central_flags,
+        local_extra=local_extra,
+    )
+    read = _Read(data)
+    assert read.names == ["a", "a"]
+    assert any("(encryption)" in d.message for d in read.records)
+
+
+def _aes_record(version: int = 2, strength: int = 3, method: int = 0) -> bytes:
+    return struct.pack("<HHH2sBH", 0x9901, 7, version, b"AE", strength, method)
+
+
+@pytest.mark.parametrize(
+    ("local", "central"),
+    [
+        ((99, _aes_record()), (0, b"")),
+        ((0, b""), (99, _aes_record())),
+        ((99, _aes_record()), (99, b"")),
+        ((99, b""), (99, _aes_record())),
+        ((99, _aes_record(version=1)), (99, _aes_record())),
+        ((99, _aes_record(strength=1)), (99, _aes_record())),
+        ((99, _aes_record(method=8)), (99, _aes_record())),
+        ((99, _aes_record()), (99, _aes_record())),
+    ],
+    ids=[
+        *("AES against ZipCrypto", "ZipCrypto against AES", "no central record"),
+        *("no local record", "version", "strength", "method", "the same"),
+    ],
+)
+def test_winzip_aes_against_another_encryption_is_a_disagreement(
+    local: tuple[int, bytes], central: tuple[int, bytes]
+) -> None:
+    """Whatever a read refuses as two encryptions, salvage lists as two members."""
+    data = _two_headers(
+        b"a",
+        b"a",
+        local_flags=_UTF8 | _ENCRYPTED,
+        central_flags=_UTF8 | _ENCRYPTED,
+        local_method=local[0],
+        local_extra=local[1],
+        central_method=central[0],
+        central_extra=central[1],
+    )
+    read = _Read(data)
+    same = local == central
+    assert read.names == (["a"] if same else ["a", "a"])
+    assert any("(encryption)" in d.message for d in read.records) is not same
+
+
+def test_a_strongly_encrypted_member_has_no_second_copy() -> None:
+    """Both headers say strong encryption, which can mask the local one's fields."""
+    flags = _UTF8 | _STRONG
+    data = _two_headers(b"masked", b"a", local_flags=flags, central_flags=flags)
+    read = _Read(data)
+    assert read.names == ["a"]
+    assert _copies(read) == []
+
+
+def test_the_text_of_second_copies_counts_against_max_metadata_bytes() -> None:
+    """The local header's extra field, which no listed member holds, passes the limit."""
+    extra = struct.pack("<HH", 0x9999, 2000) + bytes(2000)
+    data = _two_headers(b"x", b"a", local_extra=extra)
+    config = replace(SALVAGE, listing_limits=ListingLimits(max_metadata_bytes=1000))
+    read = _Read(data, config)
+    assert isinstance(read.error, ResourceLimitError)
+    assert "the ZIP local headers salvage found hold" in str(read.error)

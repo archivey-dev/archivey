@@ -315,7 +315,7 @@ class SingleFileReader(BaseArchiveReader):
         self._seek_index: PrebuiltIndex | None = None
         self._member = self._build_member(archive_name)
 
-        # Concurrent/re-entrant member open (no ``_first_stream`` scratch):
+        # Concurrent/re-entrant member open:
         # - Path source: each open hands the path to the codec (independent FD).
         #   Concurrent opens are naturally isolated — same shape as ZIP path.
         # - Seekable stream: SharedSource.view(0) + a fresh codec per open, so interleaved

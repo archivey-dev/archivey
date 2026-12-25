@@ -262,9 +262,9 @@ Some formats have more to know:
   (`sessionstore.jsonlz4`, `search.json.mozlz4`). Archivey finds it by its header, whatever the
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
-- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` is
-  installed. A `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for
-  that format.
+- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` or
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups) is installed. A `compress-utils`
+  built from source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, which is in neither `[recommended]` nor `[all]` and doesn't
   install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
@@ -595,6 +595,13 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
 - **Supported:** the binary (either byte order), odc, newc and crc variants, plain or inside any
   compressor a TAR can be in. `ArchiveInfo.extra["cpio.variant"]` names the variant as GNU cpio's
   `-H` option does. In crc, each file's checksum is checked as it is read.
+- **Initramfs images:** CPIO archives written one after another in one file are listed as one
+  archive, including a compressed one at the end. That is how Linux distributions build an
+  initramfs. `reader.cost` says from the start that reading such a file needs decompression. A cut
+  or damaged plain CPIO file may say so too. The cost can still change when the listing reaches
+  the compressed part if archivey could not read the end of the file cheaply (a pipe, a stream of
+  unknown size, a compressed member of another archive), or if the end looks like that of a plain
+  archive.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.
@@ -607,7 +614,7 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
 
 The [CPIO development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/cpio.md) cover afio's
-large headers, detection inside a compressor, and data after the trailer.
+large headers, detection inside a compressor, and data after the last trailer.
 
 ### ar
 

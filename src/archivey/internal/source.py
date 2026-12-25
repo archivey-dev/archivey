@@ -883,15 +883,6 @@ class ArchiveSource(ReadOnlyIOStream):
         if self._refusal is not None:
             self._refusal.raise_again()
 
-    def raise_if_read_stopped(self) -> None:
-        """Raise again what ``on_source_read`` raised, if it has; nothing when unset.
-
-        For a boundary that returns to the caller after code that may have caught the
-        stop without reading again.
-        """
-        if self._reporter is not None:
-            self._reporter.raise_if_stopped()
-
     def flush_progress(self) -> None:
         """Deliver an ``on_source_read`` report that came due while archivey's own
         thread read this source; called on a caller's thread. Nothing when unset."""
