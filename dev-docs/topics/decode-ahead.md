@@ -25,11 +25,14 @@ Each numbered rule is a promise.
 3. At most 128 MiB of decoded data is held, plus one step (1 MiB) for each thread and
    two for the part being read.
 4. The LZMA dictionaries of all decoders of a pass, taken as one size each, stay within
-   `max_decoder_memory` together. A 7z folder that would pass it is decoded without
-   threads.
+   `max_decoder_memory` together. A pass uses fewer threads if the largest dictionary
+   needs it. A 7z folder that two threads would take past the limit is decoded without
+   them, and does not lower the count for the others.
 5. Closing a pass or the reader never waits for a worker. A worker ends after its
    current step, which touches no file.
 6. `open()` and `read()` start no thread.
+7. `decode_threads="auto"` is one thread for each CPU the process may run on. A container's
+   CPU quota is not seen.
 
 ## 2. How it works
 
@@ -75,8 +78,9 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
 | 2 | `test_the_source_is_read_on_the_callers_thread` |
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
-| 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads` |
+| 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count` |
 | 5 | `test_leaving_a_pass_early_stops_the_threads` |
+| 7 | `test_auto_is_one_thread_for_each_cpu` |
 
 ## 4. Open questions
 

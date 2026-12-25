@@ -12,7 +12,7 @@ import threading
 import time
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -21,6 +21,7 @@ import pytest
 from archivey import ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.internal import base_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams import decode_ahead
 from archivey.internal.streams.codecs import rapidgzip_select
@@ -32,7 +33,7 @@ from archivey.internal.streams.decode_ahead import (
     InflateAhead,
 )
 from tests.conftest import requires
-from tests.sevenzip_salvage_util import write_7z
+from tests.sevenzip_salvage_util import _DICT, write_7z
 
 _MIB = 1 << 20
 _THREADED = ArchiveyConfig(decode_threads=3)
@@ -294,8 +295,54 @@ def test_dictionaries_past_the_memory_limit_together_use_no_threads(
     assert not ahead_reads
 
 
-@pytest.mark.parametrize("value", [0, -1, None, True, 2.0, "4"])
-def test_decode_threads_takes_a_positive_int(value: object) -> None:
+@pytest.fixture
+def thread_counts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The thread count of each pass that decodes ahead."""
+    counts: list[int] = []
+    init = DecodeAhead.__init__
+
+    def spy(self: DecodeAhead, units: Iterable[AheadUnit], threads: int) -> None:
+        counts.append(threads)
+        init(self, units, threads)
+
+    monkeypatch.setattr(DecodeAhead, "__init__", spy)
+    return counts
+
+
+@pytest.mark.parametrize(("limit", "threads"), [(4, 2), (5, 3), (100, 8), (None, 8)])
+def test_the_memory_limit_lowers_the_thread_count(
+    ahead_reads: list[object],
+    thread_counts: list[int],
+    limit: int | None,
+    threads: int,
+) -> None:
+    # A dictionary for each thread, for the read, and for the decoder that stands by.
+    cap = None if limit is None else limit * _DICT
+    config = ArchiveyConfig(
+        decode_threads=8, decoder_limits=DecoderLimits(max_decoder_memory=cap)
+    )
+    assert {n: d for n, d, _ in _pass(_folders_7z(), config)} == _FILES
+    assert ahead_reads
+    assert thread_counts == [threads]
+
+
+@pytest.mark.parametrize("cpus", [1, 2, 5])
+def test_auto_is_one_thread_for_each_cpu(
+    archive: bytes,
+    ahead_reads: list[object],
+    thread_counts: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    cpus: int,
+) -> None:
+    monkeypatch.setattr(base_reader, "usable_cpus", lambda: cpus)
+    got = _pass(archive, ArchiveyConfig(decode_threads="auto"))
+    assert {name: data for name, data, _ in got} == _FILES
+    assert thread_counts == ([cpus] if cpus > 1 else [])
+    assert bool(ahead_reads) == (cpus > 1)
+
+
+@pytest.mark.parametrize("value", [0, -1, None, True, 2.0, "4", "AUTO", ""])
+def test_decode_threads_takes_a_positive_int_or_auto(value: object) -> None:
     with pytest.raises(ArchiveyUsageError):
         ArchiveyConfig(decode_threads=value)  # type: ignore[arg-type]
 

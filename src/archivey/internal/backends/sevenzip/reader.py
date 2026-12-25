@@ -1139,6 +1139,14 @@ class _ReadAheadStream(ReadOnlyIOStream):
 _AHEAD_DOUBTS = (ArchiveyError, OSError, ValueError)
 
 
+def _ahead_dictionary(folder: SevenZipFolder) -> int | None:
+    """The dictionary size of a folder that threads may decode ahead: one plain LZMA2
+    stream, large enough to gain from it. ``None`` for any other."""
+    if folder_unpack_size(folder) < MIN_UNIT_SIZE or not is_plain_lzma2(folder):
+        return None
+    return plain_lzma2_filters(folder)[0]["dict_size"]
+
+
 class _FoldersAhead:
     """The folders of one pass, decoded ahead of it on threads."""
 
@@ -2109,9 +2117,28 @@ class SevenZipReader(BaseArchiveReader):
     def _pass_ahead(self) -> _FoldersAhead | None:
         """The threads that decode the folders ahead of a pass, if it may have them."""
         threads = self._decode_ahead_threads()
-        if not threads or not any(map(is_plain_lzma2, self._archive.folders)):
+        if not threads:
             return None
-        return _FoldersAhead(self, threads)
+        found = False
+        for folder in self._archive.folders:
+            if _ahead_dictionary(folder) is None:
+                continue
+            allowed = self._ahead_threads_allowed(folder)
+            # One thread gains nothing: this folder is decoded without them.
+            if allowed is None or allowed >= 2:
+                found = True
+                threads = threads if allowed is None else min(threads, allowed)
+        return _FoldersAhead(self, threads) if found else None
+
+    def _ahead_threads_allowed(self, folder: SevenZipFolder) -> int | None:
+        """The most threads whose decoders of ``folder`` stay within
+        ``max_decoder_memory`` together; ``None`` for no limit."""
+        cap = self._config.decoder_limits.max_decoder_memory
+        dictionary = _ahead_dictionary(folder)
+        if cap is None or not dictionary:
+            return None
+        # Besides the threads' decoders: the read's, and the one that stands by.
+        return cap // dictionary - 2
 
     def _ahead_segments(
         self, folder_index: int, threads: int
@@ -2124,15 +2151,13 @@ class SevenZipReader(BaseArchiveReader):
         ``max_decoder_memory`` together, and one whose chunk headers do not add up.
         """
         folder = self._archive.folders[folder_index]
+        if _ahead_dictionary(folder) is None:
+            return None
+        allowed = self._ahead_threads_allowed(folder)
+        if allowed is not None and threads > allowed:
+            return None
         size = folder_unpack_size(folder)
-        if size < MIN_UNIT_SIZE or not is_plain_lzma2(folder):
-            return None
         filters = plain_lzma2_filters(folder)
-        cap = self._config.decoder_limits.max_decoder_memory
-        # The threads' and the read's decoders, and the one that stands by.
-        decoders = threads + 2
-        if cap is not None and filters[0]["dict_size"] * decoders > cap:
-            return None
         opened: list[AheadUnit] = []
         try:
             (view,) = self._folder_pack_views(folder_index)

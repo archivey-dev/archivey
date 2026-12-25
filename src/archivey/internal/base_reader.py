@@ -179,6 +179,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     describe_value,
 )
+from archivey.internal.cpus import usable_cpus
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     DiagnosticScope,
@@ -2050,8 +2051,11 @@ class BaseArchiveReader(ArchiveReader):
         """
         config = self._config
         source = self._source
+        threads = config.decode_threads
+        if threads == "auto":
+            threads = usable_cpus()
         if (
-            config.decode_threads < 2
+            threads < 2
             or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
             or source is None
             or not source.seekable()
@@ -2060,7 +2064,7 @@ class BaseArchiveReader(ArchiveReader):
             or self._live_consumed() is not None
         ):
             return 0
-        return config.decode_threads
+        return threads
 
     def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
         """The stream a data pass yields for ``member``, which has data. Lazy by

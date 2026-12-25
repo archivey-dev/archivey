@@ -102,6 +102,9 @@ other threads. Members still come one at a time, in the same order, with the sam
 callbacks still run on your own thread. On four cores, a 7z archive made with 7-Zip's defaults or
 a ZIP of large files reads about three times faster.
 
+`decode_threads="auto"` uses one thread for each CPU your program may run on. In a container with a
+CPU limit, give a number instead, because archivey can't see that limit.
+
 A very large file in a ZIP reads through the rapidgzip accelerator instead, if you have it: it can
 split one file over all the cores. You can leave both on.
 

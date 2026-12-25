@@ -1346,9 +1346,10 @@ class ArchiveyConfig:
     guessed.
     """
 
-    decode_threads: int = 1
+    decode_threads: int | Literal["auto"] = 1
     """How many threads decode a pass's data ahead of it. ``1``, the default, decodes
-    on the calling thread alone.
+    on the calling thread alone. ``"auto"`` is one for each CPU the process may run on;
+    a container's CPU quota is not seen, so give a number there.
 
     With more, ``stream_members()``, ``extract_all()`` and ``verify_all()`` decode the
     next independent parts of the archive while your code handles this one: large
@@ -1359,9 +1360,9 @@ class ArchiveyConfig:
 
     It holds up to about 128 MiB of decoded data, and one more decoder for each thread;
     the threads' LZMA dictionaries together stay within
-    :attr:`DecoderLimits.max_decoder_memory`. A pass that skips members may have
-    decoded some of them already. It is ignored for other data, for archives read from
-    a remote file or from inside another archive, and with
+    :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be. A pass that
+    skips members may have decoded some of them already. It is ignored for other data,
+    for archives read from a remote file or from inside another archive, and with
     ``process_isolation=ProcessIsolation.NATIVE_DECODERS``.
     """
 
@@ -1404,7 +1405,7 @@ class ArchiveyConfig:
             salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
             fallback_encoding: str | None = ...,
-            decode_threads: int = ...,
+            decode_threads: int | Literal["auto"] = ...,
         ) -> None: ...
 
     def __post_init__(self) -> None:
@@ -1553,13 +1554,18 @@ def _check_scalar_fields(config: ArchiveyConfig) -> None:
         field_name="max_retained_diagnostic_references",
         allow_none=False,
     )
+    threads = config.decode_threads
+    if isinstance(threads, str):
+        if threads != "auto":
+            raise _UsageValueError(
+                "ArchiveyConfig.decode_threads takes an int of at least 1 or 'auto', "
+                f"but got {threads!r}."
+            )
+        return
     check_limit(
-        config.decode_threads,
-        cls="ArchiveyConfig",
-        field_name="decode_threads",
-        allow_none=False,
+        threads, cls="ArchiveyConfig", field_name="decode_threads", allow_none=False
     )
-    if config.decode_threads < 1:
+    if threads < 1:
         raise _UsageValueError("ArchiveyConfig.decode_threads must be at least 1.")
 
 
