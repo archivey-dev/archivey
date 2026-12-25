@@ -117,7 +117,7 @@ def test_zlib_completeness_rejects_truncated_high_ratio_stream() -> None:
     full = zlib.compress(b"A" * 200_000, 9)
     # 20B → ~1.8 KiB and 60B → ~43 KiB expand inside the drain and then TruncatedError.
     # A 100B truncate expands ~84 KiB — past the declared drain — so the bounded check
-    # correctly cannot disprove (see format-detection completeness requirement).
+    # correctly cannot disprove (``dev-docs/topics/detection.md`` §2.6).
     for n in (20, 60):
         blob = full[:n]
         assert (

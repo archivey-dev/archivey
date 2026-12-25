@@ -159,9 +159,12 @@ the seek table when there is one, and else from a search for the magic with a cl
 reserved bit; it is decoded to its last block, and its XXH64 is checked when it has one.
 A frame with no checksum passes when it decodes, so its segment is listed as `UNLOCKED`
 or `LENGTH`, not `CHECKSUM`. The seek table has no checksum either: a segment's decoded
-offset is known only when the table and the header of every lost frame agree on that
-frame's size. zstd hands bytes out before the checksum, so a TAR, CPIO or ar walk over a
-damaged `.zst` searches for its next header at every byte.
+offset is known at once only when the table and the header of every lost frame agree on
+that frame's size. Any other stored size (the table alone, a frame's own content size)
+is a hint, which a TAR, CPIO or ar walk takes only when the header it expected next
+stands where the hint puts it and another follows it (`SalvageSegments.confirm_hint`).
+zstd hands bytes out before the checksum, so a TAR, CPIO or ar walk over a damaged
+`.zst` searches for its next header at every byte.
 
 **Salvage in an LZ4 frame** (`streams/codecs/lz4_segments.py`). The next frame is found
 by its magic, version and header checksum byte. When a frame's blocks are independent,

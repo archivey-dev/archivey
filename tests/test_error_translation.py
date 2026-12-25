@@ -455,9 +455,10 @@ def _library_error(module: str, attr: str, text: str) -> Exception:
 def _zstd_error(text: str) -> Exception:
     from archivey.internal.streams.codecs import deps
 
-    if deps.zstd is None:
+    zstd = deps.zstd.load()
+    if zstd is None:
         pytest.skip("requires a zstd library")
-    return deps.zstd.ZstdError(text)
+    return zstd.ZstdError(text)
 
 
 _LIBRARY_ERRORS: list[tuple[str, str, Callable[[], Exception]]] = [

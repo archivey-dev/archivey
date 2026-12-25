@@ -7,7 +7,7 @@ Detection is **magic-first** (an exact magic-byte match at the expected offset �
 ``CERTAIN``) with an extension fallback (``GUESS``). The magic and extension tables are
 not hand-maintained here: each registered backend declares its ``MAGIC`` / ``EXTENSIONS``
 as data and the detector aggregates them, so a new format becomes detectable by
-registering its backend (see ``format-detection``).
+registering its backend (see ``dev-docs/topics/plugin-packages.md`` §1).
 
 Detection never consumes bytes from the source: paths keep one detection handle; a
 seekable stream is restored to its **starting position** (the archive is taken to begin
@@ -57,8 +57,7 @@ evidence archivey has, and one asked to judge arbitrary bytes will sometimes say
   validator rejects a decoy. With no cue the same scan runs last, as the
   **leading-bytes scan**, so only a source every other step declined pays for it: an
   archive behind an image, zeros or text, as 7-Zip, unrar and unzip find one. See
-  ``executable_cue`` and ``format-detection``'s "Executable-looking prefixes must not
-  silently become a wrong stream format".
+  ``executable_cue`` and ``dev-docs/topics/prefixed-archives.md`` §2.
 - **Far magic** is exact magic whose end offset lies outside the default window (today
   ISO 9660's ``CD001`` at 32 769), so it needs an extended peek taken on demand. It runs
   before the probes because a bootable or hybrid ISO reserves its first 32 KiB for
@@ -90,6 +89,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, cast
 
@@ -131,6 +131,7 @@ from archivey.internal.detection_workspace import (
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
     CandidateView,
     PrefixWorkspace,
+    RefinementPeek,
 )
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
@@ -1181,7 +1182,7 @@ def _resolve_single_file_or_tar(
         # Salvage mode, and the first bytes that would name the container are damaged.
         # The name says which it is, as it does for a stream whose start is lost, so
         # the container's search runs (design §10 of
-        # ``openspec/changes/salvage-stream-segments``).
+        # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
         return FormatInfo(ext_match[0], DetectionConfidence.GUESS, "extension")
     corroborated = base_detected_by == "content_probe" and _extension_corroborates(
         ext_match, fmt
@@ -2194,17 +2195,28 @@ def _candidate_tables(
         # recorded in ``unavailable_tiers``: an excluded package reads as absent, and
         # with it absent the probe would run and answer no, which records nothing
         # either, so the two stay alike.
+        from archivey.internal.codec_adapter import PluginCodec
         from archivey.internal.streams.codecs import stream_codec_for_format
 
-        probes = [
-            (fmt, probe)
-            for fmt, probe in probes
-            if not registry.needs_excluded_package(fmt, excluded)
-            and (
-                fmt.stream is StreamFormat.UNCOMPRESSED
-                or not stream_codec_for_format(fmt.stream).excluded_by(excluded)
-            )
-        ]
+        kept: list[tuple[ArchiveFormat, ContentProbe]] = []
+        for fmt, probe in probes:
+            if registry.needs_excluded_package(fmt, excluded):
+                continue
+            if fmt.stream is not StreamFormat.UNCOMPRESSED:
+                codec = stream_codec_for_format(fmt.stream)
+                if codec.excluded_by(excluded):
+                    continue
+                if (
+                    isinstance(codec, PluginCodec)
+                    and fmt.container is ContainerFormat.RAW_STREAM
+                ):
+                    # It may have a second decoder (archivey-speedups, for Brotli),
+                    # which the policy can turn off on its own.
+                    # ``ContentProbe`` does not name ``excluded``: only these take it.
+                    takes_excluded = cast("Callable[..., ProbeVerdict]", probe)
+                    probe = partial(takes_excluded, excluded=excluded)
+            kept.append((fmt, probe))
+        probes = kept
     off_tiers = tuple(
         tier
         for tier, left_out in (
@@ -2306,8 +2318,11 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
     # on a pipe could hold detection, and a PKG cannot be opened from one anyway.
     refinements = detection.registry.magic_refinements().get(magic_fmt, ())
     if refinements:
-        peek = workspace.candidate_view(
-            0, limit=workspace.read_ceiling, arrived=workspace.forward_only
+        peek = RefinementPeek(
+            workspace.candidate_view(
+                0, limit=workspace.read_ceiling, arrived=workspace.forward_only
+            ),
+            workspace.isolation,
         )
         for refined, check in refinements:
             if check is None or not detection.formats._allows_provider(refined):

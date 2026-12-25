@@ -6,44 +6,31 @@ test that patches a name here reaches every codec.
 
 from __future__ import annotations
 
-import importlib
+import importlib.util
 import sys
-from types import ModuleType
 
-from archivey.internal.streams.lazy_optional import LazyOptional, warn_import_failed
+from archivey.internal.streams.lazy_optional import LazyOptional
 from archivey.types import OptionalLibrary
 
 
-# Optional packages: resolved once via importlib (rather than static imports) because
-# several of these have no type stubs and are absent in the core-only environment. Absence
-# becomes a clear PackageNotInstalledError when the corresponding codec is opened.
-def _optional(name: str) -> ModuleType | None:
-    try:
-        return importlib.import_module(name)
-    except ImportError:  # pragma: no cover - runs in the core-only CI leg
-        return None
-    except Exception as exc:  # noqa: BLE001 - any import failure means absent
-        warn_import_failed(name, exc)
-        return None
+# Each package is only looked up here, and imported when a stream needs it, so a package
+# that a call's policy turns off is never imported for that call. Several have no type
+# stubs and are absent in the core-only environment. Absence becomes a clear
+# PackageNotInstalledError when the corresponding codec is opened.
+def _zstd() -> LazyOptional:
+    """Stdlib ``compression.zstd`` (3.14+) or ``backports.zstd`` (older Pythons)."""
+    if sys.version_info < (3, 14):
+        return LazyOptional(OptionalLibrary.BACKPORTS_ZSTD)
+    # The wrapper is always there; a Python built without libzstd has no ``_zstd``.
+    built = importlib.util.find_spec("_zstd") is not None
+    return LazyOptional(OptionalLibrary.COMPRESSION_ZSTD, present=built)
 
 
-def _optional_zstd() -> tuple[ModuleType | None, OptionalLibrary | None]:
-    """Stdlib ``compression.zstd`` (3.14+) or ``backports.zstd`` (older Pythons), and
-    which of the two it is."""
-    for name in (OptionalLibrary.COMPRESSION_ZSTD, OptionalLibrary.BACKPORTS_ZSTD):
-        try:
-            return importlib.import_module(name), name
-        except ImportError:
-            continue
-        except Exception as exc:  # noqa: BLE001 - any import failure means absent
-            warn_import_failed(name, exc)
-    return None, None
-
-
-# One zstd module per process: turning it off (``FormatPolicy._libraries_off``) turns
-# zstd off, and excluding the other name changes nothing. backports.zstd does not
-# install on 3.14 and later, so the two are not found together.
-zstd, zstd_library = _optional_zstd()
+# One zstd module per process, ``zstd.name``: turning it off
+# (``FormatPolicy._libraries_off``) turns zstd off, and excluding the other name changes
+# nothing. backports.zstd does not install on 3.14 and later, so the two are not found
+# together.
+zstd = _zstd()
 # Packages archivey does not use under PyPy, with why. It reads as if they were absent, and
 # the reason replaces the install advice wherever a missing package is reported
 # (``MissingComponent.reason``). dev-docs/known-issues.md has the symptoms, the versions
@@ -73,10 +60,12 @@ def unused_reason(package: OptionalLibrary) -> str:
     return _UNUSED_UNDER_PYPY.get(package, "") if UNDER_PYPY else ""
 
 
-_LZ4_UNUSED = bool(unused_reason(OptionalLibrary.LZ4))
-lz4_frame = None if _LZ4_UNUSED else _optional("lz4.frame")
-# Not tried after a failed ``lz4.frame``: one package, reported once.
-lz4_block = None if lz4_frame is None else _optional("lz4.block")
+# Loaded only to see that they import, since archivey-compressors' own code imports the
+# decoders. Two modules of one package: ``import lz4`` alone loads neither, and a raw
+# block needs no ``lz4.frame``.
+_LZ4_PRESENT = False if unused_reason(OptionalLibrary.LZ4) else None
+lz4 = LazyOptional(OptionalLibrary.LZ4, module="lz4.frame", present=_LZ4_PRESENT)
+lz4_block = LazyOptional(OptionalLibrary.LZ4, module="lz4.block", present=_LZ4_PRESENT)
 brotli = LazyOptional(OptionalLibrary.BROTLI)
 # compress-utils: only an accelerator, since LZO1X decodes in Python without it. It
 # keeps the GIL disabled (0.12.1, measured 2026-11-17 on 3.14t); lazy so that a

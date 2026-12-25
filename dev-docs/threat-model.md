@@ -1392,9 +1392,9 @@ where an ordinary directory lists at about 5 ns, because each signature is check
 swallowed entry ([ZIP §2.2](formats/zip.md#22-open-and-list)). An LZX stream in a
 cabinet made of nothing but block headers decodes at about 2 µs an input byte (0.5 MB/s),
 producing nothing, since each header builds its trees
-([CAB §2.4](formats/cab.md#24-the-lzx-decoder)); an LHA member made of blocks with no
+([CAB §2.3](formats/cab.md#the-lzx-decoder)); an LHA member made of blocks with no
 commands and full tables does the same, at about 2 µs an input byte
-([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). A CPIO file made of nothing but
+([LHA §2.3](formats/lha.md#the-lzh-decoder)). A CPIO file made of nothing but
 trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
 CPython 3.13), because the padding is read in steps of one header; where a compressed
 archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before
@@ -1421,14 +1421,19 @@ Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block i
 standard library engine (the feed up to the block marker, which returns the block, and
 one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
 (671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
-of the block magic inside block data costs the same feed and drain. All of these are
-linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
-demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
-Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
-walks a BGZF file's members. Both scans are linear but run one Python step per table
-entry or member, and the scan is paid before the table's final consistency check can
-raise. A table whose entries each name a one-byte frame, or a file of empty members,
-costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+of the block magic inside block data costs the same feed and drain. A 7z salvage search
+tries a decoder at each offset that could start a stream or a header, in one child for
+the whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
+against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
+0.16 ms for each zero byte that is not followed by four more. At most four bytes in five
+are such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All
+of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On
+declared seek demand, a forward seek past the known points, a `SEEK_END` or a size query
+reads a Seekable Zstandard seek table, and a forward seek past the known points or a
+`SEEK_END` walks a BGZF file's members. Both scans are linear but run one Python step
+per table entry or member, and the scan is paid before the table's final consistency
+check can raise. A table whose entries each name a one-byte frame, or a file of empty
+members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
 ([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z

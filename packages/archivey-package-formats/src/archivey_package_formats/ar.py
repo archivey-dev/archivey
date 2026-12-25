@@ -63,10 +63,9 @@ from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
-    ArExtra,
     MemberType,
 )
-from archivey_package_formats import AR
+from archivey_package_formats import AR, ArExtra
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -171,10 +170,15 @@ def _search_at(step: int) -> HeaderSearch:
                 return candidate
             at = end + 1
 
+    def next_header(header: bytes) -> int:
+        size = int(header[48:58])
+        return HEADER_SIZE + size + (size & 1)
+
     return HeaderSearch(
         find_header,
         step,
         HEADER_SIZE,
+        next_header=next_header,
         unaligned=_search_at(1) if step > 1 else None,
     )
 

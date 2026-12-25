@@ -63,6 +63,7 @@ from archivey.formats import (
     ReaderSource,
     str_retained_bytes,
 )
+from archivey.internal.block_inflate import inflate_block
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
@@ -587,14 +588,15 @@ class XarReader(IndexedReader[_Location]):
                 f"to {toc_size}, over max_metadata_bytes={limit}"
             )
         stored = self._read(header_size, toc_stored, "the table of contents")
-        decoder = zlib.decompressobj()
         try:
-            xml = decoder.decompress(stored, toc_size + 1)
+            xml, ended = inflate_block(
+                context.config.process_isolation, stored, toc_size + 1
+            )
         except zlib.error as exc:
             raise CorruptionError(
                 f"the XAR table of contents does not decompress: {exc}"
             ) from None
-        if len(xml) != toc_size or not decoder.eof:
+        if len(xml) != toc_size or not ended:
             raise CorruptionError(
                 f"the XAR table of contents decodes to {len(xml)} bytes, not the "
                 f"{toc_size} its header says"

@@ -1,4 +1,4 @@
-"""Skippable frames, for detection: the frame zstd and LZ4 share that holds no data.
+"""Skippable frames, for detection and salvage: zstd's and LZ4's frame without data.
 
 A **skippable frame** (RFC 8878 §3.1.2, and the LZ4 frame format) is a 4-byte magic in
 ``0x184D2A50 .. 0x184D2A5F``, a little-endian ``uint32`` payload size and that many
@@ -28,6 +28,17 @@ _SKIPPABLE_MAGIC_MAX = 0x184D2A5F
 _SKIPPABLE_HEADER_SIZE = 8
 
 
+def skippable_frame_size(header: bytes) -> int | None:
+    """The size of the skippable frame at offset 0 of ``header``, its own header
+    included; ``None`` when none starts there, or in too few bytes to tell."""
+    if len(header) < _SKIPPABLE_HEADER_SIZE:
+        return None
+    magic = int.from_bytes(header[:4], "little")
+    if not _SKIPPABLE_MAGIC_MIN <= magic <= _SKIPPABLE_MAGIC_MAX:
+        return None
+    return _SKIPPABLE_HEADER_SIZE + int.from_bytes(header[4:8], "little")
+
+
 def skippable_prefix_end(prefix: bytes) -> int | None:
     """Offset just past the leading run of skippable frames in ``prefix``.
 
@@ -38,13 +49,10 @@ def skippable_prefix_end(prefix: bytes) -> int | None:
     """
     offset = 0
     while True:
-        header = prefix[offset : offset + _SKIPPABLE_HEADER_SIZE]
-        if len(header) < _SKIPPABLE_HEADER_SIZE:
+        size = skippable_frame_size(prefix[offset : offset + _SKIPPABLE_HEADER_SIZE])
+        if size is None:
             return offset
-        magic = int.from_bytes(header[:4], "little")
-        if not _SKIPPABLE_MAGIC_MIN <= magic <= _SKIPPABLE_MAGIC_MAX:
-            return offset
-        offset += _SKIPPABLE_HEADER_SIZE + int.from_bytes(header[4:], "little")
+        offset += size
         if offset > len(prefix):
             return None
 

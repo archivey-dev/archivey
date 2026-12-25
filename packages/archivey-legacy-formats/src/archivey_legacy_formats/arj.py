@@ -81,14 +81,13 @@ from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
     ArchiveMember,
-    ArjExtra,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
     HashAlgorithm,
     MemberType,
 )
-from archivey_legacy_formats import ARJ
+from archivey_legacy_formats import ARJ, ArjExtra
 from archivey_legacy_formats.lzh_decoder import LzhReads, decompressor
 
 if TYPE_CHECKING:
@@ -217,10 +216,17 @@ class _Split:
     def goes_on_in(self, header: _Header) -> bool:
         """Whether ``header``, the first of the next volume, is this member's next
         part. ARJ writes where in the member a part starts, from ARJ 2 on."""
+        # Where these parts start: unknown for a member that started in a volume that is
+        # not there, when the header does not say.
+        start = self.first.part_start if self.cut_before else 0
         return (
             bool(header.flags & _FLAG_EXTFILE)
             and header.name == self.first.name
-            and (self.cut_before or header.part_start in (None, self.size))
+            and (
+                start is None
+                or header.part_start is None
+                or header.part_start == start + self.size
+            )
         )
 
 
@@ -442,8 +448,10 @@ class _Headers:
     @staticmethod
     def _apply_extended(header: _Header, data: bytes) -> None:
         # A tag, a byte of flags (continued in the next volume), then the data.
-        if len(data) < 3 or data[0] != _UX_TAG:
+        if data[:1] != bytes([_UX_TAG]):
             return
+        if len(data) < 3:
+            raise CorruptionError("an ARJ Unix special header is cut short")
         kind_byte = data[2]
         kind = kind_byte >> 5
         length = kind_byte & _UX_LONG
@@ -690,9 +698,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         elif method == _METHOD_STORED:
             compression = (CompressionMethod(CompressionAlgorithm.STORED),)
         elif method in _METHODS_LZH:
-            compression = (CompressionMethod(CompressionAlgorithm.LZH),)
+            compression = (CompressionMethod(CompressionAlgorithm("lzh")),)
         elif method == _METHOD_FAST:
-            compression = (CompressionMethod(CompressionAlgorithm.ARJ_FAST),)
+            compression = (CompressionMethod(CompressionAlgorithm("arj_fast")),)
         else:
             compression = (CompressionMethod(CompressionAlgorithm.UNKNOWN),)
         unix = header.host_os in _UNIX_TIME_HOSTS

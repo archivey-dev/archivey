@@ -295,11 +295,11 @@ def test_threads_with_and_without_the_exclusion_get_their_own_answer(
 @_both_forms
 @requires_zstd()
 def test_excluding_the_zstd_module_in_use_turns_zstd_off(tmp_path: Path) -> None:
-    in_use = deps.zstd_library
-    assert in_use is not None and deps.zstd is not None
+    zstd, in_use = deps.zstd.load(), deps.zstd.name
+    assert zstd is not None
     other = L.BACKPORTS_ZSTD if in_use is L.COMPRESSION_ZSTD else L.COMPRESSION_ZSTD
     path = tmp_path / "a.zst"
-    path.write_bytes(deps.zstd.compress(b"zstd data"))
+    path.write_bytes(zstd.compress(b"zstd data"))
     with open_stream(path, config=_excluding(other)) as stream:
         assert stream.read() == b"zstd data"
     with pytest.raises(PackageNotInstalledError) as exc_info:
@@ -317,7 +317,7 @@ def test_an_excluded_package_that_is_not_installed_is_reported_as_excluded(
 ) -> None:
     """The policy, not a missing install, is why the read is refused: the error does
     not send the caller to install a package they turned off."""
-    monkeypatch.setattr(deps, "lz4_frame", None)
+    monkeypatch.setattr(deps, "lz4", deps.LazyOptional("lz4", present=False))
     data = io.BytesIO(b"\x04\x22\x4d\x18" + bytes(16))
     with pytest.raises(PackageNotInstalledError) as exc_info:
         open_stream(data, format=StreamFormat("lz4"), config=_excluding(L.LZ4)).read()

@@ -103,14 +103,15 @@ unsupported is more likely damaged.)
 The **lost** decoded size before a later segment SHALL be the failed unit's decoded size
 minus the prefix it handed out. A later segment's decoded offset SHALL be known only
 when every lost size comes from a field a check covers: the xz index (CRC-32), or an xz
-block header that passes its CRC-32 and whose compressed size lands on the next block.
-A size field no check covers (a BGZF or mgzip ISIZE, an lzip trailer's data size, a zstd
+block header that passes its CRC-32 and whose compressed size lands on the next block. A
+size field no check covers (a BGZF or mgzip ISIZE, an lzip trailer's data size, a zstd
 seek-table entry or `Frame_Content_Size`, an LZ4 content size) SHALL be a hint: the
 container walk SHALL try the header it predicts first, and the offset SHALL become known
-only when that header passes and is confirmed. A zstd seek-table entry that equals the
-failed frame's `Frame_Content_Size` from a header that passes SHALL count as known.
-Otherwise, and for every segment after a segment with an unknown offset, the offset
-SHALL be unknown, and no unchecked size SHALL be reported as an offset.
+only when that header passes and is confirmed, and a search at every byte finds no
+header before it in the segment. A zstd seek-table entry that equals the failed frame's
+`Frame_Content_Size` from a header that passes SHALL count as known. Otherwise, and for
+every segment after a segment with an unknown offset, the offset SHALL be unknown, and
+no unchecked size SHALL be reported as an offset.
 
 #### Scenario: decoded offsets
 
@@ -120,6 +121,7 @@ SHALL be unknown, and no unchecked size SHALL be reported as an offset.
 | `.tar.bz2`, one block damaged | Unknown |
 | BGZF, a 4 KiB zeroed region inside one member | Hinted; known once the TAR header at the predicted offset passes and is confirmed |
 | BGZF, the failed member's ISIZE damaged | The header at the predicted offset fails; the walk searches from the segment's start; the offset stays unknown |
+| BGZF, the ISIZE of the failed member too small by whole archive members | Another member's header is at the predicted offset; the search finds the ones before it, and lists them; unknown |
 | BGZF, an odd-length gap across a member header | Unknown |
 | Concatenated `.gz`, one member damaged | Unknown |
 | `.gz` damaged in its last 64 KiB, zlib handed out a prefix | The prefix stays in segment 1; the lost size excludes it |
@@ -131,19 +133,23 @@ examines SHALL count once against `max_search_bytes`, which SHALL stay uncapped 
 default. Each segment SHALL have its own forward search cursor in its decoded layer
 (keyed by layer, volume and segment), and the budget SHALL be shared by all cursors. The
 input fed to each trial decode SHALL also count. Bytes a structure step jumps over SHALL
-NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`. When the
-budget runs out, step 3's `search_limit` rule SHALL apply. With any `max_search_bytes`,
-`None` included, the search SHALL also stop under that rule when the work of its trial
-decodes that failed exceeds four times the bytes the finder examined plus 1 MiB; the
-record's message SHALL name that bound. Each lost compressed range
-SHALL be one `ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the
-codec's input.
+NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`, except what
+the walk decodes ahead to confirm a hinted offset: that SHALL count, and the walk SHALL
+NOT look ahead further than the budget left allows; the offset then stays unconfirmed.
+When the look does not confirm the hint, the search that follows examines those bytes
+again, and they SHALL count again. When the budget runs out, step 3's `search_limit`
+rule SHALL apply. With any `max_search_bytes`, `None` included, the search SHALL also
+stop under that rule when the work of its trial decodes that failed exceeds four times
+the bytes the finder examined plus 1 MiB; the record's message SHALL name that bound.
+Each lost compressed range SHALL be one `ARCHIVE_REGION_SKIPPED` with
+`reason="undecodable"`, in the layer of the codec's input.
 
 #### Scenario: search accounting
 
 | Case | Expected |
 | --- | --- |
 | `.tar.bz2` with one damaged block, `max_search_bytes=0` | Segment 1 only; one `search_limit` record, seen through `on_diagnostic`; the damage error names the limit |
+| BGZF `.tar.gz` with a damaged block, whose member before it declares a size past `max_search_bytes` | The hinted offset is not looked at; the search runs from the segment's first byte within the budget |
 | `.tar.bz2` with two damaged blocks | The TAR search in segment 3 starts at its offset 0 although segment 2's cursor is further on |
 | `.tar.xz` with the index intact | No byte searched; the index gives the next block |
 | `.tar.bz2` with one damaged block | One `ARCHIVE_REGION_SKIPPED(layer="archive", reason="undecodable")` |

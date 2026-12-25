@@ -407,7 +407,12 @@ def _spec_in_zip(module_name: str, path: str) -> Any:
         spec = zipimport.zipimporter(folder).find_spec(module_name)
     except zipimport.ZipImportError:
         return None
-    return spec if spec is not None and spec.origin == path else None
+    if spec is None or spec.origin is None:
+        return None
+    # On Windows, zipimport writes every separator as a backslash, and Python 3.11's
+    # metadata joins a path in a ZIP file with a slash.
+    same = os.path.normcase(spec.origin) == os.path.normcase(path)
+    return spec if same else None
 
 
 def _methods(decoder: object) -> list[str]:

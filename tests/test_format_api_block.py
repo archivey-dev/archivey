@@ -121,7 +121,7 @@ def test_a_block_whose_stream_stops_early_is_damage_not_truncation(
 
 @pytest.mark.parametrize(
     "method",
-    [StreamFormat.ZLIB, CompressionAlgorithm.DEFLATE, CompressionAlgorithm.LZ4],
+    [StreamFormat.ZLIB, CompressionAlgorithm.DEFLATE, CompressionAlgorithm("lz4")],
 )
 def test_a_size_over_max_decoder_memory_is_refused_before_the_decode(
     tmp_path: Path, method: CompressionAlgorithm | StreamFormat
@@ -149,10 +149,10 @@ def test_raw_lzma_needs_properties_so_the_block_call_refuses_it(
 def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
     block = pytest.importorskip("lz4.block")
     stored = block.compress(_PLAIN, store_size=False)
-    assert _read(tmp_path, CompressionAlgorithm.LZ4, stored, 4096) == _PLAIN
+    assert _read(tmp_path, CompressionAlgorithm("lz4"), stored, 4096) == _PLAIN
     # A block that decodes to more than its size: ``lz4.block`` refuses it.
     with pytest.raises(CorruptionError, match="LZ4 block"):
-        _read(tmp_path, CompressionAlgorithm.LZ4, stored, 100)
+        _read(tmp_path, CompressionAlgorithm("lz4"), stored, 100)
 
 
 @requires("archivey_compressors")
@@ -162,7 +162,7 @@ def test_a_raw_lz4_block_under_a_cap_past_a_c_int_decodes(tmp_path: Path) -> Non
     buffer asked for is bounded by what the block can decode to."""
     block = pytest.importorskip("lz4.block")
     stored = block.compress(_PLAIN, store_size=False)
-    assert _read(tmp_path, CompressionAlgorithm.LZ4, stored, 2**31) == _PLAIN
+    assert _read(tmp_path, CompressionAlgorithm("lz4"), stored, 2**31) == _PLAIN
 
 
 def test_a_registered_stream_codec_decodes_in_a_block_call(tmp_path: Path) -> None:
@@ -182,15 +182,15 @@ def test_lz4_turned_off_by_the_policy_is_not_installed(tmp_path: Path) -> None:
     stored = block.compress(_PLAIN, store_size=False)
     config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"lz4"}))
     with pytest.raises(PackageNotInstalledError):
-        _read(tmp_path, CompressionAlgorithm.LZ4, stored, 4096, config)
+        _read(tmp_path, CompressionAlgorithm("lz4"), stored, 4096, config)
 
 
 def test_a_method_the_policy_excludes_is_refused(tmp_path: Path) -> None:
     block = pytest.importorskip("lz4.block")
     stored = block.compress(_PLAIN, store_size=False)
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZ4}))
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm("lz4")}))
     with pytest.raises(UnsupportedFeatureError):
-        _read(tmp_path, CompressionAlgorithm.LZ4, stored, 4096, config)
+        _read(tmp_path, CompressionAlgorithm("lz4"), stored, 4096, config)
 
 
 @pytest.mark.parametrize("size", [-1, True, 1.5])
@@ -212,14 +212,14 @@ def test_a_context_archivey_did_not_build_refuses_the_call() -> None:
 
 
 def test_a_method_the_policy_excludes_is_not_allowed() -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZ4}))
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm("lz4")}))
     with pytest.raises(UnsupportedFeatureError):
-        _context(config).check_compression_allowed(CompressionAlgorithm.LZ4)
+        _context(config).check_compression_allowed(CompressionAlgorithm("lz4"))
 
 
 def test_a_hand_built_context_asks_the_policy_only() -> None:
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries={OptionalLibrary.LZ4})
     )
-    _context(config).check_compression_allowed(CompressionAlgorithm.LZ4)
-    _context().check_compression_allowed(CompressionAlgorithm.LZ4)
+    _context(config).check_compression_allowed(CompressionAlgorithm("lz4"))
+    _context().check_compression_allowed(CompressionAlgorithm("lz4"))

@@ -98,8 +98,9 @@ def _zstd_window_log_max(limits: DecoderLimits) -> tuple[int, bool]:
     lift, and the second value is ``False``. The default cap, 2 GiB, is exactly that
     ceiling, so under the default a refusal is always the ceiling's.
     """
-    assert deps.zstd is not None
-    low, high = deps.zstd.DecompressionParameter.window_log_max.bounds()
+    zstd = deps.zstd.load()
+    assert zstd is not None
+    low, high = zstd.DecompressionParameter.window_log_max.bounds()
     cap = limits.max_decoder_memory
     if cap is None:
         return high, False
@@ -165,21 +166,26 @@ class ZstdCodec(StreamCodec):
 
     @override
     def _backend_present(self) -> bool:
-        return self._library() is not None
+        return deps.zstd.available()
 
     @override
     def _library(self) -> str | None:
         # The module in use: the standard library's on 3.14+, else the backport.
-        if deps.zstd is None:
-            return None
-        return deps.zstd_library or OptionalLibrary.BACKPORTS_ZSTD
+        return deps.zstd.name if deps.zstd.available() else None
+
+    @override
+    def _library_loads(self, config: StreamConfig) -> bool:
+        # Also when a child decodes: its options and errors need the module here.
+        del config
+        return deps.zstd.load() is not None
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        assert deps.zstd is not None
+        zstd = deps.zstd.load()
+        assert zstd is not None
         window_log_max, _ = _zstd_window_log_max(config.decoder_limits)
         window_log_max = _probe_window_log_max(window_log_max, config.probe_read_bound)
-        options = {deps.zstd.DecompressionParameter.window_log_max: window_log_max}
+        options = {zstd.DecompressionParameter.window_log_max: window_log_max}
         return noting(
             config.natives.zstd_decompressor(options),
             None if config.probe_read_bound is not None else config.usage,
@@ -224,9 +230,10 @@ class ZstdCodec(StreamCodec):
         limits = config.decoder_limits
 
         def translate(exc: Exception) -> ArchiveyError | None:
+            zstd = deps.zstd.loaded()
             if (
-                deps.zstd is not None
-                and isinstance(exc, deps.zstd.ZstdError)
+                zstd is not None
+                and isinstance(exc, zstd.ZstdError)
                 and _ZSTD_WINDOW_REFUSED in str(exc)
             ):
                 own, _ = _zstd_window_log_max(limits)
@@ -243,7 +250,8 @@ class ZstdCodec(StreamCodec):
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
-        if deps.zstd is not None and isinstance(exc, deps.zstd.ZstdError):
+        zstd = deps.zstd.loaded()
+        if zstd is not None and isinstance(exc, zstd.ZstdError):
             if "Dictionary mismatch" in str(exc):
                 # The frame names a dictionary (its Dictionary_ID), and archivey has no
                 # way to be given one. zstd reports the same "Dictionary mismatch".

@@ -442,7 +442,11 @@ def test_undecodable_zip_link_target_fails_only_that_link_at_extraction(
     reason: str,
 ) -> None:
     if hide_zstd:
-        monkeypatch.setattr(codecs_module.deps, "zstd", None)
+        monkeypatch.setattr(
+            codecs_module.deps,
+            "zstd",
+            codecs_module.deps.LazyOptional("backports.zstd", present=False),
+        )
     blob = _undecodable_zip_symlink(method=method)
     with open_archive(io.BytesIO(blob), streaming=streaming) as ar:
         report = ar.extract_all(tmp_path / "out", on_problem="continue")
@@ -466,7 +470,11 @@ def test_undecodable_link_target_under_strict_policy_refuses_the_listing(
     """Strict refuses even when the archive is intact and only a library is missing,
     as it does for a link whose password is missing."""
     if hide_zstd:
-        monkeypatch.setattr(codecs_module.deps, "zstd", None)
+        monkeypatch.setattr(
+            codecs_module.deps,
+            "zstd",
+            codecs_module.deps.LazyOptional("backports.zstd", present=False),
+        )
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     blob = _undecodable_zip_symlink(method=method)
     with (
@@ -481,7 +489,11 @@ def test_zip_link_target_without_its_codec_keeps_the_listing(
     monkeypatch: pytest.MonkeyPatch, streaming: bool
 ) -> None:
     """A missing optional codec (DR-5) costs only the link that needs it."""
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     blob = _undecodable_zip_symlink(method=93)
     with open_archive(io.BytesIO(blob), streaming=streaming) as ar:
         names = [member.name for member, _ in ar.stream_members()]
