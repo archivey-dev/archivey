@@ -226,8 +226,8 @@ once archivey is installed.
 
 ## Writing
 
-`archivey.writing` creates archives and compressed files. It is experimental: any release may change
-or remove it (see [Versioning](versioning.md)).
+`archivey.writing` creates ZIP and TAR archives and compressed files. It is experimental: any
+release may change or remove it (see [Versioning](versioning.md)).
 
 ::: archivey.writing.create_archive
 ::: archivey.writing.create_stream

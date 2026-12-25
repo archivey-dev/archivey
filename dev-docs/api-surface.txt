@@ -1710,12 +1710,12 @@ module archivey.writing
 class archivey.writing.ArchiveWriter()
 init archivey.writing.ArchiveWriter() -> None
 method archivey.writing.ArchiveWriter.abort(self) -> None
-method archivey.writing.ArchiveWriter.add_bytes(self, name: str, data: _Data, *, modified: datetime | None = None, mode: int | None = None) -> None
-method archivey.writing.ArchiveWriter.add_member(self, member: ArchiveMember, data: _Data | BinaryIO | None = None) -> None
-method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None) -> None
+method archivey.writing.ArchiveWriter.add_bytes(self, name: str, data: _Data, *, modified: datetime | None = None, mode: int | None = None, compression: _Compression | None = None, level: _Level | None = None) -> None
+method archivey.writing.ArchiveWriter.add_member(self, member: ArchiveMember, data: _Data | BinaryIO | None = None, *, compression: _Compression | None = None, level: _Level | None = None) -> None
+method archivey.writing.ArchiveWriter.add_stream(self, name: str, stream: BinaryIO, *, size: int | None = None, modified: datetime | None = None, mode: int | None = None, compression: _Compression | None = None, level: _Level | None = None) -> None
 method archivey.writing.ArchiveWriter.close(self) -> None
 property archivey.writing.ArchiveWriter.diagnostics: DiagnosticSummary
-function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, level: _Level = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None) -> ArchiveWriter
+function archivey.writing.create_archive(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | str | None = None, *, compression: _Compression | None = None, level: _Level = 'default', overwrite: Literal['error', 'replace'] = 'error', reproducible: bool = False, config: ArchiveyConfig | None = None) -> ArchiveWriter
 function archivey.writing.create_stream(dest: str | PathLike[str] | BinaryIO, format: ArchiveFormat | StreamFormat | str | None = None, *, level: _Level = 'default', overwrite: Literal['error', 'replace'] = 'error') -> BinaryIO
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)

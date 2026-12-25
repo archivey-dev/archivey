@@ -3,7 +3,7 @@
 **Experimental.** Every name in this module is outside the stability policy: any release
 may change or remove it, a patch release included, with no deprecation warning first.
 
-:func:`create_archive` starts a TAR, plain or compressed, and returns an
+:func:`create_archive` starts a ZIP or a TAR, plain or compressed, and returns an
 :class:`ArchiveWriter` to add members to. :func:`create_stream` compresses one stream of
 bytes (gzip, bzip2, xz or zstd).
 
@@ -53,14 +53,21 @@ from archivey.internal.writing.destination import (
     destination_path,
     open_destination,
 )
-from archivey.internal.writing.encoders import EncodedOutput, stream_encoder
+from archivey.internal.writing.encoders import (
+    EncodedOutput,
+    StoredEncoder,
+    resolve_level,
+    stream_encoder,
+)
 from archivey.internal.writing.names import checked_name
 from archivey.internal.writing.tar import TarWriteBackend
 from archivey.internal.writing.writer import MemberWriter, bytes_chunks, stream_chunks
+from archivey.internal.writing.zip import METHODS, ZipWriteBackend
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    CompressionAlgorithm,
     ContainerFormat,
     MemberType,
     StreamFormat,
@@ -77,10 +84,12 @@ if TYPE_CHECKING:
         DiagnosticScope,
     )
     from archivey.internal.writing.backend import WriteBackend
+    from archivey.internal.writing.encoders import Encoder
 
 __all__ = ["ArchiveWriter", "create_archive", "create_stream"]
 
 _Level = int | Literal["fast", "default", "max"]
+_Compression = CompressionAlgorithm | str
 _FormatT = TypeVar("_FormatT", ArchiveFormat, StreamFormat)
 _Data = bytes | bytearray | memoryview
 
@@ -95,6 +104,7 @@ _ARCHIVE_SUFFIXES: Final[Mapping[str, ArchiveFormat]] = {
     ".txz": ArchiveFormat.TAR_XZ,
     ".tar.zst": ArchiveFormat.TAR_ZST,
     ".tzst": ArchiveFormat.TAR_ZST,
+    ".zip": ArchiveFormat.ZIP,
 }
 _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
     ".gz": StreamFormat.GZIP,
@@ -130,6 +140,7 @@ def create_archive(
     dest: str | PathLike[str] | BinaryIO,
     format: ArchiveFormat | str | None = None,
     *,
+    compression: _Compression | None = None,
     level: _Level = "default",
     overwrite: Literal["error", "replace"] = "error",
     reproducible: bool = False,
@@ -143,7 +154,12 @@ def create_archive(
 
     ``dest`` is a path, or a writable binary stream, which is never closed, sought or
     read. ``format`` is taken from the path's ending when left out; a stream needs it.
-    TAR can be written plain or with gzip, bzip2, xz or zstd compression.
+    The formats are ZIP, and TAR plain or with gzip, bzip2, xz or zstd compression.
+
+    ``compression`` is a ZIP's method for members that name none of their own:
+    ``"deflate"`` when left out, ``"stored"``, ``"bzip2"``, ``"lzma"`` or ``"zstd"``.
+    Older tools read only the first two. A TAR refuses it, because its format already
+    names the compression of the whole file.
 
     ``level`` is a number the compression method knows, or ``"fast"``, ``"default"`` or
     ``"max"``.
@@ -171,16 +187,35 @@ def create_archive(
             f"{fmt.display_name} holds one stream and no names. Use create_stream(), or "
             f"a TAR inside it, such as {quoted('tar.' + fmt.file_extension())}."
         )
-    if fmt.container != ContainerFormat.TAR:
+    if fmt.container not in (ContainerFormat.TAR, ContainerFormat.ZIP):
         raise UnsupportedFeatureError(
             f"archivey cannot write {fmt.display_name} yet. It can write "
             f"{', '.join(dict.fromkeys(f.display_name for f in _ARCHIVE_SUFFIXES.values()))}."
         )
-    # A plain TAR compresses nothing, so any other level is a mistake worth naming.
-    encoder = stream_encoder(fmt.stream, level, call=call)
+    method = CompressionAlgorithm.DEFLATE
+    if fmt.container == ContainerFormat.ZIP:
+        method = _zip_method(compression, call) or method
+        # Made and thrown away, to fail now on a level or a library that is not there.
+        METHODS[method][2](resolve_level(method, level, call=call))
+        encoder: Encoder = StoredEncoder()
+    else:
+        if compression is not None:
+            raise _tar_compression_error(call)
+        # A plain TAR compresses nothing: any other level is a mistake worth naming.
+        encoder = stream_encoder(fmt.stream, level, call=call)
     output = EncodedOutput(open_destination(dest, replace=replace, call=call), encoder)
-    backend = TarWriteBackend(output, naive_as_utc=reproducible)
     try:
+        backend: WriteBackend
+        if fmt.container == ContainerFormat.ZIP:
+            backend = ZipWriteBackend(
+                output,
+                method=method,
+                level=level,
+                to_pipe=not output.destination.vanishes,
+                naive_as_utc=reproducible,
+            )
+        else:
+            backend = TarWriteBackend(output, naive_as_utc=reproducible)
         return ArchiveWriter._create(
             fmt, backend, output, config or ArchiveyConfig(), reproducible=reproducible
         )
@@ -267,17 +302,20 @@ class ArchiveWriter:
         *,
         modified: datetime | None = None,
         mode: int | None = None,
+        compression: _Compression | None = None,
+        level: _Level | None = None,
     ) -> None:
         """Add a file that holds ``data``.
 
         ``name`` separates folders with ``/``. An absolute name, one with a ``..`` part
         and one already in the archive are refused. Without ``modified`` the archive
         stores no time, rather than the current one. ``mode`` holds the permission bits,
-        0644 when left out.
+        0644 when left out. ``compression`` and ``level`` replace the archive's own for
+        this member, which only a ZIP can do.
         """
         call = "add_bytes()"
         size, chunks = bytes_chunks(data, call=call)
-        self._add_file(name, chunks, size, modified, mode, call)
+        self._add_file(name, chunks, size, modified, mode, compression, level, call)
 
     def add_stream(
         self,
@@ -287,11 +325,14 @@ class ArchiveWriter:
         size: int | None = None,
         modified: datetime | None = None,
         mode: int | None = None,
+        compression: _Compression | None = None,
+        level: _Level | None = None,
     ) -> None:
         """Add a file from ``stream``, read to its end and left open.
 
-        A TAR needs ``size``, because it is written before the data. A stream that gives
-        more or fewer bytes fails the archive. The other arguments are as in
+        A TAR needs ``size``, because it is written before the data. So does a ZIP that
+        goes to a stream when the member is stored. A stream that gives more or fewer
+        bytes fails the archive. The other arguments are as in
         :meth:`add_bytes`.
         """
         call = "add_stream()"
@@ -301,7 +342,8 @@ class ArchiveWriter:
                 f"{describe_value(stream)}."
             )
         chunks = stream_chunks(stream, call=call)
-        self._add_file(name, chunks, _checked_size(size, call), modified, mode, call)
+        size = _checked_size(size, call)
+        self._add_file(name, chunks, size, modified, mode, compression, level, call)
 
     def _add_file(
         self,
@@ -310,6 +352,8 @@ class ArchiveWriter:
         size: int | None,
         modified: datetime | None,
         mode: int | None,
+        compression: _Compression | None,
+        level: _Level | None,
         call: str,
     ) -> None:
         if modified is not None:
@@ -321,24 +365,40 @@ class ArchiveWriter:
             modified=modified,
             mode=_checked_mode(mode, call),
         )
-        self._add(member, chunks, size, call)
+        self._add(member, chunks, size, compression, level, call)
 
     def _add(
         self,
         member: ArchiveMember,
         chunks: Iterator[bytes],
         size: int | None,
+        compression: _Compression | None,
+        level: _Level | None,
         call: str,
     ) -> None:
+        method = None
+        if self._writer.backend.member_compression:
+            method = _zip_method(compression, call)
+            if method is not None and level is not None:
+                resolve_level(method, level, call=call)
+        elif compression is not None or level is not None:
+            raise _tar_compression_error(call)
         if size is None and not self._writer.backend.unknown_size:
             raise _UsageValueError(
                 f"{call} needs size= for {quoted(member.name)}: a TAR stores the size "
                 f"before the data."
             )
-        self._writer.add(member, chunks, size, compression=None, level=None, call=call)
+        self._writer.add(
+            member, chunks, size, compression=method, level=level, call=call
+        )
 
     def add_member(
-        self, member: ArchiveMember, data: _Data | BinaryIO | None = None
+        self,
+        member: ArchiveMember,
+        data: _Data | BinaryIO | None = None,
+        *,
+        compression: _Compression | None = None,
+        level: _Level | None = None,
     ) -> None:
         """Add ``member`` with everything the format can hold of it.
 
@@ -346,7 +406,7 @@ class ArchiveWriter:
         or more than one time. A file needs ``data``: bytes, or a stream that gives
         ``member.size`` bytes. Nothing else takes data. A hard link's ``link_target`` is
         the name of a file already in the archive. The name follows the rules of
-        :meth:`add_bytes`.
+        :meth:`add_bytes`, and so do ``compression`` and ``level``.
 
         A member the format has no entry for, such as a socket in a TAR, raises
         :class:`~archivey.UnsupportedFeatureError` and leaves the writer usable. A field
@@ -370,7 +430,7 @@ class ArchiveWriter:
                 size = member.size
             else:
                 size, chunks = bytes_chunks(data, call=call)
-            self._add(member, chunks, size, call)
+            self._add(member, chunks, size, compression, level, call)
             return
         if data is not None:
             raise _UsageValueError(
@@ -380,7 +440,7 @@ class ArchiveWriter:
             raise _UsageValueError(
                 f"{call} needs a link_target for the link {quoted(name)}."
             )
-        self._add(member, iter(()), 0, call)
+        self._add(member, iter(()), 0, compression, level, call)
 
     def close(self) -> None:
         """Finish the archive. The file appears at its path only now.
@@ -412,6 +472,29 @@ class ArchiveWriter:
         writer = getattr(self, "_writer", None)
         if writer is not None:
             writer.warn_unclosed(self)
+
+
+def _tar_compression_error(call: str) -> ArchiveyUsageError:
+    return _UsageValueError(
+        f"{call} takes no compression of a member's own for a TAR, which is compressed "
+        f'as a whole. Choose it with the format, such as format="tar.gz".'
+    )
+
+
+def _zip_method(value: object, call: str) -> CompressionAlgorithm | None:
+    if value is None:
+        return None
+    if not isinstance(value, (str, CompressionAlgorithm)):
+        raise _UsageTypeError(
+            f"{call} takes a compression method, but got {describe_value(value)}."
+        )
+    for method in METHODS:
+        if value == method or value == method.value:
+            return method
+    raise _UsageValueError(
+        f"{call} takes {', '.join(repr(m.value) for m in METHODS)} for compression=, "
+        f"but got {value!r}."
+    )
 
 
 def _checked_mode(mode: object, call: str) -> int | None:
