@@ -42,7 +42,6 @@ from tests.atheris_fuzz.targets import _FUZZ_DECODER_LIMITS
 
 _CONFIG = ArchiveyConfig(
     use_rapidgzip=AcceleratorMode.OFF,
-    use_indexed_bzip2=AcceleratorMode.OFF,
     decoder_limits=_FUZZ_DECODER_LIMITS,
 )
 _SALVAGE_CONFIG = replace(_CONFIG, salvage=SalvageLimits(max_search_bytes=1 << 20))

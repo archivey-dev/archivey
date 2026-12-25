@@ -1086,8 +1086,7 @@ def test_a_report_from_the_walk_step_at_open_is_sent_at_close(tmp_path: Path) ->
     data = _newc((b"./dev", _CHAR_DEVICE, 7, 1, b"xyz"))
     path = _archive(tmp_path, data)
     seen: list[archivey.Diagnostic] = []
-    config = archivey.ArchiveyConfig(on_diagnostic=seen.append)
-    with open_archive(path, config=config):
+    with open_archive(path, on_diagnostic=seen.append):
         assert seen == []
     assert [d.code for d in seen] == [DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA]
     # archivey listed no member, so the report names the member as stored.
@@ -1097,10 +1096,9 @@ def test_a_report_from_the_walk_step_at_open_is_sent_at_close(tmp_path: Path) ->
     assert context.member_id is None
     strict = archivey.ArchiveyConfig(
         diagnostic_policy=archivey.DiagnosticPolicy.STRICT,
-        on_diagnostic=seen.append,
     )
     seen.clear()
-    with open_archive(path, config=strict):
+    with open_archive(path, config=strict, on_diagnostic=seen.append):
         pass
     assert [d.code for d in seen] == [DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA]
 

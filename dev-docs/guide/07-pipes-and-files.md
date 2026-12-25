@@ -255,7 +255,7 @@ and bytes read per operation, and a PR that adds a seek to a common path fails i
   before it applies; `max_extracted_bytes` still bounds the total (PR 775).
 - **A hard link whose source the caller filtered out** can be recovered from a seekable
   source by a second pass. From a pipe the source's bytes are gone, so that link fails
-  under the caller's `OnError` setting.
+  under the caller's `OnProblem` setting.
 - **A same-name pair in a streaming TAR**: the later copy replaces the earlier one on disk
   and the earlier result is reported `SUPERSEDED`, exactly as in random access. The
   maintainer's rule: "both modes should always end up the same on disk unless there's a

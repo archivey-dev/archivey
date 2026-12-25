@@ -22,7 +22,6 @@ from archivey.diagnostics import (
     NameEncodingContext,
     SalvageScanContext,
     UnconfirmedFormatContext,
-    UnusedArgumentContext,
     validate_code_context,
 )
 
@@ -38,14 +37,6 @@ _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
     (
         DiagnosticCode.MEMBER_NAME_INVISIBLE_CHARACTER,
         MemberNameControlsContext(category="invisible"),
-    ),
-    (
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
-        UnusedArgumentContext(argument="encoding"),
-    ),
-    (
-        DiagnosticCode.PASSWORD_ARGUMENT_UNUSED,
-        UnusedArgumentContext(argument="password"),
     ),
     (
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY,
@@ -159,7 +150,6 @@ def test_mismatches_cover_all_six_shared_kinds() -> None:
     kinds = {context.kind for _, context in _MISMATCHED}
     assert kinds == {
         "member_name_controls",
-        "unused_argument",
         "unconfirmed_format",
         "archive_eof",
         "local_header",

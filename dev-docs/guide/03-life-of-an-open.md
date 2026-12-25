@@ -118,9 +118,9 @@ Before any backend code runs, `_open_resolved` checks, in this order:
    first.
 6. **The backend lookup** (`registry.reader_for_format`), which raises
    `PackageNotInstalledError` with an install hint when an optional package is missing.
-7. **Unused arguments.** A password given for a format that has no encryption, or
-   `encoding=` for a format that does not use it, is recorded as a diagnostic, not refused:
-   a batch job can pass one keyring to every archive.
+7. **Unused arguments.** A password given for a format that has no encryption is
+   recorded as a diagnostic, not refused: a batch job can pass one keyring to every
+   archive.
 8. **Access mode.** A pipe without `pipe=True` is refused, in both access modes: reading
    a pipe is a mode the caller chooses, and archivey never buffers a pipe silently (ADR
    [0010](../decisions/0010-no-silent-buffer-nonseekable.md)).

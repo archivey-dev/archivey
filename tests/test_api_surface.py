@@ -307,7 +307,12 @@ def test_a_type_checking_init_matches_the_generated_one(cls: type) -> None:
             stub.args.kwonlyargs, stub.args.kw_defaults, strict=True
         )
     ]
-    generated = list(inspect.signature(cls.__init__).parameters.values())
+    # A private field (``ArchiveyConfig._on_diagnostic``) is not offered to a caller.
+    generated = [
+        p
+        for p in inspect.signature(cls.__init__).parameters.values()
+        if not p.name.startswith("_")
+    ]
     assert [arg.arg for arg, _, _ in declared] == [p.name for p in generated]
 
     for (arg, kind, default), param in zip(declared[1:], generated[1:], strict=True):

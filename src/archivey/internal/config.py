@@ -91,12 +91,7 @@ class StreamConfig:
 
     use_indexed_bzip2: AcceleratorMode = AcceleratorMode.AUTO
     """Whether a bzip2 stream may go through rapidgzip's bzip2 decoder: the caller's
-    ``ArchiveyConfig.use_rapidgzip``, or the deprecated ``use_indexed_bzip2`` while it
-    is set."""
-
-    bzip2_setting: str = "use_rapidgzip"
-    """The name of the caller's setting that :attr:`use_indexed_bzip2` came from, for
-    the messages that tell the caller what to change."""
+    ``ArchiveyConfig.use_rapidgzip``."""
 
     compressed_input_size: int | None = None
     """The known compressed byte length of the source (path size, slice length, …),
@@ -265,14 +260,7 @@ def stream_config_from_archivey(
         seekable=seekable,
         refuse_input_after_end=refuse_input_after_end,
         use_rapidgzip=config.use_rapidgzip,
-        use_indexed_bzip2=(
-            config.use_rapidgzip
-            if config.use_indexed_bzip2 is None
-            else config.use_indexed_bzip2
-        ),
-        bzip2_setting=(
-            "use_rapidgzip" if config.use_indexed_bzip2 is None else "use_indexed_bzip2"
-        ),
+        use_indexed_bzip2=config.use_rapidgzip,
         decoder_limits=config.decoder_limits,
         process_isolation=config.process_isolation,
         redecode_before_damage=(

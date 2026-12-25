@@ -320,9 +320,8 @@ bytes. The outcome is the same on every platform. ADR
   `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
   `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
   the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
-  visible. `ExtractionReport.results` is the only record. The deprecated
-  `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
-  `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
+  visible. `ExtractionReport.results` is the only record: only
+  `OverwritePolicy.ERROR` makes a collision a failure, and a rewritten name is never one.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
   `ExtractionError` naming the member (`_typed_os_error` in `internal/extraction.py`).
@@ -939,7 +938,7 @@ must not stop the whole run. A non-seekable
 caller stream's `size` attribute counts as unknown size: nothing can check it, and an
 inflated claim used as the static denominator would also switch off the live ratio
 (`BaseArchiveReader._trusted_source_size`). The global guards
-raise `AlwaysStopResourceLimitError`, so they halt even under `OnError.CONTINUE`.
+raise `AlwaysStopResourceLimitError`, so they halt even under `OnProblem.CONTINUE`.
 
 **Residual.** The tracker is per archive and not aware of the nesting a caller does
 ([accepted](#nested-archive-amplification)); a format's own nesting (`open_nested`)
@@ -1338,7 +1337,7 @@ the deployment's trust boundary. On Windows `shutil.which` also searches the cur
 directory, so the probe and a read can run a program from there. On POSIX it does the
 same when `PATH` holds an empty entry (a leading, trailing or doubled `:`) or `.`: an
 `./unrar` in the current directory is found as `unrar` (`internal/external/cli.py`
-`find`). A pin (`unrar_path=`, `RarOptions(unar_path=)`) removes both. A pinned file is still
+`find`). A pin (`RarOptions(unrar_path=, unar_path=)`) removes both. A pinned file is still
 trusted: archivey checks what it reports, not who wrote it. `unar`'s password is
 [visible to other users](#the-unar-password-is-on-its-command-line).
 
