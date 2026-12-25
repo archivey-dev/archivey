@@ -107,7 +107,7 @@ class _Printer:
     json_lines: bool
     found: Mapping[int, SalvageFind]
 
-    def print(self, row: _Row) -> None:
+    def write_row(self, row: _Row) -> None:
         if self.json_lines:
             record = member_record(row.member, found=self.found)
             record["computed"] = None if row.digests is None else dict(row.digests)
@@ -232,7 +232,7 @@ def run_hash(
         if not run.ended_early and not selection.settled:
             run.failed |= selection.report(err=err)
         for row in run.waiting():
-            printer.print(row)
+            printer.write_row(row)
     return EXIT_FAIL if run.failed else EXIT_OK
 
 
@@ -327,7 +327,7 @@ class _HashRun:
         if self.printer is None:
             self._rows.append(row)
         elif row.member.is_current:
-            self.printer.print(row)
+            self.printer.write_row(row)
 
     def _add_link(self, member: ArchiveMember) -> None:
         """A hard link is the file it names, so it has that file's checksums. The pass
@@ -347,11 +347,10 @@ class _HashRun:
         """Hash the targets of the hard links that the pass left without checksums."""
         for row in self._links:
             if not can_reopen:
-                target = escape_member_name(row.member.link_target or "")
                 result = self._failure(
                     row.member,
                     CliError(
-                        f"a hard link to {target}, whose data was not read; it cannot "
+                        "the file this hard link points to was not read, and it can't "
                         "be read again from a pipe or standard input"
                     ),
                 )

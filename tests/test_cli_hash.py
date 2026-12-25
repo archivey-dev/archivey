@@ -187,7 +187,9 @@ def test_a_hard_link_has_the_checksum_of_its_file(tmp_path: Path) -> None:
     assert _Run(path, "c", "d").out == _lines(("c", b"data"), ("d", b""))
     piped = _Run("-", "c", "d", stdin=path.read_bytes())
     assert (piped.code, piped.out) == (EXIT_FAIL, _lines(("d", b"")))
-    assert piped.err.startswith("FAIL c: a hard link to b, whose data was not read")
+    assert piped.err.startswith(
+        "FAIL c: the file this hard link points to was not read"
+    )
 
 
 def test_a_damaged_file_gets_no_line(damaged_zip: Path) -> None:
