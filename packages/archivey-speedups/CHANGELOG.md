@@ -2,7 +2,7 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
-## Unreleased
+## 0.2.0 - 2026-12-25
 
 - `adc.decompress`: Apple Data Compression (ADC) runs, as old DMG images store them,
   with an exact `out_size=` or a `max_size=` bound. Kernel revision `adc` 1.
