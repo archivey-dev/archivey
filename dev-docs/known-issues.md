@@ -30,8 +30,8 @@ lost is the extra protection the caller asked for.
 **What remains.** Each of the five has to take its decoder from the same place, or go
 through the normal path when isolation is on.
 
-**Evidence.** Found by reading every place in `src/` and `packages/` that builds one of these decoders.
-The ZIP case was also measured, by counting the calls during a read.
+**Evidence.** Found by reading every place in `src/` and `packages/` that builds one of
+these decoders. The ZIP case was also measured, by counting the calls during a read.
 
 ## MacPaw `unar` / XADMaster: RAR5 solid after an empty entry is silent-wrong (open)
 
