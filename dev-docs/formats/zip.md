@@ -20,7 +20,7 @@ states the behaviour and links the row.
 | Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
-codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+codecs is shared with 7z or TAR. See [`packaging.md`](../topics/packaging.md).
 
 How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
 [`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
