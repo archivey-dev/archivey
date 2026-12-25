@@ -53,6 +53,7 @@ from archivey.internal.backends.zip.aes import (
     open_winzip_aes_member,
     parse_winzip_aes_extra,
 )
+from archivey.internal.backends.zip.extras import _local_field_renames
 from archivey.internal.backends.zip.local_headers import (
     _bound_offset,
     _DataBounds,
@@ -231,18 +232,23 @@ _KEPT_ON_UPDATE = frozenset(
 )
 
 
-def _contradicts(descriptor: tuple[int, int, int], central: CentralEntry) -> bool:
+def _contradicts(descriptor: DataDescriptor, central: CentralEntry) -> bool:
     """Whether a data descriptor's CRC or sizes differ from the directory entry's.
 
     A 4-byte descriptor holds the size modulo 2**32 (its compressed size was matched
     in full). So does the directory entry of a member past 4 GiB that macOS Archive
     Utility wrote, whose compressed size the walk measured
-    (``CentralDirectoryWalk``)."""
-    crc, compressed_size, file_size = descriptor
+    (``CentralDirectoryWalk``).
+
+    A compressed size both state counts too when the data the pass measured has
+    another length (``DataDescriptor.measured``): a file read takes the stated number
+    of bytes, and fails."""
+    file_size = descriptor.file_size
     sizes = (central.file_size, central.file_size & 0xFFFF_FFFF)
     return (
-        crc != central.crc
-        or compressed_size != central.compressed_size
+        descriptor.crc != central.crc
+        or descriptor.compressed_size != central.compressed_size
+        or descriptor.measured != descriptor.compressed_size
         or (
             file_size not in sizes
             and not (
@@ -310,12 +316,21 @@ def _header_error(member: ArchiveMember, differ: list[str]) -> CorruptionError:
 
 
 def _descriptor_error(
-    member: ArchiveMember, descriptor: tuple[int, int, int], central: CentralEntry
+    member: ArchiveMember, descriptor: DataDescriptor, central: CentralEntry
 ) -> CorruptionError:
-    crc, compressed_size, file_size = descriptor
+    stored = descriptor.compressed_size
+    if descriptor.measured != stored == central.compressed_size:
+        return CorruptionError(
+            f"ZIP member {quoted(member.name)}: its data is {descriptor.measured} bytes "
+            f"long, but the data descriptor after it and its central directory entry "
+            f"both give {stored} bytes stored",
+            member_name=member.name,
+            source_format=ArchiveFormat.ZIP,
+        )
     return CorruptionError(
         f"ZIP member {quoted(member.name)}: the data descriptor after its data "
-        f"(CRC-32 {crc:08x}, {compressed_size} bytes stored, {file_size} bytes) "
+        f"(CRC-32 {descriptor.crc:08x}, {stored} bytes stored, "
+        f"{descriptor.file_size} bytes) "
         f"differs from its central directory entry (CRC-32 {central.crc:08x}, "
         f"{central.compressed_size} bytes stored, {central.file_size} bytes); the "
         "bytes the stream held for it are not the data the directory describes",
@@ -2221,8 +2236,8 @@ class ZipForwardReader(ZipReader):
             int, str | int | ArchiveyError | _KeptCiphertext | _UnverifiedData
         ] = {}
         # Local header offset -> what the data descriptor after a bit-3 member's data
-        # said (CRC, compressed size, size), for the directory to confirm at the end.
-        self._descriptors: dict[int, tuple[int, int, int]] = {}
+        # said, for the directory to confirm at the end.
+        self._descriptors: dict[int, DataDescriptor] = {}
         # The kept members in the directory's order, once it has been read.
         self._directory_order: list[ArchiveMember] | None = None
         self._end_record: EndRecord | None = None
@@ -2504,6 +2519,7 @@ class ZipForwardReader(ZipReader):
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
         self._report_other_end_record()
+        self._report_end_record_conflicts(tail.read_at)
         walk, offsets, entries, damage = self._walk_directory(tail, end)
         yield from self._walk_held_members(tail, offsets)
         # A walk that met damage read no count.
@@ -2525,6 +2541,8 @@ class ZipForwardReader(ZipReader):
             # Nested, the outer listing keeps the name it copied (``_outer_copy``):
             # the inner rename below does not reach it.
             listed_name = member.name if self._nested_depth else None
+            local_stored = cast("_ZipLocator", member._raw).name
+            local_raw_name = member.raw_name
             self._update_from_directory(member, central)
             stored = match.shifted.get(cast("int", member._member_id))
             if stored is not None:
@@ -2533,6 +2551,14 @@ class ZipForwardReader(ZipReader):
                     cast("_ZipLocator", member._raw), member, stored
                 )
             local_name = match.renamed.get(cast("int", member._member_id))
+            if (
+                local_name is None
+                and local_raw_name != member.raw_name
+                and local_raw_name is not None
+                and member.raw_name is not None
+                and _local_field_renames(local_stored, local_raw_name, member.raw_name)
+            ):
+                local_name = local_raw_name
             if local_name is not None:
                 # A file or link only, as from a file (``_report_local_name``).
                 self._report_local_name(
@@ -2638,6 +2664,7 @@ class ZipForwardReader(ZipReader):
             end,
             local_name_at=local_name_at,
             local_data_start_at=self._mac_data_starts.get,
+            stored_header_at=self._stored_header_at,
         )
         offsets = array("q")
         entries: list[CentralEntry] = []
@@ -2953,11 +2980,7 @@ class ZipForwardReader(ZipReader):
     def _note_descriptor(self, entry: LocalEntry, descriptor: DataDescriptor) -> None:
         """Keep what a bit-3 member's data descriptor said, for the directory to
         confirm (``_read_directory``)."""
-        self._descriptors[entry.offset] = (
-            descriptor.crc,
-            descriptor.compressed_size,
-            descriptor.file_size,
-        )
+        self._descriptors[entry.offset] = descriptor
 
     @override
     def _listed_in_index_order(self) -> list[ArchiveMember]:

@@ -933,13 +933,13 @@ cumulative snapshot without being retained twice. A standalone `ArchiveStream`
 the pass reaches it, which holds in every format and both access modes but one: a ZIP
 directory whose local header defers its sizes to a data descriptor (bit 3, which every
 writer to a pipe sets), read as a pipe (`pipe=True`), is paired with `None`,
-since its data has gone past before the descriptor says it is data (`format-zip`, "Two
-shapes read differently from a pipe"). That stream SHALL deliver the bytes `open()`
-delivers for the directory, under the same checks (the stored digest,
-`DIGEST_UNVERIFIABLE` where there is none), and SHALL raise on its first read what
-`open()` raises for it (RAR: `UnsupportedFeatureError` for compressed or encrypted
-directory data). For every directory but that ZIP one, the pass and `open()` SHALL
-agree: a stream where `open()` reads, `None` where it refuses.
+since its data has gone past before the descriptor says it is data (the ZIP handbook
+page, Pipe rule 10). That stream SHALL deliver the bytes `open()` delivers for the
+directory, under the same checks (the stored digest, `DIGEST_UNVERIFIABLE` where there
+is none), and SHALL raise on its first read what `open()` raises for it (RAR:
+`UnsupportedFeatureError` for compressed or encrypted directory data). For every
+directory but that ZIP one, the pass and `open()` SHALL agree: a stream where `open()`
+reads, `None` where it refuses.
 
 #### Scenario: non-file stream matrix
 
@@ -2277,19 +2277,19 @@ verification level.
 A PE program can hold an archive as one of its resources, inside its resource section,
 with other resources, other sections and a certificate table after it (Squirrel's setup
 program holds its ZIP this way). For a backend whose format can carry a stub (ZIP, 7z,
-RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend learn the
-file extents of the resources of a PE program at the start of the source, read from its
-headers and the start of its resource directory, whether the format was detected or
-named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR (lone
-archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies between
-that resource's end and the end of the program's last section, nor for its certificate
-table. A non-zero byte after the archive and before that resource's end SHALL be
-reported as before, and so SHALL one after the program, before or after a certificate
-table that ends within the file. An archive whose end lies in no resource SHALL be
-reported as before, except a cabinet that ends after every resource and inside the
-resource section, which is treated as one in a resource that ends with it. The extents
-SHALL be read only when a reader has found a non-zero byte after its archive, at most
-4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
+RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend
+learn the file extents of the resources of a PE program at the start of the source, read
+from its headers and the start of its resource directory, whether the format was
+detected or named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR
+(lone archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies
+between that resource's end and the end of the program's last section, nor for its
+certificate table. A non-zero byte after the archive and before that resource's end
+SHALL be reported as before, and so SHALL one after the program, before or after a
+certificate table that ends within the file. An archive whose end lies in no resource
+SHALL be reported as before, except a cabinet that ends after every resource and inside
+the resource section, which is treated as one in a resource that ends with it. The
+extents SHALL be read only when a reader has found a non-zero byte after its archive, at
+most 4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
 archive lists. LHA and ARJ are not covered and report as before.
 
 #### Scenario: archive stored as a program resource

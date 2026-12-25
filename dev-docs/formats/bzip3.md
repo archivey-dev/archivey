@@ -63,9 +63,10 @@ literal:  CRC-32  -1  up to 64 raw bytes
 
 ## 2. The pipeline here
 
-`codecs/bzip3_codec.py` frames the file itself and hands libbzip3 one whole block at a time;
-the binding's own framing (`bz3.backends.BZ3Decompressor`) is fed the header once and then
-blocks it has already been checked against.
+`bzip3_codec.py` in `packages/archivey-compressors` frames the file itself and hands
+libbzip3 one whole block at a time; the binding's own framing
+(`bz3.backends.BZ3Decompressor`) is fed the header once and then blocks it has already
+been checked against.
 
 1. **Header.** Magic, then the block size range, then `_block_size_check`: the decoder memory
    for that block size (`decoder_memory`, about 10 times the block size, from libbzip3's
@@ -145,10 +146,11 @@ on crafted blocks). archivey's answer, ruled by davi when the format was added:
 
 ## 6. Verify
 
-- `tests/test_bzip3.py`: tool-written fixtures under every isolation mode, forged block
-  headers, truncation, memory cap, detection limits, the package missing or excluded.
-- `tests/test_bzip3_seek.py`: block seek points, the header walk and where it stops, one
-  block decoded per seek under every isolation mode.
+- `packages/archivey-compressors/tests/test_bzip3.py`: tool-written fixtures under every
+  isolation mode, forged block headers, truncation, memory cap, detection limits, the
+  package missing or excluded.
+- `packages/archivey-compressors/tests/test_bzip3_seek.py`: block seek points, the
+  header walk and where it stops, one block decoded per seek under every isolation mode.
 - Fixtures: `tests/fixtures/external/bzip3/`, written by the `bzip3` 1.4.0 tool.
 
 ## 7. References

@@ -217,17 +217,6 @@ def _load_zstd() -> Callable[..., Any]:
     return zstd.ZstdDecompressor
 
 
-def _load_lz4_frame() -> Callable[..., Any]:
-    return importlib.import_module("lz4.frame").LZ4FrameDecompressor
-
-
-def _load_lz4_block() -> Callable[..., Any]:
-    # A function, not an object: the "decoder" is the module, and CALL runs
-    # ``decompress`` on it.
-    block = importlib.import_module("lz4.block")
-    return lambda: block
-
-
 def _load_inflate64() -> Callable[..., Any]:
     return importlib.import_module("inflate64").Inflater
 
@@ -309,6 +298,10 @@ class _Codecs:
         """Raw LZVN: the package's ``lzvn.decompress``."""
         return self._one_shot("lzvn", data, out_size, max_size)
 
+    def snappy(self, block: bytes, out_size: int | None, max_size: int | None) -> bytes:
+        """One raw Snappy block: the package's ``snappy.decompress``."""
+        return self._one_shot("snappy", block, out_size, max_size)
+
     def _one_shot(
         self, kernel: str, data: bytes, out_size: int | None, max_size: int | None
     ) -> bytes:
@@ -348,8 +341,6 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "bz2": _load_bz2,
     "lzma": _load_lzma,
     "zstd": _load_zstd,
-    "lz4.frame": _load_lz4_frame,
-    "lz4.block": _load_lz4_block,
     "inflate64": _load_inflate64,
     "ppmd7": _load_ppmd7,
     "ppmd8": _load_ppmd8,
@@ -369,29 +360,11 @@ def _load_native(target: str) -> Callable[..., Any]:
     target, _, path = target.partition("|")
     module_name, _, name = target.partition(":")
     found: Any = (
-        _run_file(module_name, path) if path else _import_native_module(module_name)
+        _run_file(module_name, path) if path else importlib.import_module(module_name)
     )
     for part in name.split("."):
         found = getattr(found, part)
     return found
-
-
-def _import_native_module(module_name: str) -> Any:
-    """``module_name`` imported, or, in a child for a module of archivey's own (the
-    worker class of a codec still in core until it moves to its package, such as
-    mozlz4's), loaded from its file: importing it as ``archivey.…`` imports the whole
-    package first. Such a module imports no ``archivey`` module itself. The parent,
-    which resolves a path with this code too, has ``archivey`` imported already and
-    imports the module as usual."""
-    if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
-        return importlib.import_module(module_name)
-    import os
-
-    # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
-    top = os.path.abspath(__file__)
-    for _ in range(5):
-        top = os.path.dirname(top)
-    return _run_file(module_name, os.path.join(top, *module_name.split(".")) + ".py")
 
 
 def _run_file(module_name: str, path: str) -> Any:

@@ -46,6 +46,7 @@ from archivey.diagnostics import (
     MemberTimestampContext,
     SymlinkTargetContext,
 )
+from archivey.exceptions import PluginError
 from archivey.formats import (
     FormatHandler,
     IndexedFormatHandler,
@@ -72,6 +73,7 @@ from archivey.types import (
     FormatSupport,
     HashAlgorithm,
 )
+from tests import moved_formats
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
 
@@ -313,7 +315,7 @@ def _sfx_zip() -> bytes:
         pytest.param(
             _hybrid_iso,
             Magic(510, b"\x55\xaa"),
-            ArchiveFormat.ISO,
+            ArchiveFormat("iso"),
             id="far-magic",
             marks=requires("pycdlib"),
         ),
@@ -395,7 +397,7 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
     # built-in format.
     for container in map(
         ContainerFormat,
-        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "unix_compress"),
+        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "gzip"),
     ):
         plugin = type(
             "Clash",
@@ -550,7 +552,13 @@ def _plugin_with(
 
 @pytest.mark.parametrize(
     ("container_name", "owner"),
-    [("tar.gz", "TAR_GZ"), ("TAR_GZ", "TAR_GZ")],
+    [
+        ("tar.gz", "TAR_GZ"),
+        ("TAR_GZ", "TAR_GZ"),
+        # The names of deprecated constants, whose formats left core.
+        ("brotli", "BR"),
+        ("unix-compress", "Z"),
+    ],
 )
 def test_registration_refuses_a_taken_spelling(
     clean_registry: None, container_name: str, owner: str
@@ -567,6 +575,15 @@ def test_registration_refuses_a_taken_spelling(
     )
     with pytest.raises(ArchiveyUsageError, match=f"already names {owner};"):
         register_format(plugin)
+
+
+def test_a_refused_format_leaves_a_deprecated_spelling(clean_registry: None) -> None:
+    fmt = ArchiveFormat(ContainerFormat("brotli"))
+    body = {"format": fmt, "extensions": ()}
+    with pytest.raises(ArchiveyUsageError):
+        register_format(type("Taken", (ToyHandler,), body))
+    with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI"):
+        assert format_availability("brotli").format == moved_formats.BROTLI
 
 
 def test_unknown_format_message_lists_plugins(
@@ -1017,9 +1034,9 @@ def test_a_wrong_listing_cost_declaration_is_a_plugin_bug(
     _plugin_with("outdated", reader=Outdated)
     _plugin_with("notacost", reader=NotACost)
     data = build_toya(_ENTRIES)
-    with pytest.raises(TypeError, match="Outdated sets member_list_upfront"):
+    with pytest.raises(PluginError, match="Outdated sets member_list_upfront"):
         open_archive(_write(tmp_path, data, "t.outdated"))
-    with pytest.raises(TypeError, match=r"NotACost\.listing_cost is str, not a List"):
+    with pytest.raises(PluginError, match=r"NotACost\.listing_cost is str, not a List"):
         open_archive(_write(tmp_path, data, "t.notacost"))
     # A reader refused at open still gives back what its open() acquired.
     assert closed == ["Outdated", "NotACost"]
@@ -1154,15 +1171,15 @@ def test_interface_violations_are_not_reported_as_corruption(
     data = build_toya(_ENTRIES)
     with (
         open_archive(_write(tmp_path, data, "t.baddata")) as reader,
-        pytest.raises(TypeError, match="not MemberData"),
+        pytest.raises(PluginError, match="not MemberData"),
     ):
         reader.read("docs/a.txt")
     with (
         open_archive(_write(tmp_path, data, "t.badmember")) as reader,
-        pytest.raises(TypeError, match="not an ArchiveMember"),
+        pytest.raises(PluginError, match="not an ArchiveMember"),
     ):
         reader.members()
-    with pytest.raises(TypeError, match="not an IndexedReader"):
+    with pytest.raises(PluginError, match="not an IndexedReader"):
         open_archive(_write(tmp_path, data, "t.badopen"))
 
 
@@ -1229,8 +1246,8 @@ class _OverReading(_BroadTranslator):
 @pytest.mark.parametrize(
     ("reader", "error", "match"),
     [
-        (_BareView, TypeError, "not MemberData"),
-        (_UnhashedDigest, ValueError, "named 'weird'"),
+        (_BareView, PluginError, "not MemberData"),
+        (_UnhashedDigest, PluginError, "named 'weird'"),
         (_OverReading, ValueError, "bytes for read"),
         (_OverReadingBuffered, ValueError, "bytes for read"),
     ],
@@ -1340,7 +1357,7 @@ def test_a_none_yielded_part_way_is_not_the_end_of_the_listing(
     plugin = _plugin_with("yieldsnone", reader=YieldsNone)
     with (
         open_archive(io.BytesIO(build_toya(_ENTRIES)), format=plugin.format) as reader,
-        pytest.raises(TypeError, match="yielded NoneType, not a MemberRecord"),
+        pytest.raises(PluginError, match="yielded NoneType, not a MemberRecord"),
     ):
         reader.members()
 
@@ -1465,7 +1482,10 @@ def _compress(method: CompressionAlgorithm, data: bytes) -> bytes:
         pytest.param(CompressionAlgorithm.ZSTD, marks=requires_zstd()),
         pytest.param(CompressionAlgorithm.LZ4, marks=requires("lz4")),
         pytest.param(CompressionAlgorithm.BROTLI, marks=requires("brotli")),
-        pytest.param(CompressionAlgorithm.LZW, marks=requires("ncompress")),
+        pytest.param(
+            CompressionAlgorithm.LZW,
+            marks=requires("ncompress", "archivey_legacy_formats"),
+        ),
         pytest.param(CompressionAlgorithm.BZIP3, marks=requires("bz3")),
     ],
 )
@@ -1734,9 +1754,9 @@ def test_decompress_stream_format_reads_as_its_files_do(
 def _one_stream_data(method: StreamFormat, data: bytes) -> bytes:
     if method is StreamFormat.ZSTD:
         return _compress(CompressionAlgorithm.ZSTD, data)
-    if method is StreamFormat.LZ4:
+    if method == StreamFormat("lz4"):
         return _compress(CompressionAlgorithm.LZ4, data)
-    if method is StreamFormat.BROTLI:
+    if method == StreamFormat("br"):
         return _compress(CompressionAlgorithm.BROTLI, data)
     return _stream(method, data)
 
@@ -1748,8 +1768,8 @@ _ONE_STREAM_PARAMS = [
     StreamFormat.XZ,
     StreamFormat.LZMA_ALONE,
     pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
-    pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
-    pytest.param(StreamFormat.BROTLI, marks=requires("brotli")),
+    pytest.param(StreamFormat("lz4"), marks=requires("lz4")),
+    pytest.param(StreamFormat("br"), marks=requires("brotli")),
 ]
 
 
@@ -1780,7 +1800,7 @@ def test_one_stream_refuses_data_after_the_end(
     [
         StreamFormat.XZ,
         pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
-        pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
+        pytest.param(StreamFormat("lz4"), marks=requires("lz4")),
     ],
 )
 def test_one_stream_reads_the_continuations_its_format_defines(
@@ -2533,7 +2553,7 @@ def test_a_refused_member_digest_closes_the_stream(
 
     _plugin_with("refused", reader=Refused)
     path = _write(tmp_path, build_toya(_ENTRIES), "t.refused")
-    with open_archive(path) as reader, pytest.raises(ValueError, match=match):
+    with open_archive(path) as reader, pytest.raises(PluginError, match=match):
         reader.read("docs/a.txt")
     assert opened
     assert opened[0].closed
@@ -2651,7 +2671,7 @@ def test_report_refuses_a_mismatched_context(
 
     register_format(_reporting_plugin(report))
     path = _write(tmp_path, build_toya(_ENTRIES))
-    with open_archive(path) as reader, pytest.raises(ArchiveyUsageError):
+    with open_archive(path) as reader, pytest.raises(PluginError):
         reader.members()
 
 
@@ -2663,7 +2683,7 @@ def test_link_target_unavailable(clean_registry: None, tmp_path: Path) -> None:
             message="lost",
             target_in_archive=True,
         )
-        with pytest.raises(ArchiveyUsageError):
+        with pytest.raises(PluginError):
             context.report(
                 DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
                 "lost",
@@ -3096,7 +3116,7 @@ def test_a_hold_outside_the_listing_is_a_plugin_bug(
     it, so it raises rather than doing nothing."""
     register_format(_HoldingAtOpenHandler)
     path = _write(tmp_path, build_toya(_ENTRIES))
-    with pytest.raises(ArchiveyUsageError, match=r"only while walk\(\) or"):
+    with pytest.raises(PluginError, match=r"only while walk\(\) or"):
         open_archive(path)
 
 

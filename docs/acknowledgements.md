@@ -12,7 +12,7 @@ the files that hold it:
 
 | Project | What archivey adapted | Licence |
 | --- | --- | --- |
-| [uncompresspy](https://github.com/kYwzor/uncompresspy) (Tiago Gomes) | The LZW decoder for `.Z` files ([notice](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/streams/codecs/unix_compress_decoder.py)) | BSD-3-Clause |
+| [uncompresspy](https://github.com/kYwzor/uncompresspy) (Tiago Gomes) | The LZW decoder for `.Z` files ([notice](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-legacy-formats/src/archivey_legacy_formats/unix_compress_decoder.py)) | BSD-3-Clause |
 | [rarfile](https://github.com/markokr/rarfile) (Marko Kreen) | RAR3 password key derivation ([notice](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/rar/crypto.py)) and the RAR3 Unicode filename decoder ([notice](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/rar/rar3.py)) | ISC |
 
 Archivey's other decoders are its own code, but each follows a reference implementation

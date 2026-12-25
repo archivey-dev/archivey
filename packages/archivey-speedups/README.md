@@ -15,26 +15,29 @@ what archivey calls, plus the saved-state methods its seek points will use.
 
 | Name | Used for | archivey's Python twin |
 | --- | --- | --- |
-| `crc16_arc` | LHA data and header checks | `backends.lha_reader.crc16_arc` |
-| `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `kernels.python.lzo1x` |
-| `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `streams.codecs.unix_compress_decoder` |
+| `crc16_arc` | LHA data and header checks | `archivey_legacy_formats.lha.crc16_arc` |
+| `crc32c` | the checks in Snappy files (`.sz`) | `archivey_compressors.snappy_framed.crc32c_python` |
+| `snappy.decompress` | Snappy files (`.sz`) | `archivey_compressors.snappy_framed.decode_raw_python` |
+| `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `archivey_compressors.lzo_decoder` |
+| `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `archivey_legacy_formats.unix_compress_decoder` |
 | `zipcrypto.Decryptor` | ZIP members with traditional encryption | `kernels.python.zipcrypto` |
 | `filters.Arm64Decoder`, `filters.RiscvDecoder` | 7z ARM64 and RISC-V branch filters | `kernels.python.filters` |
-| `lzx.Decompressor` | LZX folders in Microsoft cabinets | `kernels.python.lzx` |
+| `lzx.Decompressor` | LZX folders in Microsoft cabinets | `archivey_package_formats.lzx_decoder` |
 | `bcj2.Decompressor` | 7z BCJ2 (four-stream x86 filter) | `kernels.python.bcj2` |
-| `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `kernels.python.lzh` |
-| `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `kernels.python.zip_legacy` |
+| `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `archivey_legacy_formats.lzh_decoder` |
+| `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `archivey_legacy_formats.zip_methods_decoder` |
 | `ppmd.Decompressor` | PPMd in 7z (PPMd7) and ZIP (PPMd8, method 98) | none: pyppmd decodes without the package |
 | `brotli.Decompressor` | Brotli files and 7z members | none: `brotli` decodes without the package |
-| `adc.decompress` | ADC runs in old DMG images | `kernels.python.adc` |
-| `lzfse.decompress`, `lzvn.decompress` | LZFSE runs in DMG images, LZFSE and LZVN compressed files on HFS+ | `kernels.python.lzfse`, `kernels.python.lzvn` |
+| `adc.decompress` | ADC runs in old DMG images | `archivey_dmg.adc_decoder` |
+| `lzfse.decompress`, `lzvn.decompress` | LZFSE runs in DMG images, LZFSE and LZVN compressed files on HFS+ | `archivey_dmg.lzfse_decoder` |
 
 Each twin (in `archivey.internal.kernels.python`) has the subset of the package's API
 that archivey's call sites use, with the same names, arguments and behaviour. It
 leaves out the state methods (`getstate`, `from_state`, `copy` other than ZipCrypto's)
 and LZX's `unused_data` and `total_in`. The stubs in `python/archivey_speedups/` give
 the package's whole API. archivey's call sites cannot tell which one runs, except
-LZO's, which tries compress-utils between the two.
+LZO's, which tries compress-utils between the two, and Snappy's, which tries the native
+Snappy and CRC-32C packages first.
 
 ```python
 import archivey_speedups

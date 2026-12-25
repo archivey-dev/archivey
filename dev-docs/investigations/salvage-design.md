@@ -803,7 +803,7 @@ the next step needs.
 | 1 | RAR follow-size (`salvage-step-1`, PR #1323) | default | | medium | Done: `archive/2026-11-21-salvage-step-1` |
 | 2 | TAR and ZIP follow-size (ruled 2026-11-07); ZIP per-member offset delta (F3); ISO padding leniency (F1) | default | | small each | Done: `archive/2026-11-21-salvage-step-2-tar`, `-step-2-zip`; F3 #1413, F1 #1406 |
 | 3 | The switch, `SalvageLimits`, the diagnostics, CLI `--salvage`, the shared header-resync driver; TAR, CPIO, ar | salvage | 2 | medium-large | Built (#1756, #1767, #1768, #1774); change `salvage-mode` |
-| 3b | ZIP local-header search, hidden members (Q2) | salvage | 3 | medium | Built: `archive/2026-12-22-salvage-zip`; the CD-against-local variants (Q17) not yet |
+| 3b | ZIP local-header search, hidden members (Q2) | salvage | 3 | medium | Built: `archive/2026-12-22-salvage-zip`, and the CD-against-local copies (Q17) |
 | 4 | RAR CRC search, lost start, later volumes | salvage | 1, 3 | medium | Built (#1769, #1871): `archive/2026-12-22-salvage-rar-search` |
 | 5 | 7z: start-header repair, cut or lost end header as unnamed content | salvage | 3 | medium | Built (#1770, #1880, #1882): `archive/2026-12-22-salvage-7z` |
 | 6 | Stream segments: bzip2, xz, multi-member gzip/BGZF, lzip, zstd, lz4; unaligned TAR on segments | salvage | 3 | large | Planned: change `salvage-stream-segments` (design PR #1758) |

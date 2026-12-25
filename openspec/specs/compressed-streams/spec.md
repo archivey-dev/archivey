@@ -160,7 +160,7 @@ The system SHALL decompress supported codecs through these default backends:
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
 | lz4 | `lz4` | optional `[recommended]` |
 | Brotli | `archivey-speedups` when it can run, else `brotli` | optional (`brotli`: `[recommended]`) |
-| unix-compress `.Z` | native LZW `DecompressorStream` | core |
+| unix-compress `.Z` | native LZW `DecompressorStream` | `archivey-legacy-formats`, in `[recommended]` |
 | PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |
 | AES-256 decrypt stage | wrapped crypto backend | optional `[recommended]` |
@@ -179,7 +179,7 @@ raw LZMA1/LZMA2 remain container-only.
 | Standalone `.lzma` / Alone stream | `lzma` in `FORMAT_ALONE` mode |
 | 7z folder LZMA2 raw stream | `lzma` in `FORMAT_RAW` mode |
 | Default unix-compress `.Z` stream | native LZW stream; no `uncompresspy` import |
-| Core-only install opens `.Z` | Succeeds without optional extras |
+| Core-only install opens `.Z` | `PackageNotInstalledError` with `pip install archivey-legacy-formats` |
 
 ### Requirement: AES decryption is one wrapped pipeline stage
 
@@ -727,7 +727,8 @@ index is built from and the checks that end a stream. The native code that does 
 decode compressed data SHALL stay in the caller's process under every value: checksums
 (`zlib.crc32`, `hashlib`) and AES decryption through `cryptography`. Snappy's CRC-32C
 package is the exception: under `NATIVE_DECODERS` it runs in the Snappy child with the
-raw-block decoder, so each chunk crosses the pipe once. The external
+raw-block decoder, so each chunk crosses the pipe once. archivey-speedups' CRC-32C is
+not one of those packages, and runs in the caller's process. The external
 programs (`unrar`, `unar`, `7z`) are separate processes under every value.
 
 #### Scenario: where decoding runs
@@ -769,14 +770,16 @@ decoder at once, since an earlier member may have left damage that surfaces only
 the decoder SHALL re-run what it sent in a fresh child, once, and only a crash or error
 there SHALL be its verdict. A decoder SHALL keep what it sent while in a reused child up
 to 1 MiB of input, and past that SHALL move to a fresh child at once, so a re-run is
-always possible. Output already returned to the caller SHALL be checked during the
-re-run: when the fresh child's output for those requests differs, the call SHALL raise
-`ReadError`, which is not a verdict on the data. A PPMd read abandoned before the
-member's end SHALL retire its child, since closing it sends the one-symbol decode. Idle
-children SHALL be ended when the interpreter exits, MUST NOT outlive it, and a process
-created by `fork` MUST NOT use its parent's children: idle ones are dropped, closing an
-inherited decoder leaves the parent's child alone, and a call on one SHALL raise
-`ArchiveyUsageError`.
+always possible. A decoder whose calls each stand alone (a block kernel) SHALL record
+nothing: it SHALL re-run only the failed call in a fresh child, and MAY stay in the
+reused child past 1 MiB, since no call needs an earlier one. Output already returned to
+the caller SHALL be checked during a re-run of the record: when the fresh child's output
+for those requests differs, the call SHALL raise `ReadError`, which is not a verdict on
+the data. A PPMd read abandoned before the member's end SHALL retire its child, since
+closing it sends the one-symbol decode. Idle children SHALL be ended when the
+interpreter exits, MUST NOT outlive it, and a process created by `fork` MUST NOT use its
+parent's children: idle ones are dropped, closing an inherited decoder leaves the
+parent's child alone, and a call on one SHALL raise `ArchiveyUsageError`.
 
 #### Scenario: child per decoder and reuse
 
@@ -784,6 +787,7 @@ inherited decoder leaves the parent's child alone, and a call on one SHALL raise
 | --- | --- |
 | Two members of one archive read on two threads under `NATIVE_DECODERS` | Two children, decoding at the same time |
 | A ZIP of 1,000 small deflate members read one after another under `NATIVE_DECODERS` | Children reused; far fewer than 1,000 started |
+| A block kernel decodes 2 MiB of blocks in a reused child | One child, one request a block; a refused block runs again alone in a fresh child |
 | A two-stream `.xz`, two-member gzip or two-frame zstd or lz4 file read under `NATIVE_DECODERS`, every finished decoder kept referenced | The first stream's child is back in the pool before the next stream's decoder takes one; at most one child is leased at a time |
 | 1,000 small valid PPMd members read one after another under `KNOWN_CRASHES`, decoded by `pyppmd` | Each in a child process; children reused |
 | A PPMd member that ends early (corrupt or cut) | Child process; that child is not reused |
@@ -1246,7 +1250,7 @@ chunks.
 
 ### Requirement: LZO is a built-in codec
 
-archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat.LZOP`) as a
+archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat("lzo")`) as a
 single compressed file and around a TAR (`.tar.lzo`, `.tzo`), and SHALL decode raw
 LZO1X (`CompressionAlgorithm.LZO`) through `ReaderContext.decompress` with `size` as the
 most it may decode to. LZO1X SHALL decode with `compress-utils` when it is installed and
@@ -1263,7 +1267,7 @@ filter, SHALL raise `UnsupportedFeatureError`.
 | --- | --- |
 | A file `lzop` 1.04 wrote, with or without `compress-utils` | The input bytes; name, mtime and mode from the header |
 | Two files `lzop -c a b` wrote | Their contents, one after the other |
-| A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat.LZOP)` by the inner probe |
+| A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat("lzo"))` by the inner probe |
 | The file cut short | `TruncatedError` |
 | A changed byte under the header checksum | `CorruptionError` |
 | `ReaderContext.decompress(data, CompressionAlgorithm.LZO)` with no `size` | `UnsupportedFeatureError` |

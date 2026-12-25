@@ -280,7 +280,8 @@ surface is memory a header can ask for:
 
 ## 6. Decisions
 
-- **Built in, written against `archivey.formats`,** as ar and CPIO are.
+- **In a package of archivey's own,** `archivey-package-formats`, written against
+  `archivey.formats`, as ar and CPIO are.
 - **The header is the truth, the payload only carries data.** That is how rpm installs a
   package, and the only way to read the stripped form, whose entries hold nothing but an
   index. A newc entry whose size disagrees with the header is `CorruptionError`.

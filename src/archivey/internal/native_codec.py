@@ -21,7 +21,7 @@ import weakref
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.exceptions import CorruptionError
 from archivey.internal import logs
 from archivey.internal.excluded_libraries import (
     LibrariesOff,
@@ -29,6 +29,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.kernels import speedups_of
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.streams.codecs.decoder_child import (
     DecoderChild,
     DecoderChildStartError,
@@ -123,19 +124,19 @@ def build_native(
     speedups = speedups_of(call)
     native = speedups.native
     if native is None:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             "CodecCall.native() is for a codec whose handler declares "
             "CodecHandler.native"
         )
     errors = native.errors
     if optional:
         if not native.speedups:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 "CodecCall.native(optional=True) is for a codec whose handler lists "
                 "CodecHandler.speedups"
             )
         if "libraries" in kwargs:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 "CodecCall.native(optional=True) passes libraries= itself"
             )
         in_child = isolates(speedups.isolation, native.floor)

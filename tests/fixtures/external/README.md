@@ -204,7 +204,8 @@ password in four does that on this member; the rest emit nothing. See
 
 `.lzo` files written by `lzop` 1.04 with LZO library 2.10 (Ubuntu 24.04 package),
 committed 2026-10-30, since no tool on the test image writes the format. The inputs are
-rebuilt in `tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0644:
+rebuilt in `packages/archivey-compressors/tests/test_lzop.py`, each with mtime
+2024-03-01 12:00 UTC and mode 0644:
 
 - `text.txt.lzo`: `lzop` (LZO1X-1, Adler-32), 12 000 numbered lines in two blocks.
 - `text-9-crc32.txt.lzo`: the same input with `lzop -9 --crc32` (LZO1X-999, CRC-32).
@@ -217,8 +218,8 @@ rebuilt in `tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0
 
 Four `.bz3` files written by the **`bzip3` 1.4.0** tool (Ubuntu 24.04's `bzip3`
 package) on 2026-11-07, with `bzip3 -e -k -c`. No other common tool writes the format.
-`tests/test_bzip3.py` reads them beside files the `bzip3` package's `BZ3Compressor`
-writes.
+`packages/archivey-compressors/tests/test_bzip3.py` reads them beside files the `bzip3`
+package's `BZ3Compressor` writes.
 
 | File | Made from | Notes |
 | --- | --- | --- |
@@ -242,9 +243,11 @@ and `xz.xar`. Each holds the same tree, every time stamp 2024-03-01 12:00 UTC:
   UTF-8, wrote U+FFFD in its place and stored the name base64-encoded
   (`<name enctype="base64">`), so it reads back as `caf�.txt`.
 
-Made with `bsdtar --format xar --options xar:compression=<c> -cf <c>.xar b.txt dir link
-hard.txt 'caf'$'\xe9''.txt'`. 7-Zip cannot list them. `tests/test_xar.py` reads them
-beside the archives `tests/xar_util.py` writes.
+Made with
+`bsdtar --format xar --options xar:compression=<c> -cf <c>.xar b.txt dir link hard.txt 'caf'$'\xe9''.txt'`.
+7-Zip cannot list them. The package's `tests/test_xar.py`
+(`packages/archivey-package-formats/`) reads them beside the archives
+`tests/xar_util.py` writes.
 
 ## `cab_libarchive/`
 
@@ -252,7 +255,8 @@ Four cabinets written by Microsoft's **`makecab.exe`**, copied from libarchive's
 suite (`libarchive/test/test_read_format_cab_*.cab.uu`, decoded; libarchive is
 BSD-2-Clause) on 2026-11-07. No tool on the test image writes LZX, and the other two
 show what Microsoft's own writer does with stored and MSZIP folders, so
-`tests/test_cab.py` reads them beside the cabinets `tests/cab_util.py` writes.
+`packages/archivey-package-formats/tests/test_cab.py` reads them beside the cabinets
+`tests/cab_util.py` writes.
 
 | File | Folder | Notes |
 | --- | --- | --- |
@@ -372,6 +376,7 @@ fork), a non-ASCII name and an extended attribute.
   SHA-256 `c6ced9f7…677de`). The maintainer made it with
   `hdiutil create -srcfolder <dir> -fs HFS+ -volname ADC -format UDCO`.
 
-`tests/test_dmg.py` reads them against the macOS listings and 7-Zip, and
-`tests/test_lzfse_decoder.py` decodes their runs: each partition's runs must decode to
-the CRC-32 the image stores, and the LZFSE images hold both `bvx2` and `bvxn` blocks.
+`packages/archivey-dmg/tests/test_dmg.py` reads them against the macOS listings and
+7-Zip, and `packages/archivey-dmg/tests/test_lzfse_decoder.py` decodes their runs: each
+partition's runs must decode to the CRC-32 the image stores, and the LZFSE images hold
+both `bvx2` and `bvxn` blocks.
