@@ -119,10 +119,9 @@ class _PlacedSnapshots:
     (:meth:`expect_point_at`), and a snapshot due by ``SNAPSHOT_SPACING`` waits for an
     offset less than ``EXPECTED_SPACING`` ahead, which would otherwise get none.
 
-    An offset the decode had passed before the reader named it cannot get a snapshot
-    (:meth:`expect_point` with ``None``). While a named offset is still ahead, that
-    one gets the snapshot. With none ahead, the next snapshot comes sooner instead:
-    at the first feed ``EXPECTED_SPACING`` after the last, wherever that feed starts.
+    An offset the decode had passed before the reader named it gets no snapshot, and
+    neither does one a decode with no bound ran over: the next named offset does, and
+    ``SNAPSHOT_SPACING`` covers the rest.
     """
 
     _snapshots: bool
@@ -130,9 +129,6 @@ class _PlacedSnapshots:
     _last_snapshot: int
     # The output offset of a feed that starts where the reader will seek.
     _expected_here: int | None = None
-    # An offset behind the decode was named: with no named offset ahead, the next
-    # snapshot comes sooner.
-    _point_overdue = False
     _next_expected: int | None = None
 
     @property
@@ -141,13 +137,10 @@ class _PlacedSnapshots:
         points, and a ``zlib`` whose ``copy()`` works)."""
         return self._snapshots
 
-    def expect_point(self, offset: int | None) -> None:
+    def expect_point(self, offset: int) -> None:
         """The feed that starts at output ``offset`` starts where the reader will
-        seek. ``None``: such an offset is behind the decode already."""
-        if offset is None:
-            self._point_overdue = True
-        else:
-            self._expected_here = offset
+        seek."""
+        self._expected_here = offset
 
     def expect_point_at(self, offset: int | None) -> None:
         """The next output offset a snapshot is wanted at, or ``None``."""
@@ -156,10 +149,7 @@ class _PlacedSnapshots:
     def _spacing_reached(self) -> int | None:
         """The spacing the next snapshot is due under, or ``None`` when none is due."""
         since = self._produced - self._last_snapshot
-        if since >= EXPECTED_SPACING and (
-            (self._point_overdue and self._next_expected is None)
-            or self._expected_here == self._produced
-        ):
+        if since >= EXPECTED_SPACING and self._expected_here == self._produced:
             return EXPECTED_SPACING
         if since < SNAPSHOT_SPACING:
             return None
@@ -170,7 +160,6 @@ class _PlacedSnapshots:
 
     def _snapshot_taken(self) -> None:
         self._last_snapshot = self._produced
-        self._point_overdue = False
 
 
 def _zlib_label(wbits: int) -> str:

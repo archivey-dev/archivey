@@ -821,10 +821,9 @@ class PlacesPoints(Protocol):
         """Whether it takes such points now: some keep none (no seek demand)."""
         ...
 
-    def expect_point(self, offset: int | None) -> None:
+    def expect_point(self, offset: int) -> None:
         """The feed that starts at output ``offset`` starts where the reader will
-        seek: a point is wanted there, and at no later feed. ``None``: such an offset
-        is behind the decode already, and the next point may come sooner."""
+        seek: a point is wanted there, and at no later feed."""
         ...
 
     def expect_point_at(self, offset: int | None) -> None:
@@ -1382,9 +1381,8 @@ class DecompressorStream(ReadOnlyIOStream):
         A decoder that can save its state between any two feeds (``places_points``:
         zlib's, see ``deflate_decoder._PlacedSnapshots``) is stopped at ``offset`` by a
         decode that reaches it in bounded steps, and told to take its snapshot at the
-        next feed, which starts there. For an offset the decoder is already past, and
-        for one a decode with no bound runs over, it is told only that its next snapshot
-        may come sooner: that one is not at the offset. Any other decoder keeps the
+        next feed, which starts there. An offset the decoder is already past, and one
+        a decode with no bound runs over, gets no snapshot. Any other decoder keeps the
         points it finds, and the call does nothing. So does a stream that keeps no seek
         points.
 
@@ -1393,10 +1391,7 @@ class DecompressorStream(ReadOnlyIOStream):
         (``dev-docs/topics/seeking.md``).
         """
         placing = _placing(self._decoder) if self._index_enabled else None
-        if placing is None:
-            return
-        if offset <= self._decoder_pos:
-            placing.expect_point(None)
+        if placing is None or offset <= self._decoder_pos:
             return
         expected = self._expected
         if expected is None:
@@ -1411,7 +1406,7 @@ class DecompressorStream(ReadOnlyIOStream):
     def _stop_at_expected(self, max_length: int) -> int:
         """``max_length`` for the next decoder call, cut so that a bounded call ends at
         the next offset the reader will seek to (:meth:`expect_seek_to`). The decoder
-        is told when the call starts at such an offset, or past one."""
+        is told when the call starts at such an offset."""
         expected = self._expected
         assert expected is not None
         position = self._decoder_pos
@@ -1423,10 +1418,9 @@ class DecompressorStream(ReadOnlyIOStream):
             return max_length
         reached = bisect.bisect_right(expected, position)
         if reached:
-            # A decode with no bound may have run over the offset.
-            placing.expect_point(
-                position if expected[reached - 1] == position else None
-            )
+            # A decode with no bound may have run over the offset: no point then.
+            if expected[reached - 1] == position:
+                placing.expect_point(position)
             del expected[:reached]
         placing.expect_point_at(expected[0] if expected else None)
         if expected and max_length >= 0:

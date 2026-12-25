@@ -121,18 +121,21 @@ def test_expected_offsets_too_close_together_do_not_each_get_a_snapshot() -> Non
         assert len(inside) >= 2 * (4_000_000 // SNAPSHOT_SPACING)
 
 
-def test_an_offset_the_decoder_already_passed_asks_for_the_next_snapshot() -> None:
-    """A small member's start is reported after the decoder read past it. The stream
-    still learns that seeks are coming, and keeps a snapshot at its next chance."""
+def test_an_offset_the_decoder_already_passed_changes_nothing() -> None:
+    """A small member's start is reported after the decoder read past it. No feed
+    starts there any more, and a snapshot anywhere else would help no seek."""
     payload = _payload()
-    with _open(Codec.GZIP, gzip.compress(payload, 6)) as stream:
-        assert stream.read(2_000_000) == payload[:2_000_000]
-        before = _snapshots(stream)
-        tell_expected_seek(stream, 1_999_000)
-        stream.read(700_000)
-        added = [o for o in _snapshots(stream) if o not in before]
-        assert added
-        assert added[0] - before[-1] < SNAPSHOT_SPACING
+    compressed = gzip.compress(payload, 6)
+    kept = []
+    for told in (False, True):
+        with _open(Codec.GZIP, compressed) as stream:
+            assert stream.read(2_000_000) == payload[:2_000_000]
+            if told:
+                tell_expected_seek(stream, 1_999_000)
+            stream.read(1_500_000)
+            kept.append(_snapshots(stream))
+    assert kept[0] == kept[1]
+    assert kept[0]
 
 
 def test_without_restart_points_the_hint_keeps_nothing() -> None:
@@ -212,13 +215,16 @@ def _mixed_sizes() -> list[int]:
 @pytest.mark.parametrize(
     "sizes",
     [
-        *([size] * (6_000_000 // size) for size in (8_000, 100_000, 150_000, 300_000)),
+        *(
+            [size] * (6_000_000 // size)
+            for size in (3_000, 8_000, 100_000, 150_000, 300_000)
+        ),
         # One read of the walk covers several of these, so most headers are named
         # after the decode passed them.
         [1_000] * 6_000,
         _mixed_sizes(),
     ],
-    ids=["8000", "100000", "150000", "300000", "1000", "mixed"],
+    ids=["3000", "8000", "100000", "150000", "300000", "1000", "mixed"],
 )
 def test_tar_snapshots_sit_at_member_headers(sizes: list[int]) -> None:
     """A snapshot inside a member does not help opening it. Sizes that are not a
