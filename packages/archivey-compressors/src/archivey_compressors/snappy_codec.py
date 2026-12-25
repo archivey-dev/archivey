@@ -1,9 +1,11 @@
 """Snappy: the ``.sz`` files of Snappy's framing format.
 
 The chunks are parsed and checked in Python (``snappy_framed``); a raw block is decoded
-by ``compress-utils`` or ``cramjam`` when installed, else in Python, and the CRC-32C by
-``google-crc32c`` or ``crc32c``, else in Python. None of them is required. Under
-``ProcessIsolation.NATIVE_DECODERS`` the packages run in a decoder child.
+by ``compress-utils`` or ``cramjam`` when installed, and the CRC-32C by
+``google-crc32c`` or ``crc32c``. archivey-speedups does a job that has no package, and
+Python does it without that one. None of them is required. Under
+``ProcessIsolation.NATIVE_DECODERS`` the packages run in a decoder child, and so does
+archivey-speedups' block decoder.
 
 The packages are the handler's :attr:`~archivey.formats.CodecHandler.speedups`, built by
 ``call.native(optional=True)`` (``snappy_worker.SnappyNative``).
@@ -55,9 +57,7 @@ class SnappyHandler(CodecHandler):
     def decompressor(self, call: CodecCall) -> SnappyFramedDecompressor:
         # A chunk is at most 64 KiB decoded and about 76 KiB compressed, whatever the
         # input declares, so there is no declared size to check against the limits.
-        return SnappyFramedDecompressor(
-            chunk_decoder(call.native(optional=True)), restart=call.restart
-        )
+        return SnappyFramedDecompressor(chunk_decoder(call), restart=call.restart)
 
     @override
     def translate_exception(self, exc: Exception) -> ArchiveyError | None:

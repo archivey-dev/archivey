@@ -92,6 +92,7 @@ from archivey.internal.streams.codecs import (
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import Bcj2DecoderStream
 from archivey.internal.streams.codecs.isolated import IN_PROCESS
+from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
 from archivey.internal.streams.codecs.lzma_filter_decoder import FilterStream
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.internal.streams.codecs.zstd_framing import (
@@ -1000,6 +1001,7 @@ def _execute_stage(
     collector: DiagnosticCollector | None,
     seekable: bool,
     owns_input: bool,
+    restarts: Lzma2Restarts | None = None,
 ) -> BinaryIO:
     """Open one planned stage on top of ``stream``. The only stream-opening code.
 
@@ -1063,6 +1065,7 @@ def _execute_stage(
                 filters=stage.filters,
                 unpack_size=stage.cap_size,
                 pack_size=stage.pack_size,
+                restarts=restarts,
             ),
             collector=collector,
             seekable=seekable,
@@ -1105,6 +1108,7 @@ def open_folder_pipeline(
     stream_config: StreamConfig | None = None,
     collector: DiagnosticCollector | None = None,
     seekable: bool = False,
+    restarts: Lzma2Restarts | None = None,
 ) -> BinaryIO:
     """Compose a folder's coder graph into a single pull stream (plan, then fold).
 
@@ -1121,6 +1125,9 @@ def open_folder_pipeline(
     In a BCJ2 folder, ``seekable`` also applies to every branch, because the
     :class:`Bcj2DecoderStream` seeks backward by rewinding its four inputs. It owns and
     closes the branch outputs.
+
+    ``restarts`` gives a :func:`is_plain_lzma2` folder its seek points; no other folder
+    may have it.
     """
     config = stream_config if stream_config is not None else DEFAULT_STREAM_CONFIG
     plan = plan_folder(folder)
@@ -1196,11 +1203,28 @@ def open_folder_pipeline(
                 collector=collector,
                 seekable=seekable,
                 owns_input=owns_input,
+                restarts=restarts,
             )
             owns_input = True
         return stream
 
     return open_chain(plan, seekable=seekable)
+
+
+def is_plain_lzma2(folder: SevenZipFolder) -> bool:
+    """Whether the folder is one pack stream decoded by LZMA2 and nothing else.
+
+    Only then does a chunk that resets the dictionary restart the folder's output: a
+    filter after it (BCJ, Delta) has state of its own there.
+    """
+    if len(folder.coders) != 1 or lookup(folder.coders[0].method) is not METHOD_LZMA2:
+        return False
+    chain = plan_folder(folder)
+    return (
+        len(chain.stages) == 1
+        and isinstance(chain.stages[0], _LzmaChainStage)
+        and chain.stages[0].cap_size is None
+    )
 
 
 def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list[int]:

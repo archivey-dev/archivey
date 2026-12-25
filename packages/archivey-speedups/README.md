@@ -16,6 +16,8 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | Name | Used for | archivey's Python twin |
 | --- | --- | --- |
 | `crc16_arc` | LHA data and header checks | `archivey_legacy_formats.lha.crc16_arc` |
+| `crc32c` | the checks in Snappy files (`.sz`) | `archivey_compressors.snappy_framed.crc32c_python` |
+| `snappy.decompress` | Snappy files (`.sz`) | `archivey_compressors.snappy_framed.decode_raw_python` |
 | `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `archivey_compressors.lzo_decoder` |
 | `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `archivey_legacy_formats.unix_compress_decoder` |
 | `zipcrypto.Decryptor` | ZIP members with traditional encryption | `kernels.python.zipcrypto` |
@@ -34,7 +36,8 @@ that archivey's call sites use, with the same names, arguments and behaviour. It
 leaves out the state methods (`getstate`, `from_state`, `copy` other than ZipCrypto's)
 and LZX's `unused_data` and `total_in`. The stubs in `python/archivey_speedups/` give
 the package's whole API. archivey's call sites cannot tell which one runs, except
-LZO's, which tries compress-utils between the two.
+LZO's, which tries compress-utils between the two, and Snappy's, which tries the native
+Snappy and CRC-32C packages first.
 
 ```python
 import archivey_speedups

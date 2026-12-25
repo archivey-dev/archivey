@@ -366,14 +366,23 @@ class DiagnosticCode(StrEnum):
     listing, in place of ``MEMBER_FOUND_BY_SCAN``. Salvage only."""
     MEMBER_HIDDEN = "member_hidden"
     """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member of an
-    archive that reads whole without it: its header is in the file, but the archive's
-    own index leaves it out, so the format's usual tools do not show it. For a ZIP, a
-    local header no entry of the central directory points at: an archive with another
-    one appended to it, or an entry a tool deleted from the directory alone. The
-    context (``SalvageScanContext``, ``method="unlisted_header"``) says where the
-    header is. In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since
-    the damage may be why nothing lists the member. Reported once per member, at
-    listing. Salvage only."""
+    archive whose listing is whole without it: its header is in the file, but the
+    archive's own index does not give it, so the format's usual tools do not show it.
+    The context (``SalvageScanContext``) says where the header is, and its ``method``
+    which kind this is. For a ZIP:
+
+    - ``"unlisted_header"``: a local header no entry of the central directory points
+      at, as in an archive with another one appended to it, or after a tool deleted an
+      entry from the directory alone;
+    - ``"second_copy"``: the local header of a listed member, which disagrees with the
+      member's directory entry.
+
+    In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since the damage
+    may be why the index does not give the member. Damaged means that the listing
+    without salvage raises, or that a listed member's own header cannot be read. A
+    CRC-32 or size that only a read of the data checks does not count, so this code
+    does not say that every listed member reads. Reported once per member, at listing.
+    Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
     # "When to add a code" in ``dev-docs/topics/diagnostics.md``.
@@ -1557,7 +1566,12 @@ class SalvageScanContext(_JsonSafeContext):
       decode (``RegionSkippedContext`` with ``reason="undecodable"``);
     - ``"unlisted_header"`` (``MEMBER_HIDDEN``): the same search as
       ``"header_search"``, over the bytes of an undamaged archive that nothing it lists
-      accounts for (for ZIP, a local header the central directory leaves out).
+      accounts for (for ZIP, a local header the central directory leaves out);
+    - ``"second_copy"``: the archive describes the member's data twice, and the copy
+      that decides the listed member disagrees with this one (for ZIP, a local header
+      whose name, sizes, CRC-32 or encryption differ from its central directory
+      entry's). Both are listed. ``MEMBER_HIDDEN``, or
+      ``MEMBER_FOUND_BY_SCAN`` in a damaged archive (as ``MEMBER_HIDDEN`` defines it).
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1574,7 +1588,8 @@ class SalvageScanContext(_JsonSafeContext):
     then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end. For ZIP, whose headers carry no check, it is
+    checks, or is the format's clean end, and for a ``"second_copy"``, whose data the
+    listed copy places. For ZIP, whose headers carry no check, it is
     ``True`` when a ZIP record follows the member's data, when the data ends exactly
     where the searched bytes do, or when stored data matches its CRC-32. A format whose
     headers carry a 32-bit check confirms a header by that check alone: RAR5 by its
@@ -1609,6 +1624,7 @@ class SalvageScanContext(_JsonSafeContext):
         "next_volume",
         "stream_segment",
         "unlisted_header",
+        "second_copy",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
@@ -2020,11 +2036,15 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                         "header_repair",
                         "next_volume",
                         "stream_segment",
+                        "second_copy",
                     }
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
-            DiagnosticCode.MEMBER_HIDDEN: ("method", frozenset({"unlisted_header"})),
+            DiagnosticCode.MEMBER_HIDDEN: (
+                "method",
+                frozenset({"unlisted_header", "second_copy"}),
+            ),
             DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY: (
                 "chosen_by",
                 frozenset({"argument"}),

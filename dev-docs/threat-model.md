@@ -1390,11 +1390,20 @@ cabinet made of nothing but block headers decodes at about 2 µs an input byte (
 producing nothing, since each header builds its trees
 ([CAB §2.4](formats/cab.md#24-the-lzx-decoder)); an LHA member made of blocks with no
 commands and full tables does the same, at about 2 µs an input byte
-([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). An xz stream made of one-byte LZMA2
+([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). A CPIO file made of nothing but
+trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
+CPython 3.13), because the padding is read in steps of one header; where a compressed
+archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before
+`max_ratio` stops it ([CPIO §4](formats/cpio.md#4-threat-surface)).
+An xz stream made of one-byte LZMA2
 chunks costs about 360 ns an input byte where a forward read walks its blocks for block
 points (restart points, random access), one Python step per chunk header, against
 liblzma's near-instant decode; a walk kept only to raise members from block checks gives
-up on such a stream (`_XzBlockWalker._chunk`). A file cut into many tiny units costs
+up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts in a 7z
+LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
+average under 4 KiB packed ([7z restart rules](formats/7z.md#restart-rules)), so it
+costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection.
+A file cut into many tiny units costs
 calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
 round trip to the child. A plain decode makes about one call per 64 KiB of input. A
 concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
@@ -1418,7 +1427,9 @@ raise. A table whose entries each name a one-byte frame, or a file of empty memb
 costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([single files §2.3](formats/single-file.md#23-member-data)). A zlib
+([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z
+restarts ends at that many points
+([7z restart rules](formats/7z.md#restart-rules)). A zlib
 snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
 instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
