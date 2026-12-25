@@ -147,7 +147,7 @@ from archivey.internal.sfx import (
     scan_miss_error,
     scan_reader_source,
 )
-from archivey.internal.source import ArchiveSource
+from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import from_source_callback
@@ -175,6 +175,7 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadOnlyIOStream,
     SharedSource,
+    SharedView,
     SlicingStream,
     check_read_size,
     is_seekable,
@@ -467,7 +468,7 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> tuple[BinaryIO, Callable[[CorruptionError], ArchiveyError]]:
         """``stream``, unlocked with ``verdict[0]``, watched while that verdict is
         ``INCONCLUSIVE``: closed before its digest, it reports
-        ``ENCRYPTED_MEMBER_UNVERIFIED``, and a digest archivey checks that fails
+        ``ENCRYPTED_MEMBER_UNVERIFIED``, and data that fails its size or digest
         raises the wrong-password-or-damage ``EncryptionError``. ``verdict`` is a
         cell a respawn of the stream updates."""
 
@@ -480,8 +481,8 @@ class _PluginAdapter(BaseArchiveReader):
             if verdict[0] is not PasswordConfirmVerdict.INCONCLUSIVE:
                 return mismatch
             return unverified_data_error(
-                f"{quoted(member.name)} failed its checksum: the password may be "
-                f"wrong, or the data damaged"
+                f"{quoted(member.name)} does not match its size or checksum: the "
+                f"password may be wrong, or the data damaged"
             )
 
         watched = self._watch_unverified_read(
@@ -2981,6 +2982,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             else:
                 context._salvage = self._walk_salvages.get
+        context._read_tail = functools.partial(self._read_tail, source)
         try:
             self._open_streams(source, member_streams=self._member_streams)
         except BaseException:
@@ -3024,6 +3026,28 @@ class SequentialReaderAdapter(_PluginAdapter):
                     self._shared.close()
             raise
         return reader
+
+    def _read_tail(self, source: ArchiveSource, n: int) -> bytes | None:
+        """What ``ReaderContext.read_tail`` calls."""
+        # A size the caller claims only says that the end is cheap to find; where it is,
+        # the stream says.
+        known = source.size is not None or source.size_hint is not None
+        if self._compressed or not known or not seeks_to_end_are_cheap(source):
+            return None
+        start = 0
+        if self._streaming:
+            # The walk's stream reads a view too, so it goes back to its own place.
+            assert self._walk_start is not None
+            start = self._walk_start
+            view = SharedView(
+                self._track_source_seeks(source), start=start, lock=nullcontext()
+            )
+        else:
+            assert self._shared is not None
+            view = self._shared.view(start)
+        with view:
+            view.seek(max(0, view.seek(0, io.SEEK_END) - n))
+            return read_blocking(view, n)
 
     def _open_streams(
         self, source: ArchiveSource, *, member_streams: MemberStreams
@@ -3344,6 +3368,9 @@ class SequentialReaderAdapter(_PluginAdapter):
             read,
             skip,
             functools.partial(self._decompress_layer, walk, layer),
+        )
+        layer.forward._read1_fn = lambda n: stream.read_arrived(
+            min(n, _HEADER_READ_STEP)
         )
         shared, base = layer.shared if seekable else None, 0
         if self._walk_start is not None and not layer.drawn:

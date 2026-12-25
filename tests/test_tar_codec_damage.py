@@ -141,7 +141,7 @@ _CHECKED_CODECS = [
     pytest.param(StreamFormat.XZ, lzma.compress, -29, id="xz"),
     pytest.param(StreamFormat.LZIP, make_lzip_member, -20, id="lz"),
     pytest.param(StreamFormat.ZSTD, _zstd, -1, id="zst", marks=requires_zstd()),
-    pytest.param(StreamFormat.LZ4, _lz4, -1, id="lz4", marks=requires("lz4")),
+    pytest.param(StreamFormat("lz4"), _lz4, -1, id="lz4", marks=requires("lz4")),
 ]
 
 

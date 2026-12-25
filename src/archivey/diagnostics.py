@@ -11,8 +11,7 @@ Callers read the collected records from ``reader.diagnostics``, a stream's
 :class:`MemberListReport`. A raised record is on the error, as
 ``DiagnosticRaisedError.diagnostic``.
 
-See ``openspec/specs/diagnostics`` (and the ``diagnostics-warnings-as-data`` change)
-for the lifecycle, retention, and policy contracts.
+``dev-docs/topics/diagnostics.md`` has the lifecycle, retention and policy contracts.
 
 Layout of this module:
 
@@ -382,9 +381,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
     and over HTTP so does an answer that names another size, longer included. Over HTTP
     it is recorded when the server, asked for the size, sends no ``ETag`` or
-    ``Last-Modified``, or redirects. An ``OpenFile`` with ``compression=`` records it
-    too: it is read through fsspec's decompressing file, and archivey checks nothing
-    about the object. Advisory: it
+    ``Last-Modified``, or redirects. On S3 and Google Cloud Storage each request is held
+    to the version seen at open, so it is recorded only when the store or the installed
+    ``s3fs`` or ``gcsfs`` cannot tell that version. An ``OpenFile`` with
+    ``compression=`` records it too: it is read through fsspec's decompressing file, and
+    archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
     MEMBER_PATH_REFUSED = "member_path_refused"
     """A member is left out of an ``archivey://`` file system's tree
@@ -432,17 +433,26 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     listing, in place of ``MEMBER_FOUND_BY_SCAN``. Salvage only."""
     MEMBER_HIDDEN = "member_hidden"
     """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member of an
-    archive that reads whole without it: its header is in the file, but the archive's
-    own index leaves it out, so the format's usual tools do not show it. For a ZIP, a
-    local header no entry of the central directory points at: an archive with another
-    one appended to it, or an entry a tool deleted from the directory alone. The
-    context (``SalvageScanContext``, ``method="unlisted_header"``) says where the
-    header is. In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since
-    the damage may be why nothing lists the member. Reported once per member, at
-    listing. Salvage only."""
+    archive whose listing is whole without it: its header is in the file, but the
+    archive's own index does not give it, so the format's usual tools do not show it.
+    The context (``SalvageScanContext``) says where the header is, and its ``method``
+    which kind this is. For a ZIP:
+
+    - ``"unlisted_header"``: a local header no entry of the central directory points
+      at, as in an archive with another one appended to it, or after a tool deleted an
+      entry from the directory alone;
+    - ``"second_copy"``: the local header of a listed member, which disagrees with the
+      member's directory entry.
+
+    In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since the damage
+    may be why the index does not give the member. Damaged means that the listing
+    without salvage raises, or that a listed member's own header cannot be read. A
+    CRC-32 or size that only a read of the data checks does not count, so this code
+    does not say that every listed member reads. Reported once per member, at listing.
+    Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
-    # the placement clause in ``openspec/specs/diagnostics``.
+    # "When to add a code" in ``dev-docs/topics/diagnostics.md``.
 
     @property
     def group(self) -> DiagnosticGroup:
@@ -685,7 +695,7 @@ class UnusedArgumentContext(_JsonSafeContext):
     """An explicit argument the resolved backend cannot act on, accepted anyway.
 
     Carries no argument *value*: the password variant must never surface candidates
-    (``diagnostics`` §"No diagnostic surface SHALL contain passwords"), and the count
+    (``dev-docs/topics/diagnostics.md``, Guarantees), and the count
     would leak a little of the same thing.
     """
 
@@ -1664,7 +1674,12 @@ class SalvageScanContext(_JsonSafeContext):
       decode (``RegionSkippedContext`` with ``reason="undecodable"``);
     - ``"unlisted_header"`` (``MEMBER_HIDDEN``): the same search as
       ``"header_search"``, over the bytes of an undamaged archive that nothing it lists
-      accounts for (for ZIP, a local header the central directory leaves out).
+      accounts for (for ZIP, a local header the central directory leaves out);
+    - ``"second_copy"``: the archive describes the member's data twice, and the copy
+      that decides the listed member disagrees with this one (for ZIP, a local header
+      whose name, sizes, CRC-32 or encryption differ from its central directory
+      entry's). Both are listed. ``MEMBER_HIDDEN``, or
+      ``MEMBER_FOUND_BY_SCAN`` in a damaged archive (as ``MEMBER_HIDDEN`` defines it).
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1681,7 +1696,8 @@ class SalvageScanContext(_JsonSafeContext):
     then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end. For ZIP, whose headers carry no check, it is
+    checks, or is the format's clean end, and for a ``"second_copy"``, whose data the
+    listed copy places. For ZIP, whose headers carry no check, it is
     ``True`` when a ZIP record follows the member's data, when the data ends exactly
     where the searched bytes do, or when stored data matches its CRC-32. A format whose
     headers carry a 32-bit check confirms a header by that check alone: RAR5 by its
@@ -1716,6 +1732,7 @@ class SalvageScanContext(_JsonSafeContext):
         "next_volume",
         "stream_segment",
         "unlisted_header",
+        "second_copy",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
@@ -1974,8 +1991,8 @@ ARCHIVE_INTEGRITY_CODES: frozenset[DiagnosticCode] = frozenset(
 The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deliberately
 **out**, and the reasons are part of the contract rather than an oversight:
 
-- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and ``diagnostics`` forbids
-  treating zero members as an error.
+- ``EMPTY_ARCHIVE`` — an empty archive is legitimate, and no check can tell an empty
+  TAR from a file of zeros (ADR 0015).
 - ``ENCODING_ARGUMENT_UNUSED`` / ``PASSWORD_ARGUMENT_UNUSED`` — argument hygiene. A
   pipeline that speculatively passes a password to every call would otherwise raise on
   every unencrypted archive.
@@ -2129,11 +2146,15 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                         "header_repair",
                         "next_volume",
                         "stream_segment",
+                        "second_copy",
                     }
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
-            DiagnosticCode.MEMBER_HIDDEN: ("method", frozenset({"unlisted_header"})),
+            DiagnosticCode.MEMBER_HIDDEN: (
+                "method",
+                frozenset({"unlisted_header", "second_copy"}),
+            ),
             DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
                 "argument",
                 frozenset({"encoding"}),

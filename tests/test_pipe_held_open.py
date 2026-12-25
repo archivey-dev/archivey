@@ -33,6 +33,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from functools import partial
 from typing import BinaryIO
 
 import pytest
@@ -864,3 +865,68 @@ _SHORT_WAITS = [
 def test_open_archive_waits_for_a_short_file(make: Callable[[], bytes]) -> None:
     """Detection cannot answer until the writer closes, so neither can open."""
     _open_waits_for_the_writer(make())
+
+
+def _newc(*members: tuple[bytes, bytes]) -> bytes:
+    out = b""
+    for number, (name, data) in enumerate([*members, (b"TRAILER!!!", b"")]):
+        fields = (number, 0o100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name) + 1, 0)
+        head = b"070701" + b"".join(b"%08X" % f for f in fields) + name + b"\0"
+        out += head + bytes(-len(head) % 4) + data + bytes(-len(data) % 4)
+    return out
+
+
+def _initramfs() -> tuple[bytes, list[str]]:
+    main = _newc((b"main", b"m" * 50), (b"big", os.urandom(200_000)))
+    # Cut in the second member's data: more is still to come.
+    data = _newc((b"early", b"e")) + _gzip_bytes(main)[:60_000]
+    return data, ["early", "main"]
+
+
+def _initramfs_start(zeros: int) -> tuple[bytes, list[str]]:
+    # Only the start of the compressed archive: fewer bytes than a CPIO header has.
+    encoder = zlib.compressobj(wbits=31)
+    main = _newc((b"main", b""), (b"more", b""))
+    sent = encoder.compress(main[:120]) + encoder.flush(zlib.Z_SYNC_FLUSH)
+    assert len(sent) < 76
+    return _newc((b"early", b"e")) + bytes(zeros) + sent, ["early", "main"]
+
+
+def _deb() -> tuple[bytes, list[str]]:
+    out = b"!<arch>\n"
+    small = _tar_gz(10)
+    for name, data in (
+        (b"debian-binary", b"2.0\n"),
+        (b"control.tar.gz", small),
+        (b"data.tar.gz", _gzip_bytes(_tar(10)[:1024] + _tar(200_000))),
+    ):
+        head = b"%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (name, 0, 0, 0, b"100644", len(data))
+        out += head + data + bytes(len(data) % 2)
+    # Cut 30 KB into the data archive: less than one read of the decoder asks for.
+    return out[: -len(data) + 30_000], ["DEBIAN/a.bin", "a.bin"]
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize(
+    "build",
+    [
+        _initramfs,
+        pytest.param(partial(_initramfs_start, 0), id="_initramfs_start"),
+        pytest.param(partial(_initramfs_start, 100), id="_initramfs_start-zeros"),
+        _deb,
+    ],
+)
+@pytest.mark.parametrize("buffered", [False, True])
+def test_a_nested_archive_lists_what_has_arrived(
+    build: Callable[[], tuple[bytes, list[str]]], buffered: bool
+) -> None:
+    """The archive inside is decoded from what has arrived, as one on its own is."""
+    payload, names = build()
+    fmt = "deb" if build is _deb else "cpio"
+    with (
+        _held_open_pipe(payload, buffered=buffered) as (stream, closed),
+        open_archive(stream, format=fmt, streaming=True, pipe=True) as reader,
+    ):
+        members = reader.stream_members()
+        assert [next(members)[0].name for _ in names] == names
+        assert not closed.is_set(), "the listing waited for the writer to close"

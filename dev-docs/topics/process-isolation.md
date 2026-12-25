@@ -162,6 +162,12 @@ the call raises `ReadError`: the reused child gave wrong bytes, and they cannot 
 back. Past `REPLAY_LIMIT` the decoder moves to a fresh child before it sends more, so a
 long member never depends on a reused child.
 
+A `stateless` decoder (archivey-speedups' block decoders, `ChildBlockDecompress`)
+records nothing, since no call needs an earlier one. It re-runs only the failed call,
+and stays in the reused child for the whole stream. Output it already returned is not
+checked again: what covers it is the format's own checksum, where it has one (Snappy's
+CRC-32C).
+
 **A digest mismatch retires the child.** When a member's CRC or hash fails above the
 decoder, `retire_decoder_children` (`decompressor_stream.py`) walks down the member's
 wrappers (`_inner`, and a solid slice's `_stream`) and tells each decoder. Only PPMd acts

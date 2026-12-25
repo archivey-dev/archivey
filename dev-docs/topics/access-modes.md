@@ -47,7 +47,7 @@ raise beside a running pass is with the rules for threads and passes.
 
 | Guarantee | Why |
 | --- | --- |
-| `reader.cost` is there from the open, reads no member, and never changes, whatever is read later | A program decides how to read before it reads |
+| `reader.cost` is there from the open, reads no member, and does not change, whatever is read later. The one exception is a CPIO file with a compressed later archive that the open could not see ([Cost of several archives](../formats/cpio.md#cost-of-several-archives)) | A program decides how to read before it reads |
 | `access_cost` says whether reaching a member can mean decompressing others (`SOLID`), `listing_cost` what a listing has to read, `stream_capability` whether the source could seek | Each answers a question a program asks: loop or look up, list first or not, try again or not |
 | `StreamCapability` values can be compared, `FORWARD_ONLY < SEEKABLE`. `ListingCost` and `AccessCost` values cannot | "Is this source good enough" is a real question. The kinds of work are not one better than the other |
 | Cost never allows or refuses a call | A call that works on one archive must not fail on another because it is slower |
@@ -103,7 +103,8 @@ MiB or more of a compressed TAR).
 
 `solid_block_count` counts the parts that hold several members, and `notes` are short
 texts about the archive. What happens while reading (a slow seek, a lost index) is a
-diagnostic and not a change of the receipt. What detection read is on the detection
+diagnostic and not a change of the receipt. In the CPIO exception above the receipt
+changes and no diagnostic is reported. What detection read is on the detection
 result, since it happens before there is an archive.
 
 ## 3. Decisions

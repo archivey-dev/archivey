@@ -27,7 +27,7 @@ from archivey.internal.kernels._select import (
 from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
-    from archivey.internal.kernels import BlockDecompress, Crc16
+    from archivey.internal.kernels import BlockDecompress, Crc16, Crc32c
 
 _T = TypeVar("_T")
 
@@ -69,6 +69,20 @@ def crc16_arc(module: ModuleType) -> Crc16:
             return kernel(data, value)
 
     return crc16
+
+
+# ── CRC-32C ───────────────────────────────────────────────────────────────────────────
+
+
+def crc32c(module: ModuleType) -> Crc32c:
+    """The package's ``crc32c(data, value=0)``."""
+    kernel = module.crc32c
+
+    def crc(data: bytes | bytearray | memoryview, value: int = 0, /) -> int:
+        with panic_to_corruption("CRC-32C"):
+            return kernel(data, value)
+
+    return crc
 
 
 # ── ZipCrypto ─────────────────────────────────────────────────────────────────────────
@@ -149,6 +163,15 @@ class RiscvDecoder(BranchDecoder):
 # ── LZO1X ─────────────────────────────────────────────────────────────────────────────
 
 
+def _one_size(kernel: str, out_size: int | None, max_size: int | None) -> None:
+    """Raise ``TypeError`` unless exactly one size is given, as the Python twins do.
+    Checked before the package's call, since a child's proxy passes only one on."""
+    if (out_size is None) == (max_size is None):
+        raise TypeError(
+            f"{kernel}.decompress() takes exactly one of out_size= and max_size="
+        )
+
+
 def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     """The package's ``lzo1x.decompress(block, *, out_size= | max_size=)``."""
     kernel = module.lzo1x.decompress
@@ -160,11 +183,7 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        # Checked here, as the twin does: the child's proxy passes only one of them on.
-        if (out_size is None) == (max_size is None):
-            raise TypeError(
-                "lzo1x.decompress() takes exactly one of out_size= and max_size="
-            )
+        _one_size("lzo1x", out_size, max_size)
         with codec_errors(module, "LZO1X"):
             if out_size is not None:
                 return kernel(block, out_size=out_size)
@@ -173,16 +192,16 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     return decompress
 
 
-# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
+# ── ADC, LZFSE, LZVN and Snappy ───────────────────────────────────────────────────────
 
-_APPLE_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN"}
+_BLOCK_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN", "snappy": "Snappy"}
 
 
-def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
-    """The package's ``adc``, ``lzfse`` or ``lzvn`` ``decompress`` (``kernel``), with
-    ``lzo1x.decompress``'s shape."""
+def block_decompress(module: Kernels, kernel: str) -> BlockDecompress:
+    """The package's ``decompress`` of ``kernel`` (``adc``, ``lzfse``, ``lzvn`` or
+    ``snappy``), with ``lzo1x.decompress``'s shape."""
     decompress = getattr(module, kernel).decompress
-    label = _APPLE_LABELS[kernel]
+    label = _BLOCK_LABELS[kernel]
 
     def call(
         data: bytes | bytearray | memoryview,
@@ -191,10 +210,7 @@ def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        if (out_size is None) == (max_size is None):
-            raise TypeError(
-                f"{kernel}.decompress() takes exactly one of out_size= and max_size="
-            )
+        _one_size(kernel, out_size, max_size)
         with codec_errors(module, label):
             if out_size is not None:
                 return decompress(data, out_size=out_size)

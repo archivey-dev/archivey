@@ -114,6 +114,9 @@ class FoundHeader:
     #: next header listed, or the end of the gap. ``None`` in a gap that ends with the
     #: file, where data past it is a cut member's.
     bound: int | None
+    #: The fields in which it disagrees with the directory entry over the same data,
+    #: for a second account of a listed member; empty for a member found by the search.
+    differs: tuple[str, ...] = ()
 
 
 def unclaimed(claims: Iterable[tuple[int, int]], size: int) -> list[tuple[int, int]]:
@@ -380,6 +383,29 @@ class LocalHeaderSalvage:
         """Whether the file holds a local header at all from ``start``, the archive's
         first byte."""
         return self._next_header(start, self.size, SearchLookahead()) is not None
+
+    def admit(
+        self,
+        copies: Iterable[FoundHeader],
+        read_at: ReadAt,
+        *,
+        max_found: int | None,
+        max_text: int | None,
+    ) -> list[FoundHeader]:
+        """The ``copies`` that fit in the limits :meth:`search` holds to, counted as it
+        counts what it finds. ``read_at`` reads by the copies' own offsets."""
+        kept: list[FoundHeader] = []
+        for copy in copies:
+            if max_found is not None and len(kept) >= max_found:
+                self.stopped_by = "members"
+                break
+            fixed = read_at(copy.offset, LOCAL_HEADER_SIZE)
+            self.text += local_header_variable_length(fixed)
+            if max_text is not None and self.text > max_text:
+                self.stopped_by = "text"
+                break
+            kept.append(copy)
+        return kept
 
     def search(
         self,

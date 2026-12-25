@@ -34,16 +34,16 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Fifteen kernels.** The formats in packages of their own (LZX, LZH, the old ZIP
-  methods, LZO1X, ADC, LZFSE, LZVN) reach theirs through `speedup()` alone. The rest
-  have a switch each: `kernels.crc16_arc`, `kernels.zipcrypto`, `kernels.filters` (ARM64
-  and RISC-V, two kernels), `kernels.lzw`, `kernels.ppmd`,
-  `kernels.brotli` and `kernels.bcj2`. Each takes
-  the call's excluded libraries (and, for a decoding kernel, whether the call is
-  isolated). Most return a namespace with the package module's names:
-  `kernels.bcj2(...).Decompressor`, and so on. `kernels.crc16_arc`, `kernels.lzw` and
-  `kernels.ppmd` return the package's function or class, or `None` (§2.1), and
-  `kernels.brotli` only says whether the kernel can run (§2.7).
+- **Seventeen kernels.** The formats in packages of their own (LZX, LZH, the old ZIP
+  methods, LZO1X, Snappy and its CRC-32C, ADC, LZFSE, LZVN) reach theirs through
+  `speedup()` alone. The rest have a switch each: `kernels.crc16_arc`,
+  `kernels.zipcrypto`, `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzw`,
+  `kernels.ppmd`, `kernels.brotli` and `kernels.bcj2`. Each takes the call's excluded
+  libraries (and, for a decoding kernel, whether the call is isolated). Most return a
+  namespace with the package module's names: `kernels.bcj2(...).Decompressor`, and so
+  on. `kernels.crc16_arc`, `kernels.lzw` and `kernels.ppmd` return the package's
+  function or class, or `None` (§2.1), and `kernels.brotli` only says whether the kernel
+  can run (§2.7).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -56,10 +56,11 @@ page links them rather than repeating them:
 - **Isolation.** Under `KNOWN_CRASHES` (the default) and `NONE` the kernels run in the
   caller's process. Under `NATIVE_DECODERS` the decoding kernels (LZX, LZW, LZO1X,
   ARM64, RISC-V) run in the decoder child. BCJ2, LZFSE and LZVN decode as their twins
-  there, and CRC-16 and ZipCrypto stay in the caller's process under every setting
-  (§2.4).
+  there, and CRC-16, CRC-32C and ZipCrypto stay in the caller's process under every
+  setting (§2.4).
 - **A Rust panic is `CorruptionError`.** The panic is its cause, and the kernel object
-  that panicked refuses every later call (§2.3).
+  that panicked refuses every later call (§2.3). A Snappy block is the exception: Python
+  decodes it again (§2.8).
 - **What you might expect and will not find:**
   - A kernel for every decoder archivey has. The ones in the package's README have one;
     the rest are Python or another library only.
@@ -68,8 +69,8 @@ page links them rather than repeating them:
     and no LZX `unused_data` or `total_in`. The package's stubs
     (`python/archivey_speedups/`) have the whole API.
   - A way to tell, from outside, which side decoded a member. Nothing in the result
-    changes. LZO, PPMd and Brotli are the kernels whose backend a reader records (§2.1,
-    §2.6, §2.7).
+    changes. LZO, PPMd, Brotli and Snappy are the kernels whose backend a reader records
+    (§2.1, §2.6 to §2.8).
   - Rust parsers. The package holds decoding kernels only; archive parsing stays in
     Python.
 
@@ -110,9 +111,9 @@ functions wrapped by `kernels/rust.py` (§2.3); otherwise it returns the twin's 
 
 Each namespace also has `library`: `OptionalLibrary.ARCHIVEY_SPEEDUPS` when the package
 decodes, else `None`. `filters` has `arm64_library` and `riscv_library` instead,
-because the two filters are separate kernels with separate revisions. `crc16_arc` and
-`lzw` have no twin in core (§2.2): each returns the package's function or class, or
-`None`.
+because the two filters are separate kernels with separate revisions. `crc16_arc`,
+`crc32c` and `lzw` have no twin in core (§2.2): each returns the package's function or
+class, or `None`.
 
 A plugin's `speedup(name)` goes through `kernels.for_plugin`, which asks `_select`
 directly and returns the wrapped kernel or `None`. It never loads a twin: a twin that
@@ -132,6 +133,7 @@ The call sites:
 | `zip_legacy` | `archivey_legacy_formats/zip_methods.py` (Shrink, Reduce, Implode and DCL Implode members), through `CodecCall.speedup` |
 | `ppmd` | `streams/codecs/ppmd_codec.py` (§2.6) |
 | `brotli` | `archivey_compressors/brotli_codec.py`, through `CodecCall.speedup`, and `streams/codecs/codec_hints.py` for whether it can run (§2.7) |
+| `snappy`, `crc32c` | `archivey_compressors/snappy_framed.py`, through `CodecCall.speedup` (§2.8) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `adc`, `lzfse`, `lzvn` | `archivey_dmg/udif.py` (DMG runs) and `archivey_dmg/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
 
@@ -142,15 +144,15 @@ compress-utils, then Python (design question 11). Both handlers go through publi
 
 ### 2.2 The Python twins (`kernels/python/`)
 
-One module per package module, except `adc`, `crc16_arc`, `lzfse`, `lzh`, `lzo1x`,
-`lzvn`, `lzw`, `lzx` and `zip_legacy`: their Python decoders live with their formats
-(`lha.crc16_arc`, `lzh_decoder.py`, `unix_compress_decoder.py` and
+One module per package module, except `adc`, `crc16_arc`, `crc32c`, `lzfse`, `lzh`,
+`lzo1x`, `lzvn`, `lzw`, `lzx`, `snappy` and `zip_legacy`: their Python decoders live
+with their formats (`lha.crc16_arc`, `lzh_decoder.py`, `unix_compress_decoder.py` and
 `zip_methods_decoder.py` in `archivey_legacy_formats`; `lzx_decoder.py` in
 `archivey_package_formats`; `adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`;
-`lzo_decoder.py` in `archivey_compressors`). Core never loads those:
-`kernels.crc16_arc`, `kernels.lzw`, `speedup("lzh")` and `speedup("zip_legacy")` give
-`None` when the package cannot run, and the format calls its own. Most other twins are
-thin adapters: the decoder itself stays where it was, and the twin gives it the
+`lzo_decoder.py` and `snappy_framed.py` in `archivey_compressors`). Core never loads
+those: `kernels.crc16_arc`, `kernels.lzw`, `speedup("lzh")` and `speedup("zip_legacy")`
+give `None` when the package cannot run, and the format calls its own. Most other twins
+are thin adapters: the decoder itself stays where it was, and the twin gives it the
 package's API.
 
 | Twin | Wraps |
@@ -203,7 +205,7 @@ panic in the child comes back as `ChildPanic`, which `is_panic` counts as a pani
   the twin under `isolated`.
 - **LZFSE and LZVN decode as their twins.** The child cannot run them yet, so under
   `isolated` their switches give the twins.
-- **CRC-16 and ZipCrypto stay in the caller's process** under every setting, as
+- **CRC-16, CRC-32C and ZipCrypto stay in the caller's process** under every setting, as
   checksums and AES decryption do. They take no part in decoding a compressed stream.
 - **LZO takes a child for each block.** LZO1X is a one-shot call, so each SquashFS or
   `.lzo` block takes a child from the pool, decodes, and gives it back.
@@ -271,6 +273,23 @@ cannot. So this is the one kernel that changes a result: bytes after a Brotli st
 a pipe are reported as trailing data, where the package's error cannot be told from
 damage ([`../formats/brotli.md`](../formats/brotli.md) §2.3).
 `tests/test_kernels.py` compares the two.
+
+### 2.8 Snappy: after the native packages (`archivey_compressors/snappy_framed.py`)
+
+A Snappy chunk has two jobs, its raw block and its CRC-32C, and each picks its own
+backend: a native package (compress-utils or cramjam; google-crc32c or crc32c), else the
+kernel (`snappy`, `crc32c`), else Python. The kernels come second here, unlike LZO's,
+because the packages are faster: on text, 580 MB/s for a whole read with the two
+kernels against 1,200 MB/s with compress-utils and google-crc32c, whose CRC uses the
+processor's instruction. The kernel modules forbid the `unsafe` code that takes. What
+the kernels are for is an install that lacks a package, such as a Python with no
+google-crc32c wheel, where the Python CRC runs at 20 MB/s.
+
+The twins are `decode_raw_python` and `crc32c_python`, in `snappy_framed.py`. A block
+the kernel refuses is decoded again in Python, which decides, as for a block a native
+package refuses. That includes a block that makes the kernel panic: its state is one
+call, so nothing is left half done. The parity tests in the package compare the kernel
+with the twin directly, messages included.
 
 ## 3. Changing a kernel
 

@@ -4,19 +4,21 @@ Run in the `core-only` CI leg, where archivey is installed with no extras and no
 group. It proves two things the full pytest suite (which always has the dev libs) cannot:
 
 1. importing/using the core pulls in **no** third-party runtime package, and
-2. the spine works end-to-end on stdlib alone (the directory backend).
+2. the spine works end-to-end on stdlib alone (the directory backend and gzip), and a
+   format that needs a package says which.
 
 Exits non-zero with a clear message on any violation.
 """
 
 from __future__ import annotations
 
+import gzip
 import os
 import sys
 import tempfile
 
 import archivey
-from archivey import open_archive
+from archivey import PackageNotInstalledError, open_archive
 
 # 1. Third-party runtime packages MUST NOT be importable in a core-only install.
 FORBIDDEN = (
@@ -60,16 +62,27 @@ with tempfile.TemporaryDirectory() as d:
 
 print("directory backend round-trip OK")
 
-# 3. Native unix-compress (.Z) is core — no third-party decoder.
-# Precomputed ncompress fixture for b"hi" (avoids needing ncompress in core-only).
+# 3. A compressed file the standard library decodes reads; one that a package of
+# archivey's decodes is recognised, and the refusal names the package.
+# The `.Z` file is ncompress's of b"hi".
 _Z_HI = bytes.fromhex("1f9d9068d200")
 with tempfile.TemporaryDirectory() as d:
-    zpath = os.path.join(d, "hi.Z")
-    with open(zpath, "wb") as f:
-        f.write(_Z_HI)
-    with open_archive(zpath) as ar:
+    gz_path = os.path.join(d, "hi.gz")
+    with open(gz_path, "wb") as f:
+        f.write(gzip.compress(b"hi"))
+    with open_archive(gz_path) as ar:
         data = ar.read(ar.members()[0])
         if data != b"hi":
-            sys.exit(f"FAIL: unix-compress core decode wrong data: {data!r}")
+            sys.exit(f"FAIL: gzip core decode wrong data: {data!r}")
+    z_path = os.path.join(d, "hi.Z")
+    with open(z_path, "wb") as f:
+        f.write(_Z_HI)
+    try:
+        open_archive(z_path).close()
+    except PackageNotInstalledError as exc:
+        if "pip install archivey-legacy-formats" not in str(exc):
+            sys.exit(f"FAIL: the refusal of a .Z file names no package: {exc}")
+    else:
+        sys.exit("FAIL: a .Z file opened, so a package of archivey's is installed")
 
-print("unix-compress (.Z) core decode OK")
+print("gzip core decode OK, .Z refused with its package named")

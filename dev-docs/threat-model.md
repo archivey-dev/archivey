@@ -62,7 +62,7 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 | archivey to a terminal or log | Messages carrying archive-derived text | Escaped at construction ([terminal](#attacker-bytes-reaching-a-terminal-are-inert)) |
 | Directory source to other processes | The tree between listing and reading | No-follow opens and identity checks ([directory sources](#directory-sources-changed-concurrently)) |
 | Caller to fsspec, through `archivey://` | A `str` archive location given to `ArchiveyFileSystem`, which fsspec opens with whatever protocol it names; a URL chained on `::` | Not defended: the location is trusted caller input, unlike a `str` given to `open_archive`, which is only ever a local path. A member name belongs in the path given to `open()`, never formatted into a URL, where a `::` in it would name a protocol of its own (`ArchiveyFileSystem` docstring). The tree holds only paths extraction under the file system's policy writes |
-| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`) or another version (`ETag`, `Last-Modified`); where answers name no version, one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
+| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`) or another version (`ETag`, `Last-Modified`), and on S3 and Google Cloud Storage any replacement does (`ETag`, generation); where answers name no version, one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
 | Caller to archivey | Recursion into nested archives the caller opens, time budgets | Bounded when the caller links each level with `open_archive(parent=)`: the nest is held to one `max_members` total, `max_ratio` of the outermost archive's size (each reader's one-pass high-water mark, summed) and an optional `max_nest_decoded_bytes`, and each level keeps its own limits ([nested-archive amplification](#nested-archive-amplification)); not defended for archives the caller opens unlinked, nor for time |
 
 ## 3. Defended properties
@@ -1391,11 +1391,20 @@ cabinet made of nothing but block headers decodes at about 2 µs an input byte (
 producing nothing, since each header builds its trees
 ([CAB §2.4](formats/cab.md#24-the-lzx-decoder)); an LHA member made of blocks with no
 commands and full tables does the same, at about 2 µs an input byte
-([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). An xz stream made of one-byte LZMA2
+([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). A CPIO file made of nothing but
+trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
+CPython 3.13), because the padding is read in steps of one header; where a compressed
+archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before
+`max_ratio` stops it ([CPIO §4](formats/cpio.md#4-threat-surface)).
+An xz stream made of one-byte LZMA2
 chunks costs about 360 ns an input byte where a forward read walks its blocks for block
 points (restart points, random access), one Python step per chunk header, against
 liblzma's near-instant decode; a walk kept only to raise members from block checks gives
-up on such a stream (`_XzBlockWalker._chunk`). A file cut into many tiny units costs
+up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts in a 7z
+LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
+average under 4 KiB packed ([7z restart rules](formats/7z.md#restart-rules)), so it
+costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection.
+A file cut into many tiny units costs
 calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
 round trip to the child. A plain decode makes about one call per 64 KiB of input. A
 concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
@@ -1424,7 +1433,9 @@ check can raise. A table whose entries each name a one-byte frame, or a file of 
 members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([single files §2.3](formats/single-file.md#23-member-data)). A zlib
+([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z
+restarts ends at that many points
+([7z restart rules](formats/7z.md#restart-rules)). A zlib
 snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
 instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
@@ -1776,16 +1787,16 @@ one behind a server that redirects each request to a new address, whose first an
 there has nothing to be compared with: the advisory below is recorded for any redirect.
 The advisory is decided from the answer that gives the size, before any data is read, so
 a server that names a version there, but whose range answers have no such header or are
-redirected, is neither checked in full nor reported. Without those headers, and on other
-stores, a replacement of the same length returns full ranges and nothing in the requests
-shows it, nor does a longer one on other stores: `cat_file` reports no total size, and a
-size request per fetch would double the request count. Member data with a checksum is
-checked when it is read to the end, so a change there most often raises
-`CorruptionError`; other bytes, such as an index, a TAR member or a partly read member,
-may come from the new file with no error. archivey records the advisory
-`SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
-Version pinning would close this for the stores that have versions; it is later work
-(the archived `fsspec-integration` design, D7). Accepted by the maintainer (2026-10-25,
+redirected, is neither checked in full nor reported. On S3 (`s3fs`) and Google Cloud
+Storage (`gcsfs` 2026.7 and later) each request is held to the version seen at open, so
+no replacement is missed there. Without those headers, and on other stores, a
+replacement of the same length returns full ranges and nothing in the requests shows it,
+nor does a longer one on other stores: `cat_file` reports no total size, and a size
+request per fetch would double the request count. Member data with a checksum is checked
+when it is read to the end, so a change there most often raises `CorruptionError`; other
+bytes, such as an index, a TAR member or a partly read member, may come from the new
+file with no error. archivey records the advisory `SOURCE_CHANGE_UNDETECTABLE` at open,
+so but for that server silence means "checked". Accepted by the maintainer (2026-10-25,
 design §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
 changes](../docs/remote.md#if-the-remote-file-changes).
 
