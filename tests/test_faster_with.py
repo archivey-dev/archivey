@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import io
-from types import SimpleNamespace
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -155,12 +156,17 @@ def test_speedups_alone_leave_lzo_and_snappy_empty(
 
 @requires("archivey_compressors")
 def test_speedups_too_old_for_snappy_are_reported(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """0.1.0 decodes LZO and not Snappy; the hint upgrades it."""
     _absent(monkeypatch, *_LZO_AND_SNAPPY)
-    old = LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=True)
-    monkeypatch.setattr(old, "load", lambda: SimpleNamespace(KERNELS={"lzo1x": 1}))
+    package = tmp_path / "archivey_speedups"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise AssertionError('imported')")
+    (package / "lzo1x.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "archivey_speedups", raising=False)
+    old = LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS)
     monkeypatch.setattr(deps, "archivey_speedups", old)
     monkeypatch.setattr(speedups, "_speedups_install", lambda: True)
     assert _names(moved_formats.LZOP) == []

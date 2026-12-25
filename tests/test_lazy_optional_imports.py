@@ -49,17 +49,18 @@ _PROBE = textwrap.dedent(
 )
 
 
-def test_import_and_format_listing_do_not_import_compress_utils() -> None:
-    """compress-utils keeps the GIL disabled, but is imported only when an LZO1X block
-    is decoded, so a program that never reads LZO does not load it (``deps.py``)."""
-    importorskip("compress_utils")
+@pytest.mark.parametrize("package", ["compress_utils", "archivey_speedups"])
+def test_import_and_format_listing_do_not_import_a_decoder(package: str) -> None:
+    """These keep the GIL disabled, but are imported only when they decode something, so
+    a program that never needs them does not load them (``deps.py``)."""
+    importorskip(package)
     proc = subprocess.run(
         [
             sys.executable,
             "-W",
             "ignore",
             "-c",
-            _PROBE.format(names=("compress_utils",)),
+            _PROBE.format(names=(package,)),
         ],
         capture_output=True,
         text=True,

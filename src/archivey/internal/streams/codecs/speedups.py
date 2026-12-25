@@ -15,6 +15,8 @@ from __future__ import annotations
 import platform
 import sys
 import sysconfig
+from importlib.machinery import PathFinder
+from importlib.util import find_spec
 
 from archivey.config import AcceleratorMode, ArchiveyConfig, ProcessIsolation
 from archivey.internal.excluded_libraries import (
@@ -78,19 +80,28 @@ def crc32c_speedup() -> MissingComponent:
     )
 
 
-def _speedups_option(
-    kernel: str, used_for: str, excluded: LibrariesOff
-) -> tuple[tuple[MissingComponent, deps.LazyOptional], ...]:
-    """archivey-speedups as the first way to speed ``kernel`` up. One too old for the
-    kernel counts as absent, since the advice upgrades it. Not offered where it cannot
-    be installed."""
-    # Imported here: the kernels import the codecs package.
-    from archivey.internal import kernels
+def _speedups_has(module: str) -> bool:
+    """Whether the installed archivey-speedups has ``module``: 0.1.0 has ``lzo1x`` and
+    not ``snappy``. Looks for its file, since listing formats must not import the
+    package."""
+    package = find_spec(str(OptionalLibrary.ARCHIVEY_SPEEDUPS))
+    return package is not None and (
+        PathFinder.find_spec(
+            f"{package.name}.{module}", package.submodule_search_locations
+        )
+        is not None
+    )
 
+
+def _speedups_option(
+    module: str, used_for: str, excluded: LibrariesOff
+) -> tuple[tuple[MissingComponent, deps.LazyOptional], ...]:
+    """archivey-speedups as the first way to speed up what its ``module`` decodes. A
+    version without the module counts as absent, since the advice upgrades it. Not
+    offered where it cannot be installed."""
     package = deps.archivey_speedups
-    if (
-        package.name not in excluded
-        and kernels.decoding_kernels(kernel, excluded, isolated=False) is None
+    if package.name not in excluded and not (
+        package.available() and _speedups_has(module)
     ):
         if not _speedups_install():
             return ()
@@ -130,7 +141,7 @@ def missing_snappy_native(
     )
     crc = missing_speedup(
         (
-            *_speedups_option("crc32c", "snappy", excluded),
+            *_speedups_option("snappy", "snappy", excluded),
             (crc32c_speedup(), libraries[OptionalLibrary.GOOGLE_CRC32C]),
             (crc32c_fallback_speedup(), libraries[OptionalLibrary.CRC32C]),
         ),
@@ -182,8 +193,7 @@ def missing_speedup(
 ) -> tuple[MissingComponent, ...]:
     """One job's speed-up: ``()`` when any package in ``options`` is installed and
     left on by ``excluded``. Any one is enough: Snappy decodes blocks with
-    compress-utils or cramjam. Looks each package up without importing it, except
-    archivey-speedups, whose kernels' revisions count (:func:`_speedups_option`).
+    compress-utils or cramjam. Looks each package up without importing it.
 
     Otherwise the first package ``excluded`` leaves on is reported, with its install
     hint: installing it would help. When ``excluded`` turns every one off, the first
