@@ -116,7 +116,7 @@ and a decode resumed there that disagrees raises `CorruptionError`.
 
 ```bash
 ./scripts/test.sh tests/test_seekable_streams.py tests/test_bgzf_seek.py \
-    tests/test_zstd_seekable.py tests/test_bzip3_seek.py tests/test_bzip2_blocks.py
+    tests/test_zstd_seekable.py packages/archivey-compressors/tests/test_bzip3_seek.py tests/test_bzip2_blocks.py
 ```
 
 Each format page's Verify section lists its own tests.
