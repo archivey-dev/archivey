@@ -1130,6 +1130,77 @@ def test_a_data_block_shorter_than_the_file_needs(tmp_path: Path) -> None:
         archive.read("dir/blocks.bin")
 
 
+def _one_block_file(number: int, start: int, size: int) -> bytes:
+    """A file inode of one uncompressed block of ``size`` bytes at ``start``."""
+    return (
+        _inode_header(2, number)
+        + struct.pack("<IIII", start, 0xFFFFFFFF, 0, size)
+        + struct.pack("<I", size | 1 << 24)
+    )
+
+
+@pytest.mark.parametrize("trailing", [b"", b"OUTSIDE!" * 8], ids=["exact", "padded"])
+@pytest.mark.parametrize(
+    ("back", "error", "match"),
+    [
+        (0, CorruptionError, "a data block at .* starts past the image end"),
+        (4, TruncatedError, "a data block at .* runs past the image end"),
+    ],
+    ids=["starts-past", "runs-past"],
+)
+def test_a_data_block_past_the_declared_end_is_refused(
+    tmp_path: Path, trailing: bytes, back: int, error: type[Exception], match: str
+) -> None:
+    """Bytes after the declared end (padding, a hash tree, another partition) are not
+    the image's, so a block that points there fails as it does with none there."""
+    entries = [(b"f", 2, 0, 0)]
+    used = len(_flat_image(_metadata(_one_block_file(2, 0, 8)), entries))
+    image = _flat_image(_metadata(_one_block_file(2, used - back, 8)), entries)
+    assert len(image) == used
+    with (
+        open_archive(_image(tmp_path, image + trailing)) as archive,
+        pytest.raises(error, match=match) as caught,
+    ):
+        archive.read("f")
+    assert type(caught.value) is error
+
+
+def test_a_fragment_block_past_the_declared_end_is_refused(tmp_path: Path) -> None:
+    data = _uncompressed()
+    used = _superblock_field(data, 40, "<Q")
+    table = _superblock_field(data, 80, "<Q")
+    entries = _superblock_field(data, table, "<Q") + 2
+    data[entries : entries + 8] = struct.pack("<Q", used)
+    with (
+        open_archive(_image(tmp_path, bytes(data[:used]) + b"OUTSIDE!")) as archive,
+        pytest.raises(CorruptionError, match="fragment block at .* starts past"),
+    ):
+        archive.read("a.txt")
+
+
+def test_a_damaged_inode_block_header_costs_only_the_files_in_it(
+    tmp_path: Path,
+) -> None:
+    """The check of the block lists counts the inode table's blocks by their headers.
+    One damaged header made every file with data fail it, in blocks before the damage
+    and after it."""
+    data = b"ok-data!"
+    before = _metadata(_one_block_file(2, 0, len(data)))
+    damaged = struct.pack("<H", 0) + bytes(32)
+    after = _metadata(_one_block_file(4, 0, len(data)))
+    entries = [
+        (b"a", 2, 0, 0),
+        (b"bad", 2, len(before), 0),
+        (b"c", 2, len(before) + len(damaged), 0),
+    ]
+    image = _flat_image(before + damaged + after, entries)
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+        assert [(m.name, m.size) for m in report.members] == [("a", 8), ("c", 8)]
+        assert type(report.error) is CorruptionError
+        assert "'bad'" in str(report.error)
+
+
 def _blocks_bin_start(data: bytes) -> int:
     """Where ``dir/blocks.bin``'s first data block starts in the uncompressed image."""
     return data.index(CONTENT["dir/blocks.bin"][:64])

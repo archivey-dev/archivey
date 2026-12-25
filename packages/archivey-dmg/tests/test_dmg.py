@@ -13,6 +13,7 @@ import copy
 import hashlib
 import io
 import random
+import stat
 import struct
 import sys
 import time
@@ -579,6 +580,9 @@ def test_a_version_1_encrypted_image_is_named_from_its_last_bytes() -> None:
     assert info.cost_receipt is not None
     with pytest.raises(UnsupportedFeatureError, match="cdsaencr"):
         _open(image)
+    # A stream whose size is not known gives the same answer.
+    with pytest.raises(UnsupportedFeatureError, match="cdsaencr"):
+        open_archive(_unknown_size(image), format=DMG)
 
 
 # ── Builder images: every codec, layout and volume kind ──────────────────────────────
@@ -912,6 +916,21 @@ def test_overlapping_apm_entries_use_the_run_tables() -> None:
         assert "partition_map" in _structures(reader)
 
 
+def test_an_apm_that_declares_no_entries_uses_the_run_tables() -> None:
+    """A map lists itself, so one with a count of 0 is damaged, not empty."""
+    hfs = d.write_hfsplus([d.Node("a.txt", data=b"a")])
+
+    def no_entries(index: int, entry: bytearray) -> None:
+        struct.pack_into(">I", entry, 4, 0)
+
+    disk = d.write_apm([d.Partition(hfs.volume)], patch_map=no_entries)
+    image = d.write_udif(disk.segments, tables=disk.tables).image
+    with _open(image) as reader:
+        assert reader.read("a.txt") == b"a"
+        assert reader.info.extra["dmg.partition_scheme"] == "none"
+        assert "partition_map" in _structures(reader)
+
+
 def test_overlapping_gpt_entries_use_the_run_tables() -> None:
     """The GPT twin of the test above: the second entry starts at the first's
     sector (the CRCs are computed after the patch)."""
@@ -986,6 +1005,27 @@ def test_a_mode_only_symlink_is_a_symlink() -> None:
     )
     assert members["l"].type is MemberType.SYMLINK
     assert members["l"].link_target == "a"
+
+
+def test_a_hard_linked_symlink_or_special_file_keeps_its_type() -> None:
+    """The type is the inode's; the later names are hard links to the first."""
+    nodes = [
+        d.Node("a", data=b"a"),
+        d.Node("l1", data=b"a", mode=stat.S_IFLNK | 0o755),
+        d.Node("l2", kind="hardlink", target="l1"),
+        d.Node("p1", mode=stat.S_IFIFO | 0o644),
+        d.Node("p2", kind="hardlink", target="p1"),
+    ]
+    with _open(d.sample_image(nodes)) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert members["l1"].type is MemberType.SYMLINK
+        assert members["l1"].link_target == "a"
+        assert members["p1"].type is MemberType.OTHER
+        assert members["p1"].extra["special_file_type"] == "fifo"
+        for later, first in (("l2", "l1"), ("p2", "p1")):
+            assert members[later].type is MemberType.HARDLINK
+            assert members[later].link_target == first
+        assert reader.read("l2") == b"a"
 
 
 def test_a_finder_symlink_with_a_file_mode_is_a_file_and_reported() -> None:
@@ -1704,6 +1744,39 @@ def test_an_unknown_run_type_fails_the_reads_that_need_it() -> None:
         member = reader.get("a.txt")
         with pytest.raises(UnsupportedFeatureError, match="0x80000009"):
             reader.read(member)
+
+
+def _run_offset(kind: int, offset: int) -> bytes:
+    """An image whose ``a.txt`` is in a run of type ``kind`` with the stored offset
+    ``offset``, in a table whose own data offset is 1."""
+    hfs = d.write_hfsplus([d.Node("a.txt", data=b"a" * 4096)])
+    disk = d.write_gpt([d.Partition(hfs.volume)])
+
+    def patch(index: int, mish: bytearray) -> None:
+        (runs,) = struct.unpack_from(">I", mish, 200)
+        for at in range(204, 204 + 40 * runs, 40):
+            if struct.unpack_from(">I", mish, at)[0] == kind:
+                struct.pack_into(">Q", mish, at + 24, offset)
+
+    return d.write_udif(
+        disk.segments,
+        tables=disk.tables,
+        run_sectors=8,
+        choose=lambda sector, data: kind if data == b"a" * len(data) else d.RAW,
+        encode=lambda kind, data: data,
+        mish_data_offset=1,
+        patch_mish=patch,
+    ).image
+
+
+def test_a_stored_offset_past_64_bits() -> None:
+    """The sum of a run's offset and its table's can pass 64 bits. A run that stores
+    nothing has no use for it; any other is damage."""
+    top = (1 << 64) - 1
+    with _open(_run_offset(0, top)) as reader:  # zero fill
+        assert reader.read("a.txt") == bytes(4096)
+    with pytest.raises(CorruptionError, match="past any file's end"):
+        _open(_run_offset(0x80000009, top))
 
 
 def test_layout_options_read() -> None:

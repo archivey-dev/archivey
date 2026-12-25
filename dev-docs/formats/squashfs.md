@@ -168,8 +168,9 @@ unless it says otherwise.
 1. An image that ends before what it declares raises `TruncatedError`: at the open when
    the superblock declares more bytes than the source holds, whether or not the source's
    size is known, and otherwise naming the structure that the end falls in. A table or a
-   metadata block that would *start* past the declared end is a wrong offset, not a cut,
-   and raises `CorruptionError`.
+   block that would *start* past the declared end is a wrong offset, not a cut, and
+   raises `CorruptionError`. Bytes after the declared end are not the image's, and are
+   never read as part of it.
 2. The superblock must name a known compressor and a block size that is a power of two
    from 4 KiB to 1 MiB.
 3. A metadata block is stored in 1 byte to 8 KiB, the format's metadata block size.
@@ -184,11 +185,12 @@ unless it says otherwise.
 8. An entry's type is its inode's type.
 9. A directory is reached once, so one listed inside itself is left out there.
 10. The files' block lists together take no more bytes than the inode table can decode
-    to (8 KiB for each of its metadata blocks), which is checked before a list longer
-    than that is read. Only a list that fits is counted, so a damaged size that asks for
-    more refuses its own file and not the files after it. In a valid image each list
-    lies in its own bytes of that table. The table's size on disk is no bound: a list of
-    holes compresses to almost nothing.
+    to (8 KiB for each of its metadata blocks; the rest of a table past a damaged block
+    header counts as the smallest blocks, of 3 bytes), which is checked before a list
+    longer than that is read. Only a list that fits is counted, so a damaged size that
+    asks for more refuses its own file and not the files after it. In a valid image each
+    list lies in its own bytes of that table. The table's size on disk is no bound: a
+    list of holes compresses to almost nothing.
 
 Compressor options after the superblock are not read: the zlib, xz, LZMA Alone and
 Zstandard streams carry their own parameters, and the LZ4 and LZO options only name a

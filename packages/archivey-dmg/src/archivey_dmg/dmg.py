@@ -25,6 +25,7 @@ volume (D1).
 
 from __future__ import annotations
 
+import io
 import struct
 import typing
 import zlib
@@ -425,7 +426,11 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
                     f"The DMG disk image holds no volume archivey reads: it holds "
                     f"{refused[0]}{more}"
                 )
-            assert failure is not None
+            if failure is None:
+                failure = UnsupportedFeatureError(
+                    "The DMG disk image holds no volume archivey reads: its APFS "
+                    "container holds no volume"
+                )
             # Kept, so a later call raises it again without a second scan and
             # without reporting each refused volume again.
             self._fatal = failure
@@ -931,7 +936,10 @@ def _bytes_reader(data: bytes, what: str) -> Callable[[int, int], bytes]:
 
 def _refuse_version_1(source: ReaderSource) -> None:
     size = source.size
-    if size is None or size < len(ENCRYPTED_V1):
+    if size is None:
+        with source.view(0) as view:
+            size = view.seek(0, io.SEEK_END)
+    if size < len(ENCRYPTED_V1):
         return
     if source.read_at(size - len(ENCRYPTED_V1), len(ENCRYPTED_V1)) == ENCRYPTED_V1:
         raise UnsupportedFeatureError(
