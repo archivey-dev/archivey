@@ -109,8 +109,8 @@ and RAR5, in random access and in a streaming pass.
 
 **Reading data, with and without a program**
 
-Which program runs, and what it must be, is in `packaging-and-extras` ("RAR data uses
-RARLAB unrar only").
+Which program runs, and what it must be, is in [`packaging.md`](../topics/packaging.md),
+under "Which program reads RAR data".
 
 | Guarantee | Why |
 | --- | --- |
@@ -1101,68 +1101,70 @@ unflagged ZIP name: strict UTF-8 first, with or without the Unicode flag, then
 `fallback_encoding` when the caller passed one, otherwise cp437 for a member whose host
 is MS-DOS, OS/2 or Win32 and windows-1252 for any other host (§7 has the evidence). So
 `fallback_encoding` applies only to bytes that are not valid UTF-8, as in every format
-(design rules, ruled 2026-10-07), and a name that took one of those fallbacks emits
-`MEMBER_NAME_FALLBACK_ENCODING` naming the codec, as in ZIP and TAR. The five bytes
-windows-1252 leaves undefined decode with `surrogateescape` too, so `b\x81.txt` and
-`b\x8d.txt` stay two names. The 8-bit field is never tried as UTF-16LE:
-almost any even-length byte string decodes that way, so `caf\xe9.txt` used to list as
-`慣琮瑸`. The UTF-16 field decodes with `surrogatepass`, as 7z names do (7z.md §2): a
-lone surrogate stays in `name`, and extraction writes it by the cross-format rule in
-`safe-extraction` ("Lone surrogates in a member name"). It used to decode with
-`replace`, which also left the U+D800–U+DFFF arm of `_fix_rar3_astral_truncation`
-unreachable. 7-Zip 23.01 writes such a name as 7z's. `unrar` 7.00 holds the field as
-UTF-16 code units, one `wchar_t` each, so a valid pair is two characters to its `-n`
-matcher (`-n./pair??.txt` selects `pair` U+1F600 `.txt`, `-n./pair?.txt` does not), and
-`unrar x` on Linux writes the name cut at its first surrogate unit (`hi\ud800.txt` →
-`hi`); both measured. None of that matters to a read, which gives `unrar` a placeholder
-name (§2.3). `raw_name` is always the stored bytes, and how archivey decodes a name never
-changes which member a read returns. `USES_ENCODING` is true,
-so RAR no longer emits `ENCODING_ARGUMENT_UNUSED`. Comments follow `unrar`: a RAR 2.9-4
-`CMT` SERVICE header whose attribute field has bit 0 set (`SUBHEAD_FLAGS_CMT_UNICODE`)
-is UTF-16LE, read in whole 2-byte units (an odd trailing byte is dropped, as `unrar`
-reads `CmtSize / 2` units) and cut at the first U+0000. Every other RAR 1.5-4 comment
-(an unflagged `CMT`, or an old-style COMMENT subblock, stored or compressed) is
-8-bit text cut at the first NUL, decoded as strict UTF-8, then with the caller's
-`fallback_encoding` when one was passed, then windows-1252. A byte the code page leaves undefined
-(five in windows-1252) survives as a lone surrogate (`surrogateescape`). That is the
-order and the error handler an 8-bit name uses, and the ones a ZIP comment uses, because
-a comment records its code page no more than a name does; only the last fallback differs
-from a name's (`unrar`'s windows-1252 rather than the host's OEM code page). It is never
-guessed as UTF-16LE, for the reason names are not: an even-length `caf\xe9 ok!` used to
-list as CJK. A compressed `CMT` SERVICE header (what `rar` 2.9-6.x writes for a comment
-that shrinks, so most real ones) is decoded the way a compressed old-style comment is:
-the parser keeps its packed bytes as a `_Rar3Comment` with the header's CRC32 and
-unicode bit, the listing budget weighs the larger of its declared size and its packed
-bytes, and `_resolve_rar3_comment` wraps the bytes in a one-file archive for the selected
-program. The decoded bytes are used only when their CRC32 matches, and then decoded as a
-stored `CMT` is. One that declares more than 256 KiB (`RAR3_MAX_COMMENT_SIZE`, the most
-`rar` writes), or whose packed data is larger than that, is dropped by the walk without
-its bytes being read or weighed; a split `CMT` is skipped, stored or compressed. A
-stored `CMT` is used only when its header's digest matches (CRC32, or a RAR5 BLAKE2sp);
-there is no diagnostic for a comment dropped so, compressed or stored. `rar a -hp -z`
-encrypts the `CMT` data under the header password with a salt of its own, so the walk
-decrypts it with the password that read the headers. With `-p` alone `rar` leaves the
-comment plain; an encrypted `CMT` behind plain headers is crafted, and is skipped with
-no password asked. A `CMT` is read from the span the walk skips after its header, which
-is its PACK_SIZE whether or not LONG_BLOCK is set, as `unrar` reads it. So no byte is
-read both as comment data and as a later header; a read that could overlap the next
-headers would let a stack of 35-byte `CMT` headers each re-read the rest of the archive
-(DR-9a). A `CMT` whose PACK_SIZE runs past the end of the file is a cut, with LONG_BLOCK
-set or clear, and so is a RAR5 `CMT` whose data does: the comment is not read and stays
-`None`, the walk skips its span as it skips any packed data, and the members before it
-list, then `TruncatedError` (DR-2). `unrar` 7.00 lists those members and reports
-"Unexpected end of archive". Until this was fixed the comment read raised
-`CorruptionError` out of the walk at open, which discarded the members already listed.
-The comment gets no diagnostic of its own: the archive-level `TruncatedError` already
-says the file is damaged, and a withheld comment is one of the things a cut file lacks.
-That differs from a damaged service header on an otherwise clean archive, which has no
-archive-level error and so carries a diagnostic of its own (§6). A comment the walk
-reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or
-under encrypted headers) whose packed bytes alone are over
-`listing_limits.max_metadata_bytes` is refused with `ResourceLimitError` before
-it is read (DR-9); a cut comment is a cut as above, and one the walk skips is not
-weighed: a stored comment has no size cap of its own, and the read holds every packed
-byte, so a 1 KiB budget used to hold the whole comment before refusing.
+(design rules, ruled 2026-10-07), `fallback_encoding="auto"` guesses the codec from the
+archive's names (`internal/name_encoding.py`) before the host's code page is tried, and
+a name that took one of those fallbacks emits `MEMBER_NAME_FALLBACK_ENCODING` naming the
+codec, as in ZIP and TAR. The five bytes windows-1252 leaves undefined decode with
+`surrogateescape` too, so `b\x81.txt` and `b\x8d.txt` stay two names. The 8-bit field is
+never tried as UTF-16LE: almost any even-length byte string decodes that way, so
+`caf\xe9.txt` used to list as `慣琮瑸`. The UTF-16 field decodes with `surrogatepass`, as
+7z names do (7z.md §2): a lone surrogate stays in `name`, and extraction writes it by
+the cross-format rule in `safe-extraction` ("Lone surrogates in a member name"). It used
+to decode with `replace`, which also left the U+D800–U+DFFF arm of
+`_fix_rar3_astral_truncation` unreachable. 7-Zip 23.01 writes such a name as 7z's.
+`unrar` 7.00 holds the field as UTF-16 code units, one `wchar_t` each, so a valid pair
+is two characters to its `-n` matcher (`-n./pair??.txt` selects `pair` U+1F600 `.txt`,
+`-n./pair?.txt` does not), and `unrar x` on Linux writes the name cut at its first
+surrogate unit (`hi\ud800.txt` → `hi`); both measured. None of that matters to a read,
+which gives `unrar` a placeholder name (§2.3). `raw_name` is always the stored bytes,
+and how archivey decodes a name never changes which member a read returns.
+`USES_ENCODING` is true, so RAR no longer emits `ENCODING_ARGUMENT_UNUSED`. Comments
+follow `unrar`: a RAR 2.9-4 `CMT` SERVICE header whose attribute field has bit 0 set
+(`SUBHEAD_FLAGS_CMT_UNICODE`) is UTF-16LE, read in whole 2-byte units (an odd trailing
+byte is dropped, as `unrar` reads `CmtSize / 2` units) and cut at the first U+0000.
+Every other RAR 1.5-4 comment (an unflagged `CMT`, or an old-style COMMENT subblock,
+stored or compressed) is 8-bit text cut at the first NUL, decoded as strict UTF-8, then
+with the caller's `fallback_encoding` when one was passed, then windows-1252. A byte the
+code page leaves undefined (five in windows-1252) survives as a lone surrogate
+(`surrogateescape`). That is the order and the error handler an 8-bit name uses, and the
+ones a ZIP comment uses, because a comment records its code page no more than a name
+does; only the last fallback differs from a name's (`unrar`'s windows-1252 rather than
+the host's OEM code page). It is never guessed as UTF-16LE, for the reason names are
+not: an even-length `caf\xe9 ok!` used to list as CJK. A compressed `CMT` SERVICE header
+(what `rar` 2.9-6.x writes for a comment that shrinks, so most real ones) is decoded the
+way a compressed old-style comment is: the parser keeps its packed bytes as a
+`_Rar3Comment` with the header's CRC32 and unicode bit, the listing budget weighs the
+larger of its declared size and its packed bytes, and `_resolve_rar3_comment` wraps the
+bytes in a one-file archive for the selected program. The decoded bytes are used only
+when their CRC32 matches, and then decoded as a stored `CMT` is. One that declares more
+than 256 KiB (`RAR3_MAX_COMMENT_SIZE`, the most `rar` writes), or whose packed data is
+larger than that, is dropped by the walk without its bytes being read or weighed; a
+split `CMT` is skipped, stored or compressed. A stored `CMT` is used only when its
+header's digest matches (CRC32, or a RAR5 BLAKE2sp); there is no diagnostic for a
+comment dropped so, compressed or stored. `rar a -hp -z` encrypts the `CMT` data under
+the header password with a salt of its own, so the walk decrypts it with the password
+that read the headers. With `-p` alone `rar` leaves the comment plain; an encrypted
+`CMT` behind plain headers is crafted, and is skipped with no password asked. A `CMT` is
+read from the span the walk skips after its header, which is its PACK_SIZE whether or
+not LONG_BLOCK is set, as `unrar` reads it. So no byte is read both as comment data and
+as a later header; a read that could overlap the next headers would let a stack of
+35-byte `CMT` headers each re-read the rest of the archive (DR-9a). A `CMT` whose
+PACK_SIZE runs past the end of the file is a cut, with LONG_BLOCK set or clear, and so
+is a RAR5 `CMT` whose data does: the comment is not read and stays `None`, the walk
+skips its span as it skips any packed data, and the members before it list, then
+`TruncatedError` (DR-2). `unrar` 7.00 lists those members and reports "Unexpected end of
+archive". Until this was fixed the comment read raised `CorruptionError` out of the walk
+at open, which discarded the members already listed. The comment gets no diagnostic of
+its own: the archive-level `TruncatedError` already says the file is damaged, and a
+withheld comment is one of the things a cut file lacks. That differs from a damaged
+service header on an otherwise clean archive, which has no archive-level error and so
+carries a diagnostic of its own (§6). A comment the walk reads (its bytes in the file,
+within the 256 KiB compressed cap, not split, and plain or under encrypted headers)
+whose packed bytes alone are over `listing_limits.max_metadata_bytes` is refused with
+`ResourceLimitError` before it is read (DR-9); a cut comment is a cut as above, and one
+the walk skips is not weighed: a stored comment has no size cap of its own, and the read
+holds every packed byte, so a 1 KiB budget used to hold the whole comment before
+refusing.
 
 **Metadata mapping.** Everything comes out of the native parser; there is no library in
 between to blame or to defer to.
@@ -2512,7 +2514,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
 - Specs: [`format-rar`](../../openspec/specs/format-rar/spec.md) ·
   [`access-modes.md`](../topics/access-modes.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
-  [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
+  [`packaging.md`](../topics/packaging.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
   `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
   `rar/crypto.py` (header crypto) · `rar/diagnostics.py` (the reader's diagnostic
