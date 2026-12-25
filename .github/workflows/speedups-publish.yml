@@ -75,8 +75,7 @@ on:
       - src/archivey/internal/streams/codecs/ppmd_codec.py
       - src/archivey/internal/streams/codecs/ppmd_decoder.py
       # Nor has Brotli: its codec asks for the kernel, else the brotli package.
-      - src/archivey/internal/streams/codecs/brotli_codec.py
-      - src/archivey/internal/streams/codecs/core_handler.py
+      - packages/archivey-compressors/src/archivey_compressors/brotli_codec.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - packages/archivey-dmg/src/archivey_dmg/lzfse_decoder.py
       - packages/archivey-compressors/src/archivey_compressors/lzo_decoder.py
@@ -95,8 +94,8 @@ on:
       - tests/test_ppmd_raw_streams.py
       - tests/test_zip_native_codecs.py
       - tests/test_zip_walk_codec_end.py
-      - tests/test_brotli_chain_decode.py
-      - tests/test_brotli_framing_gate.py
+      - packages/archivey-compressors/tests/test_brotli_chain_decode.py
+      - packages/archivey-compressors/tests/test_brotli_framing_gate.py
       - tests/test_stream_trailing_data.py
   workflow_dispatch:
     inputs:
@@ -373,7 +372,7 @@ jobs:
           packages/archivey-compressors/tests/test_lzo.py packages/archivey-compressors/tests/test_lzop.py
           tests/test_ppmd_crash_isolation.py tests/test_ppmd_raw_streams.py
           tests/test_zip_walk_codec_end.py tests/test_zip_native_codecs.py
-          tests/test_brotli_chain_decode.py tests/test_brotli_framing_gate.py
+          packages/archivey-compressors/tests/test_brotli_chain_decode.py packages/archivey-compressors/tests/test_brotli_framing_gate.py
           tests/test_stream_trailing_data.py
   check:
     name: distribution metadata${{ github.event.unset }}
