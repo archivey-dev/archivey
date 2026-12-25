@@ -99,6 +99,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    PluginError,
     ResourceLimitError,
     StreamChecksumError,
     TruncatedError,
@@ -113,6 +114,7 @@ from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
@@ -125,6 +127,7 @@ from archivey.speedups import (
     BlockDecompress,
     BrotliFactory,
     Crc16,
+    Crc32c,
     LzhFactory,
     LzwFactory,
     LzxFactory,
@@ -372,7 +375,7 @@ class MemberDigest(NamedTuple):
     """Makes a fresh hasher: ``hashlib.sha1``, or a class of the plugin's own. Needed
     for a name archivey does not compute; for a ``HashAlgorithm`` name archivey uses
     its own hasher and does not call it. A refused digest (a repeated name, or no
-    hasher for one archivey does not compute) raises ``ValueError`` when the member is
+    hasher for one archivey does not compute) raises ``PluginError`` when the member is
     opened."""
 
 
@@ -400,7 +403,8 @@ class MemberData(NamedTuple):
 
     bounded: bool = False
     """The stream never returns more than ``ArchiveMember.size`` bytes: a decoder
-    that stops at the size, or a library stream with the same promise. archivey sets
+    that stops at the size, or a library stream with the same promise, with nothing
+    left to check after the last byte (an end marker, say). archivey sets
     it itself for a :meth:`ReaderSource.view` or a :func:`block_stream` no longer than
     the member. archivey then skips the
     one-byte read past the end that looks for extra data, which is a measurable part
@@ -449,7 +453,7 @@ class MemberSpan(NamedTuple):
     """How many bytes after the header, from where the stream is when the span is
     yielded, are the member's data, stored as they are. archivey reads them or skips
     them; the walk resumes after them. For a ``FILE``, a ``size`` other than this
-    raises ``ValueError``. A symlink's target, when
+    raises ``PluginError``. A symlink's target, when
     :attr:`SequentialReader.link_target_in_data` says it is the data, is read from
     these bytes."""
 
@@ -723,7 +727,9 @@ class ReaderSource:
         For a format whose structure says where the archive ends: bytes after that
         end that are not zero padding are reported as
         ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
-        archivey's own readers report them. The scan reads in bounded chunks.
+        archivey's own readers report them, with an
+        :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
+        ``"zeros_to_eof"``. The scan reads in bounded chunks.
         """
         from archivey.internal.trailing_scan import first_nonzero_offset
 
@@ -801,6 +807,9 @@ class ForwardStream:
         # Internal, set with ``_view_fn`` on random access: moves what the stream reads
         # to an offset (``take_watched``).
         self._seek_fn: Callable[[int], object] | None = None
+        # Internal, set by the adapter: one read of up to ``n`` bytes that waits only
+        # while nothing has arrived (``read1``). ``None`` reads as ``read`` does.
+        self._read1_fn: Callable[[int], bytes] | None = None
 
     @property
     def offset(self) -> int:
@@ -810,6 +819,9 @@ class ForwardStream:
 
     def read(self, n: int) -> bytes:
         """Up to ``n`` bytes; fewer only at the end of the archive."""
+        # A ValueError, here and in read1(), skip() and take(), not a PluginError: the
+        # size may come from a damaged file, so the plugin's translate_exception() may
+        # map it.
         if n < 0:
             raise ValueError(f"ForwardStream.read() takes a size of 0 or more, got {n}")
         self._check_not_handed_off()
@@ -819,6 +831,27 @@ class ForwardStream:
         self._end_take()
         self._pay_owed()
         data = self._read_fn(n)
+        self._offset += len(data)
+        return data
+
+    def read1(self, n: int) -> bytes:
+        """Up to ``n`` bytes, as they have arrived: it waits only while there are none,
+        where :meth:`read` waits for all ``n``. ``b""`` only at the end of the archive;
+        a shorter result says nothing about the end.
+
+        For a consumer that takes the bytes as they come, such as a decoder's input:
+        with a pipe whose writer keeps it open, it then reads what was written.
+        """
+        if n < 0:
+            raise ValueError(
+                f"ForwardStream.read1() takes a size of 0 or more, got {n}"
+            )
+        self._check_not_handed_off()
+        if not n:
+            return b""
+        self._end_take()
+        self._pay_owed()
+        data = (self._read1_fn or self._read_fn)(n)
         self._offset += len(data)
         return data
 
@@ -924,9 +957,9 @@ class ForwardStream:
         format whose method it lists (``StreamFormat.XZ`` under
         ``exclude={CompressionAlgorithm.XZ}``) raises ``UnsupportedFeatureError``.
 
-        Raises ``ValueError`` for a format that is not a compression stream
-        (``UNCOMPRESSED``), and ``ArchiveyUsageError`` when this stream has already
-        handed off, or was not built by archivey.
+        Raises ``PluginError`` for a format that is not a compression stream
+        (``UNCOMPRESSED``) or when this stream has already handed off, and
+        ``ArchiveyUsageError`` when it was not built by archivey.
         """
         self._check_not_handed_off()
         self._end_take()
@@ -1014,7 +1047,7 @@ class ForwardStream:
 
     def _check_not_handed_off(self) -> None:
         if self._handed_off:
-            raise ArchiveyUsageError(
+            raise PluginError(
                 "the rest of this stream was handed to decompress(): read the stream "
                 "it returned"
             )
@@ -1043,10 +1076,10 @@ class _TakeWatch:
             self._update(data if new == len(data) else data[-new:])
 
 
-class _TakenBytes(io.RawIOBase):
+class _TakenBytes(io.BufferedIOBase):
     """What :meth:`ForwardStream.take` reads: the next bytes of its stream, up to
-    ``end``. A read fills what it asks for, up to ``end``, as a buffered stream's
-    does."""
+    ``end``. ``read`` and ``readinto`` fill what they ask for, up to ``end``;
+    ``read1`` gives what has arrived, for an inner archive read from a pipe."""
 
     def __init__(self, forward: ForwardStream, n: int) -> None:
         self._forward = forward
@@ -1062,31 +1095,64 @@ class _TakenBytes(io.RawIOBase):
         return True
 
     @override
-    def readinto(self, buffer: Any) -> int:
+    def read(self, n: int | None = -1, /) -> bytes:
+        left = self._left()
+        want = left if n is None or n < 0 else min(n, left)
+        parts = []
+        while want:
+            data = self._step(self._forward._read_fn, want, started=bool(parts))
+            if not data:
+                break
+            parts.append(data)
+            want -= len(data)
+        return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    @override
+    def read1(self, n: int = -1, /) -> bytes:
+        left = self._left()
+        want = min(n if n >= 0 else _WATCH_READ, left)
+        forward = self._forward
+        return self._step(forward._read1_fn or forward._read_fn, want) if want else b""
+
+    @override
+    def readinto(self, buffer: Any, /) -> int:
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+    @override
+    def readinto1(self, buffer: Any, /) -> int:
+        data = self.read1(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
+
+    def _left(self) -> int:
+        self._checkClosed()
         if self.ended:
-            raise ArchiveyUsageError(
+            raise PluginError(
                 "the stream ForwardStream.take() returned was read after the walk "
                 "moved past its bytes"
             )
+        return self.end - self._forward._offset
+
+    def _step(
+        self, read: Callable[[int], bytes], n: int, *, started: bool = False
+    ) -> bytes:
+        """One read of the walk's stream. At its end the bytes read before (``started``)
+        come first, and the next read raises."""
         forward = self._forward
-        want = min(len(buffer), self.end - forward._offset)
-        got = 0
-        while got < want:
-            data = forward._read_fn(want - got)
-            if not data:
-                if got:
-                    # The bytes before the cut first: the next read raises.
-                    break
-                raise TruncatedError(
-                    f"the archive ends at offset {forward._offset}, inside the "
-                    f"{self.end - forward._offset} bytes up to offset {self.end}"
-                )
-            if self.watch is not None:
-                self.watch.saw(forward._offset, data)
-            forward._offset += len(data)
-            buffer[got : got + len(data)] = data
-            got += len(data)
-        return got
+        data = read(n)
+        if not data:
+            if started:
+                return b""
+            raise TruncatedError(
+                f"the archive ends at offset {forward._offset}, inside the "
+                f"{self.end - forward._offset} bytes up to offset {self.end}"
+            )
+        if self.watch is not None:
+            self.watch.saw(forward._offset, data)
+        forward._offset += len(data)
+        return data
 
 
 class _TakenView(io.BufferedIOBase):
@@ -1119,7 +1185,7 @@ class _TakenView(io.BufferedIOBase):
 
     def _check(self) -> None:
         if self.ended:
-            raise ArchiveyUsageError(
+            raise PluginError(
                 "the stream ForwardStream.take() returned was read after the walk "
                 "moved past its bytes"
             )
@@ -1201,12 +1267,14 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     return cast(BinaryIO, taken)
 
 
-def _check_declared(declared: object, call: str = "check_decoder_memory") -> None:
-    """Refuse a count given to ``call`` that is not an ``int`` of 0 or more."""
+def _check_declared(
+    declared: object, call: str = "check_decoder_memory", *, codec: bool = False
+) -> None:
+    """Refuse a count given to ``call``, a :class:`CodecCall` method with ``codec``,
+    that is not an ``int`` of 0 or more."""
     if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
-        raise ArchiveyUsageError(
-            f"{call}() takes an int of 0 or more, not {declared!r}"
-        )
+        message = f"{call}() takes an int of 0 or more, not {declared!r}"
+        raise codec_plugin_error(message) if codec else PluginError(message)
 
 
 class SpanningCheck(Protocol):
@@ -1316,6 +1384,8 @@ class ReaderContext:
     # salvage or reads that layer forward only. Internal, set by the adapter; not
     # for plugins.
     _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
+    # What :meth:`read_tail` calls. Internal, set by the adapter of a sequential reader.
+    _read_tail: Callable[[int], bytes | None] | None = None
     # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
     _keep_metadata: Callable[[int, str], None] | None = None
     # What :meth:`charge_retained_metadata` has counted in a context archivey did not
@@ -1420,7 +1490,7 @@ class ReaderContext:
 
         ``code`` is one of archivey's own codes, and ``details`` the context type that
         code takes (``MemberTimestampContext`` for ``MEMBER_TIMESTAMP_INVALID``); a
-        mismatch raises ``ArchiveyUsageError``. Leave ``archive_name`` and
+        mismatch raises ``PluginError``. Leave ``archive_name`` and
         ``member_id`` in ``details`` unset: archivey fills them in. With ``member``,
         the report is attached to that member as well: pass the member being listed,
         before it is yielded, or the member being opened.
@@ -1485,7 +1555,7 @@ class ReaderContext:
         counted until the walk ends. In a walk archivey starts over to reach a
         member's data again, every member was counted when listed, and ``hold()``
         does nothing. A call from anywhere else (at open, in ``open_member``), or for
-        a member held already, raises ``ArchiveyUsageError``.
+        a member held already, raises ``PluginError``.
         """
         self._hold(member, reason)
 
@@ -1505,7 +1575,7 @@ class ReaderContext:
         Call it from ``walk()`` or ``iter_members()``, as :meth:`hold` is called. In
         a walk archivey starts over to reach a member's data, the bytes were counted
         when listed, and it does nothing. A call from anywhere else (at open, in
-        ``open_member``) raises ``ArchiveyUsageError``. For a table the reader keeps
+        ``open_member``) raises ``PluginError``. For a table the reader keeps
         for as long as it is open, call :meth:`charge_retained_metadata` instead.
         """
         self._charge_metadata(nbytes, what)
@@ -1524,7 +1594,7 @@ class ReaderContext:
         ``rounds`` is an ``int`` of 0 or more (0 for a mode with no iterations).
         """
         if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 0:
-            raise ArchiveyUsageError(
+            raise PluginError(
                 f"charge_key_derivation() takes an int of 0 or more, not {rounds!r}"
             )
         if self._charge_key_derivation is None:
@@ -1599,7 +1669,7 @@ class ReaderContext:
         member lands depends on the members a caller extracts. Following the inner
         archive's symlinks costs one step per path segment against
         ``ListingLimits.max_members``. Folders are relative to the listing's root, and
-        a rooted one or one with ``..`` raises ``ArchiveyUsageError``.
+        a rooted one or one with ``..`` raises ``PluginError``.
 
         The caller's ``FormatPolicy`` holds as for :meth:`decompress`: a replaced
         format is read by its replacement, ``exclude_libraries`` and ``only_libraries``
@@ -1616,7 +1686,7 @@ class ReaderContext:
         reaches the member the walk yielded. Call it from
         :meth:`SequentialReader.walk`, :meth:`IndexedReader.iter_members`, or
         :meth:`IndexedReader.open_member` for a member listed from an inner archive;
-        anywhere else it raises ``ArchiveyUsageError``.
+        anywhere else it raises ``PluginError``.
         """
         if self._open_nested is None:
             raise ArchiveyUsageError(
@@ -1652,7 +1722,7 @@ class ReaderContext:
 
         Call it before yielding ``span``, on its data as :meth:`open_nested` gave it,
         before anything reads it: what was read already is not returned. A span whose
-        data :meth:`open_nested` did not make raises ``ArchiveyUsageError``.
+        data :meth:`open_nested` did not make raises ``PluginError``.
         """
         from archivey.internal.format_adapter import read_nested
 
@@ -1661,8 +1731,10 @@ class ReaderContext:
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
+    def speedup(self, name: Literal["crc32c"]) -> Crc32c | None: ...
+    @overload
     def speedup(
-        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn", "snappy"]
     ) -> BlockDecompress | None: ...
     @overload
     def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
@@ -1684,11 +1756,11 @@ class ReaderContext:
 
         ``None`` when archivey-speedups is not installed, too old for this speedup, or
         excluded by the caller's library policy, and, for a decoder (every name but the
-        ``"crc16_arc"`` checksum, which runs in this process under every setting),
-        under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child can run it. The
-        names and their interfaces are in :mod:`archivey.speedups`. archivey gives
-        back the decoder child of every object made from the result when the
-        reader closes. Another name raises ``ArchiveyUsageError``."""
+        ``"crc16_arc"`` and ``"crc32c"`` checksums, which run in this process under
+        every setting), under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child
+        can run it. The names and their interfaces are in :mod:`archivey.speedups`.
+        archivey gives back the decoder child of every object made from the result when
+        the reader closes. Another name raises ``PluginError``."""
         # Checked here, not by ``_while_open``: the decorator would hide the
         # overloads' signatures.
         closed = self._closed
@@ -1732,12 +1804,12 @@ class ReaderContext:
         from archivey.internal.excluded_libraries import library_missing
 
         if not isinstance(name, str):
-            raise ArchiveyUsageError(
+            raise PluginError(
                 "require_library() takes a module's import name as a str, not "
                 + type(name).__name__
             )
         if not _IMPORT_NAME.fullmatch(name):
-            raise ArchiveyUsageError(
+            raise PluginError(
                 f"require_library() takes a module's import name, not {quoted(name)}"
             )
         missing = library_missing(name, purpose, self._config.formats._libraries_off)
@@ -1844,6 +1916,22 @@ class ReaderContext:
             draw(nbytes)
 
     @_while_open
+    def read_tail(self, n: int) -> bytes | None:
+        """The last ``n`` bytes of the archive, or all of it when it is shorter, for a
+        :class:`SequentialReader` that must know at its open how the file ends: what
+        it lists may cost more than the first header tells. The walk's stream does
+        not move.
+
+        ``None`` where the end cannot be reached cheaply: a pipe, a stream whose size
+        is not known, one whose seeks decode, and an archive inside a compression
+        stream. So a reader must do without it. An indexed reader gets ``None`` too:
+        it has its :class:`ReaderSource`. ``n`` is an ``int`` of 0 or more.
+        """
+        _check_declared(n, "read_tail")
+        read = self._read_tail
+        return None if read is None else read(n)
+
+    @_while_open
     def check_archive_ratio(
         self, total: int, *, archive_size: int | None, what: str
     ) -> None:
@@ -1914,13 +2002,13 @@ class ReaderContext:
         passes; ``detail`` says what the reader keeps and where it stopped. The error
         is archivey's own listing-limit refusal, so a caller treats it as when a
         listing passes the limit. A call when ``max_metadata_bytes`` is ``None``
-        raises ``ArchiveyUsageError``.
+        raises ``PluginError``.
         """
         from archivey.internal.listing_limits import metadata_limit_error
 
         max_meta = self._config.listing_limits.max_metadata_bytes
         if max_meta is None:
-            raise ArchiveyUsageError(
+            raise PluginError(
                 "metadata_limit_error() with no max_metadata_bytes limit set"
             )
         nest = self._nest
@@ -1942,9 +2030,7 @@ class ReaderContext:
         ``int`` of 0 or more.
         """
         if isinstance(n, bool) or not isinstance(n, int) or n < 0:
-            raise ArchiveyUsageError(
-                f"skip_decoded() takes an int of 0 or more, not {n!r}"
-            )
+            raise PluginError(f"skip_decoded() takes an int of 0 or more, not {n!r}")
         nest = self._nest
         skipped = 0
         while skipped < n:
@@ -1965,7 +2051,8 @@ class ReaderContext:
     def mark_checked(self, member: ArchiveMember) -> None:
         """Say, while listing, that a read of ``member`` to its end checks every byte,
         though ``member.hashes`` holds no checksum: the reader checks a checksum per
-        block itself, or returns a stream with :attr:`MemberData.checked`. Its
+        block itself, returns a stream with :attr:`MemberData.checked`, or gives a
+        checksum of its own kind in :attr:`MemberData.digests`. Its
         ``verifiable`` is then ``CHECKSUM`` from the listing on.
 
         Call it before yielding the member. A member with a checksum in ``hashes``
@@ -2220,12 +2307,12 @@ class ReaderContext:
         A block that decodes to more than ``max_size`` bytes, or whose data ends before
         its stream does, raises ``CorruptionError``: the block was handed over whole,
         so it is damaged, not cut off. A block that must decode to an exact length is
-        the caller's to check. A context archivey did not build raises
-        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``max_size``
-        that is not an ``int`` of 0 or more.
+        the caller's to check. Raw ``LZMA`` and ``LZMA2``, and a ``max_size`` that is
+        not an ``int`` of 0 or more, raise ``PluginError``. A context archivey did not
+        build raises ``ArchiveyUsageError``.
         """
         if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 0:
-            raise ArchiveyUsageError(
+            raise PluginError(
                 f"decompress_block() takes a max_size of 0 or more, not {max_size!r}"
             )
         decode = self._decompress_block
@@ -2303,8 +2390,11 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
         | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
     ):
         """Yield every member once, in archive order. The order must be the same on a
-        second call. Where the listing itself is encrypted, yield a
-        :class:`NeedsPassword` (with no ``then``) and take its winner back from the
+        second call. The last member of a name is its current version. A reader whose
+        format marks old versions or deleted files itself sets ``is_current = False``
+        on them before yielding them, and archivey keeps that.
+        Where the listing itself is encrypted, yield a :class:`NeedsPassword` (with no
+        ``then``) and take its winner back from the
         yield: ``unlocked, verdict = yield NeedsPassword(...)``."""
 
     @abstractmethod
@@ -2706,11 +2796,11 @@ class RestartableDecompressor(Decompressor, Protocol):
         capped by ``max_length`` returned, or after its output, in a later call. Both
         offsets are non-negative ``int`` values, ``input_offset`` no larger than the
         input fed so far, and ``state`` a small plain value (:class:`BlockStart`);
-        archivey raises ``ArchiveyUsageError`` for any other, whether or not it keeps
+        archivey raises ``PluginError`` for any other, whether or not it keeps
         the block. A block may be reported before its output; archivey holds at most 64
         such blocks at once, and a block reported while 64 are held is not kept on
         that pass. A block whose ``output_offset`` is past the output its stream ends
-        with raises ``ArchiveyUsageError`` when the stream ends."""
+        with raises ``PluginError`` when the stream ends."""
         ...
 
 
@@ -2810,8 +2900,10 @@ class CodecCall:
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload
+    def speedup(self, name: Literal["crc32c"]) -> Crc32c | None: ...
+    @overload
     def speedup(
-        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
+        self, name: Literal["adc", "lzfse", "lzo1x", "lzvn", "snappy"]
     ) -> BlockDecompress | None: ...
     @overload
     def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
@@ -2840,7 +2932,11 @@ class CodecCall:
 
         state = kernels.speedups_of(self)
         found = kernels.for_plugin(
-            name, state.excluded, isolated=state.isolated, lease=state.lease
+            name,
+            state.excluded,
+            isolated=state.isolated,
+            lease=state.lease,
+            codec=True,
         )
         if found is not None and state.usage is not None and self.probe_bound is None:
             state.usage.note_backend("library", "archivey_speedups", state.label)
@@ -2900,7 +2996,7 @@ class CodecCall:
         The stand-in's own ``close`` is that same call, so an error from the
         object's ``close`` never reaches the codec: check the end of a stream
         through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
-        object must run in a child and none can start, and ``ArchiveyUsageError``
+        object must run in a child and none can start, and ``PluginError``
         when the handler declares no :attr:`CodecHandler.native`."""
         return _native_codec().build_native(self, args, kwargs, optional=optional)
 
@@ -2915,7 +3011,7 @@ class CodecCall:
         from archivey.internal import kernels
         from archivey.internal.config import check_decoder_memory
 
-        _check_declared(declared)
+        _check_declared(declared, codec=True)
         check_decoder_memory(
             declared,
             limits=self.limits,
@@ -2963,7 +3059,7 @@ class CodecCall:
         its xz stream ends, and archivey gives back one it still holds when the
         stream closes, or when ``decompressor()`` raises, as for :meth:`speedup`.
 
-        Raises ``ArchiveyUsageError`` for any other ``stream_format``."""
+        Raises ``PluginError`` for any other ``stream_format``."""
         from archivey.internal.codec_adapter import core_decompressor
 
         return core_decompressor(self, stream_format)
@@ -3130,7 +3226,7 @@ class CodecHandler(ABC):
     nearest block archivey kept at or before the target, rather than from the start.
     The first block, and any block archivey did not keep, decode from the stream's
     start or from an earlier block. A decompressor that does not
-    match this setting raises ``ArchiveyUsageError``, except while detection probes
+    match this setting raises ``PluginError``, except while detection probes
     the data (:attr:`CodecCall.probe_bound`), when it may be a plain one."""
 
     native: ClassVar[str | None] = None
@@ -3236,7 +3332,7 @@ class CodecHandler(ABC):
         ``SEEK_INDEX_DEGRADED``; any other error propagates, as a bug in the hook. A
         result that is not an iterator, a block out of order, a state
         :class:`BlockStart` refuses, a returned size that is not a non-negative
-        ``int``, or a block past that size raises ``ArchiveyUsageError``. Default: no
+        ``int``, or a block past that size raises ``PluginError``. Default: no
         blocks."""
         del source
         yield from ()

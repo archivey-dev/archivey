@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, BinaryIO, ClassVar
 from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
-    ArchiveyUsageError,
     PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
@@ -41,6 +40,7 @@ from archivey.internal.excluded_libraries import (
     as_excluded,
 )
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.probe_verdict import PROBE_REJECTED, ProbeVerdict
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
+    from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 CodecSource = str | os.PathLike[str] | BinaryIO
@@ -205,6 +206,9 @@ class CodecParams:
     - ``restart`` — the block a codec with ``restart_points`` starts this decompressor
       at, inside its stream (:class:`BlockStart`); ``None`` at a stream's start. Set
       only by :class:`FramedDecoder`, for a seek.
+    - ``restarts`` — where a seek in raw LZMA2 with no other filter and no
+      ``unpack_size`` may resume (:class:`Lzma2Restarts`), found from its chunk headers
+      and shared by the decoders of one stream. ``None``: a seek decodes from the start.
     """
 
     filters: list[dict] | None = None
@@ -219,6 +223,7 @@ class CodecParams:
     single_stream: bool = False
     input_runs_on: bool = False
     restart: BlockStart | None = None
+    restarts: Lzma2Restarts | None = None
 
 
 _DEFAULT_PARAMS = CodecParams()
@@ -672,7 +677,7 @@ class StreamCodec:
 
         A codec with ``restart_points`` must return a decompressor that reports its
         blocks, and one without must not, or its blocks would never be seek points:
-        either raises ``ArchiveyUsageError``, after releasing ``decompressor``. A
+        either raises ``PluginError``, after releasing ``decompressor``. A
         detection probe is exempt, since it keeps no seek points (bzip2 probes with
         the standard library's decompressor), and so is a bounded read that takes
         bytes before their check (``StreamConfig.bounded_unchecked_read``).
@@ -681,7 +686,7 @@ class StreamCodec:
             reports = callable(getattr(decompressor, "block_starts", None))
             if reports != self.restart_points:
                 release_decoder(decompressor)
-                raise ArchiveyUsageError(
+                raise codec_plugin_error(
                     f"{self.stream_name}: a codec "
                     + ("with" if self.restart_points else "without")
                     + " restart_points returned a decompressor "

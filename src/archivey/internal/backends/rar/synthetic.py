@@ -40,41 +40,47 @@ from archivey.internal.backends.rar.headers import (
     RarArchive,
     RarMemberInfo,
 )
-from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
-from archivey.internal.backends.rar.rar5 import load_vint
+from archivey.internal.backends.rar.rar3 import (
+    _RAR3_ENDARC,
+    _RAR3_FILE,
+    _RAR3_FILE_COMMENT,
+    _RAR3_FILE_EXTTIME,
+    _RAR3_FILE_LARGE,
+    _RAR3_FILE_SALT,
+    _RAR3_FILE_SPLIT_AFTER,
+    _RAR3_FILE_SPLIT_BEFORE,
+    _RAR3_FILE_UNICODE,
+    _RAR3_LONG_BLOCK,
+    _RAR3_MAIN,
+    _RAR3_MAIN_SOLID,
+    _RAR3_SUB,
+    _parse_rar3_ext_time,
+)
+from archivey.internal.backends.rar.rar5 import (
+    _RAR5_ENDARC,
+    _RAR5_FILE,
+    _RAR5_FILE_HAS_CRC32,
+    _RAR5_FILE_HAS_MTIME,
+    _RAR5_FLAG_DATA,
+    _RAR5_FLAG_EXTRA,
+    _RAR5_FLAG_SPLIT_AFTER,
+    _RAR5_FLAG_SPLIT_BEFORE,
+    _RAR5_MAIN,
+    _RAR5_MAIN_SOLID,
+    _RAR5_SERVICE,
+    load_vint,
+)
 from archivey.internal.backends.rar.unar import restarts_decoder, uses_no_dictionary
 from archivey.internal.excluded_libraries import LibrariesOff
 
-# RAR 1.5-4 block types and flags (``arcread.cpp`` / ``headers.hpp``).
-_RAR3_MAIN = 0x73
-_RAR3_FILE = 0x74
-_RAR3_SUB = 0x7A
-_RAR3_ENDARC = 0x7B
-_RAR3_MAIN_SOLID = 0x0008
-_RAR3_FILE_SPLIT = 0x0003
-_RAR3_FILE_COMMENT = 0x0008
-_RAR3_FILE_SALT = 0x0400
-_RAR3_FILE_EXTTIME = 0x1000
-_RAR3_FILE_LARGE = 0x0100
-_RAR3_FILE_UNICODE = 0x0200
-_RAR3_LONG_BLOCK = 0x8000
+_RAR3_FILE_SPLIT = _RAR3_FILE_SPLIT_BEFORE | _RAR3_FILE_SPLIT_AFTER
 _RAR3_ENDARC_FLAGS = 0x4000  # EARC_NEXT_VOLUME clear; ``rar`` always sets 0x4000
 # HEAD_CRC, HEAD_TYPE, HEAD_FLAGS, HEAD_SIZE, PACK_SIZE, UNP_SIZE, HOST_OS, FILE_CRC,
 # FTIME, UNP_VER, METHOD, NAME_SIZE, ATTR: the name starts after these.
 _RAR3_FIXED = struct.Struct("<HBHHLLBLLBBHL")
 _RAR3_HIGH = struct.Struct("<LL")
 
-# RAR5 block types and flags.
-_RAR5_MAIN = 1
-_RAR5_FILE = 2
-_RAR5_SERVICE = 3
-_RAR5_ENDARC = 5
-_RAR5_FLAG_EXTRA = 0x01
-_RAR5_FLAG_DATA = 0x02
-_RAR5_FLAG_SPLIT = 0x18
-_RAR5_MAIN_SOLID = 0x04
-_RAR5_FILE_HAS_MTIME = 0x02
-_RAR5_FILE_HAS_CRC32 = 0x04
+_RAR5_FLAG_SPLIT = _RAR5_FLAG_SPLIT_BEFORE | _RAR5_FLAG_SPLIT_AFTER
 
 _AES_BLOCK = 16
 _COPY_CHUNK = 1 << 20

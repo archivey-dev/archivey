@@ -63,6 +63,8 @@ archivey decodes faster and safer, with the same results either way:
 - In place of the `brotli` package: Brotli files, and Brotli in 7z. The Rust decoder can tell where
   the Brotli data ends, so a file with other bytes after it also reads from a pipe, and
   `archivey-compressors` then reads Brotli without `brotli` installed.
+- Where no native package is installed for it: Snappy (`.sz`) files. compress-utils and
+  google-crc32c, which `[recommended]` adds, are faster still, so archivey uses them first.
 
 archivey uses the package whenever it is installed. It is
 a separate package with its own version, not an extra, and has wheels for CPython 3.11 and later
@@ -148,11 +150,11 @@ version, whatever `RarOptions.decompressor` says; pass `check_programs=False` to
 with to count the packages its `FormatPolicy(exclude_libraries=)` or `only_libraries=` turns off as
 missing.
 
-Its `faster_with` lists the packages that would only make reading faster: without compress-utils,
-archivey decodes LZO and Snappy in Python, and without rapidgzip it decodes gzip, zlib, DEFLATE
-and bzip2 without parallel decoding. `archivey --version -v` prints the same answers for the whole
-install, with the command that installs each missing package. It also imports each optional
-package it finds, which `format_availability()` doesn't, so a package that is installed but
+Its `faster_with` lists the packages that would only make reading faster: without compress-utils and
+archivey-speedups, archivey decodes LZO and Snappy in Python, and without rapidgzip it decodes gzip,
+zlib, DEFLATE and bzip2 without parallel decoding. `archivey --version -v` prints the same answers
+for the whole install, with the command that installs each missing package. It also imports each
+optional package it finds, which `format_availability()` doesn't, so a package that is installed but
 fails to import (a broken wheel, say) shows up there as missing, with the import error.
 
 ## Python versions and platforms

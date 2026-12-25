@@ -119,7 +119,9 @@ Three things about this path are worth knowing before you debug it:
   a caller-misuse fault cannot be produced by a translator that can only return archive
   errors. A wrong argument raises one of its two private subclasses, `_UsageTypeError`
   or `_UsageValueError`, which are also `TypeError` / `ValueError` (DR-15); mode misuse
-  and closed readers raise it plain.
+  and closed readers raise it plain. A plugin that breaks the plugin interface raises
+  `PluginError`, outside both; the check raises it unnamed, and the first translator
+  that knows the plugin names it (`internal/plugin_errors.py`).
 
 ---
 
@@ -156,7 +158,7 @@ Three things about this path are worth knowing before you debug it:
 | Test-suite leak oracle (live children, owning streams; pipe fds as context) | `tests/leak_oracle.py` (autouse plugin); `tests/test_leak_oracle.py` |
 | Whether cramjam or unpackio fits the codec or format layer | [Investigation](investigations/codec-libraries-cramjam-unpackio.md); `scripts/investigations/codec_libraries/` (parity, throughput, memory, packaging and saved repros) |
 | Should archivey use a Snappy package or compress-utils? | [`investigations/codec-libraries-snappy-compress-utils.md`](investigations/codec-libraries-snappy-compress-utils.md); `scripts/investigations/snappy_compress_utils/`: codec inventory, upstream test cross-reads, parity repros, bounded C API prototype, performance and packaging |
-| Snappy framed (`.sz`) reading; which raw backend (compress-utils, cramjam or pure Python) and CRC-32C is used | `packages/archivey-compressors/src/archivey_compressors/snappy_framed.py` (framing, Python CRC and decoder, re-check of native refusals), `snappy_worker.py` beside it (native packages and their selection, through `call.native(optional=True)`), `snappy_codec.py` (the handler); [`investigations/snappy-framing-backends.md`](investigations/snappy-framing-backends.md); `scripts/investigations/snappy_framing/` (differential fuzzing, comparison) |
+| Snappy framed (`.sz`) reading; which raw backend (compress-utils, cramjam, archivey-speedups or pure Python) and CRC-32C is used | `packages/archivey-compressors/src/archivey_compressors/snappy_framed.py` (framing, Python CRC and decoder, re-check of native refusals), `snappy_worker.py` beside it (native packages and their selection, through `call.native(optional=True)`), `snappy_codec.py` (the handler); [`investigations/snappy-framing-backends.md`](investigations/snappy-framing-backends.md); `scripts/investigations/snappy_framing/` (differential fuzzing, comparison) |
 | How `fallback_encoding="auto"` guesses a code page, how often it is right, and why it is opt-in | `src/archivey/internal/name_encoding.py`; [`investigations/name-encoding-guess.md`](investigations/name-encoding-guess.md); `scripts/investigations/name_encoding/` (corpus builder, detectors, evaluation) |
 | Why compress-utils and not python-lzo for LZO1X, and why other end-marker lengths are refused | [`investigations/lzo-compress-utils-vs-python-lzo.md`](investigations/lzo-compress-utils-vs-python-lzo.md); `scripts/investigations/lzo_compress_utils/compare.py`: differential fuzz and speed |
 | Whether rapidgzip still crashes in-process, so whether its child process is still needed | `scripts/investigations/accelerator_crash_search.py` (in-process decodes of damaged input in a watched process, crashes by signature, known ones listed); `.github/workflows/accelerator-crash-search.yml` (monthly and after a merge that changes the lockfile, not required) |

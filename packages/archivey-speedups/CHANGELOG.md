@@ -23,6 +23,9 @@ archivey-speedups has its own version and its own releases, tagged `speedups-vX.
   `unused_data` is the input after the stream's end, which the `brotli` package cannot
   give. It wraps `brotli-decompressor`, a port of Google's decoder. Kernel revision
   `brotli` 1.
+- `snappy.decompress`: raw Snappy blocks, with an exact `out_size=` or a `max_size=`
+  bound, and `crc32c(data, value=0)`: the CRC-32C that Snappy's framing format checks
+  each block with. Kernel revisions `snappy` 1 and `crc32c` 1.
 
 ## 0.1.0 - 2026-12-10
 

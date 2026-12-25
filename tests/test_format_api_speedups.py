@@ -28,6 +28,7 @@ from archivey import (
     open_stream,
 )
 from archivey.config import ProcessIsolation
+from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
     Magic,
@@ -122,7 +123,7 @@ def test_a_codec_gets_a_kernel_only_when_it_can_run(
 
 def test_an_unknown_kernel_name_is_a_usage_error() -> None:
     call = CodecCall()
-    with pytest.raises(ArchiveyUsageError, match="'bcj2'"):
+    with pytest.raises(PluginError, match="'bcj2'"):
         # A name that is not a kernel, on purpose.
         call.speedup("bcj2")  # pyrefly: ignore[no-matching-overload]  # ty: ignore[no-matching-overload]
 
@@ -370,18 +371,19 @@ def test_a_reader_whose_open_fails_gives_back_its_children(
         assert [c.closed for c in _FakeChild.made] == [1]
 
 
-def test_crc16_runs_in_process_when_no_decoder_child_can_run(
+def test_a_crc_runs_in_process_when_no_decoder_child_can_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A checksum runs in this process under every isolation setting, so
-    ``"crc16_arc"`` is handed out under ``NATIVE_DECODERS`` while the decoders,
-    with no decoder child to run them, are not."""
+    ``"crc16_arc"`` and ``"crc32c"`` are handed out under ``NATIVE_DECODERS`` while the
+    decoders, with no decoder child to run them, are not."""
 
     def crc(data: bytes, value: int = 0, /) -> int:
         return value
 
     monkeypatch.setattr(kernels, "kernels", lambda name, excluded: True)
     monkeypatch.setattr(kernels, "crc16_arc", lambda excluded: crc)
+    monkeypatch.setattr(kernels, "crc32c", lambda excluded: crc)
     monkeypatch.setattr(kernels, "decoding_kernels", lambda *a, **k: None)
     with registration_scope():
         register_codec(_AskingToyHandler)
@@ -394,6 +396,7 @@ def test_crc16_runs_in_process_when_no_decoder_child_can_run(
             assert stream.read() == b"hello"
     for asked in (_AskingReader.asked, _AskingToyHandler.asked):
         assert asked.pop("crc16_arc") is crc
+        assert asked.pop("crc32c") is crc
         assert set(asked.values()) == {None}
 
 

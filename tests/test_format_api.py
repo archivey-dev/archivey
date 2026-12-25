@@ -46,6 +46,7 @@ from archivey.diagnostics import (
     MemberTimestampContext,
     SymlinkTargetContext,
 )
+from archivey.exceptions import PluginError
 from archivey.formats import (
     FormatHandler,
     IndexedFormatHandler,
@@ -1033,9 +1034,9 @@ def test_a_wrong_listing_cost_declaration_is_a_plugin_bug(
     _plugin_with("outdated", reader=Outdated)
     _plugin_with("notacost", reader=NotACost)
     data = build_toya(_ENTRIES)
-    with pytest.raises(TypeError, match="Outdated sets member_list_upfront"):
+    with pytest.raises(PluginError, match="Outdated sets member_list_upfront"):
         open_archive(_write(tmp_path, data, "t.outdated"))
-    with pytest.raises(TypeError, match=r"NotACost\.listing_cost is str, not a List"):
+    with pytest.raises(PluginError, match=r"NotACost\.listing_cost is str, not a List"):
         open_archive(_write(tmp_path, data, "t.notacost"))
     # A reader refused at open still gives back what its open() acquired.
     assert closed == ["Outdated", "NotACost"]
@@ -1170,15 +1171,15 @@ def test_interface_violations_are_not_reported_as_corruption(
     data = build_toya(_ENTRIES)
     with (
         open_archive(_write(tmp_path, data, "t.baddata")) as reader,
-        pytest.raises(TypeError, match="not MemberData"),
+        pytest.raises(PluginError, match="not MemberData"),
     ):
         reader.read("docs/a.txt")
     with (
         open_archive(_write(tmp_path, data, "t.badmember")) as reader,
-        pytest.raises(TypeError, match="not an ArchiveMember"),
+        pytest.raises(PluginError, match="not an ArchiveMember"),
     ):
         reader.members()
-    with pytest.raises(TypeError, match="not an IndexedReader"):
+    with pytest.raises(PluginError, match="not an IndexedReader"):
         open_archive(_write(tmp_path, data, "t.badopen"))
 
 
@@ -1245,8 +1246,8 @@ class _OverReading(_BroadTranslator):
 @pytest.mark.parametrize(
     ("reader", "error", "match"),
     [
-        (_BareView, TypeError, "not MemberData"),
-        (_UnhashedDigest, ValueError, "named 'weird'"),
+        (_BareView, PluginError, "not MemberData"),
+        (_UnhashedDigest, PluginError, "named 'weird'"),
         (_OverReading, ValueError, "bytes for read"),
         (_OverReadingBuffered, ValueError, "bytes for read"),
     ],
@@ -1356,7 +1357,7 @@ def test_a_none_yielded_part_way_is_not_the_end_of_the_listing(
     plugin = _plugin_with("yieldsnone", reader=YieldsNone)
     with (
         open_archive(io.BytesIO(build_toya(_ENTRIES)), format=plugin.format) as reader,
-        pytest.raises(TypeError, match="yielded NoneType, not a MemberRecord"),
+        pytest.raises(PluginError, match="yielded NoneType, not a MemberRecord"),
     ):
         reader.members()
 
@@ -2552,7 +2553,7 @@ def test_a_refused_member_digest_closes_the_stream(
 
     _plugin_with("refused", reader=Refused)
     path = _write(tmp_path, build_toya(_ENTRIES), "t.refused")
-    with open_archive(path) as reader, pytest.raises(ValueError, match=match):
+    with open_archive(path) as reader, pytest.raises(PluginError, match=match):
         reader.read("docs/a.txt")
     assert opened
     assert opened[0].closed
@@ -2670,7 +2671,7 @@ def test_report_refuses_a_mismatched_context(
 
     register_format(_reporting_plugin(report))
     path = _write(tmp_path, build_toya(_ENTRIES))
-    with open_archive(path) as reader, pytest.raises(ArchiveyUsageError):
+    with open_archive(path) as reader, pytest.raises(PluginError):
         reader.members()
 
 
@@ -2682,7 +2683,7 @@ def test_link_target_unavailable(clean_registry: None, tmp_path: Path) -> None:
             message="lost",
             target_in_archive=True,
         )
-        with pytest.raises(ArchiveyUsageError):
+        with pytest.raises(PluginError):
             context.report(
                 DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE,
                 "lost",
@@ -3115,7 +3116,7 @@ def test_a_hold_outside_the_listing_is_a_plugin_bug(
     it, so it raises rather than doing nothing."""
     register_format(_HoldingAtOpenHandler)
     path = _write(tmp_path, build_toya(_ENTRIES))
-    with pytest.raises(ArchiveyUsageError, match=r"only while walk\(\) or"):
+    with pytest.raises(PluginError, match=r"only while walk\(\) or"):
         open_archive(path)
 
 
