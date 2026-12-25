@@ -109,8 +109,8 @@ and RAR5, in random access and in a streaming pass.
 
 **Reading data, with and without a program**
 
-Which program runs, and what it must be, is in `packaging-and-extras` ("RAR data uses
-RARLAB unrar only").
+Which program runs, and what it must be, is in [`packaging.md`](../topics/packaging.md),
+under "Which program reads RAR data".
 
 | Guarantee | Why |
 | --- | --- |
@@ -131,10 +131,10 @@ RARLAB unrar only").
 **Damage and the end of the archive**
 
 How a listing that ends in an error delivers its members is the same for every format
-and is not repeated here. The rows describe the default: salvage mode (§2.7) goes on
-past damage. With encrypted headers, each row holds once the header password is proven;
-before that, damage, or a cut past the first cipher block of a header, raises
-`EncryptionError` at open ([Cut rules](#cut-rules) 4 and 5).
+and is not repeated here. The rows describe the default, unless they name salvage mode,
+which goes on past damage. With encrypted headers, each row holds once the header
+password is proven; before that, damage, or a cut past the first cipher block of a
+header, raises `EncryptionError` at open ([Cut rules](#cut-rules) 4 and 5).
 
 | Guarantee | Why |
 | --- | --- |
@@ -145,6 +145,7 @@ before that, damage, or a cut past the first cipher block of a header, raises
 | A damaged header after the main header does not hide the members before it. When the headers after it confirm its sizes, a damaged file header lists too, each read of it reports `MEMBER_HEADER_DAMAGED`, and the members after it list. The pass ends in `CorruptionError`, or in `TruncatedError` when a volume it needs is missing ([Damaged header rules](#damaged-header-rules)) | One changed byte should not cost the rest of the archive (DR-2). `unrar` goes on in the same way, without the check |
 | A stored member that is not encrypted, and whose size differs from its packed size, raises `CorruptionError` when it is read. The members after it read whole | One of the two sizes is wrong, and nothing says which (DR-1) |
 | A damaged main header raises `CorruptionError` at open | Nothing comes before it, and what it says is needed to read everything after it |
+| In salvage mode, the members past the damage list too, each flagged, and the pass still ends in the error of the default ([Salvage rules](#salvage-rules)) | The caller asked for what is there (DR-2). The flags and the error keep it from passing for a whole archive (DR-1) |
 | A RAR5 member with a damaged optional record lists without the field that the record held, and reports `MEMBER_HEADER_RECORD_SKIPPED`. The field is absent, never wrong. `STRICT` refuses the archive ([Extra record rules](#extra-record-rules)) | A missing checksum or time is no reason to refuse the member (DR-2) |
 | A RAR5 member whose encryption record cannot be parsed, or may be in a part of the header that was not read, is never presented as a plain one ([Extra record rules](#extra-record-rules) 5 to 7) | Its bytes would be handed out as the file's content (DR-1) |
 
@@ -452,9 +453,9 @@ These rules are part of the guarantee about a damaged header: each numbered rule
 promise.
 
 1. A header is damaged when it fails its checksum, or gives a header size that cannot be
-   one, and rule 2 of the [End block rules](#end-block-rules) does not take it for the
-   end block. A header whose checksum matches and whose fields are still invalid raises
-   `CorruptionError` at open.
+   one (in RAR5, also a size field longer than 3 bytes), and rule 2 of the [End block
+   rules](#end-block-rules) does not take it for the end block. A header whose checksum
+   matches and whose fields are still invalid raises `CorruptionError` at open.
 2. After a size that cannot be one, there is no place to go on from: the listing ends
    there.
 3. Otherwise the next header is looked for where the damaged header's own sizes put it,
@@ -492,7 +493,8 @@ promise.
 #### How the damaged header rules are applied
 
 **A damaged header after MAIN is followed by its sizes** (salvage step 1, maintainer
-rulings 2026-11-07 and 2026-11-21; `openspec/changes/salvage-step-1`). `unrar` does not
+rulings 2026-11-07 and 2026-11-21;
+`openspec/changes/archive/2026-11-21-salvage-step-1`). `unrar` does not
 search past a damaged header, whatever the old text here said. `arcread.cpp`
 (`ReadHeader50`, `ReadHeader15`) reports "the file header is corrupt", parses the
 damaged header anyway and sets the next block's position from its own sizes. Measured
@@ -1098,68 +1100,70 @@ unflagged ZIP name: strict UTF-8 first, with or without the Unicode flag, then
 `fallback_encoding` when the caller passed one, otherwise cp437 for a member whose host
 is MS-DOS, OS/2 or Win32 and windows-1252 for any other host (§7 has the evidence). So
 `fallback_encoding` applies only to bytes that are not valid UTF-8, as in every format
-(design rules, ruled 2026-10-07), and a name that took one of those fallbacks emits
-`MEMBER_NAME_FALLBACK_ENCODING` naming the codec, as in ZIP and TAR. The five bytes
-windows-1252 leaves undefined decode with `surrogateescape` too, so `b\x81.txt` and
-`b\x8d.txt` stay two names. The 8-bit field is never tried as UTF-16LE:
-almost any even-length byte string decodes that way, so `caf\xe9.txt` used to list as
-`慣琮瑸`. The UTF-16 field decodes with `surrogatepass`, as 7z names do (7z.md §2): a
-lone surrogate stays in `name`, and extraction writes it by the cross-format rule in
-`safe-extraction` ("Lone surrogates in a member name"). It used to decode with
-`replace`, which also left the U+D800–U+DFFF arm of `_fix_rar3_astral_truncation`
-unreachable. 7-Zip 23.01 writes such a name as 7z's. `unrar` 7.00 holds the field as
-UTF-16 code units, one `wchar_t` each, so a valid pair is two characters to its `-n`
-matcher (`-n./pair??.txt` selects `pair` U+1F600 `.txt`, `-n./pair?.txt` does not), and
-`unrar x` on Linux writes the name cut at its first surrogate unit (`hi\ud800.txt` →
-`hi`); both measured. None of that matters to a read, which gives `unrar` a placeholder
-name (§2.3). `raw_name` is always the stored bytes, and how archivey decodes a name never
-changes which member a read returns. `USES_ENCODING` is true,
-so RAR no longer emits `ENCODING_ARGUMENT_UNUSED`. Comments follow `unrar`: a RAR 2.9-4
-`CMT` SERVICE header whose attribute field has bit 0 set (`SUBHEAD_FLAGS_CMT_UNICODE`)
-is UTF-16LE, read in whole 2-byte units (an odd trailing byte is dropped, as `unrar`
-reads `CmtSize / 2` units) and cut at the first U+0000. Every other RAR 1.5-4 comment
-(an unflagged `CMT`, or an old-style COMMENT subblock, stored or compressed) is
-8-bit text cut at the first NUL, decoded as strict UTF-8, then with the caller's
-`fallback_encoding` when one was passed, then windows-1252. A byte the code page leaves undefined
-(five in windows-1252) survives as a lone surrogate (`surrogateescape`). That is the
-order and the error handler an 8-bit name uses, and the ones a ZIP comment uses, because
-a comment records its code page no more than a name does; only the last fallback differs
-from a name's (`unrar`'s windows-1252 rather than the host's OEM code page). It is never
-guessed as UTF-16LE, for the reason names are not: an even-length `caf\xe9 ok!` used to
-list as CJK. A compressed `CMT` SERVICE header (what `rar` 2.9-6.x writes for a comment
-that shrinks, so most real ones) is decoded the way a compressed old-style comment is:
-the parser keeps its packed bytes as a `_Rar3Comment` with the header's CRC32 and
-unicode bit, the listing budget weighs the larger of its declared size and its packed
-bytes, and `_resolve_rar3_comment` wraps the bytes in a one-file archive for the selected
-program. The decoded bytes are used only when their CRC32 matches, and then decoded as a
-stored `CMT` is. One that declares more than 256 KiB (`RAR3_MAX_COMMENT_SIZE`, the most
-`rar` writes), or whose packed data is larger than that, is dropped by the walk without
-its bytes being read or weighed; a split `CMT` is skipped, stored or compressed. A
-stored `CMT` is used only when its header's digest matches (CRC32, or a RAR5 BLAKE2sp);
-there is no diagnostic for a comment dropped so, compressed or stored. `rar a -hp -z`
-encrypts the `CMT` data under the header password with a salt of its own, so the walk
-decrypts it with the password that read the headers. With `-p` alone `rar` leaves the
-comment plain; an encrypted `CMT` behind plain headers is crafted, and is skipped with
-no password asked. A `CMT` is read from the span the walk skips after its header, which
-is its PACK_SIZE whether or not LONG_BLOCK is set, as `unrar` reads it. So no byte is
-read both as comment data and as a later header; a read that could overlap the next
-headers would let a stack of 35-byte `CMT` headers each re-read the rest of the archive
-(DR-9a). A `CMT` whose PACK_SIZE runs past the end of the file is a cut, with LONG_BLOCK
-set or clear, and so is a RAR5 `CMT` whose data does: the comment is not read and stays
-`None`, the walk skips its span as it skips any packed data, and the members before it
-list, then `TruncatedError` (DR-2). `unrar` 7.00 lists those members and reports
-"Unexpected end of archive". Until this was fixed the comment read raised
-`CorruptionError` out of the walk at open, which discarded the members already listed.
-The comment gets no diagnostic of its own: the archive-level `TruncatedError` already
-says the file is damaged, and a withheld comment is one of the things a cut file lacks.
-That differs from a damaged service header on an otherwise clean archive, which has no
-archive-level error and so carries a diagnostic of its own (§6). A comment the walk
-reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or
-under encrypted headers) whose packed bytes alone are over
-`listing_limits.max_metadata_bytes` is refused with `ResourceLimitError` before
-it is read (DR-9); a cut comment is a cut as above, and one the walk skips is not
-weighed: a stored comment has no size cap of its own, and the read holds every packed
-byte, so a 1 KiB budget used to hold the whole comment before refusing.
+(design rules, ruled 2026-10-07), `fallback_encoding="auto"` guesses the codec from the
+archive's names (`internal/name_encoding.py`) before the host's code page is tried, and
+a name that took one of those fallbacks emits `MEMBER_NAME_FALLBACK_ENCODING` naming the
+codec, as in ZIP and TAR. The five bytes windows-1252 leaves undefined decode with
+`surrogateescape` too, so `b\x81.txt` and `b\x8d.txt` stay two names. The 8-bit field is
+never tried as UTF-16LE: almost any even-length byte string decodes that way, so
+`caf\xe9.txt` used to list as `慣琮瑸`. The UTF-16 field decodes with `surrogatepass`, as
+7z names do (7z.md §2): a lone surrogate stays in `name`, and extraction writes it by
+the cross-format rule in `safe-extraction` ("Lone surrogates in a member name"). It used
+to decode with `replace`, which also left the U+D800–U+DFFF arm of
+`_fix_rar3_astral_truncation` unreachable. 7-Zip 23.01 writes such a name as 7z's.
+`unrar` 7.00 holds the field as UTF-16 code units, one `wchar_t` each, so a valid pair
+is two characters to its `-n` matcher (`-n./pair??.txt` selects `pair` U+1F600 `.txt`,
+`-n./pair?.txt` does not), and `unrar x` on Linux writes the name cut at its first
+surrogate unit (`hi\ud800.txt` → `hi`); both measured. None of that matters to a read,
+which gives `unrar` a placeholder name (§2.3). `raw_name` is always the stored bytes,
+and how archivey decodes a name never changes which member a read returns.
+`USES_ENCODING` is true, so RAR no longer emits `ENCODING_ARGUMENT_UNUSED`. Comments
+follow `unrar`: a RAR 2.9-4 `CMT` SERVICE header whose attribute field has bit 0 set
+(`SUBHEAD_FLAGS_CMT_UNICODE`) is UTF-16LE, read in whole 2-byte units (an odd trailing
+byte is dropped, as `unrar` reads `CmtSize / 2` units) and cut at the first U+0000.
+Every other RAR 1.5-4 comment (an unflagged `CMT`, or an old-style COMMENT subblock,
+stored or compressed) is 8-bit text cut at the first NUL, decoded as strict UTF-8, then
+with the caller's `fallback_encoding` when one was passed, then windows-1252. A byte the
+code page leaves undefined (five in windows-1252) survives as a lone surrogate
+(`surrogateescape`). That is the order and the error handler an 8-bit name uses, and the
+ones a ZIP comment uses, because a comment records its code page no more than a name
+does; only the last fallback differs from a name's (`unrar`'s windows-1252 rather than
+the host's OEM code page). It is never guessed as UTF-16LE, for the reason names are
+not: an even-length `caf\xe9 ok!` used to list as CJK. A compressed `CMT` SERVICE header
+(what `rar` 2.9-6.x writes for a comment that shrinks, so most real ones) is decoded the
+way a compressed old-style comment is: the parser keeps its packed bytes as a
+`_Rar3Comment` with the header's CRC32 and unicode bit, the listing budget weighs the
+larger of its declared size and its packed bytes, and `_resolve_rar3_comment` wraps the
+bytes in a one-file archive for the selected program. The decoded bytes are used only
+when their CRC32 matches, and then decoded as a stored `CMT` is. One that declares more
+than 256 KiB (`RAR3_MAX_COMMENT_SIZE`, the most `rar` writes), or whose packed data is
+larger than that, is dropped by the walk without its bytes being read or weighed; a
+split `CMT` is skipped, stored or compressed. A stored `CMT` is used only when its
+header's digest matches (CRC32, or a RAR5 BLAKE2sp); there is no diagnostic for a
+comment dropped so, compressed or stored. `rar a -hp -z` encrypts the `CMT` data under
+the header password with a salt of its own, so the walk decrypts it with the password
+that read the headers. With `-p` alone `rar` leaves the comment plain; an encrypted
+`CMT` behind plain headers is crafted, and is skipped with no password asked. A `CMT` is
+read from the span the walk skips after its header, which is its PACK_SIZE whether or
+not LONG_BLOCK is set, as `unrar` reads it. So no byte is read both as comment data and
+as a later header; a read that could overlap the next headers would let a stack of
+35-byte `CMT` headers each re-read the rest of the archive (DR-9a). A `CMT` whose
+PACK_SIZE runs past the end of the file is a cut, with LONG_BLOCK set or clear, and so
+is a RAR5 `CMT` whose data does: the comment is not read and stays `None`, the walk
+skips its span as it skips any packed data, and the members before it list, then
+`TruncatedError` (DR-2). `unrar` 7.00 lists those members and reports "Unexpected end of
+archive". Until this was fixed the comment read raised `CorruptionError` out of the walk
+at open, which discarded the members already listed. The comment gets no diagnostic of
+its own: the archive-level `TruncatedError` already says the file is damaged, and a
+withheld comment is one of the things a cut file lacks. That differs from a damaged
+service header on an otherwise clean archive, which has no archive-level error and so
+carries a diagnostic of its own (§6). A comment the walk reads (its bytes in the file,
+within the 256 KiB compressed cap, not split, and plain or under encrypted headers)
+whose packed bytes alone are over `listing_limits.max_metadata_bytes` is refused with
+`ResourceLimitError` before it is read (DR-9); a cut comment is a cut as above, and one
+the walk skips is not weighed: a stored comment has no size cap of its own, and the read
+holds every packed byte, so a 1 KiB budget used to hold the whole comment before
+refusing.
 
 **Metadata mapping.** Everything comes out of the native parser; there is no library in
 between to blame or to defer to.
@@ -1626,8 +1630,11 @@ two signals:
 | exit 2 or 3, encrypted member, zero bytes out | `EncryptionError` | RAR4 reports a wrong password this way rather than as 11. A genuinely corrupt encrypted member that also emits nothing is mislabelled; the bias is deliberate, since a caller cannot make progress on either without the right password |
 | exit 2 or 3 | `CorruptionError` | **Only when archivey has no hash of its own.** A member with a CRC32 or BLAKE2sp is verified here, and that check is authoritative — `unrar`'s code is suppressed to avoid legacy-format false positives |
 | exit 10, named open | `CorruptionError` | "no files matched" — **also suppressed** when archivey has a hash, and the read then fails from the fused length check as `TruncatedError` instead, which is the observable difference |
+| exit 8 | `ResourceUnavailableError` | `unrar` could not allocate, most often the dictionary: no verdict on the data, so it holds with or without a hash, and on a close before end of file |
 | exit 0 or 1 | pass | |
-| negative | pass | archivey terminated the process on an early close |
+| 255 after end of file | `ReadError` | `unrar` caught SIGINT or SIGTERM: something outside archivey stopped it |
+| negative (a signal) before end of file | pass | archivey terminated the process on an early close |
+| negative (a signal) after end of file | `ResourceUnavailableError` for SIGKILL, else `ReadError` | Something outside ended `unrar`, or it crashed (`signal_exit_error`) |
 
 Mapping runs on the completing (empty) read as well as on close, so a fault surfaces from
 `read()` rather than only from `close()`. Independently of the exit code, every RAR member
@@ -1801,9 +1808,44 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 
 ### 2.7 Salvage mode
 
+#### Salvage rules
+
+These rules are part of the guarantee about salvage mode: each numbered rule is a
+promise. What salvage mode does in every format (the limits, when it applies, how the
+error is raised) is in
+[`archive-reading`](../../openspec/specs/archive-reading/spec.md).
+
+1. Where the default's listing stops on damage, the volume is searched for the next
+   header that passes its own checksum. The members found list after those of the
+   default, and the listing goes on from there. The error at the end names the same
+   first damage as the default's. An intact archive reads the same.
+2. In RAR 1.5-4, whose checksum is short, a found member is `confirmed` only when what
+   follows its data confirms it. One that is not still lists, with `confirmed=False`,
+   and the search goes on inside its data.
+3. The copies of headers that a quick-open record holds do not list as members.
+4. The work of the search depends on the bytes searched, not on the sizes that they
+   declare. Found members count against `ListingLimits`.
+5. When the start of the archive is lost or its main header is damaged, the first
+   confirmed header decides the RAR version, and the flags of the found members whether
+   the archive is solid.
+6. When a volume ends in damage, every later volume is still read. Its members report
+   `method="next_volume"`, `confirmed=True`, and nothing `unchecked`. A member is joined
+   to its part in the volume before only when nothing between the two is lost.
+7. With encrypted headers nothing is searched, and `SALVAGE_UNAVAILABLE` is reported
+   once.
+8. A found member whose solid stream runs through lost bytes raises `CorruptionError`
+   naming those bytes, before any program runs. A stored member still reads, and is
+   checked by its checksum.
+9. Any other found member reads from a small archive made for it, never by a pass over
+   the original. When `unar` is the program and the member needs one, the read raises
+   `UnsupportedFeatureError`, which names `unrar`.
+10. The `verifiable` of a found member is what it would be without the damage.
+
+#### How the salvage rules are applied
+
 `ArchiveyConfig(salvage=SalvageLimits())`
-(`openspec/changes/salvage-rar-search/design.md`). Where the walk stops on damage,
-`rar.search` searches forward through the shared driver
+(`openspec/changes/archive/2026-12-22-salvage-rar-search/design.md`). Where the walk
+stops on damage, `rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC
@@ -2471,7 +2513,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
 - Specs: [`format-rar`](../../openspec/specs/format-rar/spec.md) ·
   [`access-modes.md`](../topics/access-modes.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
-  [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
+  [`packaging.md`](../topics/packaging.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
   `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
   `rar/crypto.py` (header crypto) · `rar/diagnostics.py` (the reader's diagnostic

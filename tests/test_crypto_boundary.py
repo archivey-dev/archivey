@@ -2,7 +2,7 @@
 
 Core format code reaches AES through
 :class:`~archivey.internal.streams.crypto.CryptoBackend` so the backend stays swappable
-(``packaging-and-extras``: one crypto backend, kept behind an abstraction).
+(``dev-docs/topics/packaging.md``: one crypto backend, kept behind an abstraction).
 ``zip_aes.py`` once imported ``cryptography`` directly, under a comment stating this
 very rule, and nothing noticed until a sweep review did.
 
