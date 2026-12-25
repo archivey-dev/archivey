@@ -612,9 +612,30 @@ def disc_source(
                 )
         extents, tracks = _layout_extents(files, opened, archive_name)
         if not extents:
+            for cue_file, track_file in zip(files, opened, strict=True):
+                for track in cue_file.tracks:
+                    if track.mode not in _DATA_MODES:
+                        continue
+                    raise TruncatedError(
+                        f"the .cue sheet's data track {track.number} has no whole "
+                        f"sector in {quoted(track_file.name)}, which is "
+                        f"{track_file.size} bytes",
+                        source_format=ISO,
+                        archive_name=archive_name,
+                    )
+            unread = sorted({t.mode for _, t, _ in tracks} & {"MODE2/2336", "CDI/2352"})
+            if unread:
+                message = (
+                    f"the .cue sheet's data tracks are {' and '.join(unread)}, which "
+                    "archivey does not read"
+                )
+            else:
+                message = (
+                    "the .cue sheet lists no data track (an audio CD): there is no "
+                    "filesystem to list"
+                )
             raise UnsupportedFeatureError(
-                "the .cue sheet lists no data track (an audio CD): there is no "
-                "filesystem to list",
+                message,
                 source_format=ISO,
                 archive_name=archive_name,
             )

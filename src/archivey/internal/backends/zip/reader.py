@@ -388,10 +388,15 @@ _DOS_ATTRIBUTE_SYSTEMS: frozenset[CreateSystem] = frozenset(
 _CREATE_SYSTEM_BY_VALUE: dict[int, CreateSystem] = {
     member.value: member for member in CreateSystem
 }
+# APPNOTE 4.4.2.2 gives 10 to Windows NTFS and 11 to MVS, but Info-ZIP's Windows ``zip``
+# stamps 11 on NTFS (``FS_NTFS_``), and ``unzip`` reads 11 so.
+_CREATE_SYSTEM_BY_VALUE[CreateSystem.MVS.value] = CreateSystem.WINDOWS_NTFS
 # _BACKSLASH_SEPARATOR_SYSTEMS by host byte: an enum member hashes in Python, an int
 # in C, and the listing asks once per member.
 _BACKSLASH_SEPARATOR_HOSTS: frozenset[int] = frozenset(
-    system.value for system in _BACKSLASH_SEPARATOR_SYSTEMS
+    host
+    for host, system in _CREATE_SYSTEM_BY_VALUE.items()
+    if system in _BACKSLASH_SEPARATOR_SYSTEMS
 )
 
 

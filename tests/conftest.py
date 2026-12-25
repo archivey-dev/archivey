@@ -280,13 +280,13 @@ def has_binary(name: str) -> bool:
 def requires_binary(*names: str) -> pytest.MarkDecorator:
     """Skip a test when an external tool (e.g. the ``7z`` or ``unrar`` CLI) is not on PATH.
 
-    The oracle-availability rule (``testing-contract`` spec): a test that shells out to an external
-    binary must *skip*, not fail, where that binary is absent, so CI legs and dev
-    machines without it stay green. ``unar`` also skips where archivey refuses the one
-    on ``PATH`` (:func:`unar_refusal`). ``unrar`` means archivey's RARLAB data program
-    (:func:`unrar_refusal`) rather than the command: ``rar`` 6.0+ alone runs the test,
-    and so does a lookalike ``unrar`` beside it. A test that runs the ``unrar`` command
-    itself is marked :func:`requires_unrar_cli` instead.
+    The oracle-availability rule (``topics/testing.md``): a test that shells out to an
+    external binary must *skip*, not fail, where that binary is absent, so CI legs and
+    dev machines without it stay green. ``unar`` also skips where archivey refuses the
+    one on ``PATH`` (:func:`unar_refusal`). ``unrar`` means archivey's RARLAB data
+    program (:func:`unrar_refusal`) rather than the command: ``rar`` 6.0+ alone runs the
+    test, and so does a lookalike ``unrar`` beside it. A test that runs the ``unrar``
+    command itself is marked :func:`requires_unrar_cli` instead.
     """
     missing = [n for n in names if n != "unrar" and shutil.which(n) is None]
     reason = f"requires external binary(ies): {', '.join(missing)}"

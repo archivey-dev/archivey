@@ -497,9 +497,9 @@ def test_the_gate_takes_a_machine_only_to_fail() -> None:
 
 
 def test_the_queue_runs_each_free_threaded_python_and_install_once() -> None:
-    """A pull request runs 3.13t both ways. The merge queue runs 3.13t core-only, which
-    the testing-contract spec requires, and 3.15t with extras. The daily run and a
-    dispatch run all four."""
+    """A pull request runs 3.13t both ways. The merge queue runs 3.13t core-only,
+    the oldest free-threaded build, and 3.15t with extras. The daily run and a dispatch
+    run all four."""
     yaml = pytest.importorskip("yaml")
     job = yaml.safe_load(CI.read_text())["jobs"]["free-threaded-concurrency"]
     include = job["strategy"]["matrix"]["include"]
