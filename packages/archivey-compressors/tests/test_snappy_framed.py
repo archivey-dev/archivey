@@ -18,13 +18,13 @@ import random
 import sys
 import tarfile
 import types
-import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 
 import archivey_compressors
 import pytest
+from archivey_compressors import SNAPPY
 from archivey_compressors.snappy_codec import SnappyHandler
 from archivey_compressors.snappy_framed import (
     MAX_CHUNK_DATA,
@@ -54,9 +54,11 @@ from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.formats import CodecCall
 from archivey.internal import codec_adapter, native_codec
 from archivey.internal.kernels import CallSpeedups, _select
+from archivey.internal.registry import get_registry
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import POOL
+from archivey.internal.streams.codecs.registry import stream_codec_for_format
 from archivey.types import OptionalLibrary
 from tests.conftest import importorskip
 from tests.snappy_build import (
@@ -145,8 +147,18 @@ def _use(monkeypatch: pytest.MonkeyPatch, *libraries: str) -> None:
     # An empty tuple is a handler with no speed-ups, which may not ask for one.
     names = libraries or ("no_such_snappy_package",)
     monkeypatch.setattr(SnappyHandler, "speedups", names)
-    # archivey keeps what it read from the handler class at its first decode.
-    monkeypatch.setattr(codec_adapter, "_NATIVE_TARGETS", weakref.WeakKeyDictionary())
+    # archivey keeps what it read from the handler class when the package loaded. Only
+    # Snappy's entry changes: another codec may load for the first time in this test.
+    get_registry()
+    codec = stream_codec_for_format(SNAPPY.stream)
+    assert isinstance(codec, codec_adapter.PackagedCodec)
+    assert isinstance(codec.handler, SnappyHandler)
+    kept = codec_adapter._native_target(SnappyHandler)
+    assert kept is not None
+    changed = native_codec.NativeTarget(
+        kept.path, kept.floor, kept.errors, names, kept.origin, kept._load
+    )
+    monkeypatch.setitem(codec_adapter._NATIVE_TARGETS, SnappyHandler, changed)
 
 
 @pytest.fixture

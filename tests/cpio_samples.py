@@ -94,3 +94,16 @@ def cpio(
         out += member(name, data, ino)
     out += member("TRAILER!!!", b"", 0)
     return bytes(out), offsets
+
+
+def archive_with_offsets(
+    files: list[tuple[str, bytes]],
+) -> tuple[bytes, dict[str, int]]:
+    """An archive of ``files``, and the offset of each one's header by its name."""
+    out = bytearray()
+    offsets = {}
+    for ino, (name, data) in enumerate(files, 1):
+        offsets[name] = len(out)
+        out += newc_member(name, data, ino)
+    out += newc_member("TRAILER!!!", b"", 0)
+    return bytes(out), offsets

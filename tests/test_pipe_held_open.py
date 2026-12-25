@@ -906,6 +906,7 @@ def _deb() -> tuple[bytes, list[str]]:
     return out[: -len(data) + 30_000], ["DEBIAN/a.bin", "a.bin"]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize(
     "build",
     [
@@ -921,7 +922,7 @@ def test_a_nested_archive_lists_what_has_arrived(
 ) -> None:
     """The archive inside is decoded from what has arrived, as one on its own is."""
     payload, names = build()
-    fmt = ArchiveFormat.DEB if build is _deb else ArchiveFormat.CPIO
+    fmt = "deb" if build is _deb else "cpio"
     with (
         _held_open_pipe(payload, buffered=buffered) as (stream, closed),
         open_archive(stream, format=fmt, streaming=True, pipe=True) as reader,

@@ -1536,9 +1536,7 @@ def _read_brotli(
     """The data of a ``.br``, the libraries that decoded it, and the count of the bytes
     after its end (0: none reported)."""
     source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(
-        source, format=ArchiveFormat.BROTLI, config=config, pipe=pipe
-    ) as reader:
+    with open_archive(source, format="br", config=config, pipe=pipe) as reader:
         parts = [s.read() for _, s in reader.stream_members() if s is not None]
         libraries = [u.name for u in reader.backends_used if u.kind == "library"]
         after = reader.diagnostics.counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0)
@@ -1558,7 +1556,7 @@ def test_brotli_reads_through_the_kernel_without_its_package(
     assert _read_brotli(_BROTLI, pipe=pipe) == (_BROTLI_DATA, speedups, 0)
     assert _read_brotli(_BROTLI + b"after", pipe=pipe) == (_BROTLI_DATA, speedups, 1)
     assert built
-    availability = format_availability(ArchiveFormat.BROTLI)
+    availability = format_availability("br")
     assert availability.support is FormatSupport.FULL
 
 
