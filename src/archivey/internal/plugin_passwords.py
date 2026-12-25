@@ -1,12 +1,12 @@
 """Resolving a plugin's :class:`~archivey.formats.NeedsPassword` request.
 
 A plugin hands archivey a request where a unit needs the caller's password
-(``format-plugins``). :func:`resolve_request` runs it through the built-in readers'
-own candidate loop (``_PasswordCandidates.attempt`` with a confirmation probe and a
-full check, ``dev-docs/topics/passwords.md`` §1), and builds the errors every format
-shares. The plugin's ``check`` and ``full_check`` run through ``run``, which takes the
-plugin's guards around each call; the provider runs outside it, with no plugin guard
-held.
+(``dev-docs/topics/plugin-interface.md`` §3). :func:`resolve_request` runs it through
+the built-in readers' own candidate loop (``_PasswordCandidates.attempt`` with a
+confirmation probe and a full check, ``dev-docs/topics/passwords.md`` §1), and builds
+the errors every format shares. The plugin's ``check`` and ``full_check`` run through
+``run``, which takes the plugin's guards around each call; the provider runs outside it,
+with no plugin guard held.
 """
 
 from __future__ import annotations

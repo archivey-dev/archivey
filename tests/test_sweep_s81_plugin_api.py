@@ -295,8 +295,8 @@ def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
     (line 1240) but never closes ``data`` on the fresh-walk branch (lines 1232-1237),
     leaving the stream open even after ``reader.close()``.
 
-    Breaks: ``openspec/specs/format-plugins/spec.md`` §An indexed reader reads an
-    archive stored inside its archive and ``CONTRIBUTING.md`` §Testing standards
+    Breaks: ``dev-docs/topics/plugin-interface.md`` §2 (an archive inside the archive)
+    and ``CONTRIBUTING.md`` §Testing standards
     (no leaked OS resources / owning streams).
 
     Where: ``src/archivey/internal/format_adapter.py:1232-1240``

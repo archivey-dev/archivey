@@ -1498,6 +1498,5 @@ For the next rounds of this plan. None blocks the start of step 0.
     before `.Z`: `archivey.formats` has `BlockStart`, `RestartableDecompressor`
     (`block_starts()`), `CodecCall.restart` and the `CodecHandler` flags
     `restart_points` and `holds_back_errors`; core's five block codecs use them. The
-    rule is in the format-plugins spec ("A codec whose stream is a run of blocks
-    restarts a seek at a block"): of two blocks at one output offset the later is the
-    seek point, on every pass.
+    rule is in `docs/adding-a-format.md` ("Seeking to a block"): of two blocks at one
+    output offset the later is the seek point, on every pass.

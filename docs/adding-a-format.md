@@ -646,11 +646,14 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
 - **`context.open_nested(data, format)`** reads `data` with archivey's reader for
   `format` (`ArchiveFormat.TAR_XZ`, say), in one forward pass, and yields one
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that
-  needs a seekable source (7z, RAR) raises `UnsupportedFeatureError`, and so does an
-  archive nested more than 8 deep, which a format that reads its inner format from its
-  own bytes can be made to reach. A format whose provider `FormatPolicy(providers=)` leaves out
-  raises it too. Call it from `walk()` only. Stop early by closing the iterator it returns; archivey
-  closes one left open when the archive closes.
+  needs a seekable source (7z, or RAR without RARLAB `unrar` 7.00 or later) raises
+  `UnsupportedFeatureError`, and so does an archive nested more than 8 deep, which a format that
+  reads its inner format from its own bytes can be made to reach. A format whose provider
+  `FormatPolicy(providers=)` leaves out raises it too. The inner reader uses the caller's
+  `encoding=` when your handler sets `uses_encoding`. Call it from `walk()`, from an indexed
+  reader's `iter_members()`, or from its `open_member()` for a member listed from an inner archive;
+  anywhere else it raises `ArchiveyUsageError`. Stop early by closing the iterator it returns;
+  archivey closes one left open when the archive closes.
 - **One archive to the caller.** The inner reader works for the outer one: it shares the
   outer archive's limits rather than getting its own. What it keeps counts toward the
   same `max_metadata_bytes`, its decoders get the `max_decoder_memory` the outer levels
@@ -1144,11 +1147,13 @@ such as `7z.volume_count`, is not yours to write. archivey fills in the rest of
 archivey recognises a plugin's format by its `magic`, its `extensions`, and an optional
 `probe`:
 
-- A **magic** is exact bytes at an offset. It counts only when no built-in format's magic
-  matched, so registering a plugin never changes how a file archivey already reads is
-  detected. That includes the signatures archivey looks for further in, such as an ISO
-  image's at 32 KiB. So detection reads about 32 KiB of a file before it decides that the
-  file is in your format, not the 4 KiB a built-in magic near the start needs.
+- A **magic** is exact bytes at an offset. It counts only when no built-in format's magic matched,
+  so a plugin never takes a file archivey recognises by an exact signature. That includes the
+  signatures archivey looks for further in, such as an ISO image's at 32 KiB. A plugin can take one
+  archivey knows only by weaker evidence, such as its extension or an old TAR header without the
+  `ustar` mark, so choose a magic that text and other formats do not start with. Because of the
+  signatures further in, detection reads about 32 KiB of a file before it decides that the file is
+  in your format, not the 4 KiB a built-in magic near the start needs.
 - An **extension** that a built-in format uses is refused at registration.
 - A **probe** is a function that takes the first bytes of the source and returns a verdict:
   `DetectionConfidence.REJECTED` when the bytes are not your format, `DetectionConfidence.GUESS`
@@ -1676,17 +1681,17 @@ gets there:
   `BlockStart` for each block as it reads the header, and returns the decoded size when the
   headers prove it, else `None`. `source` is at the start of the data, and the offsets count
   from there. archivey calls it
-  once, only when the caller asked for seeking, so that a seek forward starts at the block it
-  lands in. It takes the blocks one at a time and keeps a spaced subset when there are very many,
-  so yield each block rather than build a list: a crafted file of millions of tiny blocks then
-  costs no more memory than an honest one. Of blocks at one output offset (an empty block),
-  archivey keeps the last. Read only headers, and stop at the first one that looks wrong: the
-  blocks before it stand, and the decode raises when it gets there. archivey checks the blocks
-  as it checks those a decoder reports and refuses a bad one with `ArchiveyUsageError`, as it
-  does a result that is not an iterator and a returned size that is not a non-negative `int`. A
-  decode that then reports another input offset or state for an indexed block raises
-  `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised from
-  the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
+  at most once for a stream, only when the caller asked for seeking and a seek needs it, so that a
+  seek forward starts at the block it lands in. It takes the blocks one at a time and keeps a spaced
+  subset when there are very many, so yield each block rather than build a list: a crafted file of
+  millions of tiny blocks then costs no more memory than an honest one. Of blocks at one output
+  offset (an empty block), archivey keeps the last. Read only headers, and stop at the first one
+  that looks wrong: the blocks before it stand, and the decode raises when it gets there. archivey
+  checks the blocks as it checks those a decoder reports and refuses a bad one with
+  `ArchiveyUsageError`, as it does a result that is not an iterator and a returned size that is not
+  a non-negative `int`. A decode that then reports another input offset or state for an indexed
+  block raises `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised
+  from the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
   propagates.
 
 ```python

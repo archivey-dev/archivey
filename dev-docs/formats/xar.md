@@ -241,11 +241,11 @@ choice).
   symlinks. The payload's XAR checksum is computed as the listing reads it, the rest of
   the payload drained after the CPIO ends.
 - **Opening a file.** `open_member` opens the payload again and calls `open_nested`,
-  which yields the one span asked for (`format-plugins`, "An indexed reader reads an
-  archive stored inside its archive"). The adapter mutes the inner reader's reports on
-  the way, since the listing delivered them, and parks the inner walk when the member's
-  stream closes, so `extract_all` and `stream_members()` read each payload once more,
-  not once per file.
+  which yields the one span asked for ([an archive inside the
+  archive](../topics/plugin-interface.md#2-an-archive-inside-the-archive)). The adapter
+  mutes the inner reader's reports on the way, since the listing delivered them, and
+  parks the inner walk when the member's stream closes, so `extract_all` and
+  `stream_members()` read each payload once more, not once per file.
 - **Detection.** XAR magic is refined to `PKG` (`ReadBackend.MAGIC_REFINEMENTS`) by the
   rule in [Guarantees](#guarantees). On a source that can seek, detection reads up to
   the first 64 KiB of the stored (compressed) table of contents for this, past the 4 KiB
