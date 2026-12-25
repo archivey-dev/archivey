@@ -27,8 +27,8 @@ How a listing is built:
    UTF-16 identifier. Plain ISO 9660 takes its identifier. A Rock Ridge or plain name
    is bytes in no declared charset: it decodes as UTF-8, else with ``fallback_encoding``. A
    Rock Ridge name that neither decodes takes the name of the same file in the Joliet
-   tree, when the two line up. Any other name keeps its bytes as
-   ``surrogateescape``.
+   tree, when the two line up, else the guess of ``fallback_encoding="auto"``. Any
+   other name keeps its bytes as ``surrogateescape``.
 3. :meth:`IsoReader._make_member` turns each entry into an ``ArchiveMember``: mode,
    owner and times come from the Rock Ridge ``PX`` and ``TF`` entries when present, the
    modification time from the directory record's date otherwise.
@@ -739,9 +739,8 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self._source = source
         self._archive_name = context.archive_name
         self._format = ArchiveFormat.ISO
-        encoding = context.encoding
         config = context.config
-        self._encoding = encoding
+        self._names = context._names
         # The Joliet tree's files by extent, and by extent and the ASCII runs of their
         # name, built the first time a Rock Ridge name is not UTF-8 and ``fallback_encoding``
         # does not decode it. The keys are entries of ``self._volume``, which the
@@ -1130,13 +1129,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         bytes that are not valid UTF-8 are decoded with ``fallback_encoding`` when the
         caller gave one (that codec), as TAR does for its names, then by the name of
         the Joliet counterpart of the Rock Ridge record ``rr_entry`` when one is given
-        (``_joliet_name``; codec ``""``, since no codec decoded these bytes), and with
-        UTF-8 and ``surrogateescape`` otherwise (``"surrogateescape"``).
-
-        Decoding always returns. A codec ``open_archive`` accepted can still fail on
-        these bytes (``utf-32`` on a length that is not a multiple of four, or
-        ``idna``, which has no ``surrogateescape``); the name then decodes as it would
-        with no ``fallback_encoding``.
+        (``_joliet_name``; codec ``""``, since no codec decoded these bytes), then by
+        the guess under ``fallback_encoding="auto"`` (the guessed codec), and with
+        UTF-8 and ``surrogateescape`` otherwise (``"surrogateescape"``). The Joliet name
+        comes before the guess: the image's writer converted it from the same name.
         """
         known = self._decode_known_and_codec(raw)
         if known is not None:
@@ -1148,6 +1144,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             borrowed = self._joliet_name(rr_entry, raw)
             if borrowed is not None:
                 return borrowed, ""
+        if self._names.guesses:
+            guessed = self._names.decode_path(raw)
+            if guessed is not None:
+                return guessed
         return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
     def _decode_known(self, raw: bytes) -> str | None:
@@ -1159,17 +1159,11 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """``raw`` as UTF-8 (codec ``None``), else with ``fallback_encoding`` (that
         codec); ``None`` when neither applies."""
         try:
-            return raw.decode("utf-8"), None
+            text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            pass
-        if self._encoding is not None:
-            try:
-                return raw.decode(self._encoding, errors="surrogateescape"), (
-                    self._encoding
-                )
-            except UnicodeError:
-                pass
-        return None
+            return self._names.decode_text(raw)
+        self._names.note_utf8(raw, text)
+        return text, None
 
     def _joliet_name(self, entry: IsoEntry, raw: bytes) -> str | None:
         """The Joliet name of the file or directory a Rock Ridge entry describes.
@@ -2153,15 +2147,19 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         component that names an entry here decodes the way that entry's own name does,
         Joliet fallback included, so a link to ``caf\\xe9.txt`` reads ``café.txt`` when
         the file lists as ``café.txt``. An absolute target points outside the image and
-        a component that names nothing here has no entry to ask, so both are escaped.
+        a component that names nothing here has no entry to ask, so both are guessed
+        under ``fallback_encoding="auto"`` and escaped otherwise.
         """
         decoded = self._decode_known(target)
         if decoded is not None:
             return decoded
         volume = self._volume
-        if target.startswith(b"/") or volume is None or volume.joliet is None:
+        absolute = target.startswith(b"/")
+        if not self._names.guesses and (
+            absolute or volume is None or volume.joliet is None
+        ):
             return target.decode("utf-8", errors="surrogateescape")
-        directory: IsoEntry | None = entry.parent
+        directory: IsoEntry | None = None if absolute else entry.parent
         parts: list[str] = []
         for component in target.split(b"/"):
             here = self._rock_ridge_child(directory, component)
@@ -2367,7 +2365,11 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         # the space padding the standard defines is removed, and before the decode, so
         # a multi-byte encoding= never meets the padding and a label's own trailing
         # character (a no-break space, say) stays.
-        volume_id = self._decode_bytes_name(self._volume.volume_identifier.rstrip(b" "))
+        # It is never guessed under "auto": it is not a member's name, and what it says
+        # must not depend on whether the members were listed first.
+        volume_id = self._context.decode_name(
+            self._volume.volume_identifier.rstrip(b" ")
+        )
         return ReaderArchiveInfo(
             # ISO 9660 stores no interchange level.
             format_version=None,

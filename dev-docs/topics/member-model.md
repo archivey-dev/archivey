@@ -19,6 +19,7 @@ in each field is on its page in [`formats/`](../formats/README.md), and `verifie
 | `name` keeps what makes a stored name dangerous: a leading `/` and `..` stay | Hiding them would hide the attack. Extraction refuses them instead |
 | `raw_name` has the bytes as stored, so a name that was decoded wrongly can be decoded again | archivey has to guess for old archives |
 | `created` is a birth time. The Unix change time is in `ctime`, in every format | A backup tool that takes one for the other sorts and restores wrongly |
+| `fallback_encoding="auto"` guesses the encoding of the names that say none and are not valid UTF-8, by the rules in §2. Without it no name is guessed | A guess can be wrong, so the caller asks for it |
 | Two entries with the same name are both listed, and `is_current` is `True` on the one that the archive makes current. An older version that the archive keeps as history is never current | Extraction and lookup need one answer, and an audit needs all of them |
 | `info.is_encrypted` is about the member list, `member.is_encrypted` about its data | The first means "ask for a password before listing" |
 | `member.is_encrypted` is `True` also when archivey could not rule it out, with a diagnostic | "Not encrypted" would be a wrong answer |
@@ -75,7 +76,31 @@ either declare no encoding or break the one they declare. The field is set wheth
 not the matching report is kept. The two kinds of member that have the field and no
 report are in its docstring.
 
-## 2. When data and type disagree
+## 2. Guessed names
+
+These rules are part of the guarantee about `fallback_encoding="auto"`: each numbered
+rule is a promise. How well the guess does, and how it is made, is in [the
+investigation](../investigations/name-encoding-guess.md).
+
+1. The guess takes the place of an encoding that the caller names, and only there. An
+   encoding the archive declares, a name that is valid UTF-8, a ZIP Unicode Path field
+   and the Joliet name of an ISO file all come first.
+2. It is made for each archive from the bytes of its own member names and link targets,
+   in the order they are stored, and from nothing else. So a limit, a second listing or
+   the members that were asked for do not change a name. A pipe gives the names that a
+   file gives, except in a ZIP whose two headers disagree about a name.
+3. Until there are enough names to settle an encoding, and for a name that the settled
+   one cannot decode, the name is what the format gives without `fallback_encoding`.
+   Earlier names are not changed afterwards. A character that is cut at the end of a
+   name does not count as undecodable: its byte stays as a lone surrogate.
+4. A guessed name is reported like one decoded with the caller's encoding:
+   `name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the encoding, and `raw_name`
+   has the bytes.
+5. Comments, user and group names and an ISO volume name are never guessed, and neither
+   is the name in a RAR 1.5-4 header whose checksum is wrong.
+6. An archive inside an archive makes its own guess, from its own names.
+
+## 3. When data and type disagree
 
 The format's own type field decides, and bytes are never lost:
 
@@ -97,7 +122,7 @@ Several of these shapes are written by no tool we have, so their tests build the
 junction with its data in a ZIP, RAR5 Windows links, a TAR device, and a 7z delete
 marker where the installed `7z` cannot write one. The tests say so.
 
-## 3. What can still change
+## 4. What can still change
 
 A member waits for one of three things:
 
@@ -117,7 +142,7 @@ A listing that ended on damage settles nothing, since the lost part could hold a
 entry of the same name. The public description is in
 [Members that aren't final](../../docs/reading.md#members-that-arent-final).
 
-## 4. For who writes a backend
+## 5. For who writes a backend
 
 - `created` and `ctime`: a format with one slot (ZIP, RAR, 7z) fills at most one of the
   two, by who wrote the archive. Rock Ridge and libarchive's PAX records fill both.
@@ -130,14 +155,14 @@ entry of the same name. The public description is in
 - `member_count` is `None` when counting would need a scan of the archive, or when the
   index is damaged or over the listing limit.
 
-## 5. Decisions
+## 6. Decisions
 
 - **Members are mutable** ([ADR 0007](../decisions/0007-mutable-archive-member.md)). A
   streaming pass learns a member's size after it handed the member out.
 - **`is_encrypted` of the archive means the list, in every format** (maintainer,
   2026-12-23). It used to differ by format.
 
-## 6. Where the tests are
+## 7. Where the tests are
 
 `test_data_model.py`, `test_naming.py`, `test_open_names.py`,
 `test_duplicates_is_current.py`, `test_member_state_final.py`,

@@ -65,6 +65,7 @@ from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     LibrariesOff,
 )
+from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
 
 if TYPE_CHECKING:
@@ -85,7 +86,7 @@ def parse_rar_archive(
     max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES,
     kdf_cache: RarKdfCache | None = None,
     excluded: LibrariesOff = NO_EXCLUSIONS,
-    name_encoding: str | None = None,
+    name_fallback: NameFallback = NO_NAME_FALLBACK,
     salvage: SalvageState | None = None,
 ) -> RarArchive:
     """Parse from current position (archive start). Source must be seekable.
@@ -103,8 +104,8 @@ def parse_rar_archive(
     so a member's PswCheck reuses the header's; without one the parse makes a
     fresh cache.
 
-    ``name_encoding`` is the caller's ``fallback_encoding``, for RAR 1.5-4 names stored
-    as 8-bit bytes that are not valid UTF-8 (``_decode_rar3_8bit_name``). RAR5
+    ``name_fallback`` holds the caller's ``fallback_encoding``, for RAR 1.5-4 names
+    stored as 8-bit bytes that are not valid UTF-8 (``_decode_rar3_8bit_name``). RAR5
     names are UTF-8.
 
     ``salvage`` is the reader's salvage state when it was opened in salvage mode:
@@ -121,7 +122,7 @@ def parse_rar_archive(
         use_qo=use_qo,
         max_members=max_members,
         max_metadata_bytes=max_metadata_bytes,
-        name_encoding=name_encoding,
+        name_fallback=name_fallback,
         salvage=(
             _RarSalvage(salvage, None)
             if salvage is not None and salvage.enabled
@@ -141,7 +142,7 @@ def parse_rar_volumes(
     max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES,
     kdf_cache: RarKdfCache | None = None,
     excluded: LibrariesOff = NO_EXCLUSIONS,
-    name_encoding: str | None = None,
+    name_fallback: NameFallback = NO_NAME_FALLBACK,
     volume_numbers: Sequence[int] | None = None,
     salvage: SalvageState | None = None,
 ) -> RarArchive:
@@ -257,7 +258,7 @@ def parse_rar_volumes(
                 use_qo=use_qo,
                 max_members=max_members,
                 max_metadata_bytes=max_metadata_bytes,
-                name_encoding=name_encoding,
+                name_fallback=name_fallback,
                 password_proven=password_proven,
                 salvage=(
                     _RarSalvage(salvage, number - 1 if in_set else None)
@@ -543,7 +544,7 @@ def _parse_rar_volume(
     use_qo: bool = True,
     max_members: int | None,
     max_metadata_bytes: int | None,
-    name_encoding: str | None = None,
+    name_fallback: NameFallback = NO_NAME_FALLBACK,
     password_proven: bool = False,
     salvage: _RarSalvage | None = None,
     first_volume: RarArchive | None = None,
@@ -583,7 +584,7 @@ def _parse_rar_volume(
             volume_index=volume_index,
             max_members=max_members,
             max_metadata_bytes=max_metadata_bytes,
-            name_encoding=name_encoding,
+            name_fallback=name_fallback,
             password_proven=password_proven,
         )
     source.seek(start + sfx_offset)
@@ -611,7 +612,7 @@ def _parse_rar_volume(
                 volume_index=volume_index,
                 max_members=max_members,
                 max_metadata_bytes=max_metadata_bytes,
-                name_encoding=name_encoding,
+                name_fallback=name_fallback,
                 password_proven=password_proven,
                 salvage=salvage,
             )
@@ -654,7 +655,7 @@ def _parse_lost_start(
     volume_index: int,
     max_members: int | None,
     max_metadata_bytes: int | None,
-    name_encoding: str | None,
+    name_fallback: NameFallback,
     password_proven: bool,
 ) -> RarArchive:
     """Salvage a volume that has no signature: search it from ``start``.
@@ -690,7 +691,7 @@ def _parse_lost_start(
             volume_index=volume_index,
             max_members=max_members,
             max_metadata_bytes=max_metadata_bytes,
-            name_encoding=name_encoding,
+            name_fallback=name_fallback,
             password_proven=password_proven,
             salvage=salvage,
         )
@@ -774,7 +775,7 @@ def open_forward_walk(
     excluded: LibrariesOff = NO_EXCLUSIONS,
     max_members: int | None,
     max_metadata_bytes: int | None,
-    name_encoding: str | None = None,
+    name_fallback: NameFallback = NO_NAME_FALLBACK,
 ) -> tuple[int, ForwardWalk]:
     """``(version, walk)`` for an archive read front to back from ``source``.
 
@@ -812,7 +813,7 @@ def open_forward_walk(
                 volume_index=0,
                 max_members=max_members,
                 max_metadata_bytes=max_metadata_bytes,
-                name_encoding=name_encoding,
+                name_fallback=name_fallback,
                 password_proven=False,
             )
     except _PRIVATE_WALK_ERRORS as exc:

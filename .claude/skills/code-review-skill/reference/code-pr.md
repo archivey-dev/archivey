@@ -199,8 +199,8 @@ those rules PRs in this repo actually break, and how to label a break. Violating
 **review blocker**, not a style nit.
 
 - [ ] **Zero-dep core.** Core, native 7z read and RAR metadata import nothing third-party
-  at runtime; a new dependency lands as an optional extra matching `packaging-and-extras`;
-  optional imports stay lazy at the boundary
+  at runtime; a new dependency lands as an optional extra matching
+  `dev-docs/topics/packaging.md`; optional imports stay lazy at the boundary
 - [ ] **Types.** Public API and what feeds it is typed, the `py.typed` story is preserved,
   Pyrefly *and* ty stay clean, and every suppression is specific and reasoned inline
 - [ ] **Exception translation.** `ArchiveyError` subclasses via the per-reader translator;
@@ -292,7 +292,7 @@ tests; do not re-run the suite (`SKILL.md` §6).
 - [ ] Corrupt, truncated, encrypted, wrong-password, empty, weird-named and non-seekable
   cases, especially when the change touches readers or translators
 - [ ] The declarative corpus / conformance sweep where format×shape coverage matters
-  (`testing-contract`)
+  (`dev-docs/topics/testing.md`)
 - [ ] A bug fix has a red–green repro
 - [ ] **A parity promise has its comparison test** (a dry run against a real run, say),
   over every entry point and input spelling it covers, with each stated exception asserted
