@@ -155,16 +155,21 @@ def test_an_interrupted_first_registration_starts_over() -> None:
 def test_a_fork_during_registration_gives_the_child_every_format() -> None:
     """A fork while another thread registers waits for it, so the child's first open
     neither hangs on the copied lock nor sees part of the table."""
+    # The thread only registers. Asking which formats are supported would then look for
+    # their libraries, and a fork during an import leaves the child waiting for that
+    # module's lock forever, which is Python's own limit (``backports/__init__.py`` of
+    # backports.zstd 1.0.0 runs there).
     script = (
         "import os, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "from archivey.internal.registry import get_registry\n"
         "real = format_table.load\n"
         "def load(path):\n"
         "    time.sleep(0.01)\n"
         "    return real(path)\n"
         "format_table.load = load\n"
-        "t = threading.Thread(target=list_supported_formats)\n"
+        "t = threading.Thread(target=get_registry)\n"
         "t.start()\n"
         "time.sleep(0.05)\n"
         "pid = os.fork()\n"
@@ -258,6 +263,7 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
         "import os, signal, sys, threading, time\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
+        "from archivey.internal.registry import get_registry\n"
         "loading, interrupted = threading.Event(), threading.Event()\n"
         "real = format_table.load\n"
         "def load(path):\n"
@@ -280,7 +286,7 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
         "            frame = frame.f_back\n"
         "    time.sleep(0.05)\n"
         "    os.kill(os.getpid(), signal.SIGINT)\n"
-        "t = threading.Thread(target=list_supported_formats)\n"
+        "t = threading.Thread(target=get_registry)\n"
         "t.start()\n"
         "loading.wait()\n"
         "threading.Thread(target=interrupt_the_hook, daemon=True).start()\n"
