@@ -210,7 +210,9 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   page still hold. In an undamaged ZIP, salvage also lists what the archive's index leaves out. TAR
   (compressed or not), ZIP, CPIO, ar (a `.deb` package's outer layer among them), RAR, 7z, and
   single `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` files have salvage support; every other
-  format reads as it does without salvage and records `SALVAGE_UNAVAILABLE`.
+  format reads as it does without salvage and records `SALVAGE_UNAVAILABLE`. A search has no cap by
+  default and can cover the whole file, and everything it decompresses to. If a file you salvage may
+  be hostile, cap it with `SalvageLimits(max_search_bytes=...)`.
 
 ## Decoders in a child process
 

@@ -1,5 +1,6 @@
 """A compressed TAR walked over stream segments in salvage mode (salvage step 6, PR 2 of
-``openspec/changes/salvage-stream-segments``, design §5, §5.1, §9 and §12).
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``, design §5,
+§5.1, §9 and §12).
 
 Where a damaged bzip2 block ends the default walk of a ``.tar.bz2``, the walk moves to
 the next segment: the next block that passes its CRC (PR 1's segment search). The

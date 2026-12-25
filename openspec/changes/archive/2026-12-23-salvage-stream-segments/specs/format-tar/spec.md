@@ -63,9 +63,9 @@ carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`, its `segment`, and
 `decoded_offset_known`; a member the walk reaches after a gap without a search SHALL
 carry it with `method="stream_segment"`, with empty `unchecked` and
 `decoded_offset_known=True` when the segment's offset is known, or at a hinted offset
-once its header is confirmed. Until then, and when it never is, it SHALL carry
-`"position"` in `unchecked`, `decoded_offset_known=False`, and an `offset` counted from
-the segment's first byte.
+that its header confirmed. A hinted offset that is not confirmed is unknown: the search
+finds the member there, and it SHALL carry `"position"` in `unchecked`,
+`decoded_offset_known=False`, and an `offset` counted from the segment's first byte.
 
 #### Scenario: unaligned TAR search
 
