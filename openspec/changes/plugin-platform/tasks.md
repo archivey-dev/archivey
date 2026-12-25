@@ -10,7 +10,7 @@
   refinement, the LHA and ARJ stub scans) is data in the table entry, as in step 1's
   entries; `override` is a shim in each ported module. The test of 0.1 then drops its
   two allowed names
-- [ ] 0.2 For each of the other ten readers, one pull request: the reader still lives
+- [x] 0.2 For each of the other ten readers, one pull request: the reader still lives
   in core, the public interface gains what it needs (tasks 0.4 to 0.9, the probe
   context), and its module joins the list of 0.1. What each
   still takes from `archivey.internal` is listed in design.md §5. LHA is done: its
@@ -24,7 +24,7 @@
   member a garbled password fails to decode raising a plain `EncryptionError`
   (ARJ keeps no link target in member data, so core's private mark for that case
   changes nothing), and the same stub-scan names allowed
-- [ ] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
+- [x] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
   whose xz chunks come from `CodecCall` as capped core decoders), onto `CodecHandler`
   with the hooks of R15; `.Z` goes first among those that need the richer decoder (its
   public shape is settled: Open Question 11). The header-metadata hook of R28 is public
@@ -91,7 +91,7 @@
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
   `archivey.speedups`
-- [ ] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
+- [x] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
   block call (SquashFS, DMG). The block call is done:
   `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)`, bytes in
   and at most `max_size` bytes out, `LZ4` as one raw block
@@ -99,7 +99,7 @@
   `mozlz4_worker.Lz4Block`). SquashFS is ported on it: its module on the list, every
   block through the call, its own lz4 handling (`Natives`, `deps`, the policy's private
   attributes) gone
-- [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
+- [x] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
   LHA, ARJ). DMG's are public (its first step):
   `ReaderContext.charge_retained_metadata`, `charge_listing_decoded`,
   `check_compression_allowed`, `check_archive_ratio` and `register_spanning_pass`, and
@@ -117,14 +117,14 @@
   helpers public (deb, pkg). Done as `open_nested(under=, keep_out=)` and
   `read_nested`, with `collision_key` and `extracted_segments` public for pkg's
   check of its own XAR members
-- [ ] 0.8a Public calls for each private attribute listed in design.md §5 (spanning
+- [x] 0.8a Public calls for each private attribute listed in design.md §5 (spanning
   checks under 0.7, decoded-byte and decoder-use accounting, listing budgets, source origin,
   range hints and progress), each with the reader that needs it. CAB's are done,
   its module on the list of 0.1: `ReaderContext.check_decoder_memory`,
   `metadata_limit_error` (its kept block tables), `skip_decoded` (its folder skip) and
   `mark_checked` (its block checksums); its LZX decoder, Python twin and Huffman
   tables are in its package
-- [ ] 0.9 `ReaderSource` source helpers (ISO, DMG). ISO's are done, its six modules on
+- [x] 0.9 `ReaderSource` source helpers (ISO, DMG). ISO's are done, its six modules on
   the list of 0.1: `view_spans` (in place of `JoinedViews`), `first_nonzero` with
   `formats.DEFAULT_TRAILING_SCAN` (the trailing scan; CPIO and makeself use it too),
   `will_read` and `max_read_hints` (range hints), `read_progress` and
@@ -339,7 +339,7 @@
   `FORMAT_PACKAGES` in `scripts/ci/ci_scope.py`. The edges, and an environment with
   core, one package and its test group alone, come with the second package; the pull
   request set installs them all)
-- [ ] 3.9d Before the wheel is first published, check that its name is free on PyPI
+- [x] 3.9d Before the wheel is first published, check that its name is free on PyPI
   (R20); the same check opens each step that publishes a package
 - [x] 3.9e `docs/security.md` and the threat model, in the step where discovery
   lands: an installed package's probe runs by default, a plugin is trusted code like
@@ -349,7 +349,9 @@
   example from the guide alone; its unchanged wheel is tried against the next minor.
   Written 12-22: the plugin works, and the guide's gaps it found are filled. Left: the
   same wheel against the next minor
-- [ ] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
+- [x] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
+  (no delta: the handbook pages in `dev-docs/topics/` and `dev-docs/formats/` hold these
+  rules now, and each move changed its page)
 
 ## 4. Services, pulled by the reader that needs them
 
@@ -392,11 +394,12 @@
   (design.md §5); a 2 MiB program with chance `60 EA` bytes is not ARJ; on a core-only
   install an LHA stub and an ARJ stub are both refused with the hint
   (`tests/test_hint_checks.py`)
-- [ ] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
+- [x] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
+  (as 3.11)
 
 ## 5. The other moves, one pack at a time
 
-- [ ] 5.0 Each move is the files, the manifest entry and the hint line, with no
+- [x] 5.0 Each move is the files, the manifest entry and the hint line, with no
   change to the code: the port was group 0
 - [x] 5.1 The rest of `archivey-package-formats`: ar with deb, cpio and xar with pkg and
   the pbzx codec, makeself, CAB; a base and its refinements in one pull request
@@ -439,7 +442,7 @@
 - [ ] 5.4 For each pack: the pilot checks, the public-imports test, and a corpus run on
   a core-only install (refused with the hint) and a full install (same results as
   before the move)
-- [ ] 5.5 `[recommended]`, `[all]`, `[free-threaded]` and `archivey-cli` include the
+- [x] 5.5 `[recommended]`, `[all]`, `[free-threaded]` and `archivey-cli` include the
   five; `[bzip3]` requires `archivey-compressors` beside the library, and a clean
   install of that extra alone opens `.bz3` and `.tar.bz3` on a supported platform;
   no extra named after a package; publish matrix rows; type checkers, fuzz
@@ -449,7 +452,8 @@
   checkers; importing archivey warns nothing. *The 17 methods went last, together with
   the classes of `extra` keys (`DmgExtra` and ten more), which no release had, so those
   moved with no alias.*
-- [ ] 5.7 Spec deltas: `packaging-and-extras`, the moved format specs
+- [x] 5.7 Spec deltas: `packaging-and-extras`, the moved format specs
+  (as 3.11)
 - [x] 5.8 Remove `openspec/changes/plugin-api`, which this change replaces, only
   after its requirements that survive are in `openspec/specs/` (review AG10): the
   reader contract, `hold()`, `data_on_demand`, inner-stream detection and
