@@ -31,6 +31,7 @@ from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
+    ask_seek_is_expensive,
     read_blocking,
     readinto_or_read,
     readinto_via_read,
@@ -66,6 +67,15 @@ class CountingReader(DelegatingStream):
     @property
     def bytes_read(self) -> int:
         return self._bytes_read
+
+    @property
+    def seek_is_expensive(self) -> bool:
+        """The inner's answer. Without it a probe takes a seek to the end of a
+        decompressing source for a pointer move, and decodes all of the source."""
+        return ask_seek_is_expensive(self._inner)
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        return ask_resume_offset(self._inner, target)
 
     @override
     def read(self, n: int = -1, /) -> bytes:

@@ -1897,3 +1897,56 @@ def test_an_eof_error_from_on_source_read_keeps_its_type() -> None:
             io.BytesIO(_two_member_tar()), on_source_read=refuse, source_read_step=1
         )
     assert info.value is stop
+
+
+def _small_members_tar_gz() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for i in range(40):
+            info = tarfile.TarInfo(f"m{i}")
+            info.size = 4000
+            tar.addfile(info, io.BytesIO(random.Random(i).randbytes(4000)))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+@pytest.mark.parametrize("name", ["gzip", "xz"])
+def test_a_compressed_tar_gives_the_members_before_its_source_was_cut(
+    name: str, seekable_members: bool
+) -> None:
+    """The gzip codec looks at the last bytes of its source to pick a decoder. That look
+    fails on a cut source, and must not fail the open: the first members are intact."""
+    compress, opener = _CUT_SOURCES[name]
+    packed = compress(_small_members_tar_gz())
+    source = _cut_short(opener, packed, len(packed) * 6 // 10)
+    read = 0
+    with (
+        open_archive(source, seekable_members=seekable_members) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read() == random.Random(read).randbytes(4000)
+            assert member.name == f"m{read}"
+            read += 1
+    assert read > 0
+
+
+@pytest.mark.parametrize("inner", ["tar.gz", "gz"])
+def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(inner: str) -> None:
+    """That seek decodes the whole source, only to help pick a decoder."""
+
+    class Watched(gzip.GzipFile):
+        end_seeks = 0
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            self.end_seeks += whence == io.SEEK_END
+            return super().seek(offset, whence)
+
+    data = _small_members_tar_gz() if inner == "tar.gz" else gzip.compress(b"x" * 9000)
+    source = Watched(fileobj=io.BytesIO(gzip.compress(data)))
+    with open_archive(cast("BinaryIO", source)) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            stream.read()
+    assert source.end_seeks == 0

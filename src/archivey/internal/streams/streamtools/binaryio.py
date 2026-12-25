@@ -109,6 +109,14 @@ def ask_resume_offset(inner: object | None, target: int) -> int | None:
     return _plain_int(ask(target))
 
 
+def ask_seek_is_expensive(inner: object | None) -> bool:
+    """Whether ``inner`` says that a seek on it may decode what it skips.
+
+    ``False`` when it does not say (no such attribute, or one that is not a ``bool``).
+    """
+    return getattr(inner, "seek_is_expensive", None) is True
+
+
 def ask_cheap_size(inner: object | None) -> int | None:
     """Ask ``inner`` for its size without reading: its ``try_get_size()``, else its
     ``size`` attribute.
