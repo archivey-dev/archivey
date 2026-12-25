@@ -1868,7 +1868,11 @@ class ZipReader(BaseArchiveReader):
         descriptor: DataDescriptor | None = None
         if local.deferred:
             descriptor = DataDescriptor(
-                entry.crc, entry.compressed_size, entry.file_size, 0
+                entry.crc,
+                entry.compressed_size,
+                entry.file_size,
+                length=0,
+                measured=entry.compressed_size,
             )
         else:
             if header.crc and entry.crc and header.crc != entry.crc:
