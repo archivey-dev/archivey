@@ -1916,11 +1916,11 @@ class RarReader(BaseArchiveReader):
                     "for encrypted RAR headers, so the archive is read as it is "
                     "without salvage",
                 )
-        # A lone archive stored as a resource of the PE program it sits in: bytes
-        # after that resource are the rest of the program, not data after the
-        # archive (``emit_trailing_data``). Decided here, while nothing else reads
-        # the source, and only when the walk found such bytes.
-        self._program_tail = self._trailing_in_program(program_resources)
+        # A lone archive stored as a resource of the PE program it sits in: the rest
+        # of the program after that resource is not data after the archive, but bytes
+        # after the program are (``_skip_program_tail``). Decided here, while nothing
+        # else reads the source, and only when the walk found such bytes.
+        self._skip_program_tail(program_resources)
         self._spool.choose_unrar_paths(is_volume=self._archive.is_volume)
         # unrar only consults the password when something is actually encrypted, so
         # a spawn for a plain archive is not given one: nothing is decrypted with it,
@@ -1991,7 +1991,7 @@ class RarReader(BaseArchiveReader):
         """The open-time cost notes the source's shape calls for.
 
         They come from the source shape, not from later materialization
-        (CostReceipt is a static snapshot; see access-mode-and-cost). With no
+        (CostReceipt is a static snapshot; see topics/access-modes.md). With no
         program nothing is ever copied, so there is no copy to warn about.
         """
         notes = (
@@ -2966,7 +2966,6 @@ class RarReader(BaseArchiveReader):
             self._archive_name,
             self._archive,
             self._in_set,
-            self._program_tail,
         )
 
     @property
@@ -2974,16 +2973,21 @@ class RarReader(BaseArchiveReader):
         """Whether this archive is a volume set, which decides how diagnostics name it."""
         return self._archive.is_volume or self._volume_count > 1
 
-    def _trailing_in_program(self, resources: ProgramResources | None) -> bool:
-        """Whether a lone archive's trailing bytes follow the PE program resource the
-        archive is stored in (``ProgramResources.explains``). The walk's offsets are
-        the file's own for a lone archive, as the resources' are."""
-        trailing = self._archive.trailing_data_volumes.get(0)
+    def _skip_program_tail(self, resources: ProgramResources | None) -> None:
+        """When a lone archive is stored as a resource of a PE program, keep as its
+        trailing data only what follows the program (``ProgramResources.data_after``).
+        The walk's offsets are the file's own for a lone archive, as the resources'
+        are."""
+        volumes = self._archive.trailing_data_volumes
+        trailing = volumes.get(0)
         if resources is None or trailing is None or self._spool.set_size() > 1:
-            return False
-        return resources.explains(
-            trailing.archive_end, trailing.archive_end + trailing.offset
-        )
+            return
+        end = trailing.archive_end
+        data_at = resources.data_after(end, end + trailing.offset)
+        if data_at is None:
+            del volumes[0]
+        else:
+            volumes[0] = trailing._replace(offset=data_at - end)
 
     def _check_header_metadata_budget(self) -> None:
         """Refuse names and comments whose weight, together, exceeds the metadata budget.

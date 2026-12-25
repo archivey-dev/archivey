@@ -317,7 +317,7 @@ class DirectoryReader(BaseArchiveReader):
         # skipped with a warning — a race, not an error. Every other OSError (permission
         # denied, I/O failure) propagates unchanged: silently dropping entries would
         # present an incomplete listing as complete (see the design authority in
-        # `openspec/project.md` — no silent guesses — and `error-handling`'s rule that
+        # `openspec/project.md` — no silent guesses — and `topics/errors.md`'s rule that
         # genuine I/O errors are never swallowed or reclassified).
         try:
             dir_fd = self._open_listed_directory(directory, rel_prefix, expected)
@@ -642,7 +642,7 @@ class DirectoryReader(BaseArchiveReader):
         # directory backend has no translator (a genuine OSError propagates unchanged,
         # and the refusals `_open_listed_file` raises for a member that no longer
         # matches the listing are OSError too: a backend serving raw bytes through no
-        # decoding library does not wrap OSError, per the error-handling spec), but the
+        # decoding library does not wrap OSError, per topics/errors.md), but the
         # caller still gets the same ArchiveStream handle type — with its `size`
         # advertisement — as for any other format.
         identity = member._raw if isinstance(member._raw, _Identity) else None

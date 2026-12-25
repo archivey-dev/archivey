@@ -1,8 +1,7 @@
 """Random access in zstd: frame starts as seek points, and the Seekable Zstandard table.
 
-``seekable-decompressor-streams`` §"zstd uses its frames and the seekable format's seek
-table". The seek table is read only on declared seek demand, and trusted like the xz and
-lzip indexes (threat-model O17).
+``dev-docs/formats/zstd-lz4.md`` §2.3. The seek table is read only on declared seek
+demand, and trusted like the xz and lzip indexes (threat-model O17).
 """
 
 from __future__ import annotations
@@ -29,6 +28,8 @@ from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.conftest import requires_zstd, zstd_backend
 from tests.streams_util import (
     CountingBytesIO,
+    FailsAfter,
+    TransientSourceError,
     make_seekable_zstd,
     seekable_zstd_table,
 )
@@ -364,7 +365,7 @@ def _mid_frame_point_file() -> bytes:
 
 def test_a_point_where_the_decode_fails_drops_the_table() -> None:
     """A decode that fails at a table point contradicts the table, as two points that
-    disagree do (``seekable-decompressor-streams``: the index is only an accelerator).
+    disagree do (``dev-docs/topics/seeking.md`` §2: the index is only an accelerator).
 
     The stream drops the table with ``SEEK_INDEX_DEGRADED``, decodes from the start,
     and the seek gets the right bytes rather than a ``CorruptionError``.
@@ -473,3 +474,34 @@ def test_a_verdict_on_the_data_at_a_table_point_drops_the_table(
         "The zstd seek table may not match the data. Decoding from its point at "
     )
     assert "the index is wrong there or the data is damaged" in report.message
+
+
+def test_a_source_error_while_the_table_is_dropped_keeps_the_position() -> None:
+    """A table that lies is dropped, and the stream decodes again from the start to
+    the caller's position. A source read that fails there leaves the position for the
+    next read to reach, not the first bytes in its place."""
+    raw = _lying_table_file()
+    start = STARTS[1] + 5
+    fired = 0
+    for fail_after in range(20):
+        source = FailsAfter(raw)
+        with _open(source) as stream:
+            stream.seek(start)
+            source.fail_after = fail_after
+            got = b""
+            while True:
+                try:
+                    chunk = stream.read(30_000)
+                except TransientSourceError:
+                    assert stream.tell() == start + len(got)
+                    continue
+                if not chunk:
+                    break
+                got += chunk
+        # Compared outside the assert: a diff of the bytes says nothing.
+        right = got == FULL[start:]
+        assert right, fail_after
+        if not source.fired:
+            break
+        fired += 1
+    assert fired
