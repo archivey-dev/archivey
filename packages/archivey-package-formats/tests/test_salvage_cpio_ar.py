@@ -1186,7 +1186,9 @@ def test_cpio_gz_probe_into_a_damaged_codec_tail_reads_as_the_end(
     raw = _newc("before.txt", b"b" * 8, 1) + b"\0" * 120 + bogus
     raw += _newc("good_after.txt", b"g" * 8, 2) + _newc("TRAILER!!!", b"", 0)
     raw += bytes(4096)
-    packed = bytearray(gzip.compress(raw))
+    # Stored, not deflated: what a damaged deflate tail decodes to depends on the zlib
+    # that wrote it, and zlib-ng's repeats the member before it.
+    packed = bytearray(gzip.compress(raw, compresslevel=0))
     packed[-20:] = b"\xff" * 20
     path = _write(tmp_path, bytes(packed), "a.cpio.gz")
     default = _read(path)[2]
