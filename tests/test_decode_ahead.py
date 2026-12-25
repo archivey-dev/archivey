@@ -19,9 +19,11 @@ from typing import BinaryIO
 import pytest
 
 from archivey import ArchiveyConfig, open_archive
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.streams import decode_ahead
+from archivey.internal.streams.codecs import rapidgzip_select
 from archivey.internal.streams.decode_ahead import (
     AheadFailed,
     AheadStream,
@@ -29,6 +31,7 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
     InflateAhead,
 )
+from tests.conftest import requires
 from tests.sevenzip_salvage_util import write_7z
 
 _MIB = 1 << 20
@@ -264,6 +267,21 @@ def test_no_threads_when_not_asked_for_or_decoders_run_in_a_child(
 ) -> None:
     assert {name: data for name, data, _ in _pass(archive, config)} == _FILES
     assert not ahead_reads
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("mode", [AcceleratorMode.AUTO, AcceleratorMode.OFF])
+def test_a_member_rapidgzip_takes_is_left_to_it(
+    ahead_reads: list[object], monkeypatch: pytest.MonkeyPatch, mode: AcceleratorMode
+) -> None:
+    for module in (rapidgzip_select, zip_reader):
+        monkeypatch.setattr(module, "RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE", 1_400_000)
+    monkeypatch.setattr(rapidgzip_select, "_SEQUENTIAL_PLATFORM", True)
+    config = ArchiveyConfig(decode_threads=3, use_rapidgzip=mode)
+    assert {name: data for name, data, _ in _pass(_zip(), config)} == _FILES
+    ahead = {key[0] for key in ahead_reads if isinstance(key, tuple)}
+    large = set() if mode is AcceleratorMode.AUTO else {0, 6, 9}
+    assert ahead == {2, 3, 7} | large
 
 
 def test_dictionaries_past_the_memory_limit_together_use_no_threads(

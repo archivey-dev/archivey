@@ -102,6 +102,9 @@ other threads. Members still come one at a time, in the same order, with the sam
 callbacks still run on your own thread. On four cores, a 7z archive made with 7-Zip's defaults or
 a ZIP of large files reads about three times faster.
 
+A very large file in a ZIP reads through the rapidgzip accelerator instead, if you have it: it can
+split one file over all the cores. You can leave both on.
+
 It works for ZIP members of 1 MiB or more compressed with deflate, and for 7z archives
 compressed with LZMA2 alone. Anything else reads as it does without it, including programs in a 7z,
 encrypted members, remote files and archives inside another archive. It needs up to about 128 MiB

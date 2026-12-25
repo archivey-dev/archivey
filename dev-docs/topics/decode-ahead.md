@@ -37,7 +37,7 @@ A **unit** is a run of packed bytes that decodes on its own to a known size.
 
 | Format | Unit |
 | --- | --- |
-| ZIP | A deflated member of 1 MiB or more, not encrypted, whose size is known |
+| ZIP | A deflated member of 1 MiB or more, not encrypted, whose size is known, and that rapidgzip does not take |
 | 7z | A folder that is one LZMA2 stream, or each part of it between two dictionary resets ([restart rules](../formats/7z.md#restart-rules)) |
 
 `DecodeAhead` keeps a window of units, one more than it has threads. Each `read()` of
@@ -45,6 +45,12 @@ the pass gives the units in the window packed bytes, up to 2 MiB each and the cu
 one first. A worker takes the earliest unit that has input and room for output, runs one
 decoder call of at most 1 MiB of output, and looks again. So no worker waits inside a
 unit, and a full buffer stops the units further ahead first.
+
+**rapidgzip.** It splits one deflate stream over every core, which the threads cannot. So
+a member that `use_rapidgzip` gives it stays with it: under `AUTO`, 16 MiB of packed data
+or more that compresses 3:1 or less. The threads take the smaller members, where starting
+its child process does not pay, and LZMA2, which it does not decode. In a ZIP with both
+sizes, each member goes to the one that suits it.
 
 **Errors.** A unit must decode to exactly its declared size with exactly its input. If
 it does not, or a read of the source fails, the bytes decoded so far are given and

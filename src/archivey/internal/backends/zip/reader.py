@@ -84,7 +84,11 @@ from typing import (
     cast,
 )
 
-from archivey.config import AcceleratorMode, ArchiveyConfig
+from archivey.config import (
+    RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE,
+    AcceleratorMode,
+    ArchiveyConfig,
+)
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -305,6 +309,9 @@ from archivey.internal.streams.codecs import (
     decode_lzma_filter_properties,
     open_codec_raw,
     open_codec_stream,
+)
+from archivey.internal.streams.codecs.rapidgzip_select import (
+    _deflate_family_uses_accelerator,
 )
 from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.decode_ahead import (
@@ -4421,7 +4428,8 @@ class ZipReader(BaseArchiveReader):
 
     def _decodes_ahead(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
         """Whether a pass may decode the member ahead: deflated, not encrypted, of a
-        known size, and large enough to gain from it."""
+        known size, large enough to gain from it, and not one rapidgzip takes, which
+        reads it on every core by itself."""
         return (
             loc.method == _METHOD_DEFLATE
             and loc.file_size >= MIN_UNIT_SIZE
@@ -4431,6 +4439,21 @@ class ZipReader(BaseArchiveReader):
             and not _is_encrypted_entry(loc.flags, loc.method)
             and not loc.flags & _ZIP_MASK_COMPRESSED_PATCHED_DATA
             and pass_has_data(member)
+            and not self._rapidgzip_takes(loc)
+        )
+
+    def _rapidgzip_takes(self, loc: _ZipLocator) -> bool:
+        """Whether the codec layer decodes a deflated member through rapidgzip."""
+        # AUTO's threshold first: most members end here, before the config copy.
+        if loc.compressed_size < RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE:
+            return False
+        return _deflate_family_uses_accelerator(
+            copy_with(
+                self._member_decoder_config,
+                expected_decompressed_size=loc.file_size,
+                compressed_input_size=loc.compressed_size,
+                source_seekable=True,  # Or nothing is decoded ahead.
+            )
         )
 
     def _ahead_units(self) -> Iterator[AheadUnit]:
