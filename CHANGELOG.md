@@ -15,16 +15,23 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
 - Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
   lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
   the members its index leaves out, such as those of an archive another one was appended
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
-- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
-  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
-  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
-  as the format its name gives (`.tar.bz2`).
+- Salvage mode reads a damaged `.bz2`, `.lz4`, multi-block `.xz`, multi-member `.gz` or
+  `.lz` (joined `.gz` files, BGZF, mgzip, `plzip`) or multi-frame `.zst` file past the
+  damage: each part that decodes again is listed as its own member
+  (`data.txt.segment-0002`), flagged `MEMBER_NAME_UNKNOWN`. A file whose first block is
+  damaged or lost opens too, as the format its name gives (`.tar.bz2`). A damaged
+  `.tar.gz`, `.tar.lz`, `.tar.zst` or `.tar.lz4` of several members, frames or blocks
+  lists the files after the damage, and one of a single member or frame is searched at
+  every byte, so damage that shifts the data no longer hides what follows.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -106,6 +113,14 @@ line. How to write the entry: see
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
   from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+- `FormatDetectionError.unavailable_tiers` lists the detection steps that were skipped
+  or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
+  that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
+  the format.
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
+  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
+  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
+  what it guessed, and the default is unchanged.
 
 ### Changed
 
@@ -151,6 +166,10 @@ line. How to write the entry: see
 - **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
   detection, so a file it recognises is refused at open instead of being read as another
   plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- On Windows, extraction treats a junction already in the destination as a symlink to a
+  folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
+  itself, where it failed unless the folder it points to was empty. A directory member
+  of the same name is a clash too, where it went into that folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -223,12 +242,18 @@ line. How to write the entry: see
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
-  open, unless the server redirects.
+  open, unless the server redirects. The same holds for a file replaced on Amazon S3
+  (`s3fs`) or Google Cloud Storage (`gcsfs` 2026.7 or later).
 - **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
   encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
   whose members' data alone is encrypted it was `True` and is now `False`: use
   `any(member.is_encrypted for member in archive.members())`. The line of
   `archivey info` that shows it is now `enc_headers`.
+- **Breaking:** On a disk that ignores letter case or accents' two Unicode forms, as
+  Windows and macOS disks do, an extraction writes and reports each file and folder
+  under the first spelling the archive used: `docs/b` after `Docs/a` is reported at
+  `Docs/b`. With `policy="trusted"` and `overwrite="replace"`, the first of two files
+  such a disk holds as one is now reported as `overwritten`, not `extracted`.
 
 ### Deprecated
 
@@ -279,6 +304,9 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder and no longer clashes with the symlink. With `OverwritePolicy.REPLACE` the
+  symlink was deleted, and the files went into a new folder in its place.
 - `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
   files whose copies the predicate did not select (since 0.6.2).
 
@@ -298,6 +326,12 @@ line. How to write the entry: see
   pyppmd. `backends_used` then names `archivey_speedups`, and
   `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
   that.
+- With archivey-speedups installed, Brotli decodes with its Rust decoder, at about the
+  speed of the `brotli` package, which is no longer needed then. It finds where the
+  Brotli data ends, so a `.br` file with other bytes after it reads from a pipe too, and
+  those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
+  `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
+  plugin asks for the decoder as `speedup("brotli")`.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does

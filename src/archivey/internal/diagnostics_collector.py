@@ -48,7 +48,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import CallerStop, without_stop_iteration
 from archivey.internal.streams.callers_source import mark_diagnostic_delivery
 from archivey.internal.streams.kept_errors import unraised
 
@@ -931,6 +931,9 @@ class DiagnosticCollector:
         except Exception as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own stop: carried past every recovery to the public call
             # (``caller_stop``, S79-C15).
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame
+            # alive.
+            exc = without_stop_iteration(exc)
             mark_diagnostic_delivery(exc)
             stop = CallerStop(exc)
         else:
@@ -955,9 +958,10 @@ class DiagnosticCollector:
         readable; escalation is control flow for a caller who explicitly asked to be
         stopped, and a guard that disarms after firing once is not a guard.
 
-        This is the rule for **every** once-per-stream code (see ``diagnostics``), not a
-        per-code exception. The dedup bookkeeping stays with the emitter, which is what
-        knows the scope; this collector only knows the policy.
+        This is the rule for **every** once-per-stream code (see
+        ``dev-docs/topics/diagnostics.md``), not a per-code exception. The dedup
+        bookkeeping stays with the emitter, which is what knows the scope; this
+        collector only knows the policy.
 
         Nothing is counted, retained, logged or called back, so a caller reading
         ``reader.diagnostics`` sees exactly the one record the first occurrence left. The

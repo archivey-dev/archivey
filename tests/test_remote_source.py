@@ -1,8 +1,8 @@
 """fsspec ``OpenFile`` sources and the remote fetch planner (``archivey.internal.remote``).
 
 The planner tests drive a :class:`RangeSource` over a recording file system, so each
-rule of ``fsspec-integration`` design D2 is checked on the exact ranges fetched,
-independent of any format. The source tests then open real archives from
+rule of ``dev-docs/topics/remote-archives.md`` §1 is checked on the exact ranges
+fetched, independent of any format. The source tests then open real archives from
 ``memory://``: the same listings and bytes as a ``BytesIO`` of the same data, the
 refused ``OpenFile`` fields, and the facts the source settles at open.
 """
@@ -706,6 +706,19 @@ def _assert_no_secret(text: str) -> None:
         ("https://alice:pw@host:8080/a.zip", "https://host:8080/a.zip"),
         ("http://alice@host/a.zip?sig=1&b=2#frag", "http://host/a.zip"),
         ("https://a:b@c@host?x=1", "https://host"),
+        # A raw "?", "#" or "/" in the password.
+        ("https://user:s3c#ret@host/a.zip", "https://host/a.zip"),
+        ("https://user:s3c?ret@host:80/a.zip?sig=1", "https://host:80/a.zip"),
+        ("htps://user:s3c#r?et@host/a@b.zip", "htps://host/a@b.zip"),
+        ("ftp://user:s3c/ret@host/a.zip", "ftp://host/a.zip"),
+        ("ftp://user:s3]c/ret@host/a.zip", "ftp://host/a.zip"),
+        ("ftp://a@b:s3c#ret@host/a.zip", "ftp://host/a.zip"),
+        # An "@" after the host is no user part.
+        ("https://host?next=a@b.com", "https://host"),
+        ("s3://bucket?v=a@b", "s3://bucket?v=a@b"),
+        ("https://host:8080/pkg@v1/a.zip", "https://host:8080/pkg@v1/a.zip"),
+        ("https://[::1]:8080/pkg@v1/a.zip", "https://[::1]:8080/pkg@v1/a.zip"),
+        ("https://[fe80::a]/pkg@v1/a.zip", "https://[fe80::a]/pkg@v1/a.zip"),
         ("s3://bucket/key@v1/a.zip", "s3://bucket/key@v1/a.zip"),
         ("s3://bucket/what?.zip", "s3://bucket/what?.zip"),
         ("memory:///alice:pw@x/a.zip", "memory:///alice:pw@x/a.zip"),

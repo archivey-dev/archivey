@@ -1465,3 +1465,33 @@ def test_reads_and_seeks_in_any_order_match_the_payload(seed: int) -> None:
                 pos = len(payload) - back
                 assert stream.seek(-back, io.SEEK_END) == pos
             assert stream.tell() == pos
+
+
+@pytest.mark.parametrize("step", ["read", "seek"])
+def test_an_interrupt_after_the_reply_leaves_the_stream_unusable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str
+) -> None:
+    """The child has moved on and the position kept here has not, so the next read would
+    return bytes from further on, with no error even at the end."""
+    data = random.Random(82).randbytes(3_000_000)
+    path = tmp_path / "a.gz"
+    path.write_bytes(gzip.compress(data, 1))
+    name = "_note_received" if step == "read" else "_moved_to"
+    real = getattr(RapidgzipChildStream, name)
+
+    def interrupted(self: RapidgzipChildStream, *args: object) -> None:
+        # The signal arrives once the reply is in, before the position is updated.
+        monkeypatch.setattr(RapidgzipChildStream, name, real)
+        real(self, *args)
+        raise KeyboardInterrupt
+
+    with open_codec_stream(Codec.GZIP, str(path), config=_ON) as stream:
+        assert stream.read(1000) == data[:1000]
+        monkeypatch.setattr(RapidgzipChildStream, name, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            if step == "read":
+                stream.read(300_000)
+            else:
+                stream.seek(2_000_000)
+        with pytest.raises(ArchiveyUsageError, match="interrupted"):
+            stream.read(1000)

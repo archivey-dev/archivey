@@ -95,10 +95,7 @@ class ImplodeCodec(StreamCodec):
             and size <= max_held
         ):
             return EarlyImplodeDecompressor(
-                size,
-                large_window=params.implode_large_window,
-                literal_tree=params.implode_literal_tree,
-                standard=lambda: _decompressor(config, 6, size, flags),
+                lambda rule: _decompressor(config, 6, size, flags | rule),
                 max_held=max_held,
             )
         return _decompressor(config, 6, size, flags)

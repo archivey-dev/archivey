@@ -2102,12 +2102,14 @@ def _detect_format_body(
                 workspace,
             )
 
-        raise _undetected_error(
+        error = _undetected_error(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
             off_names=candidates.off_names,
         )
+        error.unavailable_tiers = workspace.skips
+        raise error
 
 
 @dataclass(frozen=True)

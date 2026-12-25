@@ -51,7 +51,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    CorruptionError,
+    TruncatedError,
+)
 from archivey.internal.streams.codecs.huffman_table import (
     MAX_CODE as _MAX_CODE,
     Tree,
@@ -828,7 +833,7 @@ class Decompressor:
         self._ended = False  # flush() was called
         self._finished = False  # without an output size, the input ended at a frame
         self._starved = True  # the frame in progress waits for input
-        self._failed: ArchiveyError | None = None
+        self._failed: Exception | None = None
         self.total_out = 0
 
     # ── Properties ───────────────────────────────────────────────────────────────────
@@ -901,10 +906,14 @@ class Decompressor:
         # After a decode error the input is of no use: the call gives the output
         # before the error, then raises it.
         data = _raw_bytes(data)
-        if data and self._failed is None:
-            self._d.feed(data)
-            self._starved = False
-        return self._run(max_length)
+        try:
+            if data and self._failed is None:
+                self._d.feed(data)
+                self._starved = False
+            return self._run(max_length)
+        except BaseException as exc:
+            self._refuse_after(exc)
+            raise
 
     def close(self) -> None:
         """Nothing to give back: this decoder runs in this process."""
@@ -913,11 +922,26 @@ class Decompressor:
         """Mark the end of the input and return the rest of the output, at most
         ``max_length`` bytes a call; a frame the input still does not cover raises
         ``TruncatedError``."""
-        if not self._ended:
-            self._ended = True
-            self._d.end()
-            self._starved = False
-        return self._run(max_length)
+        try:
+            if not self._ended:
+                self._ended = True
+                self._d.end()
+                self._starved = False
+            return self._run(max_length)
+        except BaseException as exc:
+            self._refuse_after(exc)
+            raise
+
+    def _refuse_after(self, exc: BaseException) -> None:
+        """Refuse every later call after one that ``exc`` stopped, unless it is the
+        decode error, which is kept already. Any other exception (a KeyboardInterrupt,
+        a signal handler's) leaves the state half written back or loses output."""
+        if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
+            return
+        self._out, self._out_pos = b"", 0
+        self._failed = ArchiveyUsageError(
+            "the LZX decoder was interrupted inside a call and cannot go on"
+        )
 
     def _next_frame(self) -> int | None:
         """The size of the next frame to decode, or ``None`` at the end."""

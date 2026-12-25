@@ -1131,7 +1131,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             elif kind == _SYMLINK:
                 member.type = MemberType.SYMLINK
                 target = files.symlinks.pop(entry.ref)
-                member.link_target = self._context.decode_name(target)
+                member.link_target, _ = self._context.decode_name_and_encoding(target)
             else:
                 member.type = MemberType.OTHER
                 member.extra[EXTRA_SPECIAL_FILE_TYPE] = _SPECIAL[entry.kind]
@@ -1200,19 +1200,23 @@ class _MetadataCursor:
     def read(self, n: int) -> bytes:
         """The next ``n`` bytes, crossing into the next metadata block as needed."""
         parts = []
-        while n:
-            data, next_pos = self._reader._metadata_block(self._pos)
-            if self.offset > len(data):
+        pos, offset, left = self._pos, self.offset, n
+        while left:
+            data, next_pos = self._reader._metadata_block(pos)
+            if offset > len(data):
                 raise CorruptionError(
-                    f"offset {self.offset} is past a {len(data)}-byte metadata block"
+                    f"offset {offset} is past a {len(data)}-byte metadata block"
                 )
-            chunk = data[self.offset : self.offset + n]
+            chunk = data[offset : offset + left]
             parts.append(chunk)
-            n -= len(chunk)
-            self.offset += len(chunk)
-            self.consumed += len(chunk)
-            if self.offset == len(data):
-                self._pos, self.offset = next_pos, 0
+            left -= len(chunk)
+            offset += len(chunk)
+            if offset == len(data):
+                pos, offset = next_pos, 0
+        # Moved only once every part is read: a retry after a source error reads the
+        # same bytes, not the ones after the parts it had.
+        self._pos, self.offset = pos, offset
+        self.consumed += n
         return b"".join(parts)
 
 

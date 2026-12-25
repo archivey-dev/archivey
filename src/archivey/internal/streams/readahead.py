@@ -16,6 +16,11 @@ With ``fill_arrived``, each fill is the inner's ``read_ahead`` instead, for a co
 stream over a source that cannot seek. It asks for the bytes the caller still wants
 and takes what the decoder's last feed gave past them, up to ``buffer_size``. So it
 does not wait for bytes nobody asked for yet. Errors are as above.
+
+With ``holds_errors=False``, for a buffer over the archive's own bytes, no error waits:
+the read that meets it raises, and the bytes held stay buffered for the retry. Nothing
+there is a decoder's recoverable prefix, and a short read of a header would pass for the
+end of the archive.
 """
 
 from __future__ import annotations
@@ -35,6 +40,12 @@ from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
 )
 
+# Over an archive's own bytes, a read larger than the buffer also fills the buffer
+# behind it, so the next header comes with the member before it: one read of the source,
+# or one range request, for both. Past this size the copy that splits the two costs
+# more.
+_FILL_PAST = 64 << 10
+
 
 class _ReadsAhead(Protocol):
     def read_ahead(self, need: int, n: int, /) -> bytes: ...
@@ -47,6 +58,14 @@ def _seek_to(stream: BinaryIO, target: int) -> bool:
     except (OSError, AttributeError, ValueError, io.UnsupportedOperation):
         return False
     return True
+
+
+def _position_or_none(stream: BinaryIO) -> int | None:
+    """Where ``stream`` is, or ``None`` when it cannot say, without raising."""
+    try:
+        return stream.tell()
+    except (OSError, AttributeError, ValueError, io.UnsupportedOperation):
+        return None
 
 
 class ReadAheadStream(DelegatingStream):
@@ -68,9 +87,17 @@ class ReadAheadStream(DelegatingStream):
     and does not return the tail again. A restore that fails raises now and
     returns nothing.
 
+    ``ahead_limit`` gives the inner offset past which a fill reads only what the caller
+    asked for: the ratio check under a TAR walk refuses what was decoded, and bytes
+    nobody asked for must not bring the refusal.
+
     A fill that raises behind buffered bytes returns them and holds the error for
-    the next read, except on a read to the end or an interrupt: those raise at once
-    and keep the bytes buffered for the retry (``_hold_behind``).
+    the next read, except on a read to the end, an interrupt, or with
+    ``holds_errors=False``: those raise at once and keep the bytes buffered for the
+    retry (``_hold_behind``). Such a buffer is over the archive's own bytes, so a
+    read that needs between one buffer and ``_FILL_PAST`` also asks for one buffer
+    more and keeps it: one read of the source then brings a member and the header
+    after it.
     """
 
     readinto_passthrough = False
@@ -82,6 +109,8 @@ class ReadAheadStream(DelegatingStream):
         *,
         rewind_oversize: bool = False,
         fill_arrived: bool = False,
+        ahead_limit: Callable[[], float] | None = None,
+        holds_errors: bool = True,
     ) -> None:
         # The buffered bytes are ``_buffer[_offset:]``: a read moves the offset and
         # copies only what it returns.
@@ -99,7 +128,10 @@ class ReadAheadStream(DelegatingStream):
         self._stop: KeptError | None = None
         self._buffer_size = buffer_size
         self._rewind_oversize = rewind_oversize
-        # The inner's ``read_ahead`` (an ArchiveStream's) when ``fill_arrived``.
+        self._ahead_limit = ahead_limit
+        self._holds_errors = holds_errors
+        # The inner's ``read_ahead`` (an ArchiveStream's, or an arrived view's) when
+        # ``fill_arrived``.
         self._read_ahead: Callable[[int, int], bytes] | None = (
             cast("_ReadsAhead", inner).read_ahead if fill_arrived else None
         )
@@ -148,7 +180,17 @@ class ReadAheadStream(DelegatingStream):
                         self._hold_behind(held, err, n)
                         return held
                     raise
-        want = -1 if n < 0 else max(n - buffered, self._buffer_size)
+        need = n - buffered
+        if n < 0:
+            want = -1
+        elif not self._holds_errors and self._buffer_size < need <= _FILL_PAST:
+            want = need + self._buffer_size
+        else:
+            want = max(need, self._buffer_size)
+        if self._ahead_limit is not None and want > need >= 0:
+            room = self._ahead_limit() - self._inner.tell()
+            if room < want:
+                want = max(need, int(room))
         try:
             if self._read_ahead is not None and n > buffered:
                 data = self._read_ahead(n - buffered, want)
@@ -177,13 +219,21 @@ class ReadAheadStream(DelegatingStream):
         byte from that one call, and ``readall()`` drops the bytes of a read the
         next one raises after. It raises now for an interrupt too, which is not an
         error about the data. The bytes stay buffered, so the retry returns them
-        first; the inner is already just past them.
+        first; the inner is already just past them. With ``holds_errors=False`` it
+        always raises now.
         """
-        if n < 0 or not isinstance(err, Exception):
+        if n < 0 or not self._holds_errors or not isinstance(err, Exception):
             self._buffer = held
             self._offset = 0
             raise err
         self._held = err
+
+    def unread(self, data: bytes) -> None:
+        """Put back ``data``, the bytes the last reads returned: the next read returns
+        them first. For a caller that joins several reads and meets an error in a later
+        one, so that its own retry starts with them."""
+        self._buffer = data + self._buffer[self._offset :]
+        self._offset = 0
 
     def read_arrived(self, n: int, /) -> bytes:
         """Between 1 and ``n`` bytes, or ``b""`` only at the end: the buffered bytes
@@ -222,10 +272,10 @@ class ReadAheadStream(DelegatingStream):
             # Follows seekable(), even for a target the buffer still holds: what a
             # seek may do does not depend on how far the buffer happens to reach.
             raise io.UnsupportedOperation("seek on a stream that cannot seek")
+        end = self._inner.tell() if self._buffer else 0
         if self._buffer and whence != io.SEEK_END:
             # A target inside the buffer moves the offset and leaves the inner where
             # it is, saving a seek on the inner.
-            end = self._inner.tell()
             begin = end - len(self._buffer)
             target = offset if whence == io.SEEK_SET else begin + self._offset + offset
             if begin <= target <= end:
@@ -234,7 +284,16 @@ class ReadAheadStream(DelegatingStream):
         if whence == io.SEEK_CUR:
             # The inner is ahead of the caller by the bytes still in the buffer.
             offset -= len(self._buffer) - self._offset
-        position = self._inner.seek(offset, whence)
+        try:
+            position = self._inner.seek(offset, whence)
+        except BaseException:
+            # The buffer holds the bytes just before the inner's position. A seek that
+            # moved the inner before it raised breaks that: ``tell()`` then answers
+            # where the inner is.
+            if self._buffer and _position_or_none(self._inner) != end:
+                self._buffer = b""
+                self._offset = 0
+            raise
         self._buffer = b""
         self._offset = 0
         self._held = None

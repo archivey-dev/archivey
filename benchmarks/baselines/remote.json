@@ -251,7 +251,7 @@
       "metadata_requests": 1,
       "operation": "extract_all",
       "overfetch": 1.418,
-      "range_requests": 74
+      "range_requests": 72
     },
     "tar_extract_all_planner": {
       "archive_size": 542720,
@@ -343,14 +343,14 @@
     },
     "tar_gz_file_system_nocache": {
       "archive_size": 510096,
-      "bytes_fetched": 837780,
+      "bytes_fetched": 772244,
       "cache": "nocache",
       "format": "tar_gz",
       "gated": false,
       "metadata_requests": 1,
       "operation": "file_system",
-      "overfetch": 1.642,
-      "range_requests": 15
+      "overfetch": 1.514,
+      "range_requests": 14
     },
     "tar_gz_file_system_planner": {
       "archive_size": 510096,
@@ -713,7 +713,7 @@
       "metadata_requests": 1,
       "operation": "stream_members",
       "overfetch": 1.0,
-      "range_requests": 54
+      "range_requests": 48
     },
     "tar_stream_members_planner": {
       "archive_size": 542720,
@@ -739,24 +739,24 @@
     },
     "tar_threads_nocache": {
       "archive_size": 542720,
-      "bytes_fetched": 443904,
+      "bytes_fetched": 402944,
       "cache": "nocache",
       "format": "tar",
       "gated": false,
       "metadata_requests": 1,
       "operation": "threads",
-      "overfetch": 0.818,
-      "range_requests": 54
+      "overfetch": 0.742,
+      "range_requests": 49
     },
     "tar_threads_planner": {
       "archive_size": 542720,
-      "bytes_fetched": 708964,
+      "bytes_fetched": 711012,
       "cache": "planner",
       "format": "tar",
       "gated": false,
       "metadata_requests": 1,
       "operation": "threads",
-      "overfetch": 1.306,
+      "overfetch": 1.31,
       "range_requests": 23
     },
     "zip_deflate_extract_all_default": {
