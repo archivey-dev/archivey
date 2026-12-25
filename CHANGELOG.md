@@ -237,6 +237,13 @@ line. How to write the entry: see
 - A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
   first command past its data, where it often raised `CorruptionError` from the CRC.
   Valid members read the same.
+- A wrong password on a RAR 1.5-4 member that decodes to some bytes raises
+  `EncryptionError`, saying that the password may be wrong or the data damaged, where it
+  raised `CorruptionError` or `TruncatedError`. Those archives store no password check,
+  so damage under the right password reads the same way.
+- A RAR5 member whose encryption record is damaged no longer refuses the archive: it is
+  listed as encrypted, reading it raises `CorruptionError`, and so does the end of the
+  listing.
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
