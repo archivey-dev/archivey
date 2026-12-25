@@ -664,6 +664,8 @@ def test_a_sibling_dropped_inside_a_read_then_reader_closed_closes_once(
     thread.join(TIMEOUT)
     assert not thread.is_alive(), "the collector's close waited on the read"
     assert len(out) == 1 and isinstance(out[0], ValueError), out
+    # When PyPy closes the sibling on another thread, ``reader.close()`` leaves the
+    # shutdown to that close, so the plugin's close is the last event.
     wait_for_finalizer(lambda: "plugin close" in _HOOKS.events)
     closes = [e for e in _HOOKS.events if "close" in e]
     assert sorted(closes[:2]) == ["stream close b.bin", "stream close docs/a.txt"]
