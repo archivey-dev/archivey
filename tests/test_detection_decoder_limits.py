@@ -150,7 +150,7 @@ def test_a_zstd_window_over_the_cap_is_cant_tell(
     seen.clear()
     with (
         pytest.raises(ResourceLimitError, match=f"max_decoder_memory={4 * _MIB}"),
-        open_archive(path, config=config) as reader,
+        open_archive(path, config=config, on_diagnostic=seen.append) as reader,
     ):
         (member,) = reader.members()
         reader.read(member)
