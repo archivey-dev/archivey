@@ -1628,8 +1628,8 @@ class ReaderContext:
         archive's listing counts toward the same ``max_decoded_bytes``, its decoders
         get the ``max_decoder_memory`` this archive's decoders left, and its
         ``max_ratio`` is to the compressed size of the archive the caller opened. It
-        reads names with the caller's ``encoding=`` when this format's handler sets
-        ``uses_encoding``, and otherwise as if none was given.
+        reads names with the caller's ``ArchiveyConfig.fallback_encoding`` when this
+        format's handler sets ``uses_encoding``, and otherwise as if none was given.
 
         Yield every span, in order, from :meth:`SequentialReader.walk` before taking
         the next one: the inner reader numbers its members as the outer listing will,
@@ -1901,7 +1901,10 @@ class ReaderContext:
     def charge_listing_decoded(self, nbytes: int) -> None:
         """Count ``nbytes`` the reader decodes to list the archive (a compressed
         catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
-        ``ResourceLimitError`` past it. Call it before decoding them.
+        ``ResourceLimitError`` past it. Call it before decoding them, or right after,
+        with the length they had, when the archive does not store their decoded size.
+        Then cap the decode yourself (``max_size`` of :meth:`decompress_block`) at the
+        most the format allows, since nothing is counted until it is done.
 
         The reader charges its listing work, whatever decodes it: its own code, a
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
@@ -2516,9 +2519,11 @@ class FormatHandler(ABC):
 
     uses_encoding: ClassVar[bool] = False
     """Whether the reader applies the caller's fallback encoding (through
-    :meth:`ReaderContext.decode_name`). When ``False``, the deprecated
-    ``open_archive(encoding=)`` is reported as unused. A member's fallback codec is
-    reported from its :attr:`~archivey.ArchiveMember.name_encoding`
+    :meth:`ReaderContext.decode_name`). When ``False``, :attr:`ReaderContext.encoding`
+    is ``None``, and ``decode_name()``, ``decode_name_and_encoding()`` and
+    ``open_nested()`` ignore ``ArchiveyConfig.fallback_encoding``. A
+    member's fallback codec is reported from its
+    :attr:`~archivey.ArchiveMember.name_encoding`
     (:meth:`ReaderContext.decode_name_and_encoding`)."""
 
     # Private: a built-in reader that reports MEMBER_NAME_FALLBACK_ENCODING itself, so
@@ -3264,7 +3269,7 @@ class CodecHandler(ABC):
 
     speedups: ClassVar[tuple[str, ...]] = ()
     """Modules that only speed the codec up, by import name, preferred first
-    (``("compress_utils", "cramjam")``): without them the handler decodes in Python.
+    (``("google_crc32c", "crc32c")``): without them the handler decodes in Python.
     A missing one keeps the format readable and is listed in
     ``FormatAvailability.faster_with``. Each goes through the library policy as
     :attr:`requires` does. A :attr:`native` object built with

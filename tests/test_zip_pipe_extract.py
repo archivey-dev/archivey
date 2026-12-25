@@ -33,7 +33,6 @@ from archivey.exceptions import (
 from archivey.internal.bomb_tracker import BombTracker
 from archivey.internal.extraction import _CHUNK
 from archivey.types import (
-    AbortOn,
     ArchiveMember,
     ExtractionPolicy,
     ExtractionStatus,
@@ -208,7 +207,7 @@ def test_a_link_out_of_the_destination_is_refused_from_a_pipe(
     assert "payload" not in tree
 
 
-def test_a_refused_link_stops_the_run_under_abort_on(tmp_path: Path) -> None:
+def test_a_refused_link_stops_the_run_under_stop(tmp_path: Path) -> None:
     from archivey.exceptions import FilterRejectionError
 
     data = _link_zip("../../etc/passwd", name="payload")
@@ -1045,7 +1044,7 @@ def test_a_directory_entry_with_no_local_entry_is_reported_to_on_progress(
 
 
 def test_a_directory_entry_with_no_local_entry_can_be_blocked(tmp_path: Path) -> None:
-    """The policy checks run on it as on any member, and AbortOn applies."""
+    """The policy checks run on it as on any member, and ``stop`` applies."""
     report = _piped_report(_missing_entry(b"../.."), tmp_path / "a")
     assert _outcomes(report)[-1][:2] == ("../..", ExtractionStatus.BLOCKED)
     with pytest.raises(FilterRejectionError):
@@ -1234,7 +1233,7 @@ def test_a_refused_first_member_stops_the_run_before_the_rest_is_decoded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The universal checks run on the local header's name before anything is
-    staged, so ``abort_on`` refuses a hostile archive without decoding the rest."""
+    staged, so ``stop`` refuses a hostile archive without decoding the rest."""
     from archivey.internal.extraction import ExtractionCoordinator
 
     staged: list[int] = []
@@ -1496,19 +1495,13 @@ def test_progress_reports_each_member_while_staged_then_the_tallies(
     assert [p.member_bytes_written for p in seen[:3]] == [3, 3, 5]
 
 
-def test_a_collision_abort_keeps_the_member_placed_before_it(tmp_path: Path) -> None:
+def test_a_collision_stop_keeps_the_member_placed_before_it(tmp_path: Path) -> None:
     data = _zip([(_entry("A.txt"), b"first"), (_entry("a.txt"), b"second")])
-    from archivey.exceptions import NameCollisionError
-
-    # abort_on= is deprecated (0.6.0); its name events keep working until 0.7.0.
     with (
         archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
-        pytest.raises(NameCollisionError),
-        pytest.warns(DeprecationWarning, match="on_problem"),
+        pytest.raises(ExtractionError),
     ):
-        reader.extract_all(
-            tmp_path, overwrite="replace", abort_on={AbortOn.NAME_COLLISION}
-        )
+        reader.extract_all(tmp_path, overwrite="error", on_problem="stop")
     assert [(p.name, p.read_bytes()) for p in tmp_path.iterdir()] == [
         ("A.txt", b"first")
     ]

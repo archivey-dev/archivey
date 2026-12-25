@@ -148,6 +148,16 @@ resolve through it back into the destination.
 - A superseded copy is taken back where it was written, never where its name leads
   now (`_take_back_written`): a later member may have re-pointed a caller's symlink on
   that name, to a directory of the caller's or, under `TRUSTED`, one outside.
+- A folder gets its mode, times and owner at the end of the run, and only when the entry
+  at its path is still the folder the run made (`_apply_directory_metadata`: device and
+  inode). On POSIX it is opened without following a symlink and changed through that
+  descriptor, so a later member that put a link there cannot aim the change elsewhere.
+- A hard link is made only from a path that still is the regular file this run wrote,
+  asked just before `os.link` (`_source_path_current`), since `os.link` follows a
+  symlink that a later member put there.
+- An empty file that holds a hard link's place is filled only while it is still that
+  file (`_holds_placeholder`: regular, empty, same device and inode), at the place where
+  it was physically made. One that cannot be filled is removed (`_remove_placeholder`).
 
 **Residual.** A local process racing the destination (out of scope, §1). A hard kill, or a removal the filesystem
 refuses (logged), can leave `.archivey-tmp-*` files, or a pipe ZIP's staging directory of them,
@@ -320,9 +330,8 @@ bytes. The outcome is the same on every platform. ADR
   `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
   `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
   the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
-  visible. `ExtractionReport.results` is the only record. The deprecated
-  `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
-  `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
+  visible. `ExtractionReport.results` is the only record: only
+  `OverwritePolicy.ERROR` makes a collision a failure, and a rewritten name is never one.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
   `ExtractionError` naming the member (`_typed_os_error` in `internal/extraction.py`).
@@ -865,8 +874,8 @@ entries, so the default budget admits about 70 candidates on a fixture. ZIP AES'
 rounds, not derivations, because a derivation count would either refuse honest
 per-member salting or admit hostile archives depending on declared cost. A spent budget
 raises `ResourceLimitError`, which the RAR header walks let through so candidate
-iteration stops rather than reading it as a wrong password. A stricter preset (`2**24`)
-is recorded in [`IDEAS.md`](IDEAS.md).
+iteration stops rather than reading it as a wrong password. `ArchiveyConfig.UNTRUSTED`
+lowers the budget to `2**24`.
 
 **Tests.** `tests/test_key_derivation_budget.py`.
 
@@ -939,7 +948,7 @@ must not stop the whole run. A non-seekable
 caller stream's `size` attribute counts as unknown size: nothing can check it, and an
 inflated claim used as the static denominator would also switch off the live ratio
 (`BaseArchiveReader._trusted_source_size`). The global guards
-raise `AlwaysStopResourceLimitError`, so they halt even under `OnError.CONTINUE`.
+raise `AlwaysStopResourceLimitError`, so they halt even under `OnProblem.CONTINUE`.
 
 **Residual.** The tracker is per archive and not aware of the nesting a caller does
 ([accepted](#nested-archive-amplification)); a format's own nesting (`open_nested`)
@@ -1338,7 +1347,7 @@ the deployment's trust boundary. On Windows `shutil.which` also searches the cur
 directory, so the probe and a read can run a program from there. On POSIX it does the
 same when `PATH` holds an empty entry (a leading, trailing or doubled `:`) or `.`: an
 `./unrar` in the current directory is found as `unrar` (`internal/external/cli.py`
-`find`). A pin (`unrar_path=`, `RarOptions(unar_path=)`) removes both. A pinned file is still
+`find`). A pin (`RarOptions(unrar_path=, unar_path=)`) removes both. A pinned file is still
 trusted: archivey checks what it reports, not who wrote it. `unar`'s password is
 [visible to other users](#the-unar-password-is-on-its-command-line).
 
@@ -1418,14 +1427,19 @@ Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block i
 standard library engine (the feed up to the block marker, which returns the block, and
 one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
 (671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
-of the block magic inside block data costs the same feed and drain. All of these are
-linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
-demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
-Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
-walks a BGZF file's members. Both scans are linear but run one Python step per table
-entry or member, and the scan is paid before the table's final consistency check can
-raise. A table whose entries each name a one-byte frame, or a file of empty members,
-costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+of the block magic inside block data costs the same feed and drain. A 7z salvage search
+tries a decoder at each offset that could start a stream or a header, in one child for
+the whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
+against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
+0.16 ms for each zero byte that is not followed by four more. At most four bytes in five
+are such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All
+of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On
+declared seek demand, a forward seek past the known points, a `SEEK_END` or a size query
+reads a Seekable Zstandard seek table, and a forward seek past the known points or a
+`SEEK_END` walks a BGZF file's members. Both scans are linear but run one Python step
+per table entry or member, and the scan is paid before the table's final consistency
+check can raise. A table whose entries each name a one-byte frame, or a file of empty
+members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
 ([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z
@@ -1852,8 +1866,8 @@ recursive processing does not exist yet.
 PAX xattrs survive only in `extra["tar.pax_headers"]`; ACLs, macOS resource forks and
 NTFS ADS are not read. Promoting them to first-class fields on read is additive.
 Applying them at extraction interacts with the policies. Full fidelity binds when
-writing lands (possibly after 1.0), and must be a day-one decision of the writing spec
-([`IDEAS.md`](IDEAS.md)).
+writing lands (possibly after 1.0), and must be a day-one decision of the writing design
+([`investigations/archive-writing-design.md`](investigations/archive-writing-design.md)).
 
 ## 6. Index of old register ids
 

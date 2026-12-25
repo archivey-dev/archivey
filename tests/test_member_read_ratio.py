@@ -861,8 +861,8 @@ def test_a_members_list_still_reports_an_unmatched_entry_under_unlimited(
 
 
 def test_a_seek_that_raised_part_way_leaves_tell_where_the_next_read_starts() -> None:
-    """A forward seek in a stored ZipCrypto member decrypts what it skips, so a source
-    error can stop it with the decryptor already moved. ``tell()`` follows it."""
+    """A seek to the end of a stored ZipCrypto member decrypts what it skips, so a
+    source error can stop it with the decryptor already moved. ``tell()`` follows it."""
     data = Random(3).randbytes(600_000)
     source = FailsOnce(
         build_zipcrypto_zip(b"pw", b"member.bin", data, compression=zipfile.ZIP_STORED)
@@ -874,6 +874,6 @@ def test_a_seek_that_raised_part_way_leaves_tell_where_the_next_read_starts() ->
         assert stream.read(100) == data[:100]
         source.arm(at=400_000)
         with pytest.raises(OSError, match="failed once"):
-            stream.seek(500_000)
+            stream.seek(0, io.SEEK_END)
         at = stream.tell()
         assert stream.read(50) == data[at : at + 50]

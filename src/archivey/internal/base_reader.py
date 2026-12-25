@@ -64,13 +64,11 @@ import logging
 import sys
 import threading
 import uuid
-import warnings
 import weakref
 from abc import ABC, abstractmethod
 from bisect import bisect_left, bisect_right
 from collections.abc import (
     Callable,
-    Collection,
     Generator,
     Hashable,
     Iterable,
@@ -94,7 +92,6 @@ from typing import (
     Self,
     TypeAlias,
     TypeVar,
-    assert_never,
     cast,
     overload,
 )
@@ -107,7 +104,6 @@ from archivey.internal.caller_stop import (
     combined,
     raise_collected,
 )
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
@@ -186,7 +182,7 @@ from archivey.internal.diagnostics_collector import (
     joined_summaries,
     leave_scope,
 )
-from archivey.internal.enum_args import coerce_enum, coerce_enum_collection
+from archivey.internal.enum_args import coerce_enum
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import (
     FormatProvenance,
@@ -298,8 +294,6 @@ from archivey.types import (
     EXTRA_IS_FILE_COPY,
     EXTRA_IS_JUNCTION,
     EXTRA_SPECIAL_FILE_TYPE,
-    AbortOn,
-    AbortOnStr,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -317,10 +311,6 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
-    OnBlocked,
-    OnBlockedStr,
-    OnError,
-    OnErrorStr,
     OnProblem,
     OnProblemStr,
     OptionalLibrary,
@@ -447,85 +437,6 @@ def _settle_listing(members: list[ArchiveMember]) -> None:
         member._listing_pending = False
 
 
-def _problem_handling(
-    on_problem: object,
-    on_error: object,
-    on_blocked: object,
-    abort_on: object,
-) -> tuple[OnError, OnBlocked, frozenset[AbortOn], bool]:
-    """The coordinator's three switches for ``extract_all()``'s problem arguments.
-
-    Returns ``on_error``, ``on_blocked``, ``abort_on`` and whether the call raises its
-    first problem at the end (``OnProblem.FINISH``). The three old keywords are the
-    deprecated spellings (0.6.0): they keep their 0.5 behaviour, with the old
-    defaults for the ones left out, and warn at the caller's line; the one change is
-    that an exception raised by ``on_progress`` or ``on_source_read`` stops the run
-    under every value (``_handling``). 0.7.0 removes them,
-    and the two ``abort_on`` events that have no ``on_problem`` value with them.
-    """
-    old = [
-        name
-        for name, value in (
-            ("on_error", on_error),
-            ("on_blocked", on_blocked),
-            ("abort_on", abort_on),
-        )
-        if value is not None
-    ]
-    if old:
-        if on_problem is not None:
-            raise _UsageValueError(
-                f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
-                "spelling and cannot be combined with it"
-            )
-        warnings.warn(
-            f"extract_all({old[0]}=…) is deprecated; use on_problem= ('stop', "
-            "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
-            "on_error=, on_blocked= and abort_on=.",
-            DeprecationWarning,
-            # The caller's extract_all() line, past archivey's own frames.
-            stacklevel=caller_stacklevel(),
-        )
-        return (
-            coerce_enum(
-                OnError.STOP if on_error is None else on_error,
-                OnError,
-                call="extract_all()",
-                param="on_error=",
-            ),
-            coerce_enum(
-                OnBlocked.RAISE if on_blocked is None else on_blocked,
-                OnBlocked,
-                call="extract_all()",
-                param="on_blocked=",
-            ),
-            frozenset(
-                coerce_enum_collection(
-                    () if abort_on is None else abort_on,
-                    AbortOn,
-                    call="extract_all()",
-                    param="abort_on=",
-                )
-            ),
-            False,
-        )
-    mode = coerce_enum(
-        OnProblem.FINISH if on_problem is None else on_problem,
-        OnProblem,
-        call="extract_all()",
-        param="on_problem=",
-    )
-    if mode is OnProblem.STOP:
-        return OnError.STOP, OnBlocked.RAISE, frozenset({AbortOn.BLOCKED_MEMBER}), False
-    if mode is OnProblem.FINISH:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), True
-    if mode is OnProblem.CONTINUE:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), False
-    if mode is OnProblem.KEEP_PARTIAL:
-        return OnError.KEEP_PARTIAL, OnBlocked.SKIP, frozenset(), False
-    assert_never(mode)
-
-
 def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> None:
     """Raise once an ``OnProblem.FINISH`` extraction ended with a problem.
 
@@ -547,7 +458,7 @@ def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> 
 
 
 def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> None:
-    """Raise once an extraction ended with refused members (``OnBlocked.RAISE``).
+    """Raise once an extraction ended with refused members.
 
     The error names the first refused member and carries the whole report, so a
     caller that catches it loses nothing a returned report would have told it. The
@@ -928,9 +839,7 @@ class ReadBackend(ABC):
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
-    # the directory and single-file names come from the filesystem — so open_archive()
-    # can record ENCODING_ARGUMENT_UNUSED for the deprecated `encoding=` rather than
-    # let the argument be dropped with no signal.
+    # the directory and single-file names come from the filesystem.
     USES_ENCODING: bool = False
     # The optional package this backend needs, an ``OptionalLibrary``; the registry
     # derives availability centrally from whether it imports. ``None`` for core
@@ -1598,7 +1507,7 @@ class BaseArchiveReader(ArchiveReader):
           permitted;
         - any archivey-owned byte-range access MUST go through a
           :class:`~archivey.internal.streams.streamtools.SharedSource` view (see
-          *Multiple concurrently-open member streams* in ``archive-reading``).
+          ``dev-docs/topics/concurrency.md``).
 
         Immutable, already-materialized state (the member list / name index) MAY be read
         read-only. Backends whose member addressing is owned by an external library that
@@ -1977,8 +1886,8 @@ class BaseArchiveReader(ArchiveReader):
           after one seek back to the first member.
 
         The yielded stream is only valid until the iterator advances (see the
-        ``stream_members`` contract in ``archive-reading``); it is ``None`` for every
-        member :func:`pass_has_data` rejects. A member with data gets
+        ``stream_members`` rows in ``dev-docs/topics/reading-members.md``); it is
+        ``None`` for every member :func:`pass_has_data` rejects. A member with data gets
         :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
 
         A backend whose members share one decoder or process across the pass (7z's
@@ -4323,10 +4232,10 @@ class BaseArchiveReader(ArchiveReader):
         """Report that a link's target could not be read, and why.
 
         Every path that *looks* for a link's target and leaves ``link_target`` unset
-        goes through here. That is the whole guarantee `safe-extraction` and
-        ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome: it says
-        only that extraction wrote nothing, so the *reason* has to reach the caller on
-        the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
+        goes through here. That is the whole guarantee ``dev-docs/topics/extraction.md``
+        and ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome:
+        it says only that extraction wrote nothing, so the *reason* has to reach the
+        caller on the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
         ``ARCHIVE_INTEGRITY_CODES`` so a strict policy refuses the archive outright.
         A backend that returns quietly instead makes that guarantee false.
 
@@ -5117,14 +5026,15 @@ class BaseArchiveReader(ArchiveReader):
         """Byte size of the archive's source when cheaply knowable, else ``None``.
 
         The denominator for extraction's archive-wide decompression-ratio guard (see
-        ``safe-extraction``): for zip/7z/rar/compressed-tar the source size *is* the
-        compressed size, and for a plain tar or other uncompressed container the
-        resulting ~1:1 ratio simply never trips the guard. Cheap only — see
-        ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable source
-        or on an archivey member stream (enabling nested archives), a ``try_get_size()``
-        index scan, or a ``SEEK_END`` probe restricted to provably O(1) types (never a
-        decompressor). Backends record their source in ``self._source``; readers
-        without one (directory) or with an unknowable source report ``None``.
+        ``dev-docs/topics/extraction.md`` §6): for zip/7z/rar/compressed-tar the source
+        size *is* the compressed size, and for a plain tar or other uncompressed
+        container the resulting ~1:1 ratio simply never trips the guard. Cheap only —
+        see ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable
+        source or on an archivey member stream (enabling nested archives), a
+        ``try_get_size()`` index scan, or a ``SEEK_END`` probe restricted to provably
+        O(1) types (never a decompressor). Backends record their source in
+        ``self._source``; readers without one (directory) or with an unknowable source
+        report ``None``.
 
         A caller's **non-seekable** stream reports ``None`` even when it has a ``size``
         attribute: that is the caller's claim, and a pipe has no end to check it
@@ -5169,18 +5079,19 @@ class BaseArchiveReader(ArchiveReader):
         or ``None`` when nothing is being counted.
 
         The **live** denominator for extraction's archive-wide decompression-ratio guard
-        (see ``safe-extraction``), used when ``compressed_source_size`` is ``None`` — a
-        compressed archive whose source size is not cheaply knowable (a non-seekable pipe,
-        with or without a ``size`` attribute, or a seekable stream that is neither a
-        whitelisted O(1)-seek type nor ``.size``-advertising). A backend that
-        decompresses a *stream* source wraps it in a ``CountingReader`` and records it
-        here; readers with a knowable source size (a path, a sizable stream) leave it
-        ``None`` and rely on the cheaper static ratio instead. An uncompressed container
-        read straight from a pipe (a plain TAR, a ZIP, a sequential format such as CPIO
-        or ar) has no such counter: the bytes its source has taken from the pipe stand in
-        (:attr:`ArchiveSource.bytes_pulled`), so its reads and its extraction are held
-        to the ratio as well. Read from a seekable stream of unknown size, the furthest
-        offset the source has reached stands in (:attr:`ArchiveSource.bytes_reached`).
+        (see ``dev-docs/topics/extraction.md`` §6), used when ``compressed_source_size``
+        is ``None`` — a compressed archive whose source size is not cheaply knowable (a
+        non-seekable pipe, with or without a ``size`` attribute, or a seekable stream
+        that is neither a whitelisted O(1)-seek type nor ``.size``-advertising). A
+        backend that decompresses a *stream* source wraps it in a ``CountingReader`` and
+        records it here; readers with a knowable source size (a path, a sizable stream)
+        leave it ``None`` and rely on the cheaper static ratio instead. An uncompressed
+        container read straight from a pipe (a plain TAR, a ZIP, a sequential format
+        such as CPIO or ar) has no such counter: the bytes its source has taken from the
+        pipe stand in (:attr:`ArchiveSource.bytes_pulled`), so its reads and its
+        extraction are held to the ratio as well. Read from a seekable stream of unknown
+        size, the furthest offset the source has reached stands in
+        (:attr:`ArchiveSource.bytes_reached`).
         """
         self._state.require_open("compressed_bytes_consumed")
         consumed = self._live_consumed()
@@ -5835,7 +5746,6 @@ class BaseArchiveReader(ArchiveReader):
             on_source_read=on_source_read,
             source_read_step=source_read_step,
             parent=self,
-            encoding=None,
             password=password,
         )
         if (
@@ -6834,9 +6744,6 @@ class BaseArchiveReader(ArchiveReader):
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
-        on_error: OnError | OnErrorStr | None = None,
-        on_blocked: OnBlocked | OnBlockedStr | None = None,
-        abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
         """Extract members to dest via the shared ``ExtractionCoordinator``."""
         # At the boundary, not on use: the coordinator tests these with ``is``, so an
@@ -6847,8 +6754,11 @@ class BaseArchiveReader(ArchiveReader):
         overwrite = coerce_enum(
             overwrite, OverwritePolicy, call="extract_all()", param="overwrite="
         )
-        on_error, on_blocked, abort_on, raise_at_end = _problem_handling(
-            on_problem, on_error, on_blocked, abort_on
+        on_problem = coerce_enum(
+            OnProblem.FINISH if on_problem is None else on_problem,
+            OnProblem,
+            call="extract_all()",
+            param="on_problem=",
         )
         check_bool(dry_run, call="extract_all(dry_run=…)")
         self._state.require_open("extract_all()")
@@ -6877,7 +6787,7 @@ class BaseArchiveReader(ArchiveReader):
         from archivey.internal.extraction import ExtractionCoordinator
 
         # The reader's open config applies to the whole reader lifetime; only the
-        # extraction limits have a per-call override (see archive-reading).
+        # extraction limits have a per-call override (`dev-docs/topics/limits.md`).
         effective_limits = (
             limits if limits is not None else self._config.extraction_limits
         )
@@ -6885,8 +6795,7 @@ class BaseArchiveReader(ArchiveReader):
         coordinator = ExtractionCoordinator(
             policy=policy,
             overwrite=overwrite,
-            on_error=on_error,
-            abort_on=abort_on,
+            on_problem=on_problem,
             on_progress=on_progress,
             selector=selector,
             filter=filter,
@@ -6918,10 +6827,8 @@ class BaseArchiveReader(ArchiveReader):
             _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
-        if raise_at_end:
+        if on_problem is OnProblem.FINISH:
             _raise_first_problem(report, self._archive_name)
-        elif on_blocked is OnBlocked.RAISE:
-            _raise_if_blocked(report, self._archive_name)
         return report
 
     # --- Public API: close() and the context manager ----------------------------------

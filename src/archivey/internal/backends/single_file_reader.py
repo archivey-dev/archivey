@@ -17,8 +17,8 @@ any other archive.
 
 The backend is codec-agnostic; adding a standalone codec is "add codec + enum +
 detection" — no new backend class (see ``dev-docs/formats/single-file.md``). Basic
-ZST/LZ4 read is already here; remaining seekable-index / accelerator work for those
-codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native frame index").
+ZST/LZ4 read is already here, with the seek points ``dev-docs/formats/zstd-lz4.md``
+lists.
 """
 
 from __future__ import annotations
@@ -596,8 +596,7 @@ class SingleFileReader(BaseArchiveReader):
         member stream answers it from the same declared length. A ZIP member that holds
         fewer bytes than it declares is refused with ``TruncatedError`` only after its
         payload is decoded, so for a nested archive ``max_extracted_bytes`` is the bound
-        that holds (spec ``safe-extraction``, "Archive-wide decompression ratio for
-        solid containers").
+        that holds (``dev-docs/topics/extraction.md`` §6).
 
         The absolute ``SEEK_END`` is the member's length, not the handle's, because the
         source reaching a reader is already normalized to begin at offset 0 — a caller
@@ -963,7 +962,7 @@ class SingleFileBackend(ReadBackend):
     each single-file codec when asked (``RAW_STREAMS``), and the detector reads the
     magic, extensions and content probes from the codecs too, so adding a standalone
     codec is a single ``StreamCodec`` subclass, or a ``register_codec()`` call (see
-    ``compressed-streams`` and ``dev-docs/topics/detection.md``).
+    ``dev-docs/formats/single-file.md`` and ``dev-docs/topics/detection.md``).
     """
 
     FORMATS: tuple[ArchiveFormat, ...] = ()

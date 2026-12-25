@@ -646,13 +646,9 @@ class OptionalLibrary(OpenName):
     """AES decryption in ZIP, 7z and RAR."""
     COMPRESS_UTILS: ClassVar[OptionalLibrary] = core_name("compress_utils")
     """``compress-utils``: LZO1X in ``.lzo`` files and SquashFS images, and Snappy raw
-    blocks in ``.sz`` files (chosen over cramjam when both are installed). archivey
-    decodes both in Python without it, more slowly."""
+    blocks in ``.sz`` files. archivey decodes both in Python without it, more slowly."""
     BZIP3: ClassVar[OptionalLibrary] = core_name("bz3")
     """The ``bzip3`` package (imported as ``bz3``): ``.bz3`` files."""
-    CRAMJAM: ClassVar[OptionalLibrary] = core_name("cramjam")
-    """Snappy raw blocks in ``.sz`` files. archivey decodes them in Python without it,
-    more slowly."""
     GOOGLE_CRC32C: ClassVar[OptionalLibrary] = core_name("google_crc32c")
     """``google-crc32c``: the CRC-32C of ``.sz`` files. archivey computes it in Python
     without it, more slowly."""
@@ -1616,7 +1612,8 @@ class ArchiveMember:
     """
 
     mode: int | None = None
-    """Unix permission bits, or ``None`` if the format/entry carries no mode."""
+    """Unix permission bits, without the file type (``stat.S_IMODE`` of an
+    ``st_mode``), or ``None`` if the format/entry carries no mode."""
 
     uid: int | None = None
     """Owner user id, if recorded."""
@@ -2236,8 +2233,8 @@ class ArchiveInfo:
 
 
 # ---------------------------------------------------------------------------------------
-# Extraction value types: the ``ExtractionPolicy`` / ``OverwritePolicy`` / ``OnError`` /
-# ``AbortOn`` / ``ExtractionStatus`` enums, the ``ExtractionProgress`` /
+# Extraction value types: the ``ExtractionPolicy`` / ``OverwritePolicy`` / ``OnProblem`` /
+# ``ExtractionStatus`` enums, the ``ExtractionProgress`` /
 # ``ExtractionResult`` dataclasses, and the ``members`` / ``filter`` type aliases. Pure
 # data, shared by the public ``reader.py`` / ``core.py`` signatures and the internal
 # ``ExtractionCoordinator``; the extraction logic lives in ``internal/extraction.py`` and
@@ -2342,141 +2339,6 @@ class OverwritePolicy(Enum):
 # case, and a literal can express neither, so this is the canonical spelling.
 # Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
 OverwritePolicyStr = Literal["error", "skip", "replace", "rename"]
-
-
-class OnError(Enum):
-    """Deprecated since 0.6.0: pass ``on_problem=`` (:class:`OnProblem`) instead. archivey
-    0.7.0 removes it.
-
-    What to do when an individual member cannot be extracted.
-
-    It covers failures only: damaged data, a write error, an existing entry under
-    ``OverwritePolicy.ERROR``. A member refused by a safety check is recorded as
-    ``BLOCKED`` and extraction goes on under either value; :class:`OnBlocked` says what
-    happens once it ends, and ``AbortOn.BLOCKED_MEMBER`` stops at the first one instead.
-    """
-
-    STOP = "stop"
-    """The default. The first failure raises, and extraction stops there."""
-    CONTINUE = "continue"
-    """The failure is recorded in the report as ``FAILED``, its partial output is
-    removed, and extraction goes on with the next member."""
-    KEEP_PARTIAL = "keep_partial"
-    """As ``CONTINUE``, except that a file whose data fails part-way stays on disk,
-    holding the bytes its data gave before the failure, as ``unrar x -kb``, 7-Zip and
-    GNU tar leave it. A member whose only damage is a failed CRC or size check keeps
-    every byte, unless the decoder makes that check itself (gzip's trailer CRC), which
-    can lose the last bytes it decoded: the member is read as under
-    ``PartialDataRecovery.ALL``, whatever the config says. The result is
-    ``FAILED`` with the error, and its ``path`` names the partial file. The file lands
-    as a complete one would, so under ``OverwritePolicy.REPLACE`` it replaces an entry
-    already at its name.
-
-    When the same damage also ends the archive's list of members (a cut TAR), the call
-    raises instead of returning a report, and a note on that error names each partial
-    file the run kept.
-
-    Nothing is kept when no byte was written, when the member failed before its data
-    was read (an existing entry under ``OverwritePolicy.ERROR``), when a limit refused
-    it, in a dry run, or for a hard link. The partial file gets none of the member's
-    metadata: its modification time is when it was written, and its mode is the one
-    archivey creates files with (``0o600``, or ``0o666`` less the umask for a member
-    with no stored mode under ``TRUSTED``)."""
-
-
-# The string spellings of ``OnError``, so a type checker flags a bad one at the
-# call rather than leaving it to the runtime. Deliberately narrower than what
-# ``internal.enum_args`` accepts: coercion also takes the member *name* and ignores
-# case, and a literal can express neither, so this is the canonical spelling.
-# Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-OnErrorStr = Literal["stop", "continue", "keep_partial", "keep-partial"]
-
-
-class OnBlocked(StrEnum):
-    """Deprecated since 0.6.0: pass ``on_problem=`` (:class:`OnProblem`) instead. archivey
-    0.7.0 removes it.
-
-    What ``extract_all()`` does when a safety check refused a member.
-
-    A refused member is never written, and the members after it are still extracted
-    under either value. The difference is how the call ends. To stop at the first
-    refused member instead, pass ``abort_on=["blocked_member"]``.
-    """
-
-    RAISE = "raise"
-    """The default. Once every member has been processed, the call raises
-    :class:`~archivey.exceptions.FilterRejectionError` instead of returning the report. The
-    exception carries the full report as its ``report`` attribute, and its message
-    names the first refused member. As GNU tar does: it extracts what it can, and
-    then exits with an error."""
-    SKIP = "skip"
-    """The call returns the report normally, and the refused members are in it as
-    ``BLOCKED``. Check ``report.ok`` or call ``report.raise_for_failure()``."""
-
-
-# The string spellings of ``OnBlocked``, so a type checker flags a bad one at the
-# call rather than leaving it to the runtime. Deliberately narrower than what
-# ``internal.enum_args`` accepts: coercion also takes the member *name* and ignores
-# case, and a literal can express neither, so this is the canonical spelling.
-# Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-OnBlockedStr = Literal["raise", "skip"]
-
-
-class AbortOn(StrEnum):
-    """Deprecated since 0.6.0: ``on_problem="stop"`` stops at the first refused member, and
-    ``ExtractionResult.rewrites`` in the report names every rewritten name. archivey
-    0.7.0 removes it.
-
-    Events that abort the whole extraction the first time they occur.
-
-    Passed as ``abort_on=`` to ``extract_all()`` (a collection; empty by
-    default). Independent of :class:`OnError` and of ``DiagnosticPolicy``: an event named
-    here aborts whatever those are set to, and one not named here never aborts.
-
-    The abort is immediate. The triggering member's partial output is removed, no later
-    member is processed, and no ``ExtractionReport`` is returned. Output already written
-    for earlier members stays on disk, as with ``OnError.STOP``: an abort stops the run,
-    it does not roll it back. The exception is a ZIP read from a pipe, whose pass stops
-    before the central directory says which members are links: it removes the files it
-    wrote that could still be links (see "A ZIP from a pipe" in the extraction guide).
-
-    There is no member for extraction failures, because ``OnError.STOP`` already raises
-    on the first one.
-    """
-
-    BLOCKED_MEMBER = "blocked_member"
-    """A member is refused by a safety check or by the policy. Raises the
-    :class:`~archivey.exceptions.FilterRejectionError` that refused it."""
-    NAME_COLLISION = "name_collision"
-    """Two members of the archive would be written to the same path. Raises
-    :class:`~archivey.exceptions.NameCollisionError` before ``overwrite`` is applied, so even
-    with ``OverwritePolicy.RENAME`` the second member is not written. Not checked under
-    ``ExtractionPolicy.TRUSTED``."""
-    NAME_SANITIZED = "name_sanitized"
-    """A name is rewritten to its portable spelling, or an absolute name is extracted
-    inside the destination. Raises :class:`~archivey.exceptions.NameRewrittenError`. Under
-    ``ExtractionPolicy.STRICT`` an absolute name is refused instead, so
-    ``BLOCKED_MEMBER`` is the one that catches it. No policy implies this: it is for
-    callers who refuse any name on disk that differs from the archive's, such as
-    mirroring tools. To list rewrites without stopping, read
-    ``ExtractionResult.rewrites``."""
-
-
-# The string spellings of ``AbortOn``, so a type checker flags a bad one at the
-# call rather than leaving it to the runtime. Deliberately narrower than what
-# ``internal.enum_args`` accepts: coercion also takes the member *name* and ignores
-# case, and a literal can express neither, so this is the canonical spelling,
-# plus the dash form of each underscored value, which is what the CLI's own
-# ``--help`` advertises and so the spelling most likely to be pasted into a script.
-# Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-AbortOnStr = Literal[
-    "blocked_member",
-    "blocked-member",
-    "name_collision",
-    "name-collision",
-    "name_sanitized",
-    "name-sanitized",
-]
 
 
 class OnProblem(StrEnum):
@@ -2843,7 +2705,6 @@ __all__ = [
     "EXTRA_RAR_EXTRACT_VERSION",
     "EXTRA_SIZE_MOD_2_32",
     "EXTRA_SPECIAL_FILE_TYPE",
-    "AbortOn",
     "ArchiveFormat",
     "ArchiveInfo",
     "ArchiveInfoExtra",
@@ -2868,8 +2729,6 @@ __all__ = [
     "MemberType",
     "MissingComponent",
     "NameRewrite",
-    "OnBlocked",
-    "OnError",
     "OnProblem",
     "OnSourceRead",
     "OptionalLibrary",

@@ -414,19 +414,13 @@ def _accelerator_field(label: str) -> str:
     return "use_indexed_bzip2" if label == "bzip2" else "use_rapidgzip"
 
 
-def _setting_name(label: str, config: StreamConfig) -> str:
-    """The caller's ``ArchiveyConfig`` setting that turns rapidgzip on for a ``label``
-    stream, for a message that tells the caller what to change."""
-    return config.bzip2_setting if label == "bzip2" else "use_rapidgzip"
-
-
-def _no_child_reason(label: str, field_name: str) -> str:
+def _no_child_reason(label: str) -> str:
     """The start of the ``ResourceUnavailableError`` message for a ``label`` stream whose
-    rapidgzip child cannot run; ``field_name`` is the setting to name."""
+    rapidgzip child cannot run."""
     return (
         f"the rapidgzip accelerator runs in a child process, and none can be started "
-        f"here to decode this {label} stream. Set {field_name}=AcceleratorMode.OFF to "
-        "decode it with the standard library"
+        f"here to decode this {label} stream. Set use_rapidgzip=AcceleratorMode.OFF "
+        "to decode it with the standard library"
     )
 
 
@@ -437,10 +431,7 @@ def _require_rapidgzip_child(label: str, config: StreamConfig) -> None:
     if unavailable is not None:
         # A child that cannot start is no verdict on the data (process-isolation §2.5).
         raise mark_no_verdict(
-            ResourceUnavailableError(
-                f"{_no_child_reason(label, _setting_name(label, config))} "
-                f"({unavailable})."
-            )
+            ResourceUnavailableError(f"{_no_child_reason(label)} ({unavailable}).")
         )
 
 
@@ -477,8 +468,8 @@ def _open_rapidgzip(
     """
     bzip2 = label == "bzip2"
     field_name = _accelerator_field(label)
-    setting = _setting_name(label, config)
-    reason = _no_child_reason(label, setting)
+    setting = "use_rapidgzip"
+    reason = _no_child_reason(label)
     _require_rapidgzip_child(label, config)
     try:
         child = RapidgzipChildStream(

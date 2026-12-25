@@ -77,6 +77,29 @@ class CandidateView(Protocol):
     def __call__(self, end: int, start: int = 0, /) -> bytes: ...
 
 
+class RefinementPeek:
+    """The ``peek`` detection gives a ``refines`` check: ``peek(end)``, and where the
+    check has to decode what it reads (:func:`peek_isolation`, for archivey's own
+    packages: the plugin guide documents ``peek(end)`` alone)."""
+
+    __slots__ = ("_view", "isolation")
+
+    def __init__(self, view: Callable[..., bytes], isolation: ProcessIsolation) -> None:
+        self._view = view
+        self.isolation = isolation
+
+    def __call__(self, end: int, start: int = 0, /) -> bytes:
+        return self._view(end, start)
+
+
+def peek_isolation(peek: object) -> ProcessIsolation:
+    """The caller's ``process_isolation`` for a ``refines`` check that decodes what
+    ``peek`` gives it; the default for a ``peek`` detection did not make."""
+    if isinstance(peek, RefinementPeek):
+        return peek.isolation
+    return ProcessIsolation.KNOWN_CRASHES
+
+
 #: What :meth:`PrefixWorkspace.seek_view` reads on its first peek: more than a 7z
 #: start header (32 bytes), a ZIP local header with a name of normal length, or a RAR 5
 #: main header of normal size (about 220 bytes), so one seek judges the candidate.
@@ -543,9 +566,7 @@ class PrefixWorkspace:
         are treated as cheap. :class:`~archivey.ArchiveStream` is not, under any
         pass-through layer or in a volume list (``seek_is_expensive``): many codecs
         service a backward restore by re-decoding, so probes prefer the capped buffer
-        path there. Richer "is this seek cheap?" pricing is
-        an idea in ``dev-docs/IDEAS.md`` ("Price detection in round trips, not
-        bytes").
+        path there.
         """
         if self._handle is None or seek_is_expensive(self._handle):
             return None

@@ -6,11 +6,9 @@ links to the page that explains it, where there is one.
 
 The most used names come straight from `archivey`: `open_archive`, the reader, member, format
 and policy types, and the errors you are most likely to catch. Every other name comes from its
-submodule, such as `from archivey.config import DecoderLimits`. Until 0.6.0, 67 of those names
-also came from `archivey`. For 65 of them that spelling still works in the 0.6 releases, with a
-`DeprecationWarning` that names the new import. The other two, the experimental
-`PluginContainer` and `PluginStream`, are gone: a plugin's format is a `ContainerFormat` or a
-`StreamFormat` too.
+submodule, such as `from archivey.config import DecoderLimits`. Code that
+imports such a name from `archivey` itself, which 0.6 still allowed with a warning, needs the
+submodule's name instead.
 
 ## Opening
 
@@ -111,9 +109,6 @@ See [Extracting](extracting.md).
 ::: archivey.ExtractionPolicy
 ::: archivey.types.OverwritePolicy
 ::: archivey.OnProblem
-::: archivey.types.OnError
-::: archivey.types.AbortOn
-::: archivey.types.OnBlocked
 ::: archivey.types.MemberFilter
 ::: archivey.paths.sanitize_names
 
@@ -179,8 +174,6 @@ has a subclass, `ResourceUnavailableError`, listed after it.
 ::: archivey.exceptions.SourceChangedError
 ::: archivey.exceptions.ExtractionError
 ::: archivey.exceptions.FilterRejectionError
-::: archivey.exceptions.NameCollisionError
-::: archivey.exceptions.NameRewrittenError
 
 ::: archivey.ResourceLimitError
 ::: archivey.exceptions.ResourceUnavailableError

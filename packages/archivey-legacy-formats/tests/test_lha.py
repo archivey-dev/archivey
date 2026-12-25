@@ -712,7 +712,9 @@ def test_a_cp932_symlink_keeps_its_stored_name() -> None:
     # The second byte of ポ is 0x7C, so the bytes cannot be cut where the name was.
     stored = "ポ|t".encode("cp932")
     member = Member(stored, method="-lhd-", level=2, mode=0o120777)
-    with _open(archive([member]), encoding="cp932") as reader:
+    with _open(
+        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
+    ) as reader:
         (got,) = reader.members()
     assert (got.name, got.link_target) == ("ポ", "t")
     assert got.raw_name == stored
@@ -757,7 +759,9 @@ def test_an_invalid_dos_time_is_reported() -> None:
 
 def test_a_name_decodes_with_encoding() -> None:
     member = Member("表.txt".encode("cp932"), b"x", method="-lh0-", level=1)
-    with _open(archive([member]), encoding="cp932") as reader:
+    with _open(
+        archive([member]), config=archivey.ArchiveyConfig(fallback_encoding="cp932")
+    ) as reader:
         assert [m.name for m in reader.members()] == ["表.txt"]
 
 

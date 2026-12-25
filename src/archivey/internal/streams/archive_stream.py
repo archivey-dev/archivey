@@ -658,12 +658,13 @@ class ArchiveStreamImpl(ArchiveStream):
         (a size it already knows, or a scan that reads only the index/trailer) is
         consulted. A BGZF stream reports ``None`` until a seek or a read finds its size:
         its index scan reads the whole file. That scan reads payload, so the
-        ``safe-extraction`` rule for a static ratio denominator requires ``None`` here;
-        the live compressed-byte counter (``compressed_bytes_consumed``) or
-        ``max_extracted_bytes`` then guards extraction instead. Lets a nested
-        ``open_archive(reader.open("inner.zip"))`` learn its source size — e.g. for the
-        extraction bomb tracker — without an expensive end-seek. A lazy, still-unopened
-        stream reports ``None`` rather than opening itself just to answer.
+        rule for a static ratio denominator (``dev-docs/topics/extraction.md`` §6)
+        requires ``None`` here; the live compressed-byte counter
+        (``compressed_bytes_consumed``) or ``max_extracted_bytes`` then guards
+        extraction instead. Lets a nested ``open_archive(reader.open("inner.zip"))``
+        learn its source size — e.g. for the extraction bomb tracker — without an
+        expensive end-seek. A lazy, still-unopened stream reports ``None`` rather than
+        opening itself just to answer.
         """
         if self._size is not None:
             return self._size
@@ -908,7 +909,7 @@ class ArchiveStreamImpl(ArchiveStream):
         """Read at ``PartialDataRecovery.ALL``: a read whose checksum or size check
         fails returns its bytes, and the next read raises the check's error. Set by the
         reader for a caller's config at that level, and by extraction under
-        ``OnError.KEEP_PARTIAL``; a lazy handle passes it to the verifier its open
+        ``OnProblem.KEEP_PARTIAL``; a lazy handle passes it to the verifier its open
         brings."""
         self._returns_failed_chunks = True
         verifier = self._verifier

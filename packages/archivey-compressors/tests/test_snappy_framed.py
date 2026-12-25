@@ -1,7 +1,7 @@
 """The built-in Snappy framed (``.sz``) codec, with each raw-block backend.
 
 The framing is archivey's own (``snappy_framed``). These tests check it the same way for
-the raw-block backends (compress-utils, cramjam, archivey-speedups and Python), the
+the raw-block backends (compress-utils, archivey-speedups and Python), the
 selection between them, and that they agree on the raw blocks the study kept as repros
 (``scripts/investigations/snappy_compress_utils/repros``). Compressed test data comes
 from the small encoder in ``tests/snappy_build.py``, so the Python backend's cases need
@@ -81,7 +81,6 @@ _REPROS = (
 
 _BACKENDS: dict[str, str | None] = {
     "compress-utils": "compress_utils",
-    "cramjam": "cramjam",
     "python": None,
     "speedups": "archivey_speedups",
 }
@@ -282,18 +281,6 @@ def test_the_test_encoder_round_trips(
 def test_a_written_file_reads_back(selected: str, size: int) -> None:
     data = _sample(size)
     with open_archive(io.BytesIO(written_frame(data))) as reader:
-        assert reader.format == archivey_compressors.SNAPPY
-        (member,) = reader.members()
-        assert reader.read(member) == data
-
-
-# cramjam writes nothing at all, not even an identifier, for empty input.
-@pytest.mark.parametrize("size", [1, 1000, MAX_CHUNK_DATA, 5 * MAX_CHUNK_DATA + 17])
-def test_a_cramjam_written_file_reads_back(selected: str, size: int) -> None:
-    cramjam = importorskip("cramjam")
-    data = _sample(size)
-    sz = bytes(cramjam.snappy.compress(data))
-    with open_archive(io.BytesIO(sz)) as reader:
         assert reader.format == archivey_compressors.SNAPPY
         (member,) = reader.members()
         assert reader.read(member) == data
@@ -567,11 +554,18 @@ def test_zeros_to_the_end_are_padding(
     diagnostics: list[Diagnostic] = []
     isolation = ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
     config = ArchiveyConfig(
-        process_isolation=isolation, on_diagnostic=diagnostics.append
+        process_isolation=isolation,
     )
-    with open_stream(io.BytesIO(data), format="sz", config=config) as stream:
+    with open_stream(
+        io.BytesIO(data), format="sz", config=config, on_diagnostic=diagnostics.append
+    ) as stream:
         assert stream.read() == _GOOD
-    with open_stream(NonSeekableBytesIO(data), format="sz", config=config) as stream:
+    with open_stream(
+        NonSeekableBytesIO(data),
+        format="sz",
+        config=config,
+        on_diagnostic=diagnostics.append,
+    ) as stream:
         assert b"".join(iter(lambda: stream.read(7), b"")) == _GOOD
     assert diagnostics == []
 
@@ -676,26 +670,15 @@ def _fake_compress_utils(snappy: bool = True) -> types.SimpleNamespace:
     )
 
 
-def _fake_cramjam() -> types.SimpleNamespace:
-    return types.SimpleNamespace(
-        snappy=types.SimpleNamespace(decompress_raw=lambda block: b"cj"),
-        DecompressionError=_Refused,
-    )
-
-
-def test_the_first_usable_native_decoder_is_picked(
+def test_compress_utils_is_used_only_when_its_build_has_snappy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(sys.modules, "compress_utils", _fake_compress_utils())
-    monkeypatch.setitem(sys.modules, "cramjam", _fake_cramjam())
     native = SnappyNative(DECODERS)
     assert native.libraries_used() == ["compress_utils"]
     assert native.chunk(b"", 2) == (b"cu", -1)
-    # The handler's order, not the worker's, decides.
-    assert SnappyNative(("cramjam", "compress_utils")).libraries_used() == ["cramjam"]
-    # A compress-utils build without Snappy is passed over.
     monkeypatch.setitem(sys.modules, "compress_utils", _fake_compress_utils(False))
-    assert SnappyNative(DECODERS).libraries_used() == ["cramjam"]
+    assert SnappyNative(DECODERS).libraries_used() == []
 
 
 def test_python_decodes_when_no_native_package_can() -> None:
@@ -744,17 +727,19 @@ def test_a_package_that_cannot_be_imported_is_skipped(
     raises ImportError, a broken wheel anything), is skipped and logged, as
     ``LazyOptional.load`` does in core. Only found packages reach the import, so an
     ImportError there never means "not installed"."""
-    (tmp_path / "cramjam.py").write_text(f'raise {error}("broken cramjam")\n')
+    (tmp_path / "compress_utils.py").write_text(
+        f'raise {error}("broken compress_utils")\n'
+    )
     POOL.close_idle()
     try:
         # Children inherit PYTHONPATH when they start: the idle ones are closed
         # before and after.
         monkeypatch.setenv("PYTHONPATH", str(tmp_path))
         monkeypatch.syspath_prepend(str(tmp_path))
-        monkeypatch.delitem(sys.modules, "cramjam", raising=False)
-        _use(monkeypatch, "cramjam")
+        monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
+        _use(monkeypatch, "compress_utils")
         # The parent caches find_spec per process: an earlier test may have found
-        # no cramjam.
+        # no compress_utils.
         monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
         monkeypatch.setattr(native_codec, "_FAILED", {})
         offered: list[tuple[str, ...]] = []
@@ -768,7 +753,7 @@ def test_a_package_that_cannot_be_imported_is_skipped(
 
         monkeypatch.setattr(native_codec, "usable_speedups", spy)
         with caplog.at_level(logging.WARNING, logger="archivey.streams"):
-            for _ in range(2):  # the second open is not offered cramjam
+            for _ in range(2):  # the second open is not offered compress_utils
                 usage = ResourceUsageRecorder()
                 chunks, state = _chunks(isolation, usage=usage)
                 try:
@@ -777,9 +762,9 @@ def test_a_package_that_cannot_be_imported_is_skipped(
                 finally:
                     state.lease.release()
         # Warned here, in both places, once.
-        assert caplog.text.count("broken cramjam") == 1
-        assert [name for name, _ in native_codec._FAILED] == ["cramjam"]
-        assert offered == [("cramjam",), ()]
+        assert caplog.text.count("broken compress_utils") == 1
+        assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
+        assert offered == [("compress_utils",), ()]
     finally:
         monkeypatch.undo()
         POOL.close_idle()
@@ -791,11 +776,11 @@ def test_a_compress_utils_built_without_snappy_is_not_used(
 ) -> None:
     """compress-utils was picked whenever it imported. A build without Snappy refused
     every block, so each was decoded twice and the usage record named the wrong
-    package; cramjam, when installed, was never tried."""
+    package."""
     POOL.close_idle()
     try:
         use_compress_utils_without_lzo_or_snappy(tmp_path, monkeypatch)
-        _hide(monkeypatch, "cramjam", *CRCS)
+        _hide(monkeypatch, *CRCS)
         usage = ResourceUsageRecorder()
         chunks, state = _chunks("NATIVE_DECODERS" if isolated else "NONE", usage=usage)
         assert isinstance(chunks, LocalChunks)
@@ -844,8 +829,8 @@ def test_open_stream_reads_through_the_child(selected: str) -> None:
         assert s.read() == data
 
 
-# cramjam refuses a one- or two-byte literal at the end of a block written with a
-# longer length tag than it needs; Google Snappy and the Python decoder accept it.
+# A one- or two-byte literal at the end of a block, written with a longer length tag than
+# it needs. Google Snappy and the Python decoder accept it; a native package may not.
 _LONG_TAG_LITERALS = {
     bytes.fromhex("01f40000 00"): b"\x00",
     bytes.fromhex("01f000 41"): b"A",

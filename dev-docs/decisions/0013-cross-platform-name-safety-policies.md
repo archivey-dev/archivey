@@ -115,9 +115,9 @@ conflicts rather than open space.
   `EXTRACTION_NAME_SANITIZED` no longer exist. The facts they carried are now fields on
   each `ExtractionResult`: `collided_with` names the already-written destination a member
   collided with (set under the same condition the collision diagnostic fired on), and
-  `presented_name` records the name before a safety rewrite that reached disk. A caller
-  who wants either event to be fatal sets `AbortOn.NAME_COLLISION` or
-  `AbortOn.NAME_SANITIZED`. Decisions 4 and 6 above still describe the behaviour; only
+  `presented_name` records the name before a safety rewrite that reached disk. The
+  switch that made either event fatal (`AbortOn`) was deprecated in 0.6.0 and removed in
+  0.7.0. Decisions 4 and 6 above still describe the behaviour; only
   where it is reported moved.
 
 ## Amendment (2026-10-31): STRICT refuses names other readers take differently

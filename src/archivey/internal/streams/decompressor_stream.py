@@ -637,7 +637,7 @@ class BaseDecoder:
 
 
 # How the decoder is fed. Each feed is the compressed input up to the next multiple of
-# ``_FEED_SLICE`` counted from where the decoder started, and each bounded call asks
+# ``FEED_SLICE`` counted from where the decoder started, and each bounded call asks
 # for what the read asks, at most ``_FEED_OUTPUT`` bytes on a pipe and
 # ``_SEEKABLE_FEED_OUTPUT`` on a source that can seek. CPython's zlib, bz2, lzma and
 # zstd wrappers drop a call's output when the call raises, so a call loses at most what
@@ -647,11 +647,12 @@ class BaseDecoder:
 # size gets every byte before the error, and a call there can be as large as 1 MiB:
 # fewer calls keep a clean ``read(1 MiB)`` within a few percent of one call per read,
 # where 64 KiB calls cost about 10% more (gzip, measured). On a pipe a read can get up
-# to ``_FEED_OUTPUT`` fewer bytes before an error (spec ``compressed-streams``).
+# to ``_FEED_OUTPUT`` fewer bytes before an error (``dev-docs/topics/member-streams.md``
+# §2).
 #
 # 64 KiB of input is also the measured plateau for per-call overhead on ZIP members
 # (``review/archive/2026-07-28-performance/residual-gap.md``).
-_FEED_SLICE = 65536
+FEED_SLICE = 65536
 _FEED_OUTPUT = 65536
 _SEEKABLE_FEED_OUTPUT = 1 << 20
 # Set while a probe opens its codec stream (:func:`probe_streams`).
@@ -1223,7 +1224,7 @@ class DecompressorStream(ReadOnlyIOStream):
         # trailing data on a source that cannot tell() (a seek resets it).
         self._compressed_read = 0
         # Where the current decoder started, in compressed bytes: feeds end at
-        # multiples of ``_FEED_SLICE`` counted from here.
+        # multiples of ``FEED_SLICE`` counted from here.
         self._feed_origin = 0
         # Declared seek demand: without it, skip seek-point tables / index scans, but
         # still allow O(n) seeks from the origin (compressed TAR needs that for random
@@ -2056,7 +2057,7 @@ class DecompressorStream(ReadOnlyIOStream):
         self._spent = KeptError.of(refusal)
 
     def _read_feed_slice(self) -> bytes:
-        """The compressed bytes up to the next ``_FEED_SLICE`` boundary from the
+        """The compressed bytes up to the next ``FEED_SLICE`` boundary from the
         decoder's start, or what the source has now: a short source read is fed as it
         is, since a pipe held open must not wait for bytes nobody asked for
         (:meth:`read_ahead`). The next feed ends at the same boundary.
@@ -2066,7 +2067,7 @@ class DecompressorStream(ReadOnlyIOStream):
         if self._source_due is not None:
             self._inner.seek(self._source_due)
             self._source_due = None
-        want = _FEED_SLICE - (self._compressed_read - self._feed_origin) % _FEED_SLICE
+        want = FEED_SLICE - (self._compressed_read - self._feed_origin) % FEED_SLICE
         try:
             return self._inner.read(want)
         except BaseException as exc:

@@ -3,8 +3,7 @@
 The package root keeps the names most callers need: the entry functions, the reader,
 member, format, policy and report types, and the errors callers catch most. Every other
 public name lives in the submodule that defines it (DR-13). A name that left the root
-in 0.6.0 still works as ``archivey.<name>`` for the 0.6 series, with a
-``DeprecationWarning`` that names the new import (DR-12a); 0.7.0 removes it.
+in 0.6.0 is not served there any more.
 """
 
 from __future__ import annotations
@@ -21,8 +20,7 @@ import archivey
 
 REPO = Path(__file__).resolve().parents[1]
 
-#: The root names the maintainer chose on 2026-11-27, with ``OnProblem``, the
-#: extraction setting that replaces ``on_error``, ``on_blocked`` and ``abort_on``.
+#: The root names the maintainer chose on 2026-11-27, with ``OnProblem``.
 ROOT_NAMES = frozenset(
     {
         "__version__",
@@ -93,8 +91,6 @@ MOVED = {
     "FilterRejectionError": "archivey.exceptions",
     "LinkTargetNotFoundError": "archivey.exceptions",
     "LinkTargetNotFoundReason": "archivey.exceptions",
-    "NameCollisionError": "archivey.exceptions",
-    "NameRewrittenError": "archivey.exceptions",
     "OpenError": "archivey.exceptions",
     "ReadError": "archivey.exceptions",
     "ResourceUnavailableError": "archivey.exceptions",
@@ -103,7 +99,6 @@ MOVED = {
     "sanitize_names": "archivey.paths",
     "MemberPass": "archivey.reader",
     "MemberSelector": "archivey.reader",
-    "AbortOn": "archivey.types",
     "ArchiveInfoExtra": "archivey.types",
     "BackendKindStr": "archivey.types",
     "BackendUse": "archivey.types",
@@ -120,8 +115,6 @@ MOVED = {
     "MemberFilter": "archivey.types",
     "MissingComponent": "archivey.types",
     "NameRewrite": "archivey.types",
-    "OnBlocked": "archivey.types",
-    "OnError": "archivey.types",
     "OptionalLibrary": "archivey.types",
     "OverwritePolicy": "archivey.types",
     "SourceProgress": "archivey.types",
@@ -153,28 +146,8 @@ def test_a_moved_name_is_public_in_its_submodule(name: str) -> None:
     assert name not in archivey.__all__
 
 
-@pytest.mark.parametrize("name", sorted(MOVED))
-def test_a_moved_name_still_works_from_the_root_with_a_warning(name: str) -> None:
-    new_path = f"{MOVED[name]}.{name}"
-    with pytest.warns(DeprecationWarning, match=re.escape(new_path)) as caught:
-        value = getattr(archivey, name)
-    assert value is getattr(importlib.import_module(MOVED[name]), name)
-    # The warning points at the caller's line, not at archivey (DR-12a).
-    assert caught[0].filename == __file__
-
-
-def test_from_import_of_a_moved_name_warns_at_the_import_line() -> None:
-    with pytest.warns(
-        DeprecationWarning, match=r"archivey\.config\.DecoderLimits"
-    ) as caught:
-        from archivey import DecoderLimits  # noqa: F401
-    # A from-import of a package's moved name warns twice (``moved_name``); each
-    # warning points at the import line.
-    assert {w.filename for w in caught} == {__file__}
-
-
 #: Names that left ``archivey.core.__all__`` and stay bound there, with no warning,
-#: because ``archivey.core``'s signatures name them (``core._MOVED_IN_0_6``'s comment).
+#: because ``archivey.core``'s signatures name them.
 CORE_STILL_BOUND = {
     "ArchiveyConfig": "archivey.config",
     "FormatInfo": "archivey.detection",
@@ -223,65 +196,11 @@ def test_a_star_import_binds_only_the_listed_names(module_name: str) -> None:
 
 @pytest.mark.parametrize(
     ("module_name", "name"),
-    [
-        ("archivey", "sanitize_names"),
-        ("archivey", "list_known_formats"),
-        ("archivey", "list_supported_formats"),
-    ],
+    [("archivey", name) for name in sorted(MOVED)]
+    + [("archivey.core", name) for name in sorted(CORE_MOVED)],
 )
-def test_a_reference_pickled_by_0_5_loads_with_a_warning(
-    module_name: str, name: str
-) -> None:
-    """A function reference pickled before 0.6 names the root. It loads through the
-    shim with the warning in 0.6; re-saving it records the new module."""
-    import pickle
-
-    data = f"c{module_name}\n{name}\n.".encode()  # protocol 0, as 0.5 wrote it
-    with pytest.warns(DeprecationWarning):
-        function = pickle.loads(data)
-    assert pickle.loads(pickle.dumps(function)) is function
-    assert f"{function.__module__}.{name}" != f"{module_name}.{name}"
-
-
-@pytest.mark.parametrize("name", sorted(CORE_MOVED))
-def test_a_name_that_left_core_still_works_with_a_warning(name: str) -> None:
-    import archivey.core
-
-    new_path = f"{CORE_MOVED[name]}.{name}"
-    with pytest.warns(DeprecationWarning, match=re.escape(new_path)) as caught:
-        value = getattr(archivey.core, name)
-    assert value is getattr(importlib.import_module(CORE_MOVED[name]), name)
-    assert caught[0].filename == __file__
-    assert name not in archivey.core.__all__
-
-
-@pytest.mark.parametrize(
-    ("module_name", "table"),
-    [("archivey", "_MOVED_IN_0_6"), ("archivey.core", "_MOVED_IN_0_6")],
-)
-def test_a_type_checker_sees_every_moved_name(module_name: str, table: str) -> None:
-    """The ``TYPE_CHECKING`` block imports each moved name from its new module.
-
-    A type checker does not run ``__getattr__``, so without that block it types the
-    old spelling as ``object`` and a typed caller fails at once instead of a release
-    later.
-    """
-    module = importlib.import_module(module_name)
-    assert module.__file__ is not None
-    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-    seen: dict[str, str] = {}
-    for node in tree.body:
-        if (
-            isinstance(node, ast.If)
-            and isinstance(node.test, ast.Name)
-            and node.test.id == "TYPE_CHECKING"
-        ):
-            for stmt in node.body:
-                if isinstance(stmt, ast.ImportFrom) and stmt.module:
-                    for alias in stmt.names:
-                        if alias.asname == alias.name:
-                            seen[alias.name] = stmt.module
-    assert seen == getattr(module, table)
+def test_the_old_spelling_of_a_moved_name_is_gone(module_name: str, name: str) -> None:
+    assert not hasattr(importlib.import_module(module_name), name)
 
 
 def test_a_root_name_does_not_warn() -> None:
@@ -296,7 +215,7 @@ def test_an_unknown_name_is_still_an_attribute_error() -> None:
         archivey.no_such_name  # noqa: B018
 
 
-def test_the_old_spelling_scan_sees_both_shims() -> None:
+def test_the_old_spelling_scan_sees_both_modules() -> None:
     text = (
         "archivey.DecoderLimits\nfrom archivey import (ReadError, open_archive)\n"
         "archivey.core.FormatSupport\nfrom archivey.core import ExtractionLimits\n"
@@ -310,7 +229,7 @@ def test_the_old_spelling_scan_sees_both_shims() -> None:
     ]
 
 
-#: Each shimmed module and the names it still serves under their old spelling.
+#: Each module that names left in 0.6.0, and those names.
 _SHIMS = {"archivey": MOVED, "archivey.core": CORE_MOVED}
 
 
@@ -339,6 +258,7 @@ def test_the_repository_uses_only_the_new_spellings() -> None:
     }
     paths = [
         *(REPO / "src").rglob("*.py"),
+        *(REPO / "packages").rglob("*.py"),
         *(REPO / "tests").rglob("*.py"),
         *(REPO / "scripts").rglob("*.py"),
         *(REPO / "benchmarks").rglob("*.py"),

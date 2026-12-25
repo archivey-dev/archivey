@@ -542,7 +542,7 @@ def test_extracting_a_link_target_that_fails_its_digest_fails_the_link(
 ) -> None:
     path = _write(tmp_path, build_toys(_ENTRIES, crcs={2: 1}))
     with open_archive(path) as reader:
-        report = reader.extract_all(tmp_path / "out", on_error="continue")
+        report = reader.extract_all(tmp_path / "out", on_problem="continue")
     statuses = {r.member.name: r.status for r in report.results}
     assert statuses["link"] is ExtractionStatus.FAILED
     assert statuses["b.bin"] is ExtractionStatus.EXTRACTED
@@ -1344,7 +1344,7 @@ def test_extract_past_a_listing_limit_writes_the_members_before_it(
 ) -> None:
     """The pass registers each member with the limits enforced: the members before the
     one that crosses a limit are written, then ``ResourceLimitError`` is raised, in
-    either access mode (DR-5; the safe-extraction damaged-listing matrix)."""
+    either access mode (DR-5; ``dev-docs/topics/extraction.md``)."""
     data = build_toys(_INCOMPRESSIBLE)
     if mode == "gzip":
         data = _gz(data)
@@ -2872,10 +2872,14 @@ def test_a_listing_stopped_early_records_a_held_report_without_raising(
     unraisable: list[object] = []
     monkeypatch.setattr(sys, "unraisablehook", unraisable.append)
     seen: list[archivey.Diagnostic] = []
-    config = dataclasses.replace(_RAISE_ON_DATES, on_diagnostic=seen.append)
+    config = dataclasses.replace(
+        _RAISE_ON_DATES,
+    )
     fmt = _variant(_ReportsOnLate, ContainerFormat("toys-reports-late"))
     path = _write(tmp_path, build_toys(_ENTRIES))
-    with open_archive(path, format=fmt, config=config, streaming=True) as reader:
+    with open_archive(
+        path, format=fmt, config=config, on_diagnostic=seen.append, streaming=True
+    ) as reader:
         for _member in reader:
             break
         # Nothing closes a walk stopped part-way but the collector, which on PyPy

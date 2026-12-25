@@ -230,7 +230,7 @@ costs only the member being read:
   rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
   `ResourceUnavailableError` too.
 - **`ProcessIsolation.NATIVE_DECODERS`** also isolates zlib, bz2, lzma, zstd, lz4, brotli,
-  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's cramjam, google-crc32c and
+  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
   crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
   Snappy in Python, in your process. Reads take longer. Measured on one Linux machine, a single
   stream took about 1.05 to 1.5 times as long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times

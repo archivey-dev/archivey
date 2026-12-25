@@ -28,9 +28,7 @@ Exception
 │   │   ├── LinkTargetNotFoundError
 │   │   └── SourceChangedError
 │   ├── ExtractionError                 writing a member to disk failed
-│   │   ├── FilterRejectionError
-│   │   ├── NameCollisionError
-│   │   └── NameRewrittenError
+│   │   └── FilterRejectionError
 │   ├── ResourceLimitError              a limit was reached
 │   │   └── ResourceUnavailableError    the machine ran out (memory, descriptors, no child)
 │   ├── UnsupportedFeatureError         valid, but archivey cannot read it

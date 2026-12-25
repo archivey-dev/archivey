@@ -53,6 +53,8 @@ from archivey.formats import (
     collision_key,
     extracted_segments,
 )
+from archivey.internal.block_inflate import inflate_block
+from archivey.internal.detection_workspace import peek_isolation
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -128,7 +130,7 @@ def is_package(peek: Callable[[int], bytes], name: str | None) -> bool:
     )
     stored = peek(header_size + min(toc_stored, _TOC_READ))[header_size:]
     try:
-        xml = zlib.decompressobj().decompress(stored, _TOC_PEEK)
+        xml, _ = inflate_block(peek_isolation(peek), stored, _TOC_PEEK)
     except zlib.error:
         return False
     if _PACKAGE_NAMES.search(xml) is not None:

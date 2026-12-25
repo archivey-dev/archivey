@@ -20,7 +20,7 @@ for it:
 
 - a header flag of a second gzip member (``dev-docs/formats/gzip.md`` §5): ``_damaged``;
 - the seek that decodes at once and the one that decodes at the next read
-  (``compressed-streams`` "A decoder seek decodes at the next read"): ``_same_calls``;
+  (``dev-docs/topics/member-streams.md``, seeks): ``_same_calls``;
 - the checksum given up by a seek that jumps over data (DR-1): ``_same_calls``;
 - truncated or corrupt away from Linux, where rapidgzip is built on another decoder
   (DR-4: the split is best effort): ``_kind``.

@@ -56,7 +56,8 @@ process](security.md#decoders-in-a-child-process)).
 archivey decodes faster and safer, with the same results either way:
 
 - In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
-  compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images.
+  compress (`.Z`), LZO, the compressed methods of LHA and ARJ and LHA's CRC-16, the old ZIP methods
+  Shrink, Reduce, Implode and DCL Implode, ZipCrypto, and LZFSE, LZVN and ADC in macOS disk images.
 - In place of pyppmd: PPMd in 7z and ZIP. pyppmd is C code that has crashed on damaged files, so
   archivey runs it in a child process. The Rust decoder doesn't need one, which about halves the
   time for an archive of many small PPMd members, and it reads PPMd without pyppmd installed.
@@ -66,11 +67,14 @@ archivey decodes faster and safer, with the same results either way:
 - Where no native package is installed for it: Snappy (`.sz`) files. compress-utils and
   google-crc32c, which `[recommended]` adds, are faster still, so archivey uses them first.
 
-archivey uses the package whenever it is installed. It is
-a separate package with its own version, not an extra, and has wheels for CPython 3.11 and later
-and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and ARM64.
-There is no wheel for free-threaded 3.13t, and its source package does not build there: archivey
-runs without it.
+archivey uses the package whenever it is installed. Version 0.1.0 lacks the decoders for PPMd,
+Brotli, Snappy, LHA and ARJ methods, the old ZIP methods and ADC. If you have it, run
+`pip install -U archivey-speedups` to get them.
+
+It is a separate package with its own version, not an extra, and has wheels for CPython 3.11 and
+later and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and
+ARM64. There is no wheel for free-threaded 3.13t, and its source package does not build there:
+archivey runs without it.
 
 ## RAR needs an outside program
 

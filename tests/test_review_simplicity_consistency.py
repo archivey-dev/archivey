@@ -372,7 +372,7 @@ def _names_with_and_without_encoding(path: Path) -> tuple[list[str], list[str]]:
         base = [m.name for m in reader.members()]
     # No backend applies ``encoding=`` to a valid UTF-8 name, ASCII included, so a
     # difference here needs a name whose bytes are not valid UTF-8.
-    with open_archive(path, encoding="cp500") as reader:
+    with open_archive(path, config=ArchiveyConfig(fallback_encoding="cp500")) as reader:
         alt = [m.name for m in reader.members()]
     return base, alt
 
@@ -402,48 +402,12 @@ def _legacy_name_archive(key: str, tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("key", ["zip", "tar"])
-def test_encoding_argument_is_applied(key: str, tmp_path: Path) -> None:
-    """F2 (guardrail): the backends that consume ``encoding=`` still consume it, for a
+def test_fallback_encoding_is_applied(key: str, tmp_path: Path) -> None:
+    """F2 (guardrail): the backends that consume ``fallback_encoding`` still consume it, for a
     name whose bytes are not valid UTF-8 (a valid UTF-8 name, ASCII included, is
-    UTF-8 whatever ``encoding=`` says)."""
+    UTF-8 whatever the fallback says)."""
     base, alt = _names_with_and_without_encoding(_legacy_name_archive(key, tmp_path))
     assert base != alt
-
-
-@pytest.mark.parametrize("key", ["7z", "dir"])
-def test_unusable_encoding_argument_is_recorded(key: str, tmp_path: Path) -> None:
-    """F2 (fixed): the discard is queryable — but the entry point stays permissive.
-
-    The review recommended refusing (the `#225`/P8 rule generalised). The maintainer
-    chose the softer option, and O5 then supplied the principle behind it: `encoding=`
-    is a **resource offered for use if needed**, not an assertion about this archive,
-    and the batch caller who passes one configuration across heterogeneous input should
-    not have it fail on the ISO in the middle.
-
-    The names come out unchanged, but that alone cannot show the argument was
-    discarded: no backend applies ``encoding=`` to a valid UTF-8 name, and these
-    formats cannot portably hold one that is not (7z names are UTF-16). The
-    diagnostic is what tells "discarded" from "applied to nothing".
-    """
-    from archivey.diagnostics import DiagnosticCode
-
-    path = _archive("basic", key, tmp_path)
-    with open_archive(path) as reader:
-        base = [m.name for m in reader.members()]
-    with open_archive(path, encoding="cp500") as reader:
-        assert [m.name for m in reader.members()] == base
-        assert reader.diagnostics.counts[DiagnosticCode.ENCODING_ARGUMENT_UNUSED] == 1
-
-
-@pytest.mark.parametrize("key", ["zip", "tar", "iso"])
-def test_usable_encoding_argument_is_not_recorded(key: str, tmp_path: Path) -> None:
-    """F2 (guardrail): a backend that consumes `encoding=` must stay silent about it."""
-    from archivey.diagnostics import DiagnosticCode
-
-    path = _archive("basic", key, tmp_path)
-    with open_archive(path, encoding="cp500") as reader:
-        reader.members()
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in reader.diagnostics.counts
 
 
 # ---------------------------------------------------------------------------

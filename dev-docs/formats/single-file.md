@@ -36,7 +36,7 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
 | Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). |
-| Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) · `encoding=` (`ENCODING_ARGUMENT_UNUSED`) |
+| Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 
 **Five things a reader might expect and will not find.** `member.size` is `None` for most
 codecs: only xz and lzip (from their index, on a seekable source) and an LZMA Alone header
@@ -447,8 +447,8 @@ attribute. The reason is seekability, not trust: a seekable caller stream's `siz
 reported unchecked, and a pipe has no `SEEK_END` to answer instead. `compressed_size` is
 more than metadata. Extraction has two ratio guards: the per-member one divides by
 `compressed_size`, and the archive-wide one divides by
-`BaseArchiveReader.compressed_source_size`. Both follow this rule (`safe-extraction`,
-"Archive-wide decompression ratio for solid containers"), so a pipe's `size` attribute
+`BaseArchiveReader.compressed_source_size`. Both follow this rule
+([`extraction.md`](../topics/extraction.md) §6), so a pipe's `size` attribute
 reaches neither, and the live ratio applies. A member stream's declared length is
 unchecked too: a ZIP member that holds less than it declares is refused with
 `TruncatedError` only after its payload is decoded, and a TAR member answers a
@@ -535,6 +535,7 @@ Where resume points come from, per codec:
 | LZ4 | On declared seek demand or restart points: every frame after the first, and every block of a legacy (`lz4 -l`) stream, recorded as a forward read reaches it. A frame's own blocks are not points ([`zstd-lz4.md`](zstd-lz4.md) §2.3) |
 | lzop | On declared seek demand or restart points: every block, recorded as a forward read reaches it; nothing indexes the blocks without decoding |
 | Snappy | On declared seek demand or restart points: every data chunk with output, recorded as a forward read reaches it; nothing indexes the chunks without decoding |
+| uuencode, base64 | On declared seek demand or restart points: about every 192 KiB of output, recorded as a forward read reaches it. Skipped characters and short lines put no fixed distance between text and output, so no point can be computed |
 | LZMA Alone, Brotli | None |
 
 **The rewind report.** A backward seek emits `STREAM_REWIND_REDECOMPRESSES`, once per
@@ -551,8 +552,7 @@ target when it is a resume point, or the nearest resume point and how far before
 target it is. For the DEFLATE family and bzip2 it also names `rapidgzip`, and suggests
 installing it only when it is absent.
 
-**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2; the
-deprecated `use_indexed_bzip2` decides bzip2 alone while it is set) is an
+**Accelerators.** `ArchiveyConfig.use_rapidgzip` (gzip, zlib, raw DEFLATE and bzip2) is an
 `AcceleratorMode`. `OFF` never uses `rapidgzip`; `ON` always does, and raises
 `PackageNotInstalledError` without it and `StreamNotSeekableError` on a source that
 cannot seek; `AUTO` uses it only when seeking was declared (`seekable_members=True`,
@@ -626,7 +626,7 @@ ratio guard has a denominator; a path or seekable stream uses its length.
 
 Nothing here is codec-specific. The one member is written under its inferred name through
 the shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). gzip's `FNAME` is
+([`extraction.md`](../topics/extraction.md)). gzip's `FNAME` is
 never used as the output name: it is attacker-chosen bytes, and a caller renaming
 `a.gz` to `b.gz` expects `b`.
 
@@ -723,7 +723,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A backward seek is slow, and the log says so | **format** | Decoding restarts from the start (no resume point before the target), or from a resume point that is still at least 1 MiB behind the previous position (§2.3). Use `stream_members()` or read forward once; for gzip and bzip2, `rapidgzip`; for xz and lzip, smaller blocks or members |
 | A second `open()` of the member of a pipe raises `StreamNotSeekableError` | **format** | The one pass is spent; buffer the source to re-read it |
 | A file that is not the claimed codec fails at `open_archive`, a damaged one only at the read | **archivey** | Open decodes one byte (§2.2) |
-| `password=` or `encoding=` is accepted and has no effect | **archivey** | Shared behaviour for formats without encryption or stored names |
+| `password=` is accepted and has no effect | **archivey** | Shared behaviour for formats without encryption |
 
 ## 6. Decisions
 
@@ -793,7 +793,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 ## 9. References
 
 - Pages and specs:
-  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
+  [`member-streams.md`](../topics/member-streams.md) ·
   [`seeking.md`](../topics/seeking.md) ·
   [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
