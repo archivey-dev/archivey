@@ -232,6 +232,84 @@ def resolve_as_replaced(
     )
 
 
+def resolves_through_itself(path: Path) -> bool:
+    """Whether the way ``path`` is spelled passes through an entry inside the
+    directory it resolves to: ``out/L/..`` where ``out/L`` is a directory or a link to
+    one in ``out``, ``out/L`` where that is a link to ``out``, or a symlink to either.
+    Such a spelling names another directory once that entry is replaced. An entry that
+    does not exist counts too.
+
+    While ``path`` does not exist, a missing folder on the way that will not hold it
+    counts as ``path`` itself, as nothing can tell yet whether it is the same directory
+    (``OUT/a/../../out`` on a case-insensitive volume). So ``new/q/../../out`` can be
+    True now and False once both exist: a caller that creates ``path`` asks first.
+
+    Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
+    """
+    passed: list[str] = []
+    if os.name == "nt":
+        root = os.fspath(_resolve_with_pathlib(path))
+        passed = _names_passed_on_windows(path)
+    else:
+        root = _realpath_posix(os.path.join(os.getcwd(), path), str(path), seen=passed)
+    prefix = os.path.normcase(os.path.join(root, ""))
+    if any(os.path.normcase(name).startswith(prefix) for name in passed):
+        return True
+    # One directory can have two spellings that no text rule sees as one: ``OUT`` and
+    # ``out`` on a case-insensitive volume, or a bind mount. So it is asked by identity.
+    folders: set[str] = set()
+    for name in passed:
+        folder = os.path.dirname(name)
+        while folder not in folders:  # each folder once, however deep the path is
+            folders.add(folder)
+            folder = os.path.dirname(folder)
+    identity = _directory_identity(root)
+    if identity is not None:
+        return any(_directory_identity(folder) == identity for folder in folders)
+    # The directory is still to be created, so nothing can tell yet whether another
+    # missing folder on the way is the same one (``OUT/a/../../out``). It counts as the
+    # same, unless it is a folder that will hold the directory.
+    return any(
+        not prefix.startswith(os.path.normcase(os.path.join(folder, "")))
+        and _directory_identity(folder) is None
+        for folder in folders
+    )
+
+
+def _directory_identity(path: str) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the directory at ``path``, or ``None`` where it cannot be
+    read or the filesystem has no inode numbers."""
+    try:
+        st = os.stat(long_path(path))
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _names_passed_on_windows(path: Path) -> list[str]:
+    """Each entry that resolving ``path`` passes through, those inside a link's target
+    included, with the directory that holds it resolved. A ``name/..`` is dropped by
+    text first, from a target too, as Windows does. ``path`` is known to resolve."""
+    passed: dict[str, None] = {}
+    follow = [os.path.abspath(path)]
+    while follow:
+        spelled = Path(follow.pop())
+        for name in (spelled, *spelled.parents):
+            if not name.name:
+                continue
+            folder = _resolve_with_pathlib(name.parent)
+            entry = os.path.join(folder, name.name)
+            if entry in passed:
+                continue
+            passed[entry] = None
+            try:
+                target = plain(os.readlink(long_path(entry)))
+            except (OSError, ValueError):
+                continue  # not a link, or missing
+            follow.append(os.path.abspath(os.path.join(folder, target)))
+    return list(passed)
+
+
 def _realpath_posix(
     path: str,
     asked: str,
@@ -239,13 +317,15 @@ def _realpath_posix(
     start: str = "",
     replaced: Callable[[str, os.stat_result], bool] | None = None,
     replacement: str = "",
+    seen: list[str] | None = None,
 ) -> str:
     """``os.path.realpath(path)`` that raises instead of guessing (see
     :func:`resolve_or_raise_on_loop`). ``path`` is absolute; ``asked`` is the path
     the caller passed, for the error. With ``start``, an absolute path already
     resolved, ``path`` is relative to it and the walk begins there. With
     ``replaced``, a name it accepts is a symlink to ``replacement``
-    (:func:`resolve_as_replaced`)."""
+    (:func:`resolve_as_replaced`). ``seen`` gets each name the walk looks at, missing
+    ones included."""
     rest = path.split("/")[::-1]
     resolved = start.rstrip("/")
     follows = 0
@@ -257,6 +337,8 @@ def _realpath_posix(
             resolved = resolved[: resolved.rfind("/")]
             continue
         candidate = f"{resolved}/{name}"
+        if seen is not None:
+            seen.append(candidate)
         try:
             # Every filesystem call under the destination goes through ``long_path``
             # (identity on POSIX; ``test_filesystem_calls_take_the_long_path_form``

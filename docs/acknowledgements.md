@@ -63,6 +63,10 @@ Archivey itself needs no third-party package. Optional packages add formats and 
 [Install](install.md) says which extra brings in which:
 
 - **[pyppmd](https://github.com/miurahr/pyppmd):** PPMd compression in 7z and ZIP.
+- **[brotli-decompressor](https://github.com/dropbox/rust-brotli-decompressor):** the Brotli
+  decoder inside archivey-speedups, a Rust port of Google's.
+- **[ppmd-rust](https://github.com/hasenbanck/ppmd-rust):** the PPMd decoder inside
+  archivey-speedups, a Rust port of 7-Zip's.
 - **[inflate64](https://github.com/miurahr/inflate64):** Deflate64 in ZIP and 7z.
 - **[brotli](https://github.com/google/brotli), [lz4](https://github.com/python-lz4/python-lz4) and
   [backports.zstd](https://github.com/Rogdham/backports.zstd):** Brotli, LZ4 and Zstandard, as
@@ -91,12 +95,16 @@ Unarchiver](https://theunarchiver.com/)'s `unar`. [Install](install.md) says whi
 
 Tests compare what archivey reads with py7zr, rarfile, `zipfile` and `tarfile`, field by field, and
 can also read [libarchive](https://github.com/libarchive/libarchive)'s own test archives through
-[libarchive-c](https://github.com/Changaco/python-libarchive-c). Two outside collections check
-archivey against other readers. The tests read them when they are given a copy:
+[libarchive-c](https://github.com/Changaco/python-libarchive-c). Three outside projects
+supply more archives. The tests read them when they are given a copy, or for ZipDiff the ZIPs it
+builds:
 
 - **[tar-minefield](https://github.com/haampie/tar-minefield)** (Harmen Stoppels): crafted TAR
   archives, each with the tree an extractor should write, and what GNU tar and Astral's tar-codec
   write from them.
+- **[ZipDiff](https://github.com/ouuan/ZipDiff)** (Yufan You and others): a tool that writes ZIP
+  archives which readers take differently, from a USENIX Security 2025 paper. The test checks that
+  archivey's results stay the same.
 - **[Apache Commons Compress](https://github.com/apache/commons-compress)'s test archives:** about
   410 files in many formats, read by archivey and by Commons Compress.
 

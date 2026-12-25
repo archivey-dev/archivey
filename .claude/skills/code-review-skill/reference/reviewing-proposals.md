@@ -1,6 +1,6 @@
 # Reviewing OpenSpec proposals & design docs (not code)
 
-> Two readers. A **proposal, delta spec or `design.md`** uses the whole file, in its order.
+> Two readers. A **proposal or `design.md`** uses the whole file, in its order.
 > A **contract-moving code PR** uses only the values & contracts check below — that is
 > [`code-pr.md`](code-pr.md) pass 2, step 2 — plus the naming rule in the proposal-shape
 > list when it adds a public type or config field; a code PR reads its code cold under
@@ -11,7 +11,7 @@
 > posting are [`SKILL.md`](../SKILL.md).
 
 `code-pr.md`'s **code-first** ordering is for **actual code / PR reviews**. When the
-artifact under review is an OpenSpec **proposal**, delta spec, or `design.md` — not a diff
+artifact under review is an OpenSpec **proposal** or `design.md` — not a diff
 — there is no "resulting tree" to read cold. Review it against the project's **values and
 contracts** instead. (This same check is pass-2 step 2 for code reviews — see `code-pr.md`;
 for a proposal it is the *whole* review.)
@@ -46,25 +46,26 @@ Run every proposal — and every contract-moving code change — past these:
 ### Proposal-shape checks
 
 - [ ] **Scope right-sized (§Coding and contract checks):** does this actually need a
-  spec/change, or is it a bugfix/refactor that moves no contract?
-- [ ] **Scenarios are falsifiable:** WHEN/THEN reads as testable behavior, not aspiration
-  — a reviewer could write the conformance assertion.
+  change folder, or is it a bugfix/refactor that moves no contract?
+- [ ] **Rules That Change is complete and falsifiable:** each rule names its handbook
+  page or user doc and reads as testable behaviour, not aspiration — a reviewer could
+  write the assertion.
 - [ ] **Cross-format parity considered:** the parity hot spots in §No surprises are
   addressed where the change spans backends.
 - [ ] **Error / edge / hostile paths specified**, not just the happy path (§Testing,
   §Domain checklist).
 - [ ] **Rationale present:** `design.md` records alternatives considered and the *why*,
-  per the library schema — not just the *what* (stub OK for trivial deltas).
+  per the plan schema — not just the *what* (stub OK for trivial changes).
 - [ ] **A revision that shortened or moved text kept its guards** (`code-pr.md` §Text
   that shrinks or moves keeps its guards).
-- [ ] **Docs move together:** if the contract moves, the matching `openspec/specs/` and
-  user/decision docs move in the same change (§Coding and contract checks).
-- [ ] **Pause-and-ask** on conflicts with existing specs / docs / VISION — surface, don't
+- [ ] **Docs move together:** if the contract moves, the tasks include the handbook
+  page, the user docs and the tests (§Coding and contract checks).
+- [ ] **Pause-and-ask** on conflicts with the handbook / docs / VISION — surface, don't
   silently reconcile (§Coding and contract checks).
 - [ ] **Names of public types are settled here, not after implementation.** If a proposal
   introduces a public class, protocol or config field, the name is a reviewable item at
-  *this* stage — raise it now. Once the type is implemented, a rename is a spec and
-  archive sweep rather than a one-line edit, so after implementation a rename needs a
+  *this* stage — raise it now. Once the type is implemented, a rename is a sweep over
+  pages and code rather than a one-line edit, so after implementation a rename needs a
   reason beyond taste and is the maintainer's call. (`FullCountStream` cost two rounds on
   #333 for exactly this reason, and the maintainer's note there was "we should have
   caught this while reviewing the spec".)
@@ -94,5 +95,5 @@ never a silent assumption baked into the review. Detail for whoever revises the 
 goes in block 2.
 
 Rank the same way (`SKILL.md` §2 and §5): a proposal that undercuts a load-bearing VISION
-claim (§What you are reviewing) is 🔴; a decision gap or thin scenario is 🟡; wording nits
+claim (§What you are reviewing) is 🔴; a decision gap or a vague rule is 🟡; wording nits
 are 🟢. Emit the same three-block output shape (`SKILL.md` §3).

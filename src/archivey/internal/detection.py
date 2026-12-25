@@ -7,7 +7,7 @@ Detection is **magic-first** (an exact magic-byte match at the expected offset โ
 ``CERTAIN``) with an extension fallback (``GUESS``). The magic and extension tables are
 not hand-maintained here: each registered backend declares its ``MAGIC`` / ``EXTENSIONS``
 as data and the detector aggregates them, so a new format becomes detectable by
-registering its backend (see ``format-detection`` and ``backend-registry``).
+registering its backend (see ``format-detection``).
 
 Detection never consumes bytes from the source: paths keep one detection handle; a
 seekable stream is restored to its **starting position** (the archive is taken to begin
@@ -385,13 +385,13 @@ def _match_trailer(
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     """Whether ``fmt`` is a plugin's: its container or its stream is one.
 
-    Not for a container that a package reads and archivey's own table knows
-    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
-    data, so they count whatever the policy says of the package: the file is recognised
-    and then refused."""
-    return is_plugin_name(fmt.stream) or (
-        is_plugin_name(fmt.container)
-        and get_registry().hinted_package(fmt.container) is None
+    Not for a name whose package archivey's own table knows
+    (``format_table.HINTED_FORMATS``, and ``CodecEntry.package`` for a stream). Its
+    signatures and extensions are archivey's data, so they count whatever the policy
+    says of the package: the file is recognised and then refused."""
+    return any(
+        is_plugin_name(name) and get_registry().hinted_package(name) is None
+        for name in (fmt.container, fmt.stream)
     )
 
 
@@ -1510,7 +1510,7 @@ def _account_sfx_scan(
         workspace.record_skip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
 
 
-#: The PE tail probe's reads (``detection-cost``, the *tail allowance*): the end-record
+#: The PE tail probe's reads (``dev-docs/topics/detection.md`` ยง4.1): the end-record
 #: search span, as long as the ZIP reader's, and the fixed parts of the two records
 #: that confirm it. Literals that mirror ``zip.parser.EOCD_SEARCH_WINDOW`` and
 #: ``zip.parser.TAIL_CONFIRM_READS``, since detection imports that module only when
@@ -2102,12 +2102,14 @@ def _detect_format_body(
                 workspace,
             )
 
-        raise _undetected_error(
+        error = _undetected_error(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
             off_names=candidates.off_names,
         )
+        error.unavailable_tiers = workspace.skips
+        raise error
 
 
 @dataclass(frozen=True)

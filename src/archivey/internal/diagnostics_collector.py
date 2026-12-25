@@ -48,8 +48,9 @@ from archivey.diagnostics import (
 from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal import logs
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import CallerStop
+from archivey.internal.caller_stop import CallerStop, without_stop_iteration
 from archivey.internal.streams.callers_source import mark_diagnostic_delivery
+from archivey.internal.streams.kept_errors import unraised
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
@@ -836,16 +837,12 @@ class DiagnosticCollector:
             # A settled log kept no diagnostic; this one is recorded nowhere.
             replayed = _new_diagnostic(code, message, context)
         if emit_log.raised is not None and at in emit_log.raised:
-            again = emit_log.raised[at]
-            # Raising an object adds the frames it passes to its traceback; clear it,
-            # or each repeat makes the stored exception's longer. A replay re-runs the
-            # work up to this emit, so the current path is where this raise happens,
-            # and ``emit`` never regains control after the recording raise to capture
-            # its traceback. (``ArchiveStreamImpl._raise_verdict`` raises a copy caused
-            # by the first raise instead, because it short-circuits without reaching
-            # the damage again.)
-            again.__traceback__ = None
-            state.raise_or_hold(again)
+            # A copy (``_record_raise``). A replay re-runs the work up to this emit, so
+            # the current path is where this raise happens, and it needs no cause that
+            # shows the first one. (``ArchiveStreamImpl._raise_verdict`` raises a copy
+            # caused by the first raise instead, because it short-circuits without
+            # reaching the damage again.)
+            state.raise_or_hold(unraised(emit_log.raised[at]))
         return replayed
 
     def _count_and_retain(
@@ -934,6 +931,9 @@ class DiagnosticCollector:
         except Exception as exc:  # noqa: BLE001 - carried, raised below
             # The caller's own stop: carried past every recovery to the public call
             # (``caller_stop``, S79-C15).
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame
+            # alive.
+            exc = without_stop_iteration(exc)
             mark_diagnostic_delivery(exc)
             stop = CallerStop(exc)
         else:
@@ -958,9 +958,10 @@ class DiagnosticCollector:
         readable; escalation is control flow for a caller who explicitly asked to be
         stopped, and a guard that disarms after firing once is not a guard.
 
-        This is the rule for **every** once-per-stream code (see ``diagnostics``), not a
-        per-code exception. The dedup bookkeeping stays with the emitter, which is what
-        knows the scope; this collector only knows the policy.
+        This is the rule for **every** once-per-stream code (see
+        ``dev-docs/topics/diagnostics.md``), not a per-code exception. The dedup
+        bookkeeping stays with the emitter, which is what knows the scope; this
+        collector only knows the policy.
 
         Nothing is counted, retained, logged or called back, so a caller reading
         ``reader.diagnostics`` sees exactly the one record the first occurrence left. The
@@ -1012,13 +1013,16 @@ def _escalation(
 def _record_raise(
     replay: _Replay | None, logged_at: int | None, raised: BaseException | None
 ) -> None:
-    """Record ``raised`` at index ``logged_at`` of the replay log, for a replay to
-    raise at the same emit."""
+    """Record ``raised``, before it is raised, at index ``logged_at`` of the replay
+    log, for a replay to raise at the same emit.
+
+    A copy: the log outlives the call, and the raised instance's traceback would hold
+    the caller's frames, with every member stream they dropped."""
     if raised is None or replay is None or logged_at is None:
         return
     if replay.log.raised is None:
         replay.log.raised = {}
-    replay.log.raised[logged_at] = raised
+    replay.log.raised[logged_at] = unraised(raised)
 
 
 def _attach_diagnostic(member: ArchiveMember, diagnostic: Diagnostic) -> None:

@@ -16,7 +16,7 @@ one member at open and decodes it through ``open_codec_stream``, like a member o
 any other archive.
 
 The backend is codec-agnostic; adding a standalone codec is "add codec + enum +
-detection" — no new backend class (see ``format-single-file-compressors``). Basic
+detection" — no new backend class (see ``dev-docs/formats/single-file.md``). Basic
 ZST/LZ4 read is already here; remaining seekable-index / accelerator work for those
 codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native frame index").
 """
@@ -206,7 +206,8 @@ def _infer_member_name(archive_name: str | None) -> str:
     a one-word suffix in ``_SUFFIX_REPLACEMENTS`` is swapped (``a.tgz`` gives
     ``a.tar``), and any other name gets ``.uncompressed`` appended. With no usable
     source name (a pipe, a nameless stream) the member is called ``data``. The full
-    table, edge cases included, is in the ``format-single-file-compressors`` spec.
+    table, edge cases included, is in ``dev-docs/formats/single-file.md``, Member name
+    rules.
     """
     return infer_member_name_from_archive(
         archive_name,
@@ -400,6 +401,9 @@ class SingleFileReader(BaseArchiveReader):
         anything (``StreamCodec.check_accelerator``), so rapidgzip absent or no child
         process possible fails at open. ``AUTO`` is left to the read, which resolves it
         against the config the registry prepares.
+
+        The probe reaches the end of an empty stream, and does not report the bytes
+        after it: the member read does.
         """
         held: bytes | None = None
         if not self._seekable:
@@ -441,6 +445,7 @@ class SingleFileReader(BaseArchiveReader):
                 self._open_codec_parts(
                     attribute_member=False,
                     accelerated=False,
+                    report_trailing_data=False,
                     held=None if held is None else io.BytesIO(held),
                     watched=True,
                 )
@@ -795,6 +800,7 @@ class SingleFileReader(BaseArchiveReader):
         attribute_member: bool = True,
         accelerated: bool = True,
         held: BinaryIO | None = None,
+        report_trailing_data: bool = True,
         watched: bool = False,
     ) -> MemberStreamParts:
         """Open a fresh decompression stream over the source, as the member's parts.
@@ -812,6 +818,8 @@ class SingleFileReader(BaseArchiveReader):
         read where the first segment ends. ``held`` replaces the source with a copy of
         the bytes the source still holds, for the open-time probe of a non-seekable
         source.
+        ``report_trailing_data=False`` leaves the data after the stream to the member's
+        own reads to report, for the probe, which can reach the end of an empty stream.
         """
         member_name = self._member.name if attribute_member else None
         watch = (
@@ -854,6 +862,8 @@ class SingleFileReader(BaseArchiveReader):
                 stamp(exc)
                 raise
             config = without_accelerators(config)
+        if not report_trailing_data:
+            config = replace(config, report_trailing_data=False)
         if self._seek_index is not None:
             config = replace(config, seek_index=self._seek_index)
         raw = open_codec_stream(

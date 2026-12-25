@@ -15,21 +15,25 @@ states the behaviour and links the row.
 | Access cost | `DIRECT` |
 | Stream capability | `SEEKABLE`; `FORWARD_ONLY` from a pipe |
 | Core dependencies | None — ZIP reads on a zero-dependency install |
-| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
+| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`; archivey-speedups first when installed), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
 | Contract | Everything except how names and comments are decoded, and an archive with no end record: [Guarantees](#guarantees) below. Those two: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
-codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+codecs is shared with 7z or TAR. See [`packaging.md`](../topics/packaging.md).
+
+How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
+[`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
 
 ## Guarantees
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
 keeping. The contract is these rows, and the numbered rules they link to by name:
-[Password rules](#password-rules), [Directory rules](#directory-rules), [Data end
-rules](#data-end-rules), [Size rules](#size-rules) and [Pipe rules](#pipe-rules). Two
-topics are not in the tables yet: how names and comments are decoded, and an archive
-with no end record. The [`format-zip`](../../openspec/specs/format-zip/spec.md) spec has
+[Password rules](#password-rules), [Directory rules](#directory-rules), [End record
+rules](#end-record-rules), [Data end rules](#data-end-rules), [Size
+rules](#size-rules) and [Pipe rules](#pipe-rules). Three topics are not in the tables
+yet: how names and comments are decoded, an archive with no end record, and salvage
+mode. The [`format-zip`](../../openspec/specs/format-zip/spec.md) spec has
 them. Rows also promised in the public docs (`docs/opening.md` §"Members with the same
 name", and the `DiagnosticCode` and `ARCHIVE_INTEGRITY_CODES` reference;
 `docs/formats.md`, ZIP; `docs/errors-and-diagnostics.md` on encrypted members) change
@@ -119,7 +123,8 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 | A member whose local header offset points past the file's end, before its start, or at a header that the file's end cuts, lists. Opening it raises `CorruptionError`, never `TruncatedError`. When the archive lost its first bytes, the message says how many seem to be missing | The directory comes after every local header, so the offset is wrong; the file is not cut. The other members read (DR-2) |
 | When bytes were lost from the middle of the archive, or added there, a file read and a pipe write the same members: those after the change, and those before it that [Directory rules](#directory-rules) 5 and 6 find at their stored offset. A file or link found that way reports `MEMBER_LOCAL_HEADER_DIFFERS` (`field="offset"`) at its first open, which `STRICT` refuses | The members on both sides of the change are whole. The report says that the archive is not as it was written (DR-3) |
 | An entry count in the end record that differs from the entries in the directory, or an archive comment length that runs past the file's end, is reported as `ARCHIVE_EOF_MARKER_MISSING` after the last member. The archive lists and reads, and `STRICT` refuses it. A count in a classic record is compared modulo 65 536 | unzip and 7-Zip also read every member and then complain (DR-6). Old versions of 7-Zip stored only the low 16 bits of a larger count, and those archives are whole |
-| The end record is the last end-record signature in the searched tail, also when that signature is inside the archive comment: the archive then lists as empty, with `EMPTY_ARCHIVE` | To be changed (maintainer, 2026-12-23; PR #2278 makes the change): a comment must not hide the members. Until then the row says what archivey does |
+| A comment that holds an end record does not hide the members: an end record inside the comment is not the archive's. When two records can both be read, the one not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`, which `STRICT` refuses. The [End record rules](#end-record-rules) say how the record is found, and name two shapes that are not detected | Info-ZIP `unzip` and `zipfile` take the last one, and see an empty archive or another one (DR-3) |
+| A digital signature record (`PK\x05\x05`) between the directory and the end record is passed over. It is not checked | It belongs to the format (APPNOTE 4.3.13), and no member is behind it |
 | The archive ends where its end record's comment ends. A non-zero byte after that is reported once, as `ARCHIVE_TRAILING_DATA` with the byte's offset past the end, and `STRICT` refuses it. Zeros there, and any bytes inside the declared comment, are silent. The certificate of a signed Windows program is not data after the archive | The shared rule of DR-3 |
 | Bytes after the archive, however many, do not stop it from opening. When they hide the end record from the search in the file's tail, a file read walks the local headers to it, decoding nothing and counting each one against `max_members` | A tail costs a warning, not the archive. The walk is bounded as a listing is (DR-9) |
 | When the ZIP64 end record cannot be used and the classic one is complete, every read uses the classic one and reports `ARCHIVE_EOF_MARKER_MISSING` ([Directory rules](#directory-rules) 7). Otherwise every read gives the members that the local headers hold and then raises | The classic record holds the same facts when none of its fields defers to the ZIP64 one, so nothing is guessed |
@@ -183,8 +188,8 @@ open, by the scan TAR, 7z, RAR and ISO share (`internal/trailing_scan.py`); a pi
 them at the end of the pass. A signed PE self-extractor's certificate table is not
 reported ([`7z.md`](7z.md) §6): with a payload end, from detection or, under a forced
 `format=ZIP`, read by `open_archive` from the same headers, the search and the scan stop
-before the table. Nor is anything after the end of a PE program resource that holds the
-archive ([`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §7). A tail
+before the table. Nor is the rest of a PE program that holds the archive as a resource
+([`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §7). A tail
 longer than the search window hides the end record from the search; the reader then
 walks the local headers from the start (the pipe's walk, seeking over sized members and
 scanning bit-3 ones for their descriptor, decoding nothing) and steps over the directory
@@ -401,6 +406,34 @@ numbered rule is a promise.
    offset is corrected the same way. An offset that fails this stays as stored, and its
    member fails as it would without the rule.
 
+#### End record rules
+
+These rules are part of the guarantee about a comment that holds an end record: each
+numbered rule is a promise, outside the two shapes named after them.
+
+1. The end record is the last one in the last 65 558 bytes of the file, unless that one
+   lies in the comment that an earlier end record declares and the earlier one names a
+   directory. Then the earlier one is the archive's, also when its comment runs past the
+   end of the file.
+2. An end record that lies inside the archive that a later one names is in a member's
+   data, and does not win over the later one.
+3. Where the bytes do not show whether a record is in a comment, or is the archive's own
+   and the earlier one is in a member's data, the end record is found from the members.
+4. When both records can be read, one `ARCHIVE_STRUCTURE_INCONSISTENT` is reported
+   (`structure="end_record"`, `offset` where the one not used is). So it is when the
+   later one names no directory but its own comment ends where the file does. A file
+   read also reports a record in a member's data whose comment would hold the record
+   taken. Text in a comment that only has the signature is not reported.
+5. The search spends at most 32 reads on checking earlier records. Past that, the end
+   record is found from the members, at most 32 records of its comment are checked, and
+   a comment that holds more is reported.
+
+Two shapes are not detected today, and are read with no report. They are limits, not
+promises ([§5](#5-sharp-edges)): an archive inside the comment that ends where the
+file does and whose offsets count from the start of the file; and, when the archive's
+own record is damaged, a crafted record in a member's data, or an archive inside the
+comment.
+
 #### How the walk applies the directory rules
 
 The local headers past the damage are walked once, as for a ZIP with no end record. The
@@ -409,7 +442,13 @@ that points at no local header bounds nothing, and one over a real header the wa
 stepped over (inside another member's stated data) still bounds its neighbours, so two
 entries over it stay an overlap. When the archive also lost or gained bytes, an entry
 whose local header is at its stored offset counts there, for the bound and for what the
-walk has already listed, so no member is listed twice.
+walk has already listed, so no member is listed twice. A bit-3 member with no descriptor
+that fits its data gets rule 3's `CorruptionError` too. A pipe reports
+`UnsupportedFeatureError` there, as a file could be read by its directory; here no
+directory the reader can use gives the size either. The last member the walk added may
+end where the walk saw the members end, past the start the end record gives a directory
+that lost its first bytes. An entry of the directory never may, as it can point inside
+another member's data.
 
 Stdlib cuts a damaged field at the directory's end and lists it: one member named
 `a.txtPK\x01\x02…`, the swallowed members gone, and only the entry-count warning.
@@ -592,7 +631,7 @@ took nothing from in `extra["zip.extra_fields"]`.
 | `is_encrypted` | general-purpose bit 0, or method 99: a WinZip AES member is encrypted even when a writer left bit 0 clear, and opening it asks for a password either way, so listing and opening share one predicate | — |
 | `hashes["crc32"]` | CDH CRC (the local header's or data descriptor's on a listing from local headers; `_crc_is_digest` says which members carry one), as four big-endian bytes — present for AE-1 (and verified on read); omitted for AE-2, where the format zeroes the field and the HMAC is the integrity signal | WinZip AE-2 members |
 | `comment` | CDH member comment. APPNOTE puts it under the name's bit 11, so it decodes as the name would: UTF-8 when flagged over a valid UTF-8 name; unflagged, or flagged over a name that is not UTF-8, the same sniff as an unflagged name (UTF-8 if valid, else `fallback_encoding`, else cp437), with no diagnostic; a byte the codec leaves undefined survives as a lone surrogate. Before the sniff, an Info-ZIP Unicode Comment field (`0x6375`) gives the comment by the Unicode Path field's rules (above): version 1 with the CRC-32 of the stored comment, read as 7-Zip reads it (Info-ZIP `unzip` 6.00 prints the header bytes instead); a malformed one is dropped with `MEMBER_HEADER_RECORD_SKIPPED` (`record="unicode_comment"`). The field is read only when bit 11 is clear, as for a name, so a flag the name refutes leaves it unread, as in 7-Zip 23.01. When the field gives the comment, the header's comment bytes are not kept: unlike a name, a comment is never looked up, so there is no `alternate_raw_name` counterpart, and 7-Zip shows only the field's text too. `ArchiveInfo.comment` (the end record's, which has no flag) decodes as an unflagged one | The entry stores none, which is the common case |
-| `create_system` | CDH "version made by", high byte | Never — an unrecognised value maps to `CreateSystem.UNKNOWN` rather than to nothing |
+| `create_system` | CDH "version made by", high byte. 11 is `WINDOWS_NTFS`, as `10` is: APPNOTE gives 11 to MVS, but Info-ZIP's `zip` on Windows stamps it for NTFS and `unzip` reads it so | Never — an unrecognised value maps to `CreateSystem.UNKNOWN` rather than to nothing |
 | `extra` | `zip.compress_type`, plus `zip.aes_vendor_version` / `zip.aes_strength` / `zip.aes_actual_method` on AE members, plus `is_reparse_point` from the attribute bit and `is_junction` when a stored reparse buffer says so (§2.2.1) | — |
 | `extra["zip.extra_fields"]` | The CDH extra fields archivey took no value from, as `{tag: data}`: unknown tags (a vendor's field, the `jar` tool's empty `0xcafe`) and known ones that gave nothing (malformed, a Unicode Path field about another name, a `0x5855` under a `0x5455`). The first of several fields with one tag; a tag any copy of which gave a value is left out, and so are the structural ZIP64, WinZip AES and Strong Encryption fields. Charged to `max_metadata_bytes` at 72 bytes per field plus its data (an empty field retains about 70 bytes). A pipe pass sets it when it reaches the directory | Every field gave a value, or there are none: the usual case |
 
@@ -745,34 +784,26 @@ Current 7-Zip accepts a count modulo 65 536 too, with a "16-bit overflow" note
 (`ZipIn.cpp`). Info-ZIP unzip warns or errors on each finding and 7-Zip says "Headers
 Error", after testing every member.
 
-**An end record inside the comment is the comment's.** The search takes the last
-signature in the tail, unless it lies inside the comment of an earlier end record that
-names a directory: that earlier record is then the archive's, as in 7-Zip. A comment
-that runs past the end of the file holds what is there of it. Info-ZIP unzip and stdlib
-take the last one, so a comment holding 22 bytes of an empty end record hides every
-member from them. When both records can be read, the file has two readings, and the one
-not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT` (`structure="end_record"`), so
-`STRICT` refuses. A signature in a comment's text that names no directory is not
-reported, unless its own comment ends exactly at the end of the file. The archive's own
-record can be damaged too, and then a record in a member's data covers it as the
-archive's record covers one in its comment. So the search decides only what the bytes
-show: a covered record is in a comment when an archive starts where it says, or, when it
-names no directory, when the covering record's archive starts at byte 0. Otherwise the
-end record is found from the members, as below, which reads every member's header. An
-archive behind a stub whose comment holds the signature opens that way. 0xFFFF in a disk
-or count field with no ZIP64 record is taken as it is, in this check as in the read. The
-search goes back from the last signature, one covering record at a time, and never takes
-a record inside the span of the archive it holds: that one is in a member's data. If the
-comment it declares would hold the record taken, it is reported all the same, since a
-span is only what a record claims and one in a comment can claim to reach back over the
-archive's own record. A stored ZIP is silent, because its record's comment ends inside
-the member. A read from a pipe is past the members when it looks, so it reports only
-records in the comment. A ZIP64 locator with no ZIP64 record right before it or where it
-points claims no span. Checking a record against the directory it names can cost a read,
-so the search spends at most 32 (`_MAX_RECORD_CHECK_READS`). Past that, which only a
-crafted comment or stub reaches, the end record is found by going over the members and
-the directory from the front, as when a long tail hides it. At most 32 records of its
-comment are then checked, and a comment that holds more is reported.
+**An end record inside the comment is the comment's** ([End record
+rules](#end-record-rules)), as in 7-Zip. Info-ZIP unzip and stdlib take the last one, so
+a comment holding 22 bytes of an empty end record hides every member from them. The
+archive's own record can be damaged too, and then a record in a member's data covers it
+as the archive's record covers one in its comment. The bytes show that a covered record
+is in a comment when an archive starts where it says, or, when it names no directory,
+when the covering record's archive starts at byte 0. Going from the members instead
+reads every member's header; an archive behind a stub whose comment holds the signature
+opens that way.
+
+The first undetected shape is the price of the cheap open: a record that ends the file
+and describes an archive that fills it is taken without reading the window, and most
+files are one, so an open costs one small read. Rule 4 reports the record in a member's
+data because the span of an archive is only what its record claims, and one in a comment
+can claim to reach back over the archive's own record. A stored ZIP is silent, because
+its record's comment ends inside the member. A read from a pipe is past the members when
+it looks, so it reports only records in the comment. 0xFFFF in a disk or count field
+with no ZIP64 record is taken as it is, in this check as in the read. A ZIP64 locator
+with no ZIP64 record right before it or where it points claims no span. Only a crafted
+comment or stub reaches the bound of rule 5 (`_MAX_RECORD_CHECK_READS`).
 
 **A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
 length and the data) between the directory's headers and the end records. The
@@ -787,7 +818,8 @@ where the directory would start. The signature is not checked.
 
 These rules are part of the guarantees about reading from a pipe: each numbered rule is
 a promise. They hold for `pipe=True` with any source. What holds for every format read
-so is in `archive-reading` and `access-mode-and-cost`.
+so is in `archive-reading` and
+[`topics/access-modes.md`](../topics/access-modes.md#guarantees).
 
 1. `stream_members()` gives each member with what its local header has: no `mode`, host,
    owner or `comment`, and a type of `FILE` or `DIRECTORY` from the name. Before the
@@ -868,8 +900,8 @@ passed by the same scan on its stored bytes. The scan starts at the bytes the wa
 of what the decode read (`_CODEC_RETAIN`, 4 MiB) and counts the ones before them into
 the size it matches, so the descriptor is found unless the decode read more than that
 past the data's end; then the scan runs to the end of the stream and the pass ends with
-its error. A bit-3 PPMd member is fed to pyppmd in pieces, in a child process unless
-`process_isolation` is `NONE`. Several
+its error. Where pyppmd decodes, a bit-3 PPMd member is fed to it in pieces, in a child
+process unless `process_isolation` is `NONE`. Several
 password candidates are confirmed on the first 1 MiB, kept and replayed (§2.3).
 
 **What the pass yields, and what changes at the end.** Each member is yielded with what
@@ -1099,8 +1131,8 @@ rule is a promise.
 3. An LZMA member without an end marker, and a PPMd, Shrink, Reduce or Implode member,
    end at their declared size. For LZMA and PPMd, a size that is less than the data
    holds raises `CorruptionError`, not `TruncatedError`. For the other three it raises
-   `TruncatedError`. One zero byte after LZMA data of this kind is allowed. A PPMd
-   member must have its end mark.
+   `TruncatedError`. One zero byte after LZMA data of this kind is allowed, and one more
+   coded zero after Implode data. A PPMd member must have its end mark.
 4. The result is the same with an accelerator and without. The one exception is a
    Deflate member with a second stream that holds the last point of `rapidgzip`'s index,
    whose size and CRC-32 cover both: `rapidgzip` reads it as both.
@@ -1171,21 +1203,42 @@ code just read, which stays the parent of the next entry (7-Zip's "orphan"), and
 table that fills with no clear is refused, as both tools refuse it; where the two differ
 (an unknown control code, a code that names a free slot) the decoder refuses as 7-Zip
 does, and `unshrink` would leave it to the CRC-32. An Implode copy from before the start
-of the output reads zeros, as both read it. The test-only encoders in
-`tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
-Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
-makes no output, so no limit sees it: the decoder keeps a child count per slot and the
-set of leaves, and a clear costs the slots it frees, not a walk over the table.
-Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to 256
-bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not a
-walk up its parents; only a slot added under a free parent (an orphan) and the slots
-below it walk, since that parent slot can be taken over. That and an inline bit loop
-made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on text, about
-half the unix-compress decoder's speed). The caps bound the memory: a full 13-bit table
-of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked), where flat
-strings would hold about 32 MiB. `unshrink_reference` in `tests/zip_legacy_build.py`
-walks every code and scans the table at each clear; the tests check the decoder against
-it on mutated streams with long links, clears and orphans.
+of the output reads zeros, as both read it. PKZIP 1.01 and 1.02 counted match lengths
+from the window flag (3 bytes with the 8 KiB window, else 2) where APPNOTE and every
+later writer use the literal-tree flag, so a member of theirs with only one of the two
+flags set reads wrong by the APPNOTE rule. Three of the 13 members of PKZIP 1.01's own
+archive (`pkz101.exe`) are like that, and 7-Zip 23.01 and later PKUNZIPs refuse them. A
+local header has the same version fields for both rules, so the decoder tells them apart
+by the data: a member of up to 8 MiB (or a quarter of `max_decoder_memory`) with only
+one flag set is held until its input ends and decoded by the early rule. Unless that
+rule alone ends exactly at the declared size with all the input used, the ordinary
+decoder gets it (`EarlyImplodeDecompressor`). Of
+about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
+flag set, all by the APPNOTE rule, so few members pay for it.
+
+One of those archives, `DSKUTL11.ZIP` (`PC/UNIX` on the garbo CD, at
+`http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991
+whose entries say Unix, version 0.7. It coded one more literal, a zero, after the last
+byte of all 17 members. In 11 of them that takes one or two whole bytes more, which
+`unzip` warns of and 7-Zip refuses. They are read as the member's end when they hold
+that zero literal and nothing after it, since nothing can hide in them. Any other byte
+left over is refused as in every method (DR-3). The CRC-32 of all 17 matches.
+
+The test-only encoders in `tests/zip_legacy_build.py` make the fixtures, checked with
+`unzip` and 7-Zip 26.05; Commons Compress's five PKZIP archives match it in the corpus
+test. A partial clear makes no output, so no limit sees it: the decoder keeps a child
+count per slot and the set of leaves, and a clear costs the slots it frees, not a walk
+over the table. Shrink stores each slot's string as unix-compress's LZW decoder does
+(flat up to 256 bytes, then links with 128-byte tails, its `_expand`), so a code is one
+lookup, not a walk up its parents; only a slot added under a free parent (an orphan) and
+the slots below it walk, since that parent slot can be taken over. That and an inline
+bit loop made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on
+text, about half the unix-compress decoder's speed). The caps bound the memory: a full
+13-bit table of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked),
+where flat strings would hold about 32 MiB. `unshrink_reference` in
+`tests/zip_legacy_build.py` walks every code and scans the table at each clear; the
+tests check the decoder against it on mutated streams with long links, clears and
+orphans.
 
 Reduce (methods 2 to 5, PKZIP 0.9x) has no end marker either, so it is ended and
 refused from a pipe the same way. Its decoder follows APPNOTE 5.2 and Info-ZIP
@@ -1816,6 +1869,7 @@ not move.
 | `max_members` refused at open from the declared count, charged by the walk when the count lies |
 | The parser against stdlib on every fixture, ZIP64, stubs, disk fields |
 | A member's input ends with its stream: LZMA without an end marker and PPMd with junk or a declared size short of their data, DEFLATE and bzip2 with junk or a second stream, accelerators off and on, are `CorruptionError`; one zero byte after marker-less LZMA reads; a Zstd member reads every frame |
+| Bytes after an Implode member's data are refused, except one more zero literal, wherever the input is split |
 | AE-1/AE-2, wrong password, tampered ciphertext |
 | Bytes after the codec's end inside a member (zero, zeros, junk) raise for DEFLATE, Deflate64, BZip2, PPMd (in process and in a child) and Zstd, also under the accelerators (for DEFLATE on a seek to the end too); `7z t` fails on the same members |
 | A Zstd member's second frame reads as content and a skippable frame as nothing, and a seekable-format table gives its seek points; the shared framed decoder refuses a second stream where the codec is one stream |

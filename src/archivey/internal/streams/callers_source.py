@@ -32,8 +32,9 @@ _FROM_CALLBACK = "_archivey_raised_by_on_source_read"
 
 
 def from_source_callback(exc: BaseException) -> bool:
-    """Whether ``exc`` was raised by ``on_source_read``, or by ``on_diagnostic`` or a
-    log handler while a diagnostic was delivered (:func:`mark_diagnostic_delivery`).
+    """Whether ``exc`` was raised by ``on_source_read``, by the password provider, or by
+    ``on_diagnostic`` or a log handler while a diagnostic was delivered
+    (:func:`mark_diagnostic_delivery`).
 
     Such an exception is also marked as the caller's own (:func:`from_callers_source`),
     so the codec translators leave it alone. This second mark is for the boundaries
@@ -45,7 +46,8 @@ def from_source_callback(exc: BaseException) -> bool:
 
 
 def mark_source_callback(exc: BaseException) -> None:
-    """Mark ``exc`` as raised by ``on_source_read`` (see :func:`from_source_callback`)."""
+    """Mark ``exc`` as raised by ``on_source_read`` or the password provider (see
+    :func:`from_source_callback`)."""
     mark_callers_source(exc)
     set_mark(exc, _FROM_CALLBACK)
 

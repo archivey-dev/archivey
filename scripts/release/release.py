@@ -9,11 +9,11 @@ else is here. A release is four commands, run from a clean, up-to-date ``main``:
    public API at the tag with ``HEAD`` (``scripts/checks/api_surface.py``) and lists the
    merged pull requests labelled ``needs-minor``. Write the entry under
    ``## [Unreleased]`` in a normal PR, or as the first commit of step 2.
-2. ``start X.Y.Z`` sets the version in both pyproject files (and the ``archivey-cli``
-   pin), refreshes ``uv.lock``, moves the ``[Unreleased]`` text under a dated
-   ``[X.Y.Z]`` heading with its compare links, commits on ``release/vX.Y.Z``, pushes,
-   opens the release pull request and starts the TestPyPI dry run and the
-   ``RELEASE_GATE_WORKFLOWS`` on that branch.
+2. ``start X.Y.Z`` sets the version in the pyproject file of each package the release
+   publishes (and in what they require of each other), refreshes ``uv.lock``, moves the
+   ``[Unreleased]`` text under a dated ``[X.Y.Z]`` heading with its compare links,
+   commits on ``release/vX.Y.Z``, pushes, opens the release pull request and starts the
+   TestPyPI dry run and the ``RELEASE_GATE_WORKFLOWS`` on that branch.
 3. After the release pull request merges: ``tag X.Y.Z`` checks that each release gate
    passed on the pull request's last commit, then creates the GitHub release
    ``vX.Y.Z`` on that pull request's merge commit, with the CHANGELOG section as its
@@ -43,6 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ROOT_PYPROJECT = ROOT / "pyproject.toml"
+FORMATS_PYPROJECT = ROOT / "packages" / "archivey-package-formats" / "pyproject.toml"
 CLI_PYPROJECT = ROOT / "packages" / "archivey-cli" / "pyproject.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 REPO_URL = "https://github.com/archivey-dev/archivey"
@@ -56,7 +57,11 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+((a|b|rc)\d+)?(\.dev\d+)?$")
 _FINAL_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 _PRE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)(?:a|b|rc)\d+$")
 _PROJECT_VERSION_RE = re.compile(r'^(version = ")([^"]+)(")$', re.MULTILINE)
-_PIN_RE = re.compile(r'("archivey\[recommended\]==)([^"]+)(")')
+#: The requirements between the packages released together: the CLI's on archivey, and
+#: archivey's extras and the format packages on each other.
+_PIN_RE = re.compile(
+    r'("archivey(?:\[recommended\]==|(?:-package-formats)?~=))([^"]+)(")'
+)
 _UNRELEASED_RE = re.compile(r"^## \[Unreleased\][^\n]*\n", re.MULTILINE)
 _HEADING_RE = re.compile(r"^## \[", re.MULTILINE)
 _TRAILER_RE = re.compile(r"^(<!--|\[[^\]]+\]: )", re.MULTILINE)
@@ -109,7 +114,7 @@ def check_version(version: str) -> str:
 
 
 def project_version(pyproject_text: str) -> str:
-    """The first ``version = "..."`` line, which is ``[project].version`` in both files."""
+    """The first ``version = "..."`` line, which is ``[project].version`` in each file."""
     match = _PROJECT_VERSION_RE.search(pyproject_text)
     if match is None:
         raise ReleaseError("no version line in pyproject.toml")
@@ -117,7 +122,8 @@ def project_version(pyproject_text: str) -> str:
 
 
 def set_project_version(pyproject_text: str, version: str) -> str:
-    """Replace ``[project].version``, and the ``archivey[recommended]==`` pin if present."""
+    """Replace ``[project].version``, and the version in each requirement on another
+    package of the release (:data:`_PIN_RE`)."""
     text, count = _PROJECT_VERSION_RE.subn(
         rf"\g<1>{version}\g<3>", pyproject_text, count=1
     )
@@ -379,11 +385,20 @@ def _require_clean_main() -> None:
         raise ReleaseError("main is not at origin/main; run `git pull --ff-only` first")
 
 
+def _pyprojects() -> tuple[Path, ...]:
+    """The pyproject.toml of each package a release publishes."""
+    return (ROOT_PYPROJECT, FORMATS_PYPROJECT, CLI_PYPROJECT)
+
+
+def _names(paths: tuple[Path, ...]) -> list[str]:
+    return [path.relative_to(ROOT).as_posix() for path in paths]
+
+
 def _versioned_pyprojects(version: str) -> dict[Path, str]:
-    """Both pyproject.toml files with ``version`` set, computed before anything is written."""
+    """The pyproject.toml files with ``version`` set, computed before anything is written."""
     return {
         path: set_project_version(path.read_text(encoding="utf-8"), version)
-        for path in (ROOT_PYPROJECT, CLI_PYPROJECT)
+        for path in _pyprojects()
     }
 
 
@@ -571,12 +586,12 @@ def cmd_start(args: argparse.Namespace) -> None:
     runner.run("git", "switch", "-c", branch)
     _write_versions(runner, pyprojects)
     runner.write(CHANGELOG, changelog)
-    runner.run("git", "add", "pyproject.toml", "packages/archivey-cli/pyproject.toml")
+    runner.run("git", "add", *_names(_pyprojects()))
     runner.run("git", "add", "uv.lock", "CHANGELOG.md")
-    runner.run("git", "commit", "-m", f"Release {version}")
+    runner.run("git", "commit", "-m", f"[release] {version}")
     runner.run("git", "push", "-u", "origin", branch)
     body = (
-        f"Sets the version to {version} in both packages and dates the CHANGELOG entry.\n\n"
+        f"Sets the version to {version} in every package and dates the CHANGELOG entry.\n\n"
         "Started by `scripts/release/release.py start`. The TestPyPI dry run and the release"
         " gates (`RELEASE_GATE_WORKFLOWS` in the script) run on this branch. Merge when"
         " they and CI are green. After merge: `scripts/release/release.py tag"
@@ -584,7 +599,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     )
     runner.run(
         "gh", "pr", "create", "--base", "main", "--head", branch,
-        "--title", f"Release {version}", "--body", body,
+        "--title", f"[release] {version}", "--body", body,
     )  # fmt: skip
     if not args.no_testpypi:
         runner.run(
@@ -610,7 +625,7 @@ def cmd_tag(args: argparse.Namespace) -> None:
     runner = Runner(args.dry_run)
     if not args.dry_run:
         _require_clean_main()
-    for path in (ROOT_PYPROJECT, CLI_PYPROJECT):
+    for path in _pyprojects():
         current = project_version(path.read_text(encoding="utf-8"))
         if current != version:
             raise ReleaseError(
@@ -644,18 +659,12 @@ def cmd_finish(args: argparse.Namespace) -> None:
     branch = f"release/v{dev}"
     runner.run("git", "switch", "-c", branch)
     _write_versions(runner, pyprojects)
-    runner.run(
-        "git",
-        "add",
-        "pyproject.toml",
-        "packages/archivey-cli/pyproject.toml",
-        "uv.lock",
-    )
-    runner.run("git", "commit", "-m", f"Start {dev} after the {current} release")
+    runner.run("git", "add", *_names(_pyprojects()), "uv.lock")
+    runner.run("git", "commit", "-m", f"[release] Start {dev} after {current}")
     runner.run("git", "push", "-u", "origin", branch)
     runner.run(
         "gh", "pr", "create", "--base", "main", "--head", branch,
-        "--title", f"Start {dev}",
+        "--title", f"[release] Start {dev} after {current}",
         "--body", f"Moves main past the {current} release, so installs from main show a"
         " .dev version.\n",
     )  # fmt: skip

@@ -34,6 +34,7 @@ from archivey import (
 from archivey.format_policy import excluded_method_refusal
 from archivey.internal.streams.codecs import lzma_codec, xz_decoder, zip_legacy_codec
 from archivey.types import CompressionAlgorithm, CompressionMethod
+from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_legacy_build import (
     LegacyEntry,
@@ -403,11 +404,23 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
 @pytest.mark.parametrize(
     ("fixture", "method"),
     [
-        ("rpm/payload-gzip.rpm", A.DEFLATE),
-        ("rpm/payload-bzip2.rpm", A.BZIP2),
-        ("rpm/payload-lzma.rpm", A.LZMA),
-        ("rpm/payload-xz.rpm", A.XZ),
-        ("rpm/payload-xz.rpm", A.LZMA2),
+        pytest.param(
+            "rpm/payload-gzip.rpm",
+            A.DEFLATE,
+            marks=requires("archivey_package_formats"),
+        ),
+        pytest.param(
+            "rpm/payload-bzip2.rpm", A.BZIP2, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "rpm/payload-lzma.rpm", A.LZMA, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "rpm/payload-xz.rpm", A.XZ, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "rpm/payload-xz.rpm", A.LZMA2, marks=requires("archivey_package_formats")
+        ),
         ("squashfs/gzip.sqfs", A.DEFLATE),
         ("squashfs/lz4.sqfs", A.LZ4),
         ("squashfs/xz.sqfs", A.XZ),

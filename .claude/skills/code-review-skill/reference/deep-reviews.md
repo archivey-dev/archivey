@@ -17,8 +17,8 @@ A commissioned deep review inherits
    section.
 4. **Evidence** — `file:line`, concrete triggering input/state, runnable repro when
    practical.
-5. **Pause and ask** — spec/design conflicts go to `QUESTIONS.md`, not silent fixes
-   (including “the spec is wrong; here’s the better contract”).
+5. **Pause and ask** — contract/design conflicts go to `QUESTIONS.md`, not silent fixes
+   (including “the guarantee is wrong; here’s a better one”).
 6. **Don’t re-litigate settled ground** — check the archived reviews' `SUMMARY.md`
    files for already-closed findings before spending budget.
 7. **Archive lifecycle** — only move a review to `review/archive/` when every

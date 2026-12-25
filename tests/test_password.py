@@ -19,7 +19,11 @@ import pytest
 import archivey
 from archivey import open_archive
 from archivey.config import PasswordRequest
-from archivey.exceptions import ArchiveyUsageError, EncryptionError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    EncryptionError,
+)
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import (
@@ -28,7 +32,13 @@ from archivey.internal.password import (
 )
 from archivey.internal.password_confirm import attempt_with_confirm
 from archivey.internal.plugin_passwords import SavedWinner, resolve_request
-from archivey.types import ArchiveMember, MemberType, PasswordConfirmVerdict
+from archivey.reader import ArchiveReader
+from archivey.types import (
+    ArchiveMember,
+    MemberType,
+    PasswordConfirmVerdict,
+)
+from tests.caller_stop_util import raises_carried
 from tests.conftest import requires, requires_binary
 
 
@@ -95,10 +105,10 @@ def test_password_candidates_provider_encryption_error_propagates_unchanged() ->
         raise provider_error
 
     candidates = _PasswordCandidates.from_input(provider)
-    with pytest.raises(EncryptionError) as caught:
+    with raises_carried(EncryptionError) as caught:
         candidates.attempt(None, lambda _password: b"unused")
 
-    assert caught.value is provider_error
+    assert caught.value.error is provider_error
 
 
 def test_password_candidates_provider_reuses_known_good() -> None:
@@ -1071,3 +1081,71 @@ def test_a_provider_asked_below_listing_finalization_keeps_the_listing_reserved(
         assert isinstance(seen["own"], ArchiveyUsageError)
         assert seen["other_waited"] is True
         assert seen["other"] == members
+
+
+class _Cancelled(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        EOFError("stdin closed"),
+        EncryptionError("cancelled"),
+        CorruptionError("the keyring is damaged"),
+        _Cancelled("ctrl-d"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+@pytest.mark.parametrize("ask", ["pass", "verify", "list", "extract", "read"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "zip",
+        pytest.param("7z", marks=requires("cryptography")),
+        pytest.param("rar", marks=requires("cryptography")),
+    ],
+)
+def test_what_a_provider_raises_ends_the_call_as_itself(
+    tmp_path: Path, kind: str, ask: str, error: Exception
+) -> None:
+    """``input()`` and ``getpass()`` raise ``EOFError`` at Ctrl-D, which a decoder
+    raises for a cut stream too. The provider's exception says nothing about the
+    archive: no call takes it for damage or for one member's failure, and the next
+    call asks the provider again."""
+    path, password = _encrypted_symlink_archive(tmp_path, kind)
+    calls = 0
+
+    def provider(request: PasswordRequest) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise error
+        return password
+
+    def run(reader: ArchiveReader) -> None:
+        if ask == "pass":
+            # Closed here: PyPy collects a pass that an error left later, and the
+            # pass keeps the reader busy until then.
+            with reader.stream_members() as members:
+                for _, stream in members:
+                    if stream is not None:
+                        stream.read()
+        elif ask == "verify":
+            reader.verify_all()
+        elif ask == "list":
+            reader.members()
+        elif ask == "extract":
+            reader.extract_all(tmp_path / "out", on_problem="continue")
+        else:
+            reader.open("a.txt" if kind == "7z" else "link")
+
+    with open_archive(path, password=provider) as reader:
+        with pytest.raises(type(error)) as caught:
+            run(reader)
+        assert caught.value is error
+        assert calls == 1
+        assert all(
+            m.link_target for m in reader.members() if m.type is MemberType.SYMLINK
+        )
+        assert calls == 2

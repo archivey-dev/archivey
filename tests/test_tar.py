@@ -55,7 +55,9 @@ from tests.corruption_util import (
 )
 from tests.extract_util import open_and_extract
 from tests.streams_util import (
+    FAILED_ONCE,
     FactSizedReadRecorder,
+    FailsOnce,
     NonSeekableBytesIO,
     ReadSizeRecorder,
 )
@@ -220,7 +222,7 @@ def plain_tar(tmp_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Cost / format properties (access-mode-and-cost for TAR)
+# Cost / format properties (topics/access-modes.md for TAR)
 # ---------------------------------------------------------------------------
 
 
@@ -1484,7 +1486,7 @@ def test_padded_tar_eof_no_false_positive(caplog: pytest.LogCaptureFixture) -> N
 
 
 # ---------------------------------------------------------------------------
-# Corrupt / truncated input (per-format slice of testing-contract).
+# Corrupt / truncated input (per-format slice of topics/testing.md).
 # ---------------------------------------------------------------------------
 
 
@@ -2616,7 +2618,7 @@ def test_old_style_directory_with_data_before_lone_zero_block_lists(
 
 def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
     # A genuine OSError (missing file) is not archive corruption: it must propagate
-    # unchanged, not be reclassified as CorruptionError (error-handling spec).
+    # unchanged, not be reclassified as CorruptionError (topics/errors.md).
     missing = tmp_path / "does-not-exist.tar"
     with pytest.raises(FileNotFoundError):
         open_archive(missing, format=ArchiveFormat.TAR)
@@ -4781,7 +4783,8 @@ def test_a_rewind_in_a_compressed_tar_logs_at_info(
     """Opening an earlier member of a ``.tar.gz`` decodes the stream again from the
     start. ``STREAM_REWIND_REDECOMPRESSES`` reports it as a diagnostic, and its log
     record is INFO, not WARNING: it describes the caller's access pattern, not the
-    archive (``logging`` spec). The record carries the code and the occurrence id."""
+    archive (``dev-docs/topics/logging.md``). The record carries the code and the
+    occurrence id."""
     rng = random.Random(0)
     size = REWIND_REDECODE_WARN_BYTES + 1024
     path = tmp_path / "a.tar.gz"
@@ -4970,3 +4973,53 @@ def test_a_pax_framed_link_span_cut_short_is_truncated(streaming: bool) -> None:
         pytest.raises(TruncatedError),
     ):
         list(ar.stream_members())
+
+
+def _stored_member_tar(data: bytes) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo("member.bin")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_streaming_read_that_raised_keeps_the_bytes_buffered_before_it(
+    pipe: bool,
+) -> None:
+    """The walk reads ahead in a buffer. When a member read takes the buffered bytes
+    and the source raises on the rest, the retry starts with those bytes: TAR has no
+    checksum to notice that they are gone."""
+    data = random.Random(82).randbytes(60_000)
+    source = FailsOnce(_stored_member_tar(data), seekable=not pipe)
+    source.arm(at=512 + 40_000)
+    mode = {"pipe": True} if pipe else {"streaming": True}
+    with open_archive(source, **mode) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            got = stream.read(25_000)
+            with pytest.raises(OSError, match=FAILED_ONCE):
+                stream.read(20_000)
+            assert stream.tell() == len(got) == 25_000
+            got += stream.read(20_000)
+            assert got == data[:45_000]
+
+
+@pytest.mark.parametrize("suffix", ["", ".gz"])
+def test_a_whole_read_in_a_pass_that_raised_starts_over(suffix: str) -> None:
+    """The walk's buffer answers the first part of ``read()``, then the source raises:
+    the first part was never returned, so the retry returns it."""
+    data = random.Random(83).randbytes(600_000)
+    blob = _stored_member_tar(data)
+    if suffix:
+        blob = gzip.compress(blob, mtime=0)
+    source = FailsOnce(blob)
+    with open_archive(source) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            source.arm(at=400_000)
+            with pytest.raises(OSError, match=FAILED_ONCE):
+                stream.read()
+            assert stream.tell() == 0
+            assert stream.read() == data

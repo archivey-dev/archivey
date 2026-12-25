@@ -3,9 +3,8 @@
 Most single-file formats record no size. The member's ``size`` is ``None`` until a
 read from the start to the end that skips no byte, which the decoder finishes cleanly;
 that read sets it to the bytes it returned. ``member_state_final`` reads ``False``
-until then (spec ``format-single-file-compressors``, "Report member size with codec
-caveats"; ``archive-data-model``, "ArchiveMember says whether its fields can still
-change").
+until then (``dev-docs/formats/single-file.md``, Size rules; ``archive-data-model``,
+"ArchiveMember says whether its fields can still change").
 """
 
 from __future__ import annotations

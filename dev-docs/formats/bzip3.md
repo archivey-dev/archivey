@@ -19,12 +19,29 @@ codecs, the one-member reader, the seek table and the truncation contract, is on
 | Digests | None listed. Each block's CRC-32 is checked as it decodes |
 | Metadata | None beyond the shared fields |
 | Truncation | `TruncatedError` for a cut inside the header or a block; a cut between blocks reads short with no error |
+| Contract | [Guarantees](#guarantees) below |
 | Refuses | A block size outside 65 KiB to 511 MiB, block sizes out of range, a forged literal block, a block shorter than its own header (§2), as `CorruptionError`; a block size whose decoder is over `DecoderLimits.max_decoder_memory`, as `ResourceLimitError` |
 
 **Three things a reader might expect and will not find.** The extra does not install on macOS,
 PyPy or Python 3.15 (§3). A `.bz3` cut exactly between two blocks is a valid shorter file:
 the format has no end mark and no whole-file checksum. And bytes appended after the last block
 are not reported as trailing data: they are read as one more block and fail.
+
+## Guarantees
+
+What callers may rely on for bzip3, as the smallest statement of each rule, with why it
+is worth keeping. The contract is these rows, and those for every single file on
+[`single-file.md`](single-file.md#guarantees). The rest of this page describes how
+archivey behaves today and may change. The tests in §6 explore each row's cases.
+
+| Guarantee | Why |
+| --- | --- |
+| No size the file declares reaches libbzip3 unchecked. A block size outside 65 KiB to 511 MiB, a block's compressed or decoded size outside what that block size allows, a literal block over 64 bytes or that declares another size than its own, and a block shorter than its own header raise `CorruptionError` before the library sees the block. A block that decodes to another size than it declares raises `CorruptionError` too | libbzip3 and its Python binding trust these sizes, and a wrong one can read or write outside their buffers (§4) |
+| The memory libbzip3 needs for the file's block size is checked against `DecoderLimits.max_decoder_memory` before the decoder is built, and `ResourceLimitError` is raised over it | A block size of 511 MiB in a tiny file must not decide how much memory is taken (DR-9) |
+| libbzip3 runs in a child process unless `process_isolation` is `NONE` | A crash in the library must not take the caller's process down |
+| A file cut inside its header or a block raises `TruncatedError`. A file cut between two blocks reads short with no error | The first is certain damage. The format has no end mark, so nothing can show the second, and callers should know it |
+| Bytes after the last block, another `.bz3` file included, are read as one more block and raise `CorruptionError`; they are not reported as trailing data | With no end mark they cannot be told from a damaged block. `bzip3 -d` refuses them too |
+| Detection reads no more than 1 MiB of a first block and builds no decoder for blocks over 16 MiB. A `.tar.bz3` past either opens as a bare `.bz3`, and `format=ArchiveFormat(TAR, BZIP3)` lists its TAR | Finding out what a file is must stay cheap, and the caller who knows can say so |
 
 ## 1. Shape
 

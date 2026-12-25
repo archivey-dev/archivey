@@ -35,7 +35,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.diagnostics import DiagnosticCode, SalvageScanContext
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.config import without_accelerators
 from archivey.internal.logs import backends as logger
 from archivey.internal.salvage import noting_search_limit
@@ -46,6 +50,7 @@ from archivey.internal.streams.codecs.segmented import engine_of
 from archivey.internal.streams.codecs.segments import (
     SegmentCodec,
     StreamSegment,
+    later_unit_damage,
     open_segment,
 )
 from archivey.internal.streams.kept_errors import KeptError, unraised
@@ -76,6 +81,8 @@ class _SegmentEnd:
     error: KeptError | None = None
     bit: int | None = None
     size: int | None = None
+    # The bytes the failed unit handed out.
+    output: int = 0
 
 
 def _copy(kept: KeptError) -> ArchiveyError:
@@ -113,10 +120,12 @@ class _DecodeWatch:
         ):
             return
         bit = engine.damaged_unit_bit()
+        offset = engine.damaged_unit_offset()
         self.damage = _SegmentEnd(
             KeptError.of(exc),
             None if bit is None else self._base + bit,
-            engine.damaged_unit_offset(),
+            offset,
+            0 if offset is None else max(0, engine.tell() - offset),
         )
 
     def end(self) -> _SegmentEnd | None:
@@ -202,6 +211,7 @@ class SegmentMembers:
                 number=2,
                 config=self._listing_config,
                 failed_decoded=None,
+                failed_output=0,
             )
         self._lost_searched = state.searched_bytes - before
         if segment is None:
@@ -263,6 +273,7 @@ class SegmentMembers:
                 failed_decoded=(
                     None if start is None or end.size is None else start + end.size
                 ),
+                failed_output=end.output,
             )
             if segment is None:
                 break
@@ -320,6 +331,17 @@ class SegmentMembers:
                 stamp(exc)
                 watch.note(exc)
                 return watch.end() or _SegmentEnd(KeptError.of(exc))
+            except UnsupportedFeatureError as exc:
+                if from_source_callback(exc):
+                    raise
+                if segment is None:
+                    # Reading the member raises it; the listing is what it is without
+                    # salvage, which never decodes this far.
+                    return _SegmentEnd()
+                damage = later_unit_damage(exc)
+                stamp(damage)
+                watch.note(damage)
+                return watch.end() or _SegmentEnd(KeptError.of(damage))
         return _SegmentEnd(size=size)
 
     def _member(

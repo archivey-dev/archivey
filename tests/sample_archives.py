@@ -4,8 +4,8 @@ Each :class:`CorpusEntry` describes an archive's contents *independently of any
 format*: the members with their expected properties, plus which formats the entry is
 built in. The conformance sweep (``test_corpus_sweep.py``) parametrizes over
 (entry × format) and asserts the open/list/extract contract for every implemented
-backend — the cross-format regression net (see ``testing-contract``: corpus
-conformance sweep).
+backend — the cross-format regression net (see ``topics/testing.md``: Corpus
+sweep).
 
 The shapes are ported from the DEV declarative corpus (``archivey-dev``
 ``tests/archivey/sample_archives.py`` @ 730275b7a755f8b5b8d08d3d4d9b267b5bdadb0d),
@@ -431,7 +431,8 @@ CORPUS: tuple[CorpusEntry, ...] = (
     # so unlike the encrypted-ZIP rows this one needs no external binary.
     CorpusEntry("encrypted-header", _ENC_SINGLE, ("7z",), encrypt_header=True),
     # Single-file compressors: exactly one member whose name is inferred from the
-    # archive filename (see format-single-file-compressors); gz-meta stores FNAME+mtime.
+    # archive filename (see dev-docs/formats/single-file.md); gz-meta stores
+    # FNAME+mtime.
     CorpusEntry("single-file", (F("payload.txt", _SINGLE_CONTENT),), _SINGLE_FILE),
     CorpusEntry(
         "single-file-meta", (F("stored_name.txt", _SINGLE_CONTENT),), ("gz-meta",)

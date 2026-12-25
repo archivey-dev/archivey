@@ -14,7 +14,7 @@ machinery lives elsewhere:
 | `streaming` legality × method table, cost receipts | `access-mode-and-cost` |
 | Diagnostic values, retention budget, watermarks | `diagnostics` |
 | Detection → reader diagnostic handoff | `format-detection` |
-| `MemberStreams.CONCURRENT`, ownership, free-threaded opens | `reader-concurrency` |
+| `MemberStreams.CONCURRENT`, ownership, free-threaded opens | `dev-docs/topics/concurrency.md` |
 | Extraction filters / bomb limits | `safe-extraction` |
 
 ## Requirements
@@ -131,7 +131,7 @@ Handoff mechanics (one shared collector/budget, no copy/re-seed): see
 - `concurrent_operations=True` — random-access operations may overlap: any number of
   member streams may be open simultaneously, and lookup calls may run from several
   threads. A pass (`stream_members()`, `extract_all()`, `verify_all()`) still has the
-  reader to itself in both modes (full contract: `reader-concurrency`)
+  reader to itself in both modes (full contract: `dev-docs/topics/concurrency.md`)
 - `seekable_members=True` — every member stream from random `open()` is seekable;
   `stream_members()` yields stay forward-only (below)
 
@@ -236,7 +236,8 @@ logical `ArchiveReader`:
 
 - **Single path in a volume set** (e.g. `name.7z.001`, `name.exe.001`,
   `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…,
-  `name.arj` + `name.a01`… (`dev-docs/formats/arj.md`, Volume rules), or
+  `name.arj` + `name.a01`… (`dev-docs/formats/arj.md`, Volume rules), the
+  cabinets a CAB header names (`dev-docs/formats/cab.md`, Set rules), or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
   padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`, `x.tar.part2`
@@ -324,13 +325,13 @@ headers (in a list with no `M` header and no label anywhere it SHALL raise
 tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
 `UnsupportedFeatureError`. Any other list of two or more sources that are not named
 parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
-ARJ), and any other detected format SHALL raise `UnsupportedFeatureError`, since nothing says
-the sources are one file. RAR parses self-describing volumes in order and stitches
-boundary-spanning members. Incomplete/out-of-order sets SHALL raise
+ARJ, CAB), and any other detected format SHALL raise `UnsupportedFeatureError`, since
+nothing says the sources are one file. RAR parses self-describing volumes in order and
+stitches boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
-presented as complete. A RAR set with volumes missing (first, middle or last) lists
-the members the volumes present hold and then raises `TruncatedError`, the channel a
-cut file uses (`format-rar`).
+presented as complete. A RAR set with volumes missing (first, middle or last) lists the
+members the volumes present hold and then raises `TruncatedError`, the channel a cut
+file uses (RAR's handbook page, "Missing volume rules").
 
 An explicitly passed sequence gets no discovery, so it SHALL be required to name the
 parts of one archive, and a sequence mixing two sets SHALL raise
@@ -510,8 +511,8 @@ via `error` and those methods still raise.
 
 `members_report_if_available()` SHALL give the same answer before a pass and at any
 point during it: the report published when the pass started, or `None`. Inside a pass
-it reads nothing and takes no token (`reader-concurrency`, "A pass has the reader to
-itself"). After a pass that reached its end it returns the full report: every member
+it reads nothing and takes no token (`dev-docs/topics/concurrency.md`,
+"Passes"). After a pass that reached its end it returns the full report: every member
 (`error is None`), or, on a damaged archive, the members before the damage with the
 `error`. After a pass left part-way (a `break`) it returns what it returned before the
 pass: the full report on a format with an upfront index, `None` on one without (TAR, a
@@ -654,7 +655,7 @@ Crossing any guard SHALL raise `ResourceLimitError` naming the knob and
 limit. Format-local parser bounds (e.g. 7z header-size checks) MAY still raise
 at parse/open for nonsensical or hostile headers and are complementary, not a
 substitute. ZIP, 7z, RAR and ISO apply `listing_limits.max_members` at parse
-(`format-zip`, `format-7z`, `format-rar`, `format-iso`); `None` disables that
+(`format-zip`, 7z's handbook page, `format-rar`, `format-iso`); `None` disables that
 bound. Other formats that build an internal member table during `open_archive()`
 MAY still allocate up to their own parser ceilings before spine `ListingLimits`
 are evaluated as the reader lists members. Being indexed is not the same as
@@ -688,8 +689,8 @@ compressed TAR's (or cpio's, or another `decompress()` layer's)
 stream as the walk reads headers and skips member data, the start of each compressed
 member a streaming ZIP pass decodes as it passes over it (up to the link-target cap
 and a reparse prefix), a solid folder decoded up to the symlinks whose targets the
-listing reads, the first header a reader parses at open, and a 7z header stored
-compressed, decoded at open. Each
+listing reads, the first header a reader parses at open, a 7z header stored
+compressed, decoded at open, and what a format's reader charges at open. Each
 reader's listing SHALL count from zero, and so SHALL a walk started over after a
 failure. A reader that `ReaderContext.open_nested` builds SHALL also charge what its
 listing decodes to the enclosing listing while that listing runs, so one listing pass of
@@ -716,8 +717,8 @@ this cap.
 | Case | Expected |
 | --- | --- |
 | Default config, archive with ≤262_144 members and metadata under 64 MiB | `members()` / `members_report()` succeed |
-| Registered member count would exceed `max_members` | `ResourceLimitError` before/at that registration, or at `open_archive` on formats that apply `max_members` at parse (`format-zip`, `format-7z`, `format-rar`, `format-iso`); no full cache published |
-| Cumulative retained metadata would exceed `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes`, at `open_archive` on 7z and RAR, which weigh the names their headers hold at parse (`format-7z`, `format-rar`) |
+| Registered member count would exceed `max_members` | `ResourceLimitError` before/at that registration, or at `open_archive` on formats that apply `max_members` at parse (`format-zip`, 7z's handbook page, `format-rar`, `format-iso`); no full cache published |
+| Cumulative retained metadata would exceed `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes`, at `open_archive` on 7z and RAR, which weigh the names their headers hold at parse ("Listing metadata-byte accounting", `format-rar`) |
 | RAR archive whose compressed RAR 1.5-4 comments, each weighed by the larger of its declared size and its packed bytes, total more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at `open_archive` (`format-rar`) |
 | `ListingLimits.UNLIMITED` | Count, metadata and decoded-bytes guards disabled |
 | `stream_members()` / `for member in reader` / `streaming=True` over an archive that would fail `members()` under defaults | The same `ResourceLimitError` `members()` raises: at `open_archive` on formats that apply `max_members` at parse (ZIP, 7z, RAR and ISO; ZIP also as its directory is walked; together with 7z's and RAR's weighing of the names and comments their headers hold against `max_metadata_bytes` (RAR's compressed comments by declared or packed size, whichever is larger) and ISO's weighing of the directory records, UDF directories, UDF File Entries and UDF Indirect Entries it parses against `max_metadata_bytes` and its count of UDF names (the UDF tree, parsed whole at open whether listed or not) against `max_members`); otherwise during the pass, as the next rows say |
@@ -898,7 +899,7 @@ A `replace()` copy SHALL open as the listed member it was made from: the type re
 and link following judge the copy, and then the read uses the listed member's data; the
 stream's `name` and the errors the read raises name the listed member, and a late field
 the read fills (`size`) goes on the listed member, never on the copy
-(`archive-data-model`).
+(`dev-docs/topics/member-model.md`).
 
 **Diagnostics (observable):** A reader-owned stream's `diagnostics` shows only
 that open operation's events; the same events also appear on the reader's
@@ -967,8 +968,8 @@ in-flight chunk. Non-file members yield `None`, except a directory that declares
 (see "stream_members yields a stream for exactly the members open() reads").
 
 `file_copy_streams=False` SHALL also yield `None` for a `FILE` member that the archive
-stores as a copy of an earlier member (`extra["is_file_copy"]`; only `format-rar` has
-them), and the pass SHALL keep nothing for such copies. The copy's bytes and digests are
+stores as a copy of an earlier member (`extra["is_file_copy"]`; only RAR5 has them), and
+the pass SHALL keep nothing for such copies. The copy's bytes and digests are
 those of its source, `link_target_member`. The default yields the copy's bytes. A value
 that is not a `bool` SHALL raise `ArchiveyUsageError` at the call.
 
@@ -985,9 +986,9 @@ while `read_link_targets` is `True` (see "Link targets stored as member data are
 only when configured"). A pass that finalizes then reads every such target, selected or
 not, so the complete report matches random access. That read MAY decompress data the
 caller did not select and MAY consult the password provider. On 7z it decodes the link's
-folder up to the link, within the budget of `format-7z` "A 7z folder is decoded at most
-once for its link targets". With `read_link_targets=False` the promise holds without
-exception.
+folder up to the link, within the budget of the "Link target rules" on 7z's handbook
+page (`dev-docs/formats/7z.md`). With `read_link_targets=False` the promise holds
+without exception.
 
 Yielded streams are iterator-owned and valid only until advance: the iterator SHALL
 close/invalidate the previous stream before the next yield. MUST NOT retain a
@@ -1017,11 +1018,11 @@ both modes, with or without `concurrent_operations=True`. It SHALL NOT overlap r
 `open()`, `read()`, `get()`, `members()`, iteration, another pass or extraction: the
 later op SHALL raise `ArchiveyUsageError` and leave the active pass/stream valid, and
 the pass SHALL raise when it starts if a stream from `open()` is still open
-(`reader-concurrency`, "A pass has the reader to itself"). An `extract_all()` owner MAY
+(`dev-docs/topics/concurrency.md`, "Passes"). An `extract_all()` owner MAY
 invoke it as a child pass and MAY read/close the yielded child stream.
 
-Reader close is never refused (`reader-concurrency`, "Reader close marks the reader
-closed"). While the pass is suspended at a yield (the caller holds the iterator and is
+Reader close is never refused (`dev-docs/topics/concurrency.md`,
+"Closing"). While the pass is suspended at a yield (the caller holds the iterator and is
 not inside a `next()` call), `close()` and `with`-exit close the reader, as
 `zipfile.ZipFile.close()` does with member handles open, in this order: the backend's
 pass is wound down (its last yielded stream closed, then its pass-scoped resources
@@ -1101,8 +1102,9 @@ stored as `/a` (`tar -P` writes both), and so is a `..` that climbs out of the r
 link to it; `safe-extraction`). Absolute and `..`-escaping symlink targets stay
 unresolved (`None`; open → `LinkTargetNotFoundError`); the escape test runs on the
 collapsed form. A RAR file copy's source lookup keeps that escape test for its
-hardlink-style target (`format-rar`). A target without a final `/` is looked up
-under its bare and its `/`-suffixed spelling, since a directory's name ends in `/`.
+hardlink-style target (RAR's handbook page, "File copy rules"). A target without a final
+`/` is looked up under its bare and its `/`-suffixed spelling, since a directory's name
+ends in `/`.
 
 Follow chains recursively; detect cycles by **member id** (not name); no arbitrary
 depth limit. Missing target and cycle → `LinkTargetNotFoundError` (a `ReadError`).
@@ -1113,8 +1115,8 @@ target is known but following it reaches no member that holds data (no such memb
 one the link may not use, or a cycle). Extraction raises the same type and reasons for
 a link it fails.
 Terminal fully-dereferenced target (when known) is `member.link_target_member`
-(see `archive-data-model`). Diagnostics for a linked open cover follow + read of
-that one `open()` operation.
+(see `dev-docs/topics/member-model.md`). Diagnostics for a linked open cover follow +
+read of that one `open()` operation.
 
 #### Scenario: link resolution matrix
 
@@ -1152,7 +1154,7 @@ be idempotent.
   `close()` / `__exit__` are no-ops.
 - `close()` SHALL mark the reader closed and return, in both modes, without
   waiting for or raising because of a call running on another thread
-  (`reader-concurrency`, "Reader close marks the reader closed"). A call already
+  (`dev-docs/topics/concurrency.md`, "Closing"). A call already
   running stops at its next checkpoint with `ArchiveyUsageError`.
 - `close()` SHALL close every member stream still open on that reader, in the
   order they were opened: each reports `closed` at once, and the inner close runs
@@ -1184,8 +1186,14 @@ allowed and is the way to cancel that call: the call stops at the checkpoint aft
 callback returns and raises `ArchiveyUsageError`. A member stream's own `close()` from
 such a callback raises `ArchiveyUsageError`.
 
+A `StopIteration` that `on_source_read`, `on_diagnostic` or a password provider raises
+SHALL reach the caller as a `RuntimeError` whose cause it is: raised out of a member
+iterator, it would end the caller's loop as if there were no more members (DR-1: such an
+end is silent loss; the shape follows PEP 479). `on_progress` and `filter=` are left
+out: only extraction calls them, and it is no iterator.
+
 Lease/token/teardown once-guards and dual-failure `ExceptionGroup` rules:
-`reader-concurrency`.
+`dev-docs/topics/concurrency.md`.
 
 #### Scenario: lifecycle matrix
 
@@ -1225,13 +1233,19 @@ the provider SHALL be treated as having no more answers, the same as `None`. A n
 answer resets that count. Exhaustion (or provider `None`) →
 `EncryptionError`. No per-call password on `open()`/`read()`.
 
+An exception the provider raises SHALL end the public call that needed the password
+and reach the caller unchanged, whatever its type, `EncryptionError` included. It
+SHALL NOT count as archive damage, as one member's failure or as an unreadable link
+target, also when extraction continues past a failed member. A random-access reader
+stays usable, and a later call that needs the password asks the provider again.
+
 **Concurrent use (observable):** After materialization, workers MAY open
 differently encrypted members concurrently; known-good promotions are shared;
 provider callbacks are serialized, and a worker that needs the provider while
 another worker's call runs waits for it. Reentry from inside a provider into a
 password-requiring operation on the same reader raises `ArchiveyUsageError` where
 it can be recognized; which reentry that is, and what a provider that blocks on a
-helper thread gets, is in `reader-concurrency`.
+helper thread gets, is in `dev-docs/topics/concurrency.md`.
 
 #### Scenario: password matrix
 
@@ -1245,6 +1259,7 @@ helper thread gets, is in `reader-concurrency`.
 | Provider re-types each wrong answer once (`a, a, b, b, c, c, right`) | Repeats never reach three in a row; each wrong answer decrypted once; unit opens |
 | Provider returns the same wrong answer on every call | Four calls, one decrypt; then treated as `None`: `EncryptionError` for that unit |
 | Provider returns `None` | `EncryptionError` for that unit |
+| Provider raises (`EOFError` from a cancelled prompt, its own `CorruptionError`), in any of listing, `open`/`read`, a streaming pass, `verify_all`, `extract_all` that continues past failures | The call raises that exception itself; no member is reported damaged, failed or unreadable |
 | Header-encrypted archive, provider only | Request with `member is None` |
 | Concurrent opens of different encrypted units (post-materialization) | Each decrypts correctly; promotions shared without races |
 | Two workers need the provider at once | Second waits for the first call; neither raises |
@@ -1562,9 +1577,10 @@ password, salt and cost SHALL cost nothing, and every candidate password tried S
 count. The check SHALL run before the derivation that would cross the cap, and SHALL
 raise `ResourceLimitError`, which SHALL NOT be treated as a wrong password by candidate
 iteration. Under `process_isolation=KNOWN_CRASHES` (the default) and `NATIVE_DECODERS`,
-every PPMd member SHALL decode in a child process (`compressed-streams`, "Native
-decoders run where process_isolation puts them"), where a crash of the native decoder (a
-fault signal such as SIGSEGV, or the Windows status for the same fault) SHALL surface as
+every PPMd member that `pyppmd` decodes (`archivey-speedups` is not installed, or cannot
+run) SHALL decode in a child process (`compressed-streams`, "Native decoders run where
+process_isolation puts them"), where a crash of the native decoder (a fault signal such
+as SIGSEGV, or the Windows status for the same fault) SHALL surface as
 `CorruptionError`. A child killed by SIGKILL, or one that dies allocating the member's
 model, SHALL raise `ResourceUnavailableError`, as SHALL a member where no child process
 can be started. A child that ends any other way (another signal, a plain exit status)
@@ -1576,27 +1592,27 @@ non-seekable source), SHALL be fed to pyppmd in pieces. `None` SHALL hold every 
 whose size is known. `process_isolation` SHALL be converted from the member or its name
 at construction, as the accelerator fields are. `process_isolation=NONE` together with
 `use_rapidgzip=ON` (or the deprecated `use_indexed_bzip2=ON`) SHALL raise
-`ArchiveyUsageError` (also a
-`ValueError`) at construction: rapidgzip runs only in a child process. Per-call `limits`
-still beat `config.extraction_limits`, then reader/library default. Other per-call
-operational args stay outside `ArchiveyConfig`. `detection_budget` SHALL bound what
-format detection spends, for `detect_format` and for every detection `open_archive` and
-`open_stream` run (see `detection-cost`): the auto-detection itself, and under `format=`
-the stub-volume check and the rescan that confirms an empty listing. It is annotated as
-a `DetectionBudget`, like the accelerator fields beside it: a preset member or its name
-is converted at construction, so the field always holds a budget. `always_probe_content`
-SHALL decide whether `detect_format` and `open_archive` run every content probe or only
-the probe of the format the source's extension names (`format-detection`); `open_stream`
-SHALL run every probe whatever it holds. Like the other switches it SHALL be a real
-`bool`. `spool_limits` SHALL bound the bytes one reader writes to temporary storage as a
-copy of its source (today, `format-rar`'s copy of a stream source for `unrar`), totalled
-across a volume set and across attempts: a copy refused once SHALL stay refused for that
-reader without writing again. The same limit SHALL bound the decoded member data a
-declared strategy keeps on disk (today, `format-rar`'s kept file-copy sources in a solid
-pass), counted while the data is on disk: kept data SHALL count from its first written
-byte until it is deleted, and SHALL NOT count after that. A keep over the limit SHALL be
-declined, not refused: the read falls back to decoding again. `None` SHALL disable the
-guard; `SpoolLimits.UNLIMITED` sets it to `None`. A copy over the limit SHALL raise
+`ArchiveyUsageError` (also a `ValueError`) at construction: rapidgzip runs only in a
+child process. Per-call `limits` still beat `config.extraction_limits`, then
+reader/library default. Other per-call operational args stay outside `ArchiveyConfig`.
+`detection_budget` SHALL bound what format detection spends, for `detect_format` and for
+every detection `open_archive` and `open_stream` run (see `detection.md`): the
+auto-detection itself, and under `format=` the stub-volume check and the rescan that
+confirms an empty listing. It is annotated as a `DetectionBudget`, like the accelerator
+fields beside it: a preset member or its name is converted at construction, so the field
+always holds a budget. `always_probe_content` SHALL decide whether `detect_format` and
+`open_archive` run every content probe or only the probe of the format the source's
+extension names (`format-detection`); `open_stream` SHALL run every probe whatever it
+holds. Like the other switches it SHALL be a real `bool`. `spool_limits` SHALL bound the
+bytes one reader writes to temporary storage as a copy of its source (today,
+`format-rar`'s copy of a stream source for `unrar`), totalled across a volume set and
+across attempts: a copy refused once SHALL stay refused for that reader without writing
+again. The same limit SHALL bound the decoded member data a declared strategy keeps on
+disk (today, `format-rar`'s kept file-copy sources in a solid pass), counted while the
+data is on disk: kept data SHALL count from its first written byte until it is deleted,
+and SHALL NOT count after that. A keep over the limit SHALL be declined, not refused:
+the read falls back to decoding again. `None` SHALL disable the guard;
+`SpoolLimits.UNLIMITED` sets it to `None`. A copy over the limit SHALL raise
 `ResourceLimitError`, naming `SpoolLimits.max_bytes`, before any byte is written when
 the size is known, and otherwise before the written total passes the limit, with the
 partial copy removed. A path source that is read in place is not copied and SHALL NOT be
@@ -1614,7 +1630,7 @@ operation on the same emitting reader/stream SHALL be rejected: the reader's ope
 gate raises `ArchiveyUsageError`, and a re-entrant call that gets as far as emitting a
 diagnostic of its own raises `ArchiveyUsageError` from the collector; other readers OK.
 Callbacks hold no Archivey collector/reader/stream/backend/registry lock
-(`diagnostics` / `reader-concurrency`).
+(`diagnostics` / `dev-docs/topics/concurrency.md`).
 
 `ArchiveyConfig.UNTRUSTED` SHALL be the default config with these fields changed, and
 no others: `formats=FormatPolicy.COMMON`, `diagnostic_policy=DiagnosticPolicy.STRICT`,
@@ -1774,7 +1790,8 @@ the stream has passed (a link, a folder, an empty file) and otherwise fails with
 `member_state_final` as `False` on the first call. The `filter` SHALL NOT run during
 the pass: it is called once per member, at placement, on the member as the pass left
 it, whose `member_state_final` is `True` unless the pass ended on damage or something
-else the member waits on (an unread size) is still pending (`archive-data-model`).
+else the member waits on (an unread size) is still pending
+(`dev-docs/topics/member-model.md`).
 
 #### Scenario: selector matrix
 
@@ -2050,7 +2067,7 @@ the header (ZIP, 7z, RAR3/4), in both access modes.
 
 | Case | Expected |
 | --- | --- |
-| ZIP with an encrypted symlink, default config, no password, provider supplied | Provider consulted; on failure `link_target` unset with `SYMLINK_TARGET_UNAVAILABLE` |
+| ZIP with an encrypted symlink, default config, no password, provider supplied | Provider consulted; when it has no right password, `link_target` unset with `SYMLINK_TARGET_UNAVAILABLE` |
 | Same archive, `read_link_targets=False`, `members()` | No member data read; provider not consulted; `link_target` unset; no diagnostic |
 | Same archive, `read_link_targets=False`, password supplied, `extract_all()` | The filter sees the link with `link_target=None`, then the target is read, the filter sees the link again with its target, and the link is written |
 | Same archive, `read_link_targets=False`, filter rejects members with `link_target is None` | The target is never read; provider not consulted; the link is not written |
@@ -2251,25 +2268,29 @@ verification level.
 A PE program can hold an archive as one of its resources, inside its resource section,
 with other resources, other sections and a certificate table after it (Squirrel's setup
 program holds its ZIP this way). For a backend whose format can carry a stub (ZIP, 7z,
-RAR), on a seekable source of known size, `open_archive` SHALL let the backend learn the
+RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend learn the
 file extents of the resources of a PE program at the start of the source, read from its
 headers and the start of its resource directory, whether the format was detected or
-named. The ZIP, 7z and RAR (lone archive) readers SHALL NOT report
-`ARCHIVE_TRAILING_DATA` for a non-zero byte that lies at or past the end of the resource
-whose data holds the archive's end. A non-zero byte after the archive and before that
-resource's end SHALL be reported as before. An archive whose end lies in no resource
-SHALL be reported as before. The extents SHALL be read only when a reader has found a
-non-zero byte after its archive, at most 4096 header bytes and 64 KiB of resource tables,
-and they SHALL NOT change what the archive lists. LHA is not covered and reports as
-before.
+named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR (lone
+archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies between
+that resource's end and the end of the program's last section, nor for its certificate
+table. A non-zero byte after the archive and before that resource's end SHALL be
+reported as before, and so SHALL one after the program, before or after a certificate
+table that ends within the file. An archive whose end lies in no resource SHALL be
+reported as before, except a cabinet that ends after every resource and inside the
+resource section, which is treated as one in a resource that ends with it. The extents
+SHALL be read only when a reader has found a non-zero byte after its archive, at most
+4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
+archive lists. LHA and ARJ are not covered and report as before.
 
 #### Scenario: archive stored as a program resource
 
 | Case | Default policy | `STRICT` |
 | --- | --- | --- |
-| ZIP, 7z or RAR filling one resource, other resources and `.reloc` after it, detected or forced | Nothing reported | Opens |
+| ZIP, 7z, RAR or CAB filling one resource, other resources and `.reloc` after it, detected or forced | Nothing reported | Opens |
 | The same, signed | Nothing reported | Opens |
 | Zero padding after the archive inside its resource | Nothing reported | Opens |
+| The same, signed or not, with non-zero bytes after the program | `ARCHIVE_TRAILING_DATA`, measured from the archive's end | Refused |
 | Non-zero bytes after the archive inside its resource | `ARCHIVE_TRAILING_DATA`, measured from the archive's end | Refused |
 | Archive appended in the overlay of a program that has resources, bytes after it | `ARCHIVE_TRAILING_DATA` | Refused |
 | GitHub Desktop's Squirrel installer | `ZIP` at 169 888, 5 members, nothing reported | Opens |

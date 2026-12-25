@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
 
+from archivey.exceptions import ResourceUnavailableError
 from archivey.internal import logs
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.streams.codecs import deps
@@ -184,14 +185,11 @@ class ChildLzhDecompressor(_KernelProxy):
         return self._child.flag("needs_input")
 
 
-class ChildZipLegacyDecompressor(_KernelProxy):
-    """``zip_legacy.Decompressor`` in a child."""
+class ChildStreamDecompressor(_KernelProxy):
+    """``brotli.Decompressor`` in a child."""
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._call("decompress", data, max_length)
-
-    def end_input(self) -> None:
-        self._call("end_input", None)
 
     @property
     def eof(self) -> bool:
@@ -204,6 +202,13 @@ class ChildZipLegacyDecompressor(_KernelProxy):
     @property
     def needs_input(self) -> bool:
         return self._child.flag("needs_input")
+
+
+class ChildEndInputDecompressor(ChildStreamDecompressor):
+    """``zip_legacy.Decompressor`` or ``ppmd.Decompressor`` in a child."""
+
+    def end_input(self) -> None:
+        self._call("end_input", None)
 
 
 class ChildLzxDecompressor(_Counted):
@@ -277,8 +282,18 @@ class ChildCodecs:
             )
         )
         self.zip_legacy = SimpleNamespace(
-            Decompressor=lambda method, size, flags=0: ChildZipLegacyDecompressor(
+            Decompressor=lambda method, size, flags=0: ChildEndInputDecompressor(
                 self.build("zip_legacy.Decompressor", method, size, flags)
+            )
+        )
+        self.brotli = SimpleNamespace(
+            Decompressor=lambda: ChildStreamDecompressor(
+                self.build("brotli.Decompressor")
+            )
+        )
+        self.ppmd = SimpleNamespace(
+            Decompressor=lambda *args, **kwargs: ChildEndInputDecompressor(
+                self.build("ppmd.Decompressor", *args, **kwargs)
             )
         )
         self.lzo1x = SimpleNamespace(
@@ -376,6 +391,17 @@ def _read_table() -> dict[str, int] | None:
 
 # Why no child could run archivey-speedups, once one failed (see :func:`open_kernels`).
 _failed: list[str] = []
+
+
+def no_child_error(name: str) -> ResourceUnavailableError:
+    """The error for ``name`` data that archivey-speedups could decode in this process,
+    under a ``process_isolation`` that asks for a child, when none can run it."""
+    why = (
+        _failed[-1]
+        if _failed
+        else decoder_child_unavailable_reason(name) or "it cannot be started"
+    )
+    return isolation_error(f"No decoder process for {name}: {why}")
 
 
 def _no_child(reason: str) -> None:

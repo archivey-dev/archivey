@@ -1,8 +1,7 @@
 """Archive arguments that name a URL: resolution through fsspec, labels and redaction.
 
 The CLI's archive argument is a local path unless it looks like a URL that fsspec
-knows (``openspec/specs/cli/spec.md``, "CLI archive arguments accept fsspec URLs").
-:func:`resolve_archive` applies the rule:
+knows (``dev-docs/topics/cli.md`` §4). :func:`resolve_archive` applies the rule:
 
 1. The empty argument and ``-`` keep their own rules, decided by the verbs before
    anything here runs.
@@ -38,6 +37,7 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from archivey.cli.errors import CliError
@@ -46,6 +46,9 @@ from archivey.terminal import display_path, quoted
 # A scheme: a letter, then at least one more of letters, digits, ``+``, ``.`` or ``-``.
 _URL_PREFIX = re.compile(r"([A-Za-z][A-Za-z0-9+.-]+)://", re.ASCII)
 _BARE_PROTOCOL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+", re.ASCII)
+# What fsspec reads as a protocol when it is a link of a chain on its own.
+# One letter is a path to it, like a Windows drive.
+_BARE_CHAIN_PROTOCOL = re.compile(r"[a-z]{2,}", re.ASCII)
 # A URL inside a message: a scheme, ``://`` and everything up to whitespace or a quote.
 _URL_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://[^\s'\"<>]+", re.ASCII)
 
@@ -123,11 +126,19 @@ def _is_registered(protocol: str) -> bool:
     return protocol in known_implementations or protocol in registry
 
 
+def _label_without_queries(arg: str) -> str:
+    """:func:`url_label` for an argument with a mistyped scheme, cut at the ``?`` of each
+    link. :func:`display_url` cuts it only for ``http`` and ``https``, and ``htps`` is
+    neither, while a signed URL carries its secret in the query."""
+    return "::".join(display_url(link).partition("?")[0] for link in arg.split("::"))
+
+
 def resolve_archive(arg: str) -> Any:
     """The source for the library: ``arg`` itself (a local path) or an ``OpenFile``.
 
     Raises :class:`~archivey.cli.errors.CliError` when ``arg`` is a URL candidate and
-    fsspec or the backend its protocol needs is missing. Other errors from setting up
+    fsspec or the backend its protocol needs is missing, or a later link of a chain has
+    a protocol fsspec does not know. Other errors from setting up
     the ``OpenFile`` (a chain's archive or cache file system reads the remote object)
     propagate, as the same errors do during later reads.
     """
@@ -137,9 +148,22 @@ def resolve_archive(arg: str) -> Any:
     if protocol is None or os.path.lexists(arg):
         return arg
     label = url_label(arg)
-    fsspec = _import_fsspec(label)
+    # Without fsspec nothing tells whether the scheme is mistyped.
+    fsspec = _import_fsspec(_label_without_queries(arg))
     if not _is_registered(protocol):
+        # A mistyped scheme (``htps://``) is a path that does not exist. The message
+        # that says so names the argument, as given or as ``Path`` folds its ``//``.
+        label = _label_without_queries(arg)
+        _run.redactions.update({arg: label, str(Path(arg)): label})
         return arg
+    for link in arg.split("::")[1:]:
+        later = first_protocol(link)
+        if later is None and _BARE_CHAIN_PROTOCOL.fullmatch(link):
+            later = link
+        if later is not None and not _is_registered(later):
+            # Not a local path, since the first protocol is known; fsspec raises a
+            # bare ``ValueError`` for it.
+            raise CliError(f"{_label_without_queries(arg)}: unknown protocol {later!r}")
     begin_remote(arg)
     try:
         # url_to_fs and OpenFile rather than fsspec.open: fsspec 2024.2 open()
@@ -274,6 +298,19 @@ def shown_archive(arg: str) -> str:
 _QUERY_DROPPED_SCHEMES = frozenset({"http", "https"})
 
 
+# A host name or a bracketed IPv6 address, with or without a port.
+_HOST_PORT = re.compile(r"(?:\[[^\]]*\]|[^:]*)(?::[0-9]*)?")
+
+
+def _split_authority(rest: str) -> tuple[str, str]:
+    """What follows ``://`` as the authority, without its ``user:password@``, and what
+    is after it."""
+    end = min(
+        (at for stop in "/?#" if (at := rest.find(stop)) != -1), default=len(rest)
+    )
+    return rest[:end].rpartition("@")[2], rest[end:]
+
+
 def display_url(url: str) -> str:
     """``url`` without ``user:password@``, and for HTTP(S) without query and fragment.
 
@@ -284,13 +321,18 @@ def display_url(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    end = len(rest)
-    for stop in "/?#":
-        at = rest.find(stop)
-        if at != -1:
-            end = min(end, at)
-    authority, tail = rest[:end], rest[end:]
-    authority = authority.rpartition("@")[2]
+    authority, tail = _split_authority(rest)
+    if "@" in tail and _HOST_PORT.fullmatch(authority) is None:
+        # Not "host:port", so a raw "?", "#" or "/" in the password ended it early: the
+        # user part runs to the last "@" before the path, or the last of all. A password
+        # of digits before such a character, or a user name alone, reads as "host:port",
+        # and is shown: nothing tells it from a host with an "@" in its path or query.
+        before_path, slash, path = rest.partition("/")
+        if "@" in before_path:
+            rest = before_path.rpartition("@")[2] + slash + path
+        else:
+            rest = rest.rpartition("@")[2]
+        authority, tail = _split_authority(rest)
     if scheme.lower() in _QUERY_DROPPED_SCHEMES:
         for stop in "?#":
             tail = tail.partition(stop)[0]

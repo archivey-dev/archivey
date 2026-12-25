@@ -63,6 +63,7 @@ from archivey.internal.backends.sevenzip.detect import (
 )
 from archivey.internal.backends.sevenzip.methods import is_aes, lookup
 from archivey.internal.backends.sevenzip.parser import (
+    MAGIC_7Z,
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
     ZEROED_START_ERROR,
@@ -102,6 +103,7 @@ from archivey.internal.backends.sevenzip.salvage import (
     RefusedHeaders,
     TailBudget,
     header_parses_to_end,
+    lost_start_origin,
     repair_one_byte,
     repair_stored_fields,
     search_tail_crc,
@@ -166,7 +168,7 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.salvage import HeaderSearch, search_forward
+from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -174,6 +176,7 @@ from archivey.internal.streams.archive_stream import (
 )
 from archivey.internal.streams.crypto import _AesCbcTruncatedError, note_crypto_use
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
+from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_resume_offset, ask_seek_resume_offset
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
@@ -369,6 +372,9 @@ class _SalvageOutcome:
     #: The range, in the source, where the checks of a stream-search window ran
     #: out and its candidates were not tried (``WalkResult.work_cut``).
     work_cut: tuple[int, int] | None = None
+    #: How many files the end header names whose folder starts in the bytes lost from
+    #: the archive's start, and which are therefore not listed.
+    lost_files: int = 0
 
 
 @dataclass(frozen=True)
@@ -503,8 +509,10 @@ def _load_from_signature(
     max_members: int | None,
     max_metadata_bytes: int | None,
     budget: NestDraws | StageDraws | None,
+    origin: int = 0,
 ) -> SevenZipArchive:
-    """Parse, decode and materialize the next header ``signature`` holds."""
+    """Parse, decode and materialize the next header ``signature`` holds. ``origin``
+    is where the signature header is in ``fp`` (:func:`decode_encoded_header`)."""
     block = parse_header_block(signature.header_data, max_members=max_members)
     header_encrypted = False
     encoded_streams_end = 0
@@ -520,6 +528,7 @@ def _load_from_signature(
             collector=collector,
             max_members=max_members,
             budget=budget,
+            origin=origin,
         )
     assert isinstance(block, PlainHeader)
     _check_header_metadata(block, max_metadata_bytes)
@@ -570,6 +579,7 @@ def _decode_encoded_header_block(
     collector: DiagnosticCollector | None,
     max_members: int | None,
     budget: NestDraws | StageDraws | None = None,
+    origin: int = 0,
 ) -> PlainHeader:
     """Decode an encoded header and parse the plain header it holds.
 
@@ -590,6 +600,7 @@ def _decode_encoded_header_block(
             key_cache=key_cache,
             stream_config=stream_config,
             collector=collector,
+            origin=origin,
         )
 
     if not encoded_header_needs_password(encoded):
@@ -881,7 +892,12 @@ class _FolderChecks(DelegatingStream):
             self._gap_target = None
             if whence == io.SEEK_CUR:
                 offset, whence = max(0, due + offset), io.SEEK_SET
-        pos = self._inner.seek(offset, whence)
+        try:
+            pos = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved part of the way, so nothing more is in order.
+            self._pos = None
+            raise
         if pos == 0:
             self._restart()
         elif pos != self._pos:
@@ -1146,7 +1162,7 @@ class SevenZipReader(BaseArchiveReader):
         self._folders_unconfirmed: set[int] = set()
         # A symlink's target is its member data, usually mid-way through a solid
         # folder, so link bytes are read ahead of resolution, a folder at a time
-        # (``format-7z``, "A 7z folder is decoded at most once for its link targets"):
+        # (``dev-docs/formats/7z.md``, "Link target rules"):
         # by listing's folder sweep, or by a pass in either mode as its cursor reaches
         # the link; an abandoned pass leaves its entries for a later listing or pass.
         # Keyed by member id. A value that is an exception is the failed read,
@@ -1200,9 +1216,19 @@ class SevenZipReader(BaseArchiveReader):
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
+        # Set when no signature was found and salvage may look past that, since the
+        # format came from ``format=`` or the name (``SalvageState.lost_start``). The
+        # origin is then where the source starts, until salvage finds an end header
+        # that says where the signature was.
+        self._signature_error: CorruptionError | TruncatedError | None = None
+        self._origin = start_offset
         probe = self._region_view(start_offset)
         try:
-            self._origin = start_offset + find_signature_offset(probe)
+            self._origin += find_signature_offset(probe)
+        except (CorruptionError, TruncatedError) as exc:
+            if not self._salvage_mode.lost_start:
+                raise
+            self._signature_error = exc
         finally:
             probe.close()
         self._volume_count = source.volume_count
@@ -1250,7 +1276,9 @@ class SevenZipReader(BaseArchiveReader):
 
         The single place the self-extracting stub is subtracted: pack offsets, the
         next-header seek and the encoded-header slices are all signature-relative
-        already, so they keep working unchanged for an archive that begins mid-file.
+        already, so they keep working unchanged for an archive that begins mid-file. In
+        salvage mode the signature header may lie before the source's start
+        (``_find_lost_start_header``): nothing asks for the bytes lost.
         """
         return self._region_view(self._origin + start, length)
 
@@ -1270,6 +1298,8 @@ class SevenZipReader(BaseArchiveReader):
 
     def _load_archive_counted(self) -> SevenZipArchive:
         try:
+            if self._signature_error is not None:
+                raise self._signature_error
             return self._load_default()
         except (CorruptionError, TruncatedError) as exc:
             if not self._salvage_mode.enabled:
@@ -1303,8 +1333,9 @@ class SevenZipReader(BaseArchiveReader):
         area: a copy of the end header found there is read as the end header, and
         otherwise the streams found there are listed as content members. Either way
         the open succeeds and the pass ends in ``error`` (``_iter_members``), whose
-        message then says what salvage did. ``dev-docs/formats/7z.md`` §2.6 has the
-        rules.
+        message then says what salvage did. Only a source with no signature in which
+        salvage finds nothing is refused at open. ``dev-docs/formats/7z.md`` §2.6 has
+        the rules.
         """
         view = self._view(0)
         try:
@@ -1314,6 +1345,11 @@ class SevenZipReader(BaseArchiveReader):
         self._salvaged = _SalvageOpen(error, outcome)
         if outcome.archive is not None:
             return outcome.archive
+        if self._signature_error is not None:
+            # No signature, and nothing else that says this is a 7z: only the name or
+            # ``format=`` did (``archive-reading``, "Salvage opens a format whose
+            # start is lost").
+            raise self._salvage_error() from error
         return empty_archive(SignatureInfo(0, 4, b"", SIGNATURE_HEADER_SIZE))
 
     def _find_salvage_header(self, view: BinaryIO) -> _SalvageOutcome:
@@ -1329,13 +1365,26 @@ class SevenZipReader(BaseArchiveReader):
         if len(signature) < SIGNATURE_HEADER_SIZE:
             return outcome
         fields = unpack_signature_header(signature)
-        if not fields.magic_ok or fields.major_version != 0:
-            return outcome
         start_header = signature[12:SIGNATURE_HEADER_SIZE]
         budget = TailBudget(self._salvage_mode)
+        if self._signature_error is not None:
+            # The version is by the signature, so as likely damaged.
+            signature = MAGIC_7Z + b"\x00\x04" + signature[8:]
+            if not fields.start_header_crc_ok:
+                self._find_lost_start_header(
+                    view, signature, read_at, file_size, budget, outcome, refused
+                )
+                self._raise_refused(refused, outcome)
+                return outcome
+        elif fields.major_version != 0:
+            return outcome
         if fields.start_header_crc_ok:
             outcome.header_start = SIGNATURE_HEADER_SIZE + fields.next_header_offset
             find = self._reused_next_header(fields, read_at, file_size, refused)
+            if find is None and self._signature_error is not None:
+                find = repair_stored_fields(start_header, read_at, file_size)
+                if find is not None:
+                    find = replace(find, rule="signature")
             if find is not None:
                 self._try_salvage_load(view, signature, find, outcome)
         elif start_header_is_zero(signature):
@@ -1367,11 +1416,81 @@ class SevenZipReader(BaseArchiveReader):
             self._walk_packed_area(
                 view, signature, read_at, file_size, budget, outcome, refused
             )
-        if refused.first is not None and (outcome.archive is None or outcome.content):
-            # No header loaded, and one that may be real names more than
-            # ``max_members`` members.
-            raise refused.first
+        self._raise_refused(refused, outcome)
         return outcome
+
+    @staticmethod
+    def _raise_refused(refused: RefusedHeaders, outcome: _SalvageOutcome) -> None:
+        """Raise the error of a header that names more than ``max_members`` members,
+        and may be the real one, when no other header loaded."""
+        if refused.first is not None and (outcome.archive is None or outcome.content):
+            raise refused.first
+
+    def _find_lost_start_header(
+        self,
+        view: BinaryIO,
+        signature: bytes,
+        read_at: ReadAt,
+        file_size: int,
+        budget: TailBudget,
+        outcome: _SalvageOutcome,
+        refused: RefusedHeaders,
+    ) -> None:
+        """Read an archive whose start is lost from the end header in its tail, found
+        as for a zeroed start header (R4). Every offset in it counts from the
+        signature header, whose place the end header's own gives
+        (:func:`lost_start_origin`): that becomes the reader's origin, before the
+        source's start when bytes are gone. A folder that starts in the lost bytes
+        cannot be read, so its files are left out. With no end header, the streams of
+        the source are searched for from its first byte."""
+        source_start = self._origin
+        for start, data in zeroed_start_candidates(
+            read_at,
+            file_size,
+            budget,
+            max_members=self._config.listing_limits.max_members,
+            refused=refused,
+        ):
+            origin = lost_start_origin(start, data)
+            if origin is None:
+                continue
+            find = EndHeaderFind(start - origin, data, "lost", crc_checked=False)
+            if self._try_salvage_load(view, signature, find, outcome, origin=origin):
+                self._origin = source_start + origin
+                self._drop_lost_folders(source_start, outcome)
+                return
+        budget.stopped(file_size)
+        outcome.limit_reached = self._salvage_mode.limit_reached
+        if not outcome.limit_reached:
+            self._walk_packed_area(
+                view, signature, read_at, file_size, budget, outcome, refused
+            )
+
+    def _drop_lost_folders(self, source_start: int, outcome: _SalvageOutcome) -> None:
+        """Leave out the files of each folder with a packed stream that starts before
+        ``source_start``, and record the bytes before the first folder kept."""
+        archive, find = outcome.archive, outcome.find
+        assert archive is not None and find is not None
+        base = self._origin + archive.pack_pos
+        # Where the first folder kept starts, or the end header when none is.
+        first = self._origin + find.start
+        lost: set[int] = set()
+        pack = 0
+        for index, folder in enumerate(archive.folders):
+            count = len(folder.packed_indices)
+            starts = archive.pack_positions[pack : pack + count]
+            pack += count
+            if any(base + position < source_start for position in starts):
+                lost.add(index)
+            else:
+                first = min([first, *(base + position for position in starts)])
+        kept = [record for record in archive.files if record.folder_index not in lost]
+        outcome.lost_files = len(archive.files) - len(kept)
+        archive.files = kept
+        if first > source_start:
+            self._salvage_mode.record_region(
+                layer=ARCHIVE_LAYER, offset=source_start, length=first - source_start
+            )
 
     def _walk_packed_area(
         self,
@@ -1439,6 +1558,7 @@ class SevenZipReader(BaseArchiveReader):
             max_members=max_members,
             refused=refused,
             max_header=max_header,
+            lost_start=self._signature_error is not None and header_start is None,
         )
         outcome.limit_reached = state.limit_reached
         if walk.work_cut is not None:
@@ -1497,10 +1617,13 @@ class SevenZipReader(BaseArchiveReader):
         outcome: _SalvageOutcome,
         *,
         end_offset: int | None = None,
+        origin: int = 0,
     ) -> bool:
         """Parse and decode the end header ``find``, and keep the archive in
         ``outcome`` when it loads. ``end_offset`` is where the archive ends, when the
-        header's bytes do not end it (a header copy decoded from a stream)."""
+        header's bytes do not end it (a header copy decoded from a stream).
+        ``origin`` is where the signature header is in ``view``, when not at its
+        start."""
         if end_offset is None:
             end_offset = find.start + len(find.data)
         info = SignatureInfo(signature[6], signature[7], find.data, end_offset)
@@ -1517,6 +1640,7 @@ class SevenZipReader(BaseArchiveReader):
                 max_members=max_members,
                 max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
                 budget=self._stage_draws,
+                origin=origin,
             )
         except (CorruptionError, TruncatedError):
             return False
@@ -1655,6 +1779,11 @@ class SevenZipReader(BaseArchiveReader):
                 f"{outcome.find.description}, and flagged every member it lists "
                 "with MEMBER_FOUND_BY_SCAN"
             )
+            if outcome.lost_files:
+                notes.append(
+                    f"it left out {_count(outcome.lost_files, 'file')} whose data "
+                    "started in the bytes lost from the archive's start"
+                )
         else:
             notes.append("salvage found no end header it could use")
         # An end header, found or a copy, names every member: nothing the search
@@ -1719,9 +1848,8 @@ class SevenZipReader(BaseArchiveReader):
         self-extractor's certificate table is not reported: ``_view`` stops before it,
         because it is identified, not unexplained (maintainer decision; see
         ``dev-docs/formats/7z.md`` §6). Any other tail of a self-extractor is reported,
-        measured from the archive's own end, except a tail that follows the program
-        resource the archive is stored in (``ProgramResources.explains``): that is the
-        rest of the program.
+        measured from the archive's own end, except the rest of the program that the
+        archive is stored in as a resource (``ProgramResources.data_after``).
         """
         fp = self._view(self._archive.end_offset)
         try:
@@ -1732,10 +1860,11 @@ class SevenZipReader(BaseArchiveReader):
             return
         archive_end = self._origin + self._archive.end_offset
         resources = self._program_resources
-        if resources is not None and resources.explains(
-            archive_end, archive_end + found
-        ):
-            return
+        if resources is not None:
+            data_at = resources.data_after(archive_end, archive_end + found)
+            if data_at is None:
+                return
+            found = data_at - archive_end
         self._diagnostics_collector.emit(
             code=DiagnosticCode.ARCHIVE_TRAILING_DATA,
             message=(
@@ -1956,7 +2085,7 @@ class SevenZipReader(BaseArchiveReader):
         ):
             # The listing's work, done early: what it emits is the listing's
             # (``_listing_scope``), as the base pass's link read is.
-            with self._diagnostics_collector.inside(self._listing_scope):
+            def capture() -> ArchiveStreamImpl | None:
                 content = self._capture_link_data(member, opener, in_pass=True)
                 member_id = member._member_id
                 kept = None if member_id is None else self._link_data.get(member_id)
@@ -1965,7 +2094,13 @@ class SevenZipReader(BaseArchiveReader):
                     # finalizes, and a strict policy must refuse before the link is
                     # handed out. Finalization skips the flagged member.
                     self._report_unreadable_link_target(member, kept)
-            return content
+                return content
+
+            with (
+                self._diagnostics_collector.inside(self._listing_scope),
+                self._walk_lock,
+            ):
+                return self._record_once(member._member_id, capture)
         self._pass_link = (member, opener)
         return None
 
@@ -2001,7 +2136,7 @@ class SevenZipReader(BaseArchiveReader):
         try:
             self._check_member_method(member)
         except UnsupportedFeatureError as exc:
-            self._link_data[member_id] = exc.with_traceback(None)
+            self._link_data[member_id] = without_frames(exc)
             return None
         with ExitStack() as owned:
             stream = owned.enter_context(opener())
@@ -2010,7 +2145,7 @@ class SevenZipReader(BaseArchiveReader):
                     stream, is_reparse_point=is_reparse_point
                 )
             except ArchiveyError as exc:
-                self._link_data[member_id] = exc.with_traceback(None)
+                self._link_data[member_id] = without_frames(exc)
                 return None
             # Every link of a folder, or of the archive, is read before the first one
             # resolves, so what is kept is charged to the listing's metadata.

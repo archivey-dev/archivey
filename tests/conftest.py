@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import gc
 import importlib.util
 import os
 import re
@@ -20,7 +21,7 @@ import pytest
 
 if TYPE_CHECKING:
     from archivey.reader import ForwardArchiveReader
-    from archivey.types import ArchiveMember
+    from archivey.types import ArchiveMember, OptionalLibrary
 
 
 # Whether this is CPython. Tests that pin CPython's exact wording or object lifetimes
@@ -254,13 +255,13 @@ def has_binary(name: str) -> bool:
 def requires_binary(*names: str) -> pytest.MarkDecorator:
     """Skip a test when an external tool (e.g. the ``7z`` or ``unrar`` CLI) is not on PATH.
 
-    The oracle-availability rule (``testing-contract`` spec): a test that shells out to an external
-    binary must *skip*, not fail, where that binary is absent, so CI legs and dev
-    machines without it stay green. ``unar`` also skips where archivey refuses the one
-    on ``PATH`` (:func:`unar_refusal`). ``unrar`` means archivey's RARLAB data program
-    (:func:`unrar_refusal`) rather than the command: ``rar`` 6.0+ alone runs the test,
-    and so does a lookalike ``unrar`` beside it. A test that runs the ``unrar`` command
-    itself is marked :func:`requires_unrar_cli` instead.
+    The oracle-availability rule (``topics/testing.md``): a test that shells out to an
+    external binary must *skip*, not fail, where that binary is absent, so CI legs and
+    dev machines without it stay green. ``unar`` also skips where archivey refuses the
+    one on ``PATH`` (:func:`unar_refusal`). ``unrar`` means archivey's RARLAB data
+    program (:func:`unrar_refusal`) rather than the command: ``rar`` 6.0+ alone runs the
+    test, and so does a lookalike ``unrar`` beside it. A test that runs the ``unrar``
+    command itself is marked :func:`requires_unrar_cli` instead.
     """
     missing = [n for n in names if n != "unrar" and shutil.which(n) is None]
     reason = f"requires external binary(ies): {', '.join(missing)}"
@@ -571,6 +572,31 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture
+def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode PPMd with pyppmd (or refuse it, where that is absent or turned off) also
+    where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    monkeypatch.setattr(kernels, "ppmd", lambda excluded, *, isolated: None)
+
+
+@pytest.fixture
+def brotli_through_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode Brotli with the ``brotli`` package (or refuse it, where that is absent or
+    turned off) also where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    find = kernels.decoding_kernels
+
+    def without_brotli(
+        name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+    ) -> object | None:
+        return None if name == "brotli" else find(name, excluded, isolated=isolated)
+
+    monkeypatch.setattr(kernels, "decoding_kernels", without_brotli)
+
+
+@pytest.fixture
 def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open every ZIP member through the codec layer: no small member is read whole at
     open (``ZipReader._speculative_small_member``, or the pipe reader's ``_decode``).
@@ -660,3 +686,15 @@ def no_rolling_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
     from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_rolling_ok", lambda self: False)
+
+
+@pytest.fixture
+def no_old_garbage() -> None:
+    """Collect what earlier tests left, before a test that checks an object is freed.
+
+    An old object whose finalizer raises, collected while this test runs, gives pytest
+    a traceback to report. Its frame refers to the frame that was running (seen on
+    CPython 3.15), so the test's own locals stay alive until pytest drops it.
+    """
+    for _ in range(3):  # PyPy can need more than one
+        gc.collect()

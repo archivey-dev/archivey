@@ -30,8 +30,9 @@ After a full walk, :meth:`TarReader._verify_tar_eof` checks the end, from the
   member → ``ARCHIVE_EOF_MARKER_MISSING`` (``expected_marker="second_zero_block"``).
   With no member before the zero block it is ``CorruptionError``, so a file that is
   not a tar does not open as an empty one.
-- A non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of a complete trailer, or of a
-  damaged second trailer block → ``ARCHIVE_TRAILING_DATA``. Zero padding passes.
+- A non-zero byte within ``_MAX_TRAILING_SCAN`` bytes (``_MAX_CHECKSUM_SCAN`` inside a
+  compressor that can carry a checksum) of a complete trailer, or of a damaged second
+  trailer block → ``ARCHIVE_TRAILING_DATA``. Zero padding passes.
 - A ``DIRTYPE`` header with a size as the last member, the walk stopped on a zero block
   inside the span that size declares → ``MEMBER_DATA_IGNORED`` naming the directory:
   the declared blocks, if there, were read as the marker and hid the members behind
@@ -59,6 +60,7 @@ from __future__ import annotations
 
 import bisect
 import io
+import math
 import re
 import threading
 from collections.abc import Callable, Iterator, Mapping
@@ -66,7 +68,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -139,7 +141,7 @@ from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
-from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -162,7 +164,6 @@ from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
-    ensure_bufferedio,
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
@@ -211,10 +212,17 @@ _TRAILING_SCAN_CHUNK = 64 * 1024
 # ``ListingLimits`` a ``None`` would have to mean "scan to EOF", inverting what ``None``
 # means on every other field there.
 _MAX_TRAILING_SCAN = MAX_TRAILING_SCAN
+# The bound where a checksum over the members may wait past the padding: tapes are
+# written in records of up to a few MiB (``tar -b 4096`` is 2 MiB), and stopping short
+# of the checksum makes ``verify_all()`` fail every member of an intact archive. The
+# scan's bytes do not count toward the decompression ratio
+# (``DecodeRatioGuard.leave_out_padding``), so this bound is also the most output a
+# crafted archive gets past that check.
+_MAX_CHECKSUM_SCAN = 4 * MAX_TRAILING_SCAN
 
 # Stream formats that carry, or can carry, a checksum over the whole decoded stream
 # or its last block, which is checked only when the stream's end is read. For these a
-# trailing scan that stops at ``_MAX_TRAILING_SCAN`` leaves that checksum unchecked, and
+# trailing scan that stops at ``_MAX_CHECKSUM_SCAN`` leaves that checksum unchecked, and
 # says so.
 _STREAMS_WITH_CHECKSUM = frozenset(
     (
@@ -1134,23 +1142,14 @@ class TarReader(BaseArchiveReader):
                 # (_codec_input), and so does this buffer: a short tar on a pipe
                 # whose writer keeps it open opens, and its members read, at once.
                 fill_arrived=not source.seekable(),
+                ahead_limit=self._ahead_limit,
             )
             return self._owned_stream
-        if streaming and not source.seekable():
-            # The buffer fills from what has arrived, not a full 8 KiB, so a short
-            # tar on a pipe whose writer keeps it open opens at once. Its own reads
-            # still gather until they are full, as the walker needs.
-            view = cast("BinaryIO", source.arrived_view())
-            self._owned_stream = cast(
-                "BinaryIO", ensure_bufferedio(self._track_source_seeks(view))
-            )
-            return self._owned_stream
-        stream = self._track_source_seeks(source)
         if streaming:
             # Random access buffers each walk's own view instead (_new_walker).
-            self._owned_stream = cast("BinaryIO", ensure_bufferedio(stream))
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
             return self._owned_stream
-        return stream
+        return self._track_source_seeks(source)
 
     @property
     def _plain_source_size(self) -> int | None:
@@ -1183,8 +1182,9 @@ class TarReader(BaseArchiveReader):
                 source_seekable=self._source.seekable(),
                 owner=self._nest.refusal_stamp,
             )
-        # Plain file: a read larger than the buffer rewinds the prefetched tail and
-        # returns the file's own buffer. Joining the tail on would copy the member.
+        # Plain file: with bytes buffered, a read larger than the buffer rewinds over
+        # them and returns the file's own bytes, so the member is not copied to join
+        # them. With none buffered, a read up to 64 KiB brings the next header too.
         # A codec keeps the join: rewinding it would decode the tail again.
         handle: BinaryIO = self._stream
         restarts: _DecodeThroughSkips | None = None
@@ -1195,6 +1195,8 @@ class TarReader(BaseArchiveReader):
             SharedView(handle, 0, lock=self._io_guard()),
             _WALK_BUFFER,
             rewind_oversize=not self._compressed,
+            ahead_limit=self._ahead_limit if self._compressed else None,
+            holds_errors=self._compressed,
         )
         # Only one walk runs at a time, and a pass's member streams are closed when it
         # ends, so a walk started over replaces the last one's view.
@@ -1209,10 +1211,17 @@ class TarReader(BaseArchiveReader):
             end=end,
             restarts=restarts,
             owner=self._nest.refusal_stamp,
+            counts_exactly=counts_exactly(self._format.stream),
         )
         if self._segments is not None:
             walker.spaces = self._space_of
         return walker
+
+    def _ahead_limit(self) -> float:
+        """How far the walk's buffer may read the codec stream ahead of the walk: not
+        into a refusal of padding that is past the members."""
+        guard = None if self._codec_guard is None else self._codec_guard()
+        return math.inf if guard is None else guard.ahead_limit()
 
     def _io_guard(self) -> AbstractContextManager[object]:
         return self._handle_lock if self._handle_lock is not None else nullcontext()
@@ -1684,7 +1693,7 @@ class TarReader(BaseArchiveReader):
 
         A found header whose chain does not make a member (it does not parse, or
         names data past the end) is passed over: the search goes on at the block
-        after it, or at the next byte where the walk's phase is not proven. Each
+        after it, or at the next byte where the search runs at every byte. Each
         search first puts back what the found chain before it changed
         (:meth:`_SalvageWalk.search_starts`). Damage to a codec stream around the
         tar ends the search, as it ends the default walk, except where the stream
@@ -1756,7 +1765,7 @@ class TarReader(BaseArchiveReader):
                 self._realign(walker, found)
                 salvage.found_at = found
                 return entry
-            start = found + (1 if walker.space(found).phase is None else BLOCKSIZE)
+            start = found + walker.search_step(found)
 
     # Salvage over stream segments (salvage step 6) ---------------------------------
 
@@ -1765,8 +1774,9 @@ class TarReader(BaseArchiveReader):
     ) -> SegmentedStream | None:
         """The random-access walk's stream over a compressed tar's codec stream
         ``stream``, in salvage mode on a seekable source whose codec has a segment
-        search (bzip2, xz): a :class:`SegmentedStream`, which reads segment 1 as
-        ``stream`` and each later segment the walk finds at an origin of its own.
+        search (gzip, lzip, zstd, LZ4, bzip2, xz): a :class:`SegmentedStream`, which
+        reads segment 1 as ``stream`` and each later segment the walk finds at an origin
+        of its own.
         ``None`` otherwise: the walk reads ``stream`` as on main."""
         found = SalvageSegments.open(self, source, stream, self._member_streams)
         if found is None:
@@ -2853,7 +2863,8 @@ class TarReader(BaseArchiveReader):
         )
 
     def _verify_nothing_but_zeros_to_eof(self, stream: BinaryIO) -> None:
-        """Report a non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of the trailer.
+        """Report a non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of the trailer, or
+        ``_MAX_CHECKSUM_SCAN`` inside a stream that can carry a checksum.
 
         Without this, a complete trailer asserted only that the two trailer blocks were
         present — 4 KiB of arbitrary appended bytes passed silently. Zeros still pass,
@@ -2913,9 +2924,19 @@ class TarReader(BaseArchiveReader):
         that checksum was never checked, and ``DIGEST_UNVERIFIABLE`` says so.
         """
         offset = 0
-        while offset <= _MAX_TRAILING_SCAN:
+        limit = (
+            _MAX_CHECKSUM_SCAN
+            if self._format.stream in _STREAMS_WITH_CHECKSUM
+            else _MAX_TRAILING_SCAN
+        )
+        guard = None if self._codec_guard is None else self._codec_guard()
+        if guard is not None:
+            # The members were judged as they decoded, and this look is bounded. One
+            # chunk more, for the byte past the bound and a decoder's read-ahead.
+            guard.leave_out_padding(limit + _TRAILING_SCAN_CHUNK)
+        while offset <= limit:
             # One byte past the bound, to learn whether the stream ended there.
-            want = min(_TRAILING_SCAN_CHUNK, _MAX_TRAILING_SCAN - offset) or 1
+            want = min(_TRAILING_SCAN_CHUNK, limit - offset) or 1
             try:
                 with self._translated_errors(), self._walk_guard():
                     chunk = stream.read(want)
@@ -2946,7 +2967,7 @@ class TarReader(BaseArchiveReader):
                 return
             if not chunk:
                 return
-            if offset == _MAX_TRAILING_SCAN:
+            if offset == limit:
                 self._emit_stream_checksum_unverified(reason="trailing_scan_limit")
                 return
             stripped = chunk.lstrip(b"\x00")
@@ -2973,7 +2994,7 @@ class TarReader(BaseArchiveReader):
             return
         if reason == "trailing_scan_limit":
             what = (
-                f"continues more than {_MAX_TRAILING_SCAN} bytes past the "
+                f"continues more than {_MAX_CHECKSUM_SCAN} bytes past the "
                 "end-of-archive marker, and the scan stopped there: the stream's "
                 "checksum, if it carries one, was not checked"
             )

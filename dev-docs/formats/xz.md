@@ -21,6 +21,7 @@ this page states the behaviour and links the row.
 | Digests | lzip only: the CRC-32 of the whole content, combined from each member's trailer. xz checks (CRC-32, CRC-64, SHA-256) are verified on read, not listed. A check ID liblzma cannot compute (2, 3, 5 to 9, 11 to 15) reads unverified with `DIGEST_UNVERIFIABLE`. LZMA Alone has no check at all (§4), and reports nothing |
 | Metadata | None beyond the shared fields |
 | Truncation | Always raised, as `TruncatedError` |
+| Contract | [`single-file.md`](single-file.md#guarantees), Guarantees |
 | Refuses | A declared dictionary over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`); an xz filter liblzma cannot decode (`UnsupportedFeatureError`) |
 
 **Four things a reader might expect and will not find.** Seeking in a file from default
@@ -290,6 +291,17 @@ was read from) and emits `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_ba
 `xz -d` does (it warns, decompresses, and exits 2). Once per check ID per decompressor
 stream, so re-decoding after a seek does not repeat it; a single-file archive reports it
 at open too, from the one-byte probe. Check ID 0 declares no check and is not reported.
+
+**Salvage: what decodes after damage** (`ArchiveyConfig(salvage=SalvageLimits())`). In
+an `.xz` with several blocks the decode goes on at the next block that passes, found
+from the index when it is intact and else by its header (`streams/codecs/segments.py`).
+In an `.lz` it goes on at the next member: `LZIP`, version 1, an allowed dictionary
+size, then a decode whose CRC-32, data size and member size match its trailer
+(`streams/codecs/lzip_segments.py`). A file of one block or one member gains nothing.
+The place of a later lzip member in the decoded stream is not known, since the damaged
+member's trailer is a field nothing checks. LZMA1 also hands bytes out before the CRC-32
+check, and damage can change how many, so a TAR, CPIO or ar walk over a damaged `.lz`
+searches for its next header at every byte.
 
 ### 2.4 Extract
 

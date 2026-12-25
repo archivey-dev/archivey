@@ -178,8 +178,6 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_EMPTY_BODY_SIZES,
     _ZIP_MASK_COMPRESSED_PATCHED_DATA,
     _ZIP_MASK_ENCRYPTED,
-    _ZIP_MASK_IMPLODE_3_TREES,
-    _ZIP_MASK_IMPLODE_8K_WINDOW,
     _ZIP_MASK_LZMA_EOS_MARKER,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_MASK_UTF8,
@@ -369,7 +367,7 @@ def _zip_directory_stores_data(entry: CentralEntry) -> bool:
 
 # ZIP create-system values whose entries use "\" as a path separator (DOS/Windows family).
 # For these, a stored backslash is a separator; for Unix/other entries it is a literal
-# filename character (see the minimal-name-normalization change / archive-data-model spec).
+# filename character (dev-docs/topics/member-model.md §1).
 _BACKSLASH_SEPARATOR_SYSTEMS: frozenset[CreateSystem] = frozenset(
     {
         CreateSystem.FAT,
@@ -393,10 +391,15 @@ _DOS_ATTRIBUTE_SYSTEMS: frozenset[CreateSystem] = frozenset(
 _CREATE_SYSTEM_BY_VALUE: dict[int, CreateSystem] = {
     member.value: member for member in CreateSystem
 }
+# APPNOTE 4.4.2.2 gives 10 to Windows NTFS and 11 to MVS, but Info-ZIP's Windows ``zip``
+# stamps 11 on NTFS (``FS_NTFS_``), and ``unzip`` reads 11 so.
+_CREATE_SYSTEM_BY_VALUE[CreateSystem.MVS.value] = CreateSystem.WINDOWS_NTFS
 # _BACKSLASH_SEPARATOR_SYSTEMS by host byte: an enum member hashes in Python, an int
 # in C, and the listing asks once per member.
 _BACKSLASH_SEPARATOR_HOSTS: frozenset[int] = frozenset(
-    system.value for system in _BACKSLASH_SEPARATOR_SYSTEMS
+    host
+    for host, system in _CREATE_SYSTEM_BY_VALUE.items()
+    if system in _BACKSLASH_SEPARATOR_SYSTEMS
 )
 
 
@@ -1300,6 +1303,18 @@ class ZipReader(BaseArchiveReader):
                 except ArchiveyError as exc:
                     walked.add(entry.offset, None)
                     walked.cut = entry.index
+                    if isinstance(
+                        exc, UnsupportedFeatureError
+                    ) and not from_source_callback(exc):
+                        # No descriptor fits the member's data. Only a pipe can do
+                        # without one by reading a file: here no directory the reader
+                        # can use gives the size either, so this is damage, and the
+                        # listing keeps the members before it.
+                        exc = CorruptionError(
+                            f"ZIP member #{entry.index} defers its sizes to a data "
+                            "descriptor, and none matches its data with a ZIP "
+                            "signature after it, so where its data ends is unknown"
+                        )
                     walked.error = exc
                     return walked
                 walked.add(entry.offset, descriptor)
@@ -1407,9 +1422,9 @@ class ZipReader(BaseArchiveReader):
         TAR trailer or a 7z archive's end: a warning by default, refused under
         ``DiagnosticPolicy.STRICT`` (DR-3). Zero padding is silent, and the scan
         stops at ``MAX_TRAILING_SCAN`` bytes past the comment. 7-Zip warns on the same
-        input; Info-ZIP ``unzip`` says nothing. Not reported when the archive is
-        stored as a resource of the PE program it sits in and the byte follows that
-        resource (``ProgramResources.explains``): it is the rest of the program.
+        input; Info-ZIP ``unzip`` says nothing. When the archive is stored as a
+        resource of a PE program, the rest of the program is skipped
+        (``ProgramResources.data_after``).
         """
         end = self._end
         if end.trailing == 0:
@@ -1432,8 +1447,10 @@ class ZipReader(BaseArchiveReader):
             # The resources count from the start of the source, the archive's
             # offsets from the region's start.
             archive_end += self._origin
-            if resources.explains(archive_end, archive_end + found):
+            data_at = resources.data_after(archive_end, archive_end + found)
+            if data_at is None:
                 return
+            found = data_at - archive_end
         self._emit_trailing_data(found)
 
     def _emit_trailing_data(self, found: int) -> None:
@@ -2137,7 +2154,12 @@ class ZipReader(BaseArchiveReader):
             positions.append(position)
             offsets.append(offset)
             bounds.append(offset)
-        guard = _DataBounds(bounds, cd_start=self._end.cd_start, moved=moved)
+        guard = _DataBounds(
+            bounds,
+            cd_start=self._end.cd_start,
+            moved=moved,
+            walked=(len(listed), walked.members_end),
+        )
         return _PastDamage(walked, offsets, guard, positions, cut)
 
     def _take_stored_offsets(self, offsets: array[int]) -> frozenset[int]:
@@ -2804,8 +2826,8 @@ class ZipReader(BaseArchiveReader):
             else (None, None)
         )
         # 4. Digest and size.
-        # Surface the central-directory CRC-32 as a stored digest (archive-data-model:
-        # HashAlgorithm.CRC32 → 4 big-endian bytes), so a dedupe pass can key on it
+        # Surface the central-directory CRC-32 as a stored digest (4 big-endian
+        # bytes under HashAlgorithm.CRC32), so a dedupe pass can key on it
         # without decompressing (VISION "hashes without decompression"). Only for
         # members with data: FILE and SYMLINK, and a directory whose header declares
         # some (``open()`` delivers it, so the read is digest-checked like a file's).
@@ -3637,18 +3659,21 @@ class ZipReader(BaseArchiveReader):
         guard (:meth:`_checked_local_header`)."""
         if loc.header_offset < 0:
             raise CorruptionError(self._front_cut_message(loc.header_offset))
-        if loc.header_offset >= self._end.cd_start:
-            # Every local header comes before the directory, as ``_holds_local_header``
-            # says; not sought, since a source on disk cannot seek to every offset a
-            # directory entry can state. For a ZIP with no end record the directory
-            # starts where the walk stopped, at the cut member, whose read
-            # ``_open_member`` has already refused with the walk's error.
+        bounds = self._data_bounds()
+        if loc.header_offset >= bounds.last_end(loc.index):
+            # A directory entry's local header comes before the directory, as
+            # ``_holds_local_header`` says; one the walk added past damage comes before
+            # where the walk saw the members end (``_DataBounds.last_end``). Not sought,
+            # since a source on disk cannot seek to every offset a directory entry can
+            # state. For a ZIP with no end record the directory starts where the walk
+            # stopped, at the cut member, whose read ``_open_member`` has already
+            # refused with the walk's error.
             raise CorruptionError(
                 f"Absurd local-header offset: {self._at(loc.header_offset)}"
             )
         # Header, data and data descriptor, up to the next local header or the
         # directory: one request on a remote source.
-        end = self._data_bounds().end_for(loc)
+        end = bounds.end_for(loc)
         self._hint(loc.header_offset, end)
         try:
             header = read_local_header(self._read_at, loc.header_offset)
@@ -4055,30 +4080,32 @@ class ZipReader(BaseArchiveReader):
         size: int | None,
         keyed: bool,
     ) -> CodecParams:
-        """Read the member's codec header, if its method has one, into :class:`CodecParams`.
+        """The member's :class:`CodecParams`: the method's own settings, some of them read
+        from a header in front of its data, with the ZIP method number and flags.
 
         ``keyed`` as in :meth:`_zip_lzma_params`.
         """
+        flags = loc.flags
+        known = size if size is not None and size >= 0 else None
         if method == 14:  # ZIP LZMA
             params = self._zip_lzma_params(body, keyed=keyed)
             # Without the EOS-marker flag the stream has no end marker (APPNOTE
             # 4.4.4): the declared size is where it ends, so the decoder stops
             # there. With the flag set it stays unbounded, and an over-long or
             # short stream is caught by the size check on the member stream.
-            if (
-                not loc.flags & _ZIP_MASK_LZMA_EOS_MARKER
-                and size is not None
-                and size >= 0
-            ):
-                params = replace(params, unpack_size=size)
-            return params
+            return replace(
+                params,
+                unpack_size=None if flags & _ZIP_MASK_LZMA_EOS_MARKER else known,
+                method_id=method,
+                method_flags=flags,
+            )
         if method == 98:  # ZIP PPMd8
             params = self._zip_ppmd_params(body, keyed=keyed)
             # Bound PPMd decode to the member size when known (defensive; PPMd8
             # usually has an end mark, but max_length still matches py7zr practice).
-            if size is not None and size >= 0:
-                params = replace(params, unpack_size=size)
-            return params
+            return replace(
+                params, unpack_size=known, method_id=method, method_flags=flags
+            )
         if method == 12:  # ZIP bzip2
             # A member is one bzip2 stream, as 7-Zip, Info-ZIP and stdlib zipfile
             # read it: a further stream after its end is input the member does not
@@ -4086,20 +4113,13 @@ class ZipReader(BaseArchiveReader):
             # accelerator on or off (dev-docs/formats/zip.md §2.3). A Zstd member
             # (93) reads every frame instead, as a .zst file and a 7z coder do: RFC
             # 8878 defines Zstd data as one or more frames.
-            return CodecParams(single_stream=True)
-        if 1 <= method <= 6:
-            # Shrink, Reduce, Implode: no end marker, so the size ends them.
-            known = size if size is not None and size >= 0 else None
-            if method == 1:
-                return CodecParams(unpack_size=known)
-            if method <= 5:
-                return CodecParams(unpack_size=known, reduce_factor=method - 1)
-            return CodecParams(
-                unpack_size=known,
-                implode_large_window=bool(loc.flags & _ZIP_MASK_IMPLODE_8K_WINDOW),
-                implode_literal_tree=bool(loc.flags & _ZIP_MASK_IMPLODE_3_TREES),
-            )
-        return CodecParams()
+            return CodecParams(single_stream=True, method_id=method, method_flags=flags)
+        # Shrink, Reduce and Implode have no end marker, so the size ends them.
+        return CodecParams(
+            unpack_size=known if 1 <= method <= 6 else None,
+            method_id=method,
+            method_flags=flags,
+        )
 
     def _verified_member_parts(
         self,

@@ -149,72 +149,6 @@ AI changes what is practical to do.
 - **Measurement over memory.** Claims about speed, memory use and seeks are measured, and the
   benchmarks above catch a change that makes them worse.
 
-## Versioning and stability
-
-Archivey follows [semantic versioning](https://semver.org/). Before 1.0, this is what each kind
-of release may change:
-
-- **A patch release (0.2.1)** fixes bugs and makes improvements that need no change in your
-  code. It may read archives it used to refuse, report a new
-  [diagnostic code](errors-and-diagnostics.md), or add a value to a type that says it is
-  open-ended, such as `CompressionAlgorithm`. It doesn't add, remove or change a function,
-  class, parameter or attribute. A new code that `DiagnosticPolicy.STRICT` raises waits for a
-  minor release, unless it reports damage archivey should already have caught.
-- **A minor release (0.3.0)** may change it. A removed or renamed name keeps working for one more
-  minor release first and emits a `DeprecationWarning` that names its replacement. A change that
-  can't be phased in that way, such as a different result for the same call, has a line starting
-  with **Breaking:** in that release's entry in the
-  [changelog](https://github.com/archivey-dev/archivey/blob/main/CHANGELOG.md).
-
-Python shows a `DeprecationWarning` by default only when the deprecated call is in your
-top-level script, so the changelog's "Deprecated" section is the place to look before upgrading.
-To find deprecated calls anywhere in your code, run your tests with
-`pytest -W error::DeprecationWarning`.
-
-The public API is what `archivey` and its public submodules export, as listed on the
-[API page](api.md). Anything under `archivey.internal` can change in any release.
-
-A few things you can see aren't part of the API either, and can change in any release:
-
-- The text of messages: an exception's, a diagnostic's `message` and a log record's. Match on
-  archivey's exception types and diagnostic codes, not on message text. A diagnostic's
-  `occurrence_id` means something only within the process that made it.
-- Which library or program decodes the data, such as rapidgzip, pyppmd or `unrar`, as
-  long as the result stays the same. What follows from it can change with it:
-  - the type and message of the library's exception that archivey chains to its own as
-    `__cause__`, so catch archivey's exception types, not the cause;
-  - `accelerator` in a stream rewind's diagnostic context, and `scan` and `error_type`
-    in a seek index's. The diagnostic codes, and the other fields of those contexts, are
-    part of the API.
-- The experimental plugin interface: the `archivey.formats` module and the name that exists
-  only for it, `FormatPolicy.replace`. Any release may change or
-  remove them, with no deprecation warning first, until the interface is declared stable. See
-  [Adding a format](adding-a-format.md).
-- The experimental verification level: `Verification`, `ArchiveMember.verified`,
-  `ArchiveMember.verifiable`, `ArchiveStream.verified`, `ArchiveStream.verifiable`,
-  `ArchiveStream.verify()` and `verify_all()` on readers. Any release may change or remove
-  them, their names, levels or meaning, with no deprecation warning first. The checks they
-  report on are not experimental: a failed checksum or a cut member raises as before. See
-  [Damaged archives](errors-and-diagnostics.md#damaged-archives).
-- Where a compressed stream can resume after a backward seek, which
-  `ArchiveStream.nearest_resume_offset()` reports, and so which seeks report
-  `STREAM_REWIND_REDECOMPRESSES`. It depends on the decoder. A seek back into bytes the stream
-  kept (`SpoolLimits.max_seek_bytes`) decodes nothing and reports nothing.
-
-The same promise covers the `archivey` command's verbs, options and exit codes, as listed on
-the [command-line page](cli.md): a removed or renamed one keeps working for one more minor
-release and prints a deprecation warning. The text it prints for people to read, such as
-messages and summaries, may change in any minor release, so a script should rely on the exit
-code and the options rather than on that text. A patch release may add a line of that text, but
-it doesn't change or remove one. A minor release may also add a verb, and from
-then on that word runs the verb rather than naming a file. A script that passes a path should
-write `archivey list <path>` or `./<path>`, which always reach the file.
-
-1.0 comes once early users have run archivey for a while and the API has held up. After that,
-breaking changes wait for 2.0. The larger open questions, such as a stable plugin interface
-for new formats, writing archives and an async API, would each add to the API rather than change the
-reading API that exists today.
-
 ## What this does not promise
 
 - Most changes are merged without a person reading them. The maintainer decides the questions listed
@@ -222,6 +156,8 @@ reading API that exists today.
 - The code hasn't had an independent audit. The reviews find real bugs and the fixes are tested,
   but that doesn't show how many bugs are left.
 - AI reviews have overlapping blind spots, even with models from different companies.
+- <a id="versioning-and-stability"></a>The API can still change before 1.0. [Versioning and
+  stability](versioning.md) says what each kind of release may change.
 - The fuzzing doesn't run at OSS-Fuzz scale. That waits until archivey has more users.
 - Nobody can promise that archivey has no security bugs. If you process untrusted archives, take the
   precautions you would with any other library, such as running it with limited privileges or [in a

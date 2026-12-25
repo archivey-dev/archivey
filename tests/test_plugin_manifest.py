@@ -3,11 +3,18 @@ reason. Finding the file in an installed package is ``test_plugin_discovery.py``
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from archivey.internal import manifest as manifest_module
 from archivey.internal.manifest import MAX_MANIFEST_BYTES, ManifestError, read_manifest
-from archivey.types import ArchiveFormat
+from archivey.types import (
+    ArchiveFormat,
+    CompressionAlgorithm,
+    ContainerFormat,
+    StreamFormat,
+)
 
 ZOO = """
 api = "1.0"
@@ -115,6 +122,54 @@ def test_a_wrong_value_is_refused(old: str, new: str) -> None:
     assert old in ZOO
     with pytest.raises(ManifestError):
         _read(ZOO.replace(old, new, 1))
+
+
+ZOZ = """
+api = "1.0"
+
+[[codec]]
+name = "zoz"
+extensions = [".zz1"]
+signatures = [{ offset = 0, hex = "5a4f5a" }]
+handler = "archivey_zoo.zoz:ZozHandler"
+speedups = ["fast_zoz"]
+
+[[method]]
+name = "zoz"
+handler = "archivey_zoo.zoz:RawHandler"
+"""
+
+
+def test_a_codec_and_a_method_may_share_a_name_with_each_other_and_a_format() -> None:
+    read = _read(ZOZ + ZOO.replace('"zoo"', '"zoz"').partition("\n\n")[2])
+    names = [ContainerFormat("zoz"), StreamFormat("zoz"), CompressionAlgorithm("zoz")]
+    assert list(read.names) == names
+    assert [type(name) for name in read.names] == [type(name) for name in names]
+    codec, method = read.codecs
+    assert codec.handler == "archivey_zoo.zoz:ZozHandler"
+    assert codec.name == StreamFormat("zoz")
+    assert (codec.extensions, codec.magic) == ((".zz1",), ((0, b"ZOZ"),))
+    assert (codec.speedups, codec.requires, codec.probe) == (("fast_zoz",), (), None)
+    assert method.name == CompressionAlgorithm("zoz")
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [
+        ('extensions = [".z"]', "method 'zoz' has 'extensions'"),
+        ('signatures = [{ offset = 0, hex = "00" }]', "method 'zoz' has 'signatures'"),
+        ('probe = "archivey_zoo.zoz:is_zoz"', "method 'zoz' has 'probe'"),
+        ("password = true", "method 'zoz' has 'password'"),
+        ('requires = ["x"]\nspeedups = ["x"]', "method 'zoz': speedups lists 'x'"),
+        (
+            '[[codec]]\nname = "zoz"\nhandler = "archivey_zoo:Z"',
+            "lists a codec twice",
+        ),
+    ],
+)
+def test_a_wrong_codec_or_method_is_refused(line: str, reason: str) -> None:
+    with pytest.raises(ManifestError, match=re.escape(reason)):
+        _read(ZOZ + line)
 
 
 def test_a_file_that_is_no_manifest_is_refused() -> None:
