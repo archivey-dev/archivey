@@ -534,9 +534,8 @@ def test_a_damaged_extra_field_hides_no_stored_metadata(size: int) -> None:
     data = bytearray(
         make_lzop(payload, name=b"orig.txt", mtime=1700000000, extra=bytes(size))
     )
-    data[len(make_lzop(b"", name=b"orig.txt")) - 4 + 4] ^= (
-        0xFF  # the field's first byte
-    )
+    # The field's first byte: after the header and the field's length.
+    data[len(make_lzop(b"", name=b"orig.txt"))] ^= 0xFF
     source = io.BytesIO(bytes(data))
     with open_archive(source, format="lzo", pipe=True) as reader:
         for member, stream in reader.stream_members():
