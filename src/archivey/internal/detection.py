@@ -1181,7 +1181,7 @@ def _resolve_single_file_or_tar(
         # Salvage mode, and the first bytes that would name the container are damaged.
         # The name says which it is, as it does for a stream whose start is lost, so
         # the container's search runs (design §10 of
-        # ``openspec/changes/salvage-stream-segments``).
+        # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
         return FormatInfo(ext_match[0], DetectionConfidence.GUESS, "extension")
     corroborated = base_detected_by == "content_probe" and _extension_corroborates(
         ext_match, fmt

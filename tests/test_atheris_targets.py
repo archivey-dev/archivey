@@ -7,18 +7,32 @@ exist to reach: an SFX payload, a ZIP pipe, a UDIF refusal, a filter decode.
 
 from __future__ import annotations
 
+import gzip
 import io
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveFormat, ArchiveyError, ContainerFormat, open_archive
-from tests.atheris_fuzz import TARGET_NAMES, seeds as fuzz_seeds
+from archivey import (
+    ArchiveFormat,
+    ArchiveyError,
+    ContainerFormat,
+    StreamFormat,
+    open_archive,
+)
+from archivey.config import ListingLimits
+from archivey.internal.streams.codecs import is_codec_available
+from tests.atheris_fuzz import (
+    TARGET_NAMES,
+    salvage as fuzz_salvage,
+    seeds as fuzz_seeds,
+)
 from tests.atheris_fuzz.oracles import (
     ORACLE_TARGETS,
     _compare,
@@ -26,6 +40,13 @@ from tests.atheris_fuzz.oracles import (
     _make_accessible,
     extract_diff_one,
     oracle_seeds,
+)
+from tests.atheris_fuzz.salvage import (
+    _SALVAGE_CONFIG,
+    SALVAGE_TARGETS,
+    SalvageTarget,
+    _listing,
+    make_salvage_one,
 )
 from tests.atheris_fuzz.seeds import (
     _compressed_tar_seeds,
@@ -209,6 +230,40 @@ def test_oracle_targets_agree_on_every_seed(name: str) -> None:
 
 def test_oracle_targets_are_registered() -> None:
     assert set(ORACLE_TARGETS) <= set(TARGET_NAMES)
+
+
+@pytest.mark.parametrize("spec", SALVAGE_TARGETS, ids=lambda spec: spec[0])
+def test_salvage_targets_reach_a_later_segment_and_agree_on_every_seed(
+    spec: SalvageTarget,
+) -> None:
+    name, codec, stream, seeds = spec
+    if not is_codec_available(codec):
+        pytest.skip(f"{codec.value} is not available")
+    assert name in TARGET_NAMES
+    target = make_salvage_one(stream)
+    format = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
+    later = 0
+    for seed in seeds():
+        target(seed)
+        listing = _listing(seed, format, _SALVAGE_CONFIG)
+        later += listing is not None and any(
+            "segment-" in name for name, _type, _data in listing[0]
+        )
+    # The seed with a damaged second unit and the one without its first header.
+    assert later >= 2
+
+
+def test_a_salvage_target_fails_when_salvage_changes_a_default_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    changed = replace(_SALVAGE_CONFIG, listing_limits=ListingLimits(max_members=1))
+    monkeypatch.setattr(fuzz_salvage, "_SALVAGE_CONFIG", changed)
+    with pytest.raises(AssertionError):
+        make_salvage_one(StreamFormat.GZIP)(gzip.compress(_two_member_tar()))
+
+
+def _two_member_tar() -> bytes:
+    return _tar_with_modes(("a", 0o644), ("b", 0o644))
 
 
 def _tar_with_modes(*entries: tuple[str, int]) -> bytes:

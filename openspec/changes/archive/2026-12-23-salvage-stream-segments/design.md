@@ -256,13 +256,31 @@ proves where the member ends, not what its ISIZE says.
 | lzip | the trailer's data size, when its member size equals the distance from the failed member's start to the next member found | hint |
 | zstd, seek table intact | the table's record (the table has no checksum; only the sum of the compressed sizes is checked) | hint; known when it equals the failed frame's `Frame_Content_Size` and that frame's header passes |
 | zstd, no seek table | `Frame_Content_Size`, when the failed frame's header parses and its block chain ends exactly at the next frame found | hint |
-| LZ4 independent block | the frame's content size, when it is stored and only this block of the frame is lost | hint |
+| LZ4 independent block | the frame's content size, when it is stored and only this block of the frame is lost, but only after a decode of the rest of the frame to subtract it: not built, since the search needs no offset | unknown |
 | LZ4 frame | the failed frame's content size, when stored and its block chain ends at the next frame | hint |
 
 A hint becomes a known offset when the walk confirms the header it predicts: the TAR,
 CPIO or ar header at the predicted offset passes, and the block after its data confirms
-it as step 3 confirms a found member. Once a segment's offset is unknown, every later
-segment's offset is unknown too: an offset counts from the start of the stream.
+it as step 3 confirms a found member. Nothing the search would find comes before it in
+the segment: a size too small by whole members points at a later member's header, and
+going on there would skip the intact ones before it. So a hint never lists less than the
+search does. An archive stored in the lost member's data has headers there too; the
+search then runs, and lists them, as it does without a hint. The walk looks there once,
+when it moves to the segment (`SalvageSegments.confirm_hint`), and before it searches:
+from then on the segment is a known or an unknown one, and a header that passes with
+nothing to confirm it is left for the search to list. The look decodes the first
+member's data once, and the walk does not decode it again: the segments' stream keeps
+both headers, so the walk reads them from memory (`SegmentedStream.remember`). After a
+wrong hint, the walk decodes again what the look decoded, once: from the segment's first
+byte to the hinted place, and past it at most the size that the header there declares.
+The archive's own sizes say how far the look goes, so what it decodes counts against
+`max_search_bytes`, and a look that would take more than is left is not made: the hint
+stays a hint. After a wrong hint, the search examines those bytes again and counts them
+again, so a wrong size can use up to half of what is left. Counting the look only when
+it succeeds would let a hostile file make one free look after each damaged unit. Several
+lost units in a row give a hint too, when the sizes of each lead to the next and the
+last lands on the segment. Once a segment's offset is unknown, every later segment's
+offset is unknown too: an offset counts from the start of the stream.
 
 ### 5. Container walks over segments
 
@@ -317,11 +335,11 @@ salvage design's §3, point 5). In their layers the phase is never proven.
 - A member the walk reaches after a gap, without a search (first row), is flagged
   `MEMBER_FOUND_BY_SCAN` with `method="stream_segment"`. With a known offset, nothing is
   in `unchecked` and `decoded_offset_known=True`: its position follows from it. At a
-  hinted offset it gets those only once its header is confirmed (§4). Until then, and
-  when it never is, it is listed as a search find is: `"position"` in `unchecked`,
-  `decoded_offset_known=False`, and `offset` counted from the segment's first byte. A
-  member found by a search has `method="header_search"` and `"position"` in `unchecked`,
-  as in step 3.
+  hinted offset it gets those only when its header is confirmed (§4). When it is not,
+  the search finds it, and it is listed as a search find is: `"position"` in
+  `unchecked`, `decoded_offset_known=False`, and `offset` counted from the segment's
+  first byte. A member found by a search has `method="header_search"` and `"position"`
+  in `unchecked`, as in step 3.
 - A clean end (the end marker) found in a later segment ends the walk, as in step 3.
 - **Extended headers across a gap.** A PAX `x`, GNU `L` or `K` record applies only to
   the header that follows it in the same segment. One that a gap separates from its

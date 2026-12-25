@@ -1,6 +1,6 @@
 """A damaged compressed stream's segments in one offset space, for a container walk in
 salvage mode (salvage step 6, design §5 of
-``openspec/changes/salvage-stream-segments``).
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
 
 :class:`SegmentedStream` reads segment 1 (the default decode) at its own offsets, and
 each later segment from an origin of its own, :data:`SEGMENT_SPAN` bytes past the one
@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import bisect
 import io
+from dataclasses import replace
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
@@ -181,6 +182,8 @@ class SegmentedStream(ReadOnlyIOStream):
         # read that raised it: a read from there on raises it again without moving
         # the segment's stream (:meth:`read`).
         self._failed_at: dict[int, tuple[int, KeptError]] = {}
+        # What :meth:`remember` kept, by offset.
+        self._remembered: list[tuple[int, bytes]] = []
         _keep_failed_units(first)
         # Present only when segment 1 keeps checked spans; each later segment adds
         # its own.
@@ -232,6 +235,32 @@ class SegmentedStream(ReadOnlyIOStream):
             self.checked_spans.add_segment(origin, spans)
         return origin
 
+    def set_decoded_start(self, number: int, offset: int) -> None:
+        """Segment ``number``'s first byte is at ``offset`` of the decoded stream: what
+        the walk confirmed of a hint (``StreamSegment.decoded_hint``)."""
+        segment = self._segments[number - 1]
+        assert segment is not None and segment.decoded_start is None
+        self._segments[number - 1] = replace(segment, decoded_start=offset)
+
+    def remember(self, windows: list[tuple[int, bytes]]) -> None:
+        """Keep ``windows``, bytes read ahead by the offset they start at, in place of
+        the ones kept before. A read that starts inside one takes from it what it holds
+        and leaves the segment's decoder where it stands, so a walk that comes back for
+        a header read ahead decodes nothing again."""
+        self._remembered = windows
+
+    def remembers(self, offset: int) -> bool:
+        """Whether a read at ``offset`` starts in what :meth:`remember` kept: a seek
+        there decodes nothing, and everything before it has been decoded."""
+        return bool(self._from_memory(offset))
+
+    def _from_memory(self, offset: int) -> bytes:
+        """The bytes kept from ``offset`` on, or none."""
+        for start, data in self._remembered:
+            if start <= offset < start + len(data):
+                return data[offset - start :]
+        return b""
+
     def unmount_later(self) -> None:
         """Close and drop every segment after segment 1, as if none had been mounted:
         a walk started over finds them again, and pays for them again. What segment
@@ -239,6 +268,7 @@ class SegmentedStream(ReadOnlyIOStream):
         later, self._streams[1:] = self._streams[1:], []
         del self._segments[1:]
         del self._reached[1:]
+        self._remembered = []
         self._failed_bits = {n: b for n, b in self._failed_bits.items() if n == 1}
         self._failed_decoded = {n: d for n, d in self._failed_decoded.items() if n == 1}
         self._failed_output = {n: o for n, o in self._failed_output.items() if n == 1}
@@ -315,6 +345,18 @@ class SegmentedStream(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        remembered = self._from_memory(self._pos)
+        if remembered:
+            data = remembered if n < 0 else remembered[:n]
+            self._pos += len(data)
+            if n < 0 or len(data) < n:
+                try:
+                    data += self.read(-1 if n < 0 else n - len(data))
+                except CorruptionError as exc:
+                    if from_source_callback(exc):
+                        raise
+                    # The next read raises it again (``_failed_at``).
+            return data
         number = self.segment_at(self._pos)
         stream = self._streams[number - 1]
         offset = self._pos - self.origin(number)
@@ -392,7 +434,10 @@ class SegmentedStream(ReadOnlyIOStream):
     def nearest_resume_offset(self, target: int) -> int | None:
         """Where a seek to ``target`` resumes decoding: in another segment than the
         one the stream stands in, that segment's own point at or before it, which
-        is at least its origin, so a forward seek there decodes nothing between."""
+        is at least its origin, so a forward seek there decodes nothing between. An
+        offset :meth:`remember` kept the bytes of is its own such point."""
+        if self.remembers(target):
+            return target
         number = self.segment_at(target)
         origin = self.origin(number)
         inner = ask_resume_offset(self._streams[number - 1], target - origin)
