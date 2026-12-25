@@ -1628,8 +1628,8 @@ class ReaderContext:
         archive's listing counts toward the same ``max_decoded_bytes``, its decoders
         get the ``max_decoder_memory`` this archive's decoders left, and its
         ``max_ratio`` is to the compressed size of the archive the caller opened. It
-        reads names with the caller's ``encoding=`` when this format's handler sets
-        ``uses_encoding``, and otherwise as if none was given.
+        reads names with the caller's ``ArchiveyConfig.fallback_encoding`` when this
+        format's handler sets ``uses_encoding``, and otherwise as if none was given.
 
         Yield every span, in order, from :meth:`SequentialReader.walk` before taking
         the next one: the inner reader numbers its members as the outer listing will,
@@ -2516,9 +2516,11 @@ class FormatHandler(ABC):
 
     uses_encoding: ClassVar[bool] = False
     """Whether the reader applies the caller's fallback encoding (through
-    :meth:`ReaderContext.decode_name`). When ``False``, the deprecated
-    ``open_archive(encoding=)`` is reported as unused. A member's fallback codec is
-    reported from its :attr:`~archivey.ArchiveMember.name_encoding`
+    :meth:`ReaderContext.decode_name`). When ``False``, :attr:`ReaderContext.encoding`
+    is ``None``, and ``decode_name()``, ``decode_name_and_encoding()`` and
+    ``open_nested()`` ignore ``ArchiveyConfig.fallback_encoding``. A
+    member's fallback codec is reported from its
+    :attr:`~archivey.ArchiveMember.name_encoding`
     (:meth:`ReaderContext.decode_name_and_encoding`)."""
 
     # Private: a built-in reader that reports MEMBER_NAME_FALLBACK_ENCODING itself, so

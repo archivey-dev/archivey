@@ -229,7 +229,7 @@ def test_the_old_spelling_scan_sees_both_modules() -> None:
     ]
 
 
-#: Each module names left in 0.6.0, and those names.
+#: Each module that names left in 0.6.0, and those names.
 _SHIMS = {"archivey": MOVED, "archivey.core": CORE_MOVED}
 
 
@@ -258,6 +258,7 @@ def test_the_repository_uses_only_the_new_spellings() -> None:
     }
     paths = [
         *(REPO / "src").rglob("*.py"),
+        *(REPO / "packages").rglob("*.py"),
         *(REPO / "tests").rglob("*.py"),
         *(REPO / "scripts").rglob("*.py"),
         *(REPO / "benchmarks").rglob("*.py"),

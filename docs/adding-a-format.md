@@ -703,10 +703,10 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `UnsupportedFeatureError`, and so does an archive nested more than 8 deep, which a format that
   reads its inner format from its own bytes can be made to reach. A format whose provider
   `FormatPolicy(providers=)` leaves out raises it too. The inner reader uses the caller's
-  `encoding=` when your handler sets `uses_encoding`. Call it from `walk()`, from an indexed
-  reader's `iter_members()`, or from its `open_member()` for a member listed from an inner archive;
-  anywhere else it raises `ArchiveyUsageError`. Stop early by closing the iterator it returns;
-  archivey closes one left open when the archive closes.
+  `ArchiveyConfig.fallback_encoding` when your handler sets `uses_encoding`. Call it from
+  `walk()`, from an indexed reader's `iter_members()`, or from its `open_member()` for a member
+  listed from an inner archive; anywhere else it raises `ArchiveyUsageError`. Stop early by
+  closing the iterator it returns; archivey closes one left open when the archive closes.
 - **One archive to the caller.** The inner reader works for the outer one: it shares the
   outer archive's limits rather than getting its own. What it keeps counts toward the
   same `max_metadata_bytes`, its decoders get the `max_decoder_memory` the outer levels

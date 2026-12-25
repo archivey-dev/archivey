@@ -1,6 +1,6 @@
 """``OnProblem.KEEP_PARTIAL``: a file whose data fails part-way keeps what was written.
 
-The contract is ``safe-extraction``, "Error Policy (OnError) for extraction failures".
+The contract is the docstring of :class:`~archivey.types.OnProblem`.
 """
 
 from __future__ import annotations

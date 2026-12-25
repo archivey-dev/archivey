@@ -476,16 +476,16 @@ def test_a_targetless_link_is_skipped_and_the_rest_extracts(
 ) -> None:
     """Nothing can be written for it, and nothing here went wrong, so it is not a failure.
 
-    The library default is `OnProblem.STOP`, so treating it as a per-member failure aborted
-    the whole archive on the first such member — and 7-Zip writes one for every directory
-    symlink and every junction.
+    A per-member failure stops an `OnProblem.STOP` run at the first such member, and makes
+    the default, `OnProblem.FINISH`, raise at the end — and 7-Zip writes one for every
+    directory symlink and every junction.
 
     Both read modes, because for a while only one of them did this. The fact that
     settles these two members — the writer stored no data, so it recorded no target —
     is in the header, and nothing about it needs a seek. But the decision used to be
     taken in the link-target hook, which a streaming pass does not run until EOF, long
     after extraction has chosen what to do with the member. So exactly the member this
-    whole feature exists for raised instead, and the default aborted the archive.
+    whole feature exists for raised instead.
 
     The file symlink in this tree does carry its target, in the member's own data, and
     extraction reads it once the link is accepted, so it is written in both modes.

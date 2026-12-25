@@ -1115,8 +1115,18 @@ class ExtractionCoordinator:
         self._dry_run = dry_run
         self._overwrite = overwrite
         # ``FINISH`` runs as ``CONTINUE`` here: the reader raises its error from the
-        # report, once the run has ended.
-        self._on_problem = on_problem
+        # report, once the run has ended. The checks further down name one member each,
+        # so a member added to the enum is refused here rather than run as ``CONTINUE``.
+        match on_problem:
+            case (
+                OnProblem.STOP
+                | OnProblem.FINISH
+                | OnProblem.CONTINUE
+                | OnProblem.KEEP_PARTIAL
+            ):
+                self._on_problem = on_problem
+            case _:
+                assert_never(on_problem)
         self._on_progress = on_progress
         # What ``on_progress`` last raised: the run stops on it (``_handling``).
         self._progress_error: BaseException | None = None

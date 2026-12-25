@@ -56,7 +56,7 @@ was read.
 | Guarantee | Why |
 | --- | --- |
 | An archive without members is an error only under a policy that raises on `EMPTY_ARCHIVE`, as `PEDANTIC` does and `STRICT` does not. The code is recorded once for a reader, only when the listing ended without an error, and a second code says when the format was only assumed (`EXTENSION_FORMAT_UNCONFIRMED`, `EXPLICIT_FORMAT_LISTED_EMPTY`) | An empty TAR is nothing but zeros, so no check can tell it from a file of zeros ([ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)) |
-| A password or `encoding=` that the format cannot use fails the open only under a policy that raises on the report, as `PEDANTIC` does and `STRICT` does not. It is reported once, before `open_archive()` returns. A password function is not reported | A program may pass the same password for every file. A function is only asked when there is something to unlock |
+| A password that the format cannot use fails the open only under a policy that raises on the report, as `PEDANTIC` does and `STRICT` does not. It is reported once, before `open_archive()` returns. A password function is not reported | A program may pass the same password for every file. A function is only asked when there is something to unlock |
 | A member read from a damaged header reports `MEMBER_HEADER_DAMAGED` at each read, before any byte, and not when it is listed | A policy that raises on it refuses that member, and the rest of the archive can be read |
 | `SOLID_OPEN_REDECOMPRESSES` is decided before the member is decoded | A policy that raises on it saves the work it is there to prevent |
 

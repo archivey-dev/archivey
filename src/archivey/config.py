@@ -1301,10 +1301,11 @@ class ArchiveyConfig:
     guessed.
     """
 
-    _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
+    _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False, kw_only=True)
     # The callback of the call this config was copied for
     # (``internal.config_copy.config_with_callbacks``). It is a constructor argument so
-    # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it.
+    # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it, and by
+    # keyword only so that it takes no place among the public ones.
 
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and

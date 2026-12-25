@@ -72,6 +72,7 @@ from archivey.types import (
     ExtractionResult,
     ExtractionStatus,
     MemberType,
+    OnProblem,
     OverwritePolicy,
 )
 from tests.conftest import binary_refusal, case_sensitive
@@ -7978,8 +7979,8 @@ def test_bidi_override_name_is_refused_by_default(
     """The reordering controls make a name display as something it is not.
 
     Refused at the default policy and at `STANDARD`. Like every other name rejection it
-    surfaces as a `BLOCKED` result rather than a raised error at the `extract_all()` level —
-    `OnProblem.CONTINUE` governs failures, not blocks.
+    is a `BLOCKED` result in the report, which `open_and_extract` returns because it runs
+    with `OnProblem.CONTINUE`.
     """
     src = _tar_with_member(tmp_path / "a.tar", name)
     dest = tmp_path / "out"
@@ -8907,6 +8908,13 @@ def test_unknown_overwrite_policy_raises_instead_of_unlinking(
     assert existing.read_bytes() == b"keep me"
 
 
+def test_unknown_on_problem_raises_instead_of_continuing() -> None:
+    """An ``OnProblem`` member the coordinator does not name is not run as CONTINUE."""
+    future = cast(OnProblem, SimpleNamespace(name="FUTURE"))
+    with pytest.raises(AssertionError, match="unreachable"):
+        ExtractionCoordinator(on_problem=future)
+
+
 # ---------------------------------------------------------------------------
 # A parent the archive implies, where the caller has a non-directory
 # ---------------------------------------------------------------------------
@@ -9069,7 +9077,7 @@ def test_implied_parent_over_callers_dangling_symlink(
 def test_implied_parent_over_callers_file_under_stop(
     tmp_path: Path, overwrite: OverwritePolicy
 ) -> None:
-    """Under the default ``OnProblem.STOP``, ``ERROR`` raises its ``ExtractionError``,
+    """Under ``OnProblem.STOP``, ``ERROR`` raises its ``ExtractionError``,
     not the ``FileExistsError`` ``mkdir`` gives; the other policies finish."""
     dest = tmp_path / "out"
     dest.mkdir()
@@ -9077,10 +9085,14 @@ def test_implied_parent_over_callers_file_under_stop(
     data = _implied_parent_archive("tar", ["foo/x.txt"])
     if overwrite is OverwritePolicy.ERROR:
         with pytest.raises(ExtractionError, match="Destination already exists"):
-            open_and_extract(io.BytesIO(data), dest, overwrite=overwrite)
+            open_and_extract(
+                io.BytesIO(data), dest, overwrite=overwrite, on_problem="stop"
+            )
         assert (dest / "foo").read_bytes() == b"MINE"
     else:
-        report = open_and_extract(io.BytesIO(data), dest, overwrite=overwrite)
+        report = open_and_extract(
+            io.BytesIO(data), dest, overwrite=overwrite, on_problem="stop"
+        )
         assert len(report.results) == 1
 
 
