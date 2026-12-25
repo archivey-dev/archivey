@@ -71,6 +71,7 @@ only. Then it records `SALVAGE_UNAVAILABLE` with `forward_only_reader`.
 ./scripts/test.sh tests/test_salvage_switch.py tests/test_salvage_search.py \
     tests/test_salvage_segments.py tests/test_tar_salvage.py \
     tests/test_rar_salvage.py tests/test_sevenzip_salvage.py \
-    tests/test_salvage_cpio_ar.py tests/test_single_file_salvage.py \
+    packages/archivey-package-formats/tests/test_salvage_cpio_ar.py \
+    tests/test_single_file_salvage.py \
     tests/test_zip_salvage.py
 ```

@@ -98,5 +98,5 @@ are in [`tar.md`](../formats/tar.md) (the row on GNU `tar -M` sets).
 ./scripts/test.sh tests/test_volumes.py tests/test_split_parts.py \
     tests/test_tar_multivolume.py tests/test_volume_missing_part.py \
     tests/test_rar_volume_gaps.py tests/test_rar_missing_last_volume.py \
-    tests/test_cab_sets.py
+    packages/archivey-package-formats/tests/test_cab_sets.py
 ```
