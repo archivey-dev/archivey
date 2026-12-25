@@ -646,9 +646,10 @@ guarantees about a damaged record: each numbered rule is a promise.
    value confirmed. In a pass from a pipe, a later member with data is refused.
 6. A member whose area was not read to its end lists as encrypted, because the record
    may be in the rest. The archive does not list as encrypted for that reason alone.
-7. When a member of rule 6 is stored without compression, its bytes are checked against the
-   checksum that is left before any of them is returned, with no `unrar`. A mismatch, or
-   no checksum left, raises `CorruptionError`, and the second names the damaged header.
+7. When a member of rule 6 is stored without compression, its bytes are checked against
+   the checksum that is left before any of them is returned, with no `unrar`. A
+   mismatch, or no checksum left, raises `CorruptionError`, and the second names the
+   damaged header.
 
 The reasons and the measurements are in §6.
 
@@ -1087,8 +1088,9 @@ unencrypted walk already allows.
 #### Name rules
 
 These rules are part of the guarantee about names: each numbered rule is a promise. How
-`fallback_encoding="auto"` guesses is in `archive-reading`, and how extraction writes a
-lone surrogate is in [`extraction.md`](../topics/extraction.md) §2.
+`fallback_encoding="auto"` guesses is in [`member-model.md`](../topics/member-model.md)
+§2, and how extraction writes a lone surrogate is in
+[`extraction.md`](../topics/extraction.md) §2.
 
 1. A RAR5 name is UTF-8. Bytes that are not stay as lone surrogates (`surrogateescape`),
    in a link's target too. Two names that differ only in such bytes stay two members.
