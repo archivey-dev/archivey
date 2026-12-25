@@ -17,7 +17,7 @@ recognises an image and refuses it with `pip install archivey-disk-images`.
 | Source | A file or a stream that can seek. Not a pipe: the directory and inode tables come after the data |
 | Listing cost | From the index (the inode and directory tables) |
 | Access cost | `DIRECT`. Small files share a fragment block, which is decoded once and kept (four at a time) |
-| Dependencies | None beside archivey for gzip, xz, LZMA and LZO images. Zstandard images need what a `.zst` file needs; LZ4 images need `lz4` (`[recommended]`). LZO is decoded as a `.lzo` file is: `compress-utils` (`[recommended]` on CPython, not Intel macOS) when it is installed, otherwise Python |
+| Dependencies | None beside archivey for gzip, xz, LZMA and LZO images. Zstandard images need what a `.zst` file needs; LZ4 images need `lz4` (`[recommended]`). LZO is decoded as a `.lzo` file is: archivey-speedups (`[recommended]`) when it is installed, else `compress-utils`, otherwise Python |
 | Encryption | None |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | None of its own. A damaged block is found when it does not decode to its length, when its codec's own check fails (zlib's Adler-32, the xz CRC), or when its stored size stops before its stream ends |
@@ -321,7 +321,8 @@ offsets the image declares:
   ([Image checks](#image-checks) 6 and 7) are the kernel's, not the format's: a longer
   one could not be read by anything that mounts the image.
 - **LZO goes through archivey's LZO codec.** An LZO image opens without any package;
-  `compress-utils` (MIT, in `[recommended]`) is an accelerator. When it is installed,
+  archivey-speedups (in `[recommended]`) and, without it, `compress-utils` (MIT, in no
+  extra) are accelerators. When `compress-utils` is installed,
   and built with LZO1X (each of its algorithms is a build option, `is_available`), it
   decodes, in a child process under `NATIVE_DECODERS`, so `exclude_libraries` and
   process isolation reach it as they reach every native decoder. An earlier version of

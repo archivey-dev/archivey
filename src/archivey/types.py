@@ -804,8 +804,9 @@ class FormatAvailability:
 
     faster_with: tuple[MissingComponent, ...] = ()
     """Optional packages that are not installed and would make reading this format
-    faster. Without them archivey reads the same data, more slowly: it decodes LZO and
-    Snappy in Python, and gzip, zlib, DEFLATE and bzip2 without parallel decoding.
+    faster, such as ``archivey-speedups`` or ``rapidgzip``. Without them archivey reads
+    the same data, more slowly: it decodes LZO and Snappy in Python, and gzip, zlib,
+    DEFLATE and bzip2 without parallel decoding.
 
     Never changes ``support``. Empty when the format cannot be read, and when every
     package that would speed it up is installed. A package that ``config.formats``

@@ -57,10 +57,10 @@ Two recurring notes:
 | raw Deflate / zlib | stdlib `zlib` | core | no (rewind) | yes | yes |
 | zstd | **stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14)** | `[recommended]` on <3.14; core on 3.14+ | per frame (frame starts, seek table) | yes (frame checksum) | **yes** |
 | lz4 | `lz4` | `[recommended]` | no (rewind) | yes | yes |
-| brotli | `brotli` | `[recommended]` | no (rewind) | yes | partial² |
+| brotli | archivey-speedups, else `brotli` | `[recommended]` | no (rewind) | yes | partial² |
 | unix-compress (`.Z`) | native `unix_compress_decoder.py` (LZW) | `archivey-legacy-formats`, in `[recommended]` | **yes** (CLEAR seek points) | yes | best-effort³ |
 | Deflate64 | `inflate64` | `[recommended]` | no | yes | yes |
-| PPMd (var.H) | `pyppmd` | `[recommended]` | no | yes | yes |
+| PPMd (var.H) | archivey-speedups, else `pyppmd` | `[recommended]` | no | yes | yes |
 
 ¹ gzip truncation (stdlib / accelerator-off path): bounded `read(n)` returns the recoverable
 prefix, then `TruncatedError` on the next empty `read`; `read()` / `readall` raises and returns
@@ -355,9 +355,9 @@ installed, because it says where a stream ends, which `brotli` does not
 Google's `brotli` package, used via its incremental `Decompressor` (it exposes no file-like
 `open()`, so Archivey wraps it in `BrotliDecompressorStream`). Brotli has no magic and no
 length/CRC trailer, so it is detected by trial-decoding a bounded prefix, and truncation is
-caught only by "never finished at EOF". Pulled by the `[recommended]` extra (7z can use Brotli) and used
-for standalone `.br`. The `brotlicffi` fork is an alternative for PyPy but adds nothing on
-CPython.
+caught only by "never finished at EOF". Pulled by the `[recommended]` extra where archivey-speedups
+has no wheel (7z can use Brotli) and used for standalone `.br`. The `brotlicffi` fork is an
+alternative for PyPy but adds nothing on CPython.
 
 ### unix-compress (`.Z`) — native LZW
 
@@ -380,9 +380,9 @@ archivey-speedups' kernel wraps `ppmd-rust` 1.6.0 (CC0-1.0 or MIT-0, a port of 7
 decoder, also used by the `zip` and `sevenz-rust2` crates). It is used when the package
 is installed ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.6).
 
-PPMd variant H (7z) via `pyppmd`. The only maintained Python PPMd binding. `[recommended]` extra.
-(Concrete construction lands with the native 7z reader in Phase 6; the backend selection and
-missing-dependency gating are already wired.)
+PPMd variant H (7z) via `pyppmd`. The only maintained Python PPMd binding. `[recommended]` extra,
+where archivey-speedups has no wheel. (Concrete construction lands with the native 7z reader in
+Phase 6; the backend selection and missing-dependency gating are already wired.)
 
 ---
 

@@ -118,6 +118,12 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   - `ArchiveyConfig(use_indexed_bzip2=)`: use `use_rapidgzip`;
   - `ArchiveyConfig(on_diagnostic=)`: pass `on_diagnostic=` to the call;
   - the old names of the merged diagnostic codes, and `OptionalLibrary.PYCDLIB`.
+- **Breaking:** `[recommended]`, `[all]` and `archivey-cli` install archivey-speedups, and
+  `[free-threaded]` does from Python 3.14. It takes the place of pyppmd, brotli,
+  compress-utils and google-crc32c, which they no longer install. Where it has no wheel, such
+  as on PyPy or 32-bit Windows, they still install brotli, and pyppmd except on PyPy. If your
+  program imports one of the four, or turns archivey-speedups off, install that package
+  yourself. archivey still uses each one it finds. [Install](docs/install.md) has the details.
 - **Breaking:** with archivey-speedups 0.2.0 installed, `exclude_libraries={"pyppmd"}`
   alone no longer refuses PPMd, nor `{"brotli"}` Brotli, because its Rust decoders read
   them. List `"archivey_speedups"` too.
@@ -200,7 +206,9 @@ full table.
   first needs it.
 - With archivey-speedups 0.2.0, PPMd, Brotli, Snappy, LHA, ARJ and the old ZIP methods
   decode in Rust. A 7z of many small PPMd members reads in about half the time, and
-  neither pyppmd nor brotli is needed. Run `pip install -U archivey-speedups` to get it.
+  neither pyppmd nor brotli is needed. `archivey[recommended]` now installs it.
+- Snappy files decode more slowly after a new install of `[recommended]`, without
+  compress-utils and google-crc32c, which archivey still uses first when they are there.
 - Reading a solid 7z in order with `open()` or `read()` decompresses each block once, not
   once per member.
 - Reading one file far into a large solid 7z starts at the last restart point before it:

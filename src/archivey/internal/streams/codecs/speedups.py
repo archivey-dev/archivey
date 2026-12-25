@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import platform
 import sys
+import sysconfig
 
 from archivey.config import AcceleratorMode, ArchiveyConfig, ProcessIsolation
 from archivey.internal.excluded_libraries import (
@@ -31,19 +32,22 @@ def _cpython() -> bool:
     return sys.implementation.name == "cpython"
 
 
-def _compress_utils_hint() -> str:
-    """``[recommended]`` installs compress-utils only where it has a wheel: CPython,
-    except on Intel macOS (pyproject.toml's marker). Elsewhere it builds from source,
-    so the hint names the package on its own."""
-    intel_mac = sys.platform == "darwin" and platform.machine() != "arm64"
-    if _cpython() and not intel_mac:
-        return RECOMMENDED_HINT
-    return "pip install compress-utils"
+def _speedups_have_wheels() -> bool:
+    """Whether archivey-speedups has a wheel for this machine, so ``[recommended]``
+    installs it: the marker in pyproject.toml, which a test compares with this."""
+    machine = platform.machine()
+    return _cpython() and (
+        sys.platform == "darwin"
+        or (sys.platform == "win32" and machine in ("AMD64", "ARM64"))
+        or (sys.platform == "linux" and machine in ("x86_64", "aarch64"))
+    )
 
 
-def _crc32c_hint() -> str:
-    """``[recommended]`` installs google-crc32c on CPython only (pyproject.toml)."""
-    return RECOMMENDED_HINT if _cpython() else "pip install google-crc32c"
+def _speedups_install() -> bool:
+    """Whether archivey-speedups can be installed here at all, from source included:
+    not on PyPy, nor on free-threaded Python 3.13, which PyO3 refuses."""
+    free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    return _cpython() and not (free_threaded and sys.version_info < (3, 14))
 
 
 def rapidgzip_speedup() -> MissingComponent:
@@ -52,18 +56,46 @@ def rapidgzip_speedup() -> MissingComponent:
     return rapidgzip_requirement()
 
 
+def speedups_speedup(used_for: str) -> MissingComponent:
+    """archivey-speedups: Rust LZO1X and Snappy, its CRC-32C included."""
+    hint = (
+        RECOMMENDED_HINT if _speedups_have_wheels() else "pip install archivey-speedups"
+    )
+    return MissingComponent(OptionalLibrary.ARCHIVEY_SPEEDUPS, hint, (used_for,))
+
+
 def compress_utils_speedup(used_for: str) -> MissingComponent:
-    """compress-utils: native LZO1X and Snappy block decoding."""
+    """compress-utils: native LZO1X and Snappy block decoding. In no extra."""
     return MissingComponent(
-        OptionalLibrary.COMPRESS_UTILS, _compress_utils_hint(), (used_for,)
+        OptionalLibrary.COMPRESS_UTILS, "pip install compress-utils", (used_for,)
     )
 
 
 def crc32c_speedup() -> MissingComponent:
-    """google-crc32c: a native CRC-32C for Snappy chunks."""
+    """google-crc32c: a native CRC-32C for Snappy chunks. In no extra."""
     return MissingComponent(
-        OptionalLibrary.GOOGLE_CRC32C, _crc32c_hint(), ("snappy crc",)
+        OptionalLibrary.GOOGLE_CRC32C, "pip install google-crc32c", ("snappy crc",)
     )
+
+
+def _speedups_option(
+    kernel: str, used_for: str, excluded: LibrariesOff
+) -> tuple[tuple[MissingComponent, deps.LazyOptional], ...]:
+    """archivey-speedups as the first way to speed ``kernel`` up. One too old for the
+    kernel counts as absent, since the advice upgrades it. Not offered where it cannot
+    be installed."""
+    # Imported here: the kernels import the codecs package.
+    from archivey.internal import kernels
+
+    package = deps.archivey_speedups
+    if (
+        package.name not in excluded
+        and kernels.decoding_kernels(kernel, excluded, isolated=False) is None
+    ):
+        if not _speedups_install():
+            return ()
+        package = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=False)
+    return ((speedups_speedup(used_for), package),)
 
 
 def cramjam_speedup() -> MissingComponent:
@@ -81,11 +113,13 @@ def crc32c_fallback_speedup() -> MissingComponent:
 def missing_snappy_native(
     excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
-    """Snappy's two jobs, each faster with either of two packages: the raw-block
-    decoder and the CRC-32C. Without them both run in Python."""
+    """Snappy's two jobs, each faster with any of several packages: the raw-block
+    decoder and the CRC-32C. Without them both run in Python. archivey-speedups does
+    both, so it is reported once."""
     libraries = deps.snappy_libraries
-    return missing_speedup(
+    blocks = missing_speedup(
         (
+            *_speedups_option("snappy", "snappy", excluded),
             (
                 compress_utils_speedup("snappy"),
                 libraries[OptionalLibrary.COMPRESS_UTILS],
@@ -93,13 +127,16 @@ def missing_snappy_native(
             (cramjam_speedup(), libraries[OptionalLibrary.CRAMJAM]),
         ),
         excluded,
-    ) + missing_speedup(
+    )
+    crc = missing_speedup(
         (
+            *_speedups_option("crc32c", "snappy", excluded),
             (crc32c_speedup(), libraries[OptionalLibrary.GOOGLE_CRC32C]),
             (crc32c_fallback_speedup(), libraries[OptionalLibrary.CRC32C]),
         ),
         excluded,
     )
+    return blocks if blocks == crc else blocks + crc
 
 
 def accelerator_used(mode: AcceleratorMode, config: ArchiveyConfig) -> bool:
@@ -128,10 +165,14 @@ def missing_rapidgzip(
 def missing_lzo_native(
     excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
-    """compress-utils, for ``.lzo`` files and raw LZO1X blocks. Without it, LZO1X
-    decodes in Python, 20 to 30 times slower."""
+    """archivey-speedups or compress-utils, for ``.lzo`` files and raw LZO1X blocks.
+    Without them, LZO1X decodes in Python, 20 to 30 times slower."""
     return missing_speedup(
-        ((compress_utils_speedup("lzo"), deps.compress_utils),), excluded
+        (
+            *_speedups_option("lzo1x", "lzo", excluded),
+            (compress_utils_speedup("lzo"), deps.compress_utils),
+        ),
+        excluded,
     )
 
 
@@ -141,7 +182,8 @@ def missing_speedup(
 ) -> tuple[MissingComponent, ...]:
     """One job's speed-up: ``()`` when any package in ``options`` is installed and
     left on by ``excluded``. Any one is enough: Snappy decodes blocks with
-    compress-utils or cramjam. Looks each package up without importing it.
+    compress-utils or cramjam. Looks each package up without importing it, except
+    archivey-speedups, whose kernels' revisions count (:func:`_speedups_option`).
 
     Otherwise the first package ``excluded`` leaves on is reported, with its install
     hint: installing it would help. When ``excluded`` turns every one off, the first
