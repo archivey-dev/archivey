@@ -224,7 +224,9 @@ compress very well.
   [`parent=`](nested-archives.md) closes that.
 - **Not counted:** a TAR member is part of the archive's own bytes, so it has no ratio
   of its own unless it is sparse. A copy for a hard link across devices counts as bytes
-  written and not toward the ratio, since the archive did not cause it.
+  written and not toward the ratio, since the archive did not cause it. What follows a
+  TAR's trailer (at most 4 MiB and one read more) does not count either: a tape's
+  padding is zeros, which compress about 1000:1.
 
 ## 7. A ZIP from a pipe
 

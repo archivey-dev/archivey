@@ -684,3 +684,8 @@ open:
   3 356 salvage; `many_list_store__.rar` 10 442 / 10 443 / 14 484; RAR 2.9, 2 217 /
   2 586 / 3 342. The salvage counts match §1's within 2; the default and `unrar`
   counts differ from §1's, which came from the prototype scripts.
+
+## Archived
+
+The spec delta was cut down when the change was archived: it keeps what a caller can rely
+on, and `dev-docs/formats/rar.md` has the search rules this design settled.

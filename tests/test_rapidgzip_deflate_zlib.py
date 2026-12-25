@@ -23,7 +23,12 @@ import pytest
 
 from archivey import open_archive
 from archivey.config import RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE
-from archivey.exceptions import CorruptionError, ReadError, TruncatedError
+from archivey.exceptions import (
+    CorruptionError,
+    ReadError,
+    TruncatedError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import codecs
 from archivey.internal.streams.codecs import Codec, open_codec_stream
@@ -760,7 +765,7 @@ def _read_in_both_modes(
                     assert _accelerator_engaged(stream) is engaged
                 while chunk := stream.read(1 << 16):
                     got += chunk
-        except ReadError as exc:
+        except (ReadError, UnsupportedFeatureError) as exc:
             error = type(exc)
         results.append((bytes(got), error))
     return results
@@ -791,7 +796,9 @@ def test_a_stream_of_another_format_raises_as_with_the_accelerator_off(
     pytest.importorskip("rapidgzip")
     codec, data = _OTHER_FORMATS[case]
     on, off = _read_in_both_modes(codec, data, None, engaged=False)
-    assert off == (b"", CorruptionError)
+    # A preset dictionary is valid zlib that archivey cannot read (DR-4).
+    dictionary = case == "zlib-with-a-preset-dictionary"
+    assert off == (b"", UnsupportedFeatureError if dictionary else CorruptionError)
     assert on == off
 
 
