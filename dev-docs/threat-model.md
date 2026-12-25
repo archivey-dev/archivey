@@ -774,8 +774,8 @@ the first short read.
 
 #### Decoder memory
 
-With `decode_threads` above 1, a pass runs several decoders at once. They are held to the
-cap together ([decoding ahead](topics/decode-ahead.md)).
+With `decode_threads` above 1, a pass runs several decoders at once. They are held to
+the cap together ([decoding ahead](topics/decode-ahead.md)).
 
 **Property.** A codec never allocates a working set larger than
 `DecoderLimits.max_decoder_memory` (2 GiB) because the archive declared one. A decoder

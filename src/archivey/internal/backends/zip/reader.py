@@ -951,6 +951,7 @@ class ZipReader(BaseArchiveReader):
 
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
+    _DECODES_AHEAD = True
     # Where the archive starts in the source, set at open: nonzero behind a stub
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
@@ -4411,20 +4412,25 @@ class ZipReader(BaseArchiveReader):
         """The base pass, with large deflated members decoded ahead of it on threads
         when ``config.decode_threads`` allows it."""
         threads = self._decode_ahead_threads()
-        if (
-            not threads
-            or self._seek_declared()
-            # Asked for by name, it gets every member or raises (DR-11).
-            or self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
-        ):
+        if not threads:
             yield from super()._iter_with_data(copies)
             return
-        self._ahead = ahead = DecodeAhead(self._ahead_units(), threads)
+        self._ahead = ahead = DecodeAhead(self._ahead_units(copies), threads)
         try:
             yield from super()._iter_with_data(copies)
         finally:
             self._ahead = None
             ahead.close()
+
+    @override
+    def _decode_ahead_threads(self) -> int:
+        if (
+            self._seek_declared()
+            # Asked for by name, it gets every member or raises (DR-11).
+            or self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+        ):
+            return 0
+        return super()._decode_ahead_threads()
 
     def _decodes_ahead(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
         """Whether a pass may decode the member ahead: deflated, not encrypted, of a
@@ -4456,13 +4462,13 @@ class ZipReader(BaseArchiveReader):
             )
         )
 
-    def _ahead_units(self) -> Iterator[AheadUnit]:
+    def _ahead_units(self, copies: FileCopyPass) -> Iterator[AheadUnit]:
         """The members to decode ahead, in listing order, which is the pass's. First
         asked for at a read of the pass, whose listing walk has ended by then."""
         for member in self._listed:
             loc = member._raw
             assert isinstance(loc, _ZipLocator)
-            if not self._decodes_ahead(loc, member):
+            if not (copies.yields(member) and self._decodes_ahead(loc, member)):
                 continue
             try:
                 self._check_member_method(member)

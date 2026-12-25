@@ -1360,8 +1360,10 @@ class ArchiveyConfig:
 
     It holds up to about 128 MiB of decoded data, and one more decoder for each thread;
     the threads' LZMA dictionaries together stay within
-    :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be. A pass that
-    skips members may have decoded some of them already. It is ignored for other data,
+    :attr:`DecoderLimits.max_decoder_memory`, with fewer threads if need be. Members
+    left out with ``members=`` are not decoded ahead: a predicate is then asked about
+    every member at the start of ``stream_members()``. A member skipped in the caller's
+    loop may have been decoded already. It is ignored for other data,
     for archives read from a remote file or from inside another archive, and with
     ``process_isolation=ProcessIsolation.NATIVE_DECODERS``.
     """

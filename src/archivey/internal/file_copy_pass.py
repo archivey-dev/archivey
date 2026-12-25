@@ -25,10 +25,12 @@ class FileCopyPass:
     source's first byte is decoded; ``False`` leaves it unkept, and a copy that is then
     read decodes it again. Extraction answers ``False`` for a source it is writing to
     disk, because it copies that source's copies from the written file.
-    ``wanted``, when set, says up front which copies the pass will yield: a source
-    none of whose copies it accepts is not kept. The pass sets it only from a selector it
-    can ask ahead and twice without side effects (the collection form of
-    ``members=``); a plain callable is asked once, in order, as each member comes.
+    ``wanted``, when set, says up front which members the pass will yield: a source
+    none of whose copies it accepts is not kept, and no other member is decoded ahead on
+    threads. The pass sets it only from a selector it can ask ahead and twice without
+    side effects (the collection form of ``members=``); a plain callable is asked once,
+    in order, as each member comes, or before the pass when it decodes ahead
+    (``BaseArchiveReader._ask_ahead``).
     """
 
     streams: bool = True

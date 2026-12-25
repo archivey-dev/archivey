@@ -1191,6 +1191,8 @@ class BaseArchiveReader(ArchiveReader):
     # (ZIP, 7z, RAR 4)? Such a link reads ``member_state_final=False`` until that read.
     # Elsewhere the target is set while the member is typed, so nothing is left to read.
     _LINK_TARGETS_IN_DATA: bool = False
+    #: Whether the reader's passes use :meth:`_decode_ahead_threads`.
+    _DECODES_AHEAD: bool = False
     # Is a member's name final when the walk registers it? A ZIP read from a pipe
     # renames members from the central directory at the end; it reports duplicate
     # names then (``_emit_name_duplicates``), not at registration.
@@ -2065,6 +2067,30 @@ class BaseArchiveReader(ArchiveReader):
         ):
             return 0
         return threads
+
+    def _pass_listing(self) -> Sequence[ArchiveMember]:
+        """The members a random-access data pass will yield, listed now."""
+        return self._materialize_members().report.members
+
+    def _ask_ahead(
+        self, selector: Callable[[ArchiveMember], bool]
+    ) -> CollectionSelector | None:
+        """The caller's predicate asked about every member now, once each and in archive
+        order, so that no thread decodes a member the pass leaves out. ``None`` when
+        nothing is decoded ahead, or the members are not listed yet: the pass then asks
+        as each member comes.
+        """
+        if (
+            not self._DECODES_AHEAD
+            or self._streaming
+            or self._pass_reads_through_walk()
+            or not self._decode_ahead_threads()
+        ):
+            return None
+        return CollectionSelector(
+            [member for member in self._pass_listing() if selector(member)],
+            record=False,
+        )
 
     def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
         """The stream a data pass yields for ``member``, which has data. Lazy by
@@ -6754,6 +6780,15 @@ class BaseArchiveReader(ArchiveReader):
         try:
             if self._streaming:
                 self._enter_forward_pass("stream_members()")
+            if (
+                parent is None
+                and selector is not None
+                and not isinstance(selector, CollectionSelector)
+            ):
+                asked = self._ask_ahead(selector)
+                if asked is not None:
+                    checkpoint()  # The predicate may have closed the reader.
+                    selector, copies = asked, replace(copies, wanted=asked)
             source = self._iter_with_data(copies)
             source_closer = _closer_of(source)
             self._state.set_pass_closer(token, wind_down)

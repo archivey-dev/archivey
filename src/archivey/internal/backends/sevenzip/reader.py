@@ -33,7 +33,7 @@ import re
 import stat
 import threading
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, suppress
 from dataclasses import dataclass, replace
 from typing import BinaryIO
@@ -1150,8 +1150,11 @@ def _ahead_dictionary(folder: SevenZipFolder) -> int | None:
 class _FoldersAhead:
     """The folders of one pass, decoded ahead of it on threads."""
 
-    def __init__(self, reader: SevenZipReader, threads: int) -> None:
+    def __init__(
+        self, reader: SevenZipReader, threads: int, copies: FileCopyPass
+    ) -> None:
         self._reader = reader
+        self._copies = copies
         self._threads = threads
         self._segments: dict[int, list[AheadUnit] | None] = {}
         self._ahead = DecodeAhead(self._units(), threads)
@@ -1162,9 +1165,37 @@ class _FoldersAhead:
         return self._segments[index]
 
     def _units(self) -> Iterator[AheadUnit]:
+        ends = self._wanted_ends()
         for index in range(len(self._reader._archive.folders)):
             # A pass reads folders in order, so the units of one before it are gone.
-            yield from self._folder(index) or ()
+            if ends is None:
+                yield from self._folder(index) or ()
+                continue
+            left = ends.get(index, 0)
+            if left <= 0:
+                continue
+            for unit in self._folder(index) or ():
+                yield unit if left >= unit.size else replace(unit, read_whole=False)
+                left -= unit.size
+                if left <= 0:
+                    break
+
+    def _wanted_ends(self) -> dict[int, int] | None:
+        """Where the last member the pass reads ends in each folder that has one;
+        ``None`` when the pass cannot say up front which it reads."""
+        if self._copies.wanted is None:
+            return None
+        ends: dict[int, int] = {}
+        for member in self._reader._listed:
+            raw = member._raw
+            assert isinstance(raw, _MemberRaw)
+            # The pass reads a link's target whether or not it yields the link.
+            if raw.folder_index is not None and (
+                member.type is MemberType.SYMLINK or self._copies.yields(member)
+            ):
+                size = raw.record.uncompressed_size or 0
+                ends[raw.folder_index] = raw.folder_prefix + size
+        return ends
 
     def over(self, index: int, serial: BinaryIO) -> BinaryIO:
         """``serial``, the folder's decode without threads, read ahead if it can be."""
@@ -1186,6 +1217,7 @@ class SevenZipReader(BaseArchiveReader):
 
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
+    _DECODES_AHEAD = True
 
     def __init__(
         self,
@@ -2059,7 +2091,7 @@ class SevenZipReader(BaseArchiveReader):
         self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
         current_folder: int | None = None
-        ahead = self._pass_ahead()
+        ahead = self._pass_ahead(copies)
         folder = self._lazy_folder(ahead)
 
         def _enter_folder(folder_index: int) -> None:
@@ -2114,7 +2146,13 @@ class SevenZipReader(BaseArchiveReader):
             cleanup=_cleanup,
         )
 
-    def _pass_ahead(self) -> _FoldersAhead | None:
+    @override
+    def _pass_listing(self) -> Sequence[ArchiveMember]:
+        # Without the link targets, which are data the pass reads (_listed_members).
+        self._ensure_walked()
+        return self._listed
+
+    def _pass_ahead(self, copies: FileCopyPass) -> _FoldersAhead | None:
         """The threads that decode the folders ahead of a pass, if it may have them."""
         threads = self._decode_ahead_threads()
         if not threads:
@@ -2128,7 +2166,7 @@ class SevenZipReader(BaseArchiveReader):
             if allowed is None or allowed >= 2:
                 found = True
                 threads = threads if allowed is None else min(threads, allowed)
-        return _FoldersAhead(self, threads) if found else None
+        return _FoldersAhead(self, threads, copies) if found else None
 
     def _ahead_threads_allowed(self, folder: SevenZipFolder) -> int | None:
         """The most threads whose decoders of ``folder`` stay within

@@ -85,7 +85,8 @@ class InflateAhead:
 @dataclass(frozen=True)
 class AheadUnit:
     """One unit: ``packed_size`` bytes of ``open_packed()``, then ``tail``, decode to
-    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`."""
+    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`.
+    ``read_whole`` is false for one that the pass is known to leave part-way."""
 
     key: object
     open_packed: Callable[[], BinaryIO]
@@ -93,6 +94,7 @@ class AheadUnit:
     size: int
     new_decompressor: Callable[[], AheadDecompressor]
     tail: bytes = b""
+    read_whole: bool = True
 
 
 @dataclass(eq=False)
@@ -182,7 +184,9 @@ class DecodeAhead:
         while window and window[0].unit.key != key:
             passed = window.popleft()
             with self._ready:
-                finished = passed.done and not passed.out
+                finished = (passed.done and not passed.out) or (
+                    passed.read and not passed.unit.read_whole
+                )
                 self._drop(passed)
             self._release(passed)
             if finished:

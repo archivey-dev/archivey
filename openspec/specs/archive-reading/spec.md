@@ -1560,12 +1560,13 @@ built as the limit fields are: a `bool`, a float, `None` or a negative value SHA
 `ArchiveyUsageError`. It has no effect on a source that is not an `fsspec` `OpenFile`.
 
 `decode_threads` SHALL be an `int` of at least 1, checked the same way, or `"auto"`: one
-for each CPU the process may run on. Above 1, a pass
-(`stream_members()`, `extract_all()`, `verify_all()`) MAY decode independent parts of the
-archive ahead of itself on that many threads. The members, their order, their bytes, the
-errors and the diagnostics SHALL be those of a pass without them, and every callback SHALL
-run on the thread that reads the pass. The rules are on the handbook page
-(`dev-docs/topics/decode-ahead.md`).
+for each CPU the process may run on. Above 1, a pass (`stream_members()`,
+`extract_all()`, `verify_all()`) MAY decode independent parts of the archive ahead of
+itself on that many threads. The members, their order, their bytes, the errors and the
+diagnostics SHALL be those of a pass without them, and every callback SHALL run on the
+thread that reads the pass. A `members=` predicate MAY be asked about members before the
+pass reaches them, still once for each and in archive order. The rules are on the
+handbook page (`dev-docs/topics/decode-ahead.md`).
 
 Policy/default/override mappings and the dataclasses SHALL be defensively immutable.
 `config=None` → immutable library default. No mutable global/context-local diagnostic

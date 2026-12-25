@@ -31,8 +31,10 @@ Each numbered rule is a promise.
 5. Closing a pass or the reader never waits for a worker. A worker ends after its
    current step, which touches no file.
 6. `open()` and `read()` start no thread.
-7. `decode_threads="auto"` is one thread for each CPU the process may run on. A container's
-   CPU quota is not seen.
+7. A `members=` predicate is asked once for each member, in archive order. It can be
+   asked before the pass reaches the member.
+8. `decode_threads="auto"` is one thread for each CPU the process may run on. A
+   container's CPU quota is not seen.
 
 ## 2. How it works
 
@@ -49,11 +51,11 @@ one first. A worker takes the earliest unit that has input and room for output, 
 decoder call of at most 1 MiB of output, and looks again. So no worker waits inside a
 unit, and a full buffer stops the units further ahead first.
 
-**rapidgzip.** It splits one deflate stream over every core, which the threads cannot. So
-a member that `use_rapidgzip` gives it stays with it: under `AUTO`, 16 MiB of packed data
-or more that compresses 3:1 or less. The threads take the smaller members, where starting
-its child process does not pay, and LZMA2, which it does not decode. In a ZIP with both
-sizes, each member goes to the one that suits it.
+**rapidgzip.** It splits one deflate stream over every core, which the threads cannot.
+So a member that `use_rapidgzip` gives it stays with it: under `AUTO`, 16 MiB of packed
+data or more that compresses 3:1 or less. The threads take the smaller members, where
+starting its child process does not pay, and LZMA2, which it does not decode. In a ZIP
+with both sizes, each member goes to the one that suits it.
 
 **Errors.** A unit must decode to exactly its declared size with exactly its input. If
 it does not, or a read of the source fails, the bytes decoded so far are given and
@@ -61,9 +63,16 @@ it does not, or a read of the source fails, the bytes decoded so far are given a
 member or folder, so its checks (`max_decoder_memory`, the format policy) ran there too,
 and it raises what it always raised. No error is worded here.
 
-**Skipped members.** A pass cannot know which members its caller will read. When a unit
-in the window is skipped, only the current one is decoded until one is read to its end.
-The window then doubles with each.
+**Selected members.** `members=` says up front which members a pass yields, so the
+others are not units, and a 7z folder ends at the last one it needs. A collection of
+names is asked as it is. `stream_members()` asks a predicate about every member at its
+first step (`BaseArchiveReader._ask_ahead`), as `extract_all()` already does with or
+without threads when the reader has a listing. In a streaming reader the members are not
+final yet, so the predicate is asked as each one comes, and nothing is known up front.
+
+**Skipped members.** A pass cannot know which members its caller will skip in the loop.
+When a unit in the window is skipped, only the current one is decoded until one is read
+to its end. The window then doubles with each.
 
 **When it is off.** Reading ahead reads several places in turn, so not on a source whose
 seeks cost (a remote file, a member of another archive). Not on a source of unknown size
@@ -80,7 +89,8 @@ either: the bytes read so far are the ratio guard's denominator there. Not under
 | 3 | `test_decoded_bytes_held_stay_within_the_limit` |
 | 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count` |
 | 5 | `test_leaving_a_pass_early_stops_the_threads` |
-| 7 | `test_auto_is_one_thread_for_each_cpu` |
+| 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order` |
+| 8 | `test_auto_is_one_thread_for_each_cpu` |
 
 ## 4. Open questions
 

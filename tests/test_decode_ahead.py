@@ -18,7 +18,7 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey import ArchiveyConfig, open_archive
+from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal import base_reader
@@ -163,6 +163,93 @@ def test_a_pass_that_skips_members_gives_the_same_bytes(
     names = set(random.Random(seed).sample(sorted(_FILES), 4))
     got = _pass(archive, _THREADED, members=names.__contains__)
     assert {name: data for name, data, _ in got} == {n: _FILES[n] for n in names}
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """The key of each unit that a pass starts to decode ahead."""
+    keys: list[object] = []
+    activate = DecodeAhead._activate
+
+    def spy(self: DecodeAhead, unit: AheadUnit) -> object:
+        keys.append(unit.key)
+        return activate(self, unit)
+
+    monkeypatch.setattr(DecodeAhead, "_activate", spy)
+    return keys
+
+
+def _first_keys(keys: list[object]) -> set[int]:
+    """The ZIP members or the 7z folders that the units belong to."""
+    return {key[0] for key in keys if isinstance(key, tuple)}
+
+
+@pytest.mark.parametrize("form", ["names", "function"])
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_a_selector_keeps_the_threads_off_other_members(
+    started: list[object], build: Callable[[], bytes], form: str
+) -> None:
+    names = ["m0", "m3", "m9"]
+    data = build()
+    # A 7z folder here is one member, and the empty m4 has none.
+    expected = {0, 3, 9} if build is _zip else {0, 3, 8}
+    with open_archive(io.BytesIO(data), config=_THREADED) as reader:
+        members = names if form == "names" else (lambda m: m.name in names)
+        for member, stream in reader.stream_members(members):
+            assert stream is not None
+            assert stream.read() == _FILES[member.name]
+    assert _first_keys(started) == expected
+
+
+def test_nothing_past_the_last_selected_member_of_a_block_is_decoded(
+    started: list[object],
+) -> None:
+    with open_archive(io.BytesIO(_solid_7z()), config=_THREADED) as reader:
+        for member, stream in reader.stream_members(["m0"]):
+            assert stream is not None
+            assert stream.read() == _FILES[member.name]
+    # Segments of 2.5 MB, and m0 is 3 MiB.
+    assert started == [(0, 0), (0, 1)]
+
+
+@pytest.mark.parametrize(
+    ("threads", "streaming", "ahead"),
+    [(3, False, True), (1, False, False), (3, True, False)],
+)
+def test_a_function_selector_is_asked_once_for_each_member_in_order(
+    archive: bytes, threads: int, streaming: bool, ahead: bool
+) -> None:
+    asked: list[str] = []
+
+    def wanted(member: ArchiveMember) -> bool:
+        asked.append(member.name)
+        return member.name != "m2"
+
+    config = ArchiveyConfig(decode_threads=threads)
+    with open_archive(
+        io.BytesIO(archive), streaming=streaming, config=config
+    ) as reader:
+        names = [member.name for member in reader.members()] if not streaming else None
+        passing = reader.stream_members(wanted)
+        next(passing)
+        assert len(asked) == (len(_FILES) if ahead else 1)
+        got = [member.name for member, _ in passing]
+    assert sorted(asked) == sorted(_FILES)
+    assert names is None or asked == names
+    assert "m2" not in got
+
+
+@pytest.mark.parametrize("build", [_zip, _solid_7z])
+def test_a_function_selector_that_raises_ends_the_pass(
+    build: Callable[[], bytes],
+) -> None:
+    def wanted(member: ArchiveMember) -> bool:
+        raise RuntimeError("no")
+
+    with open_archive(io.BytesIO(build()), config=_THREADED) as reader:
+        with pytest.raises(RuntimeError, match="no"):
+            next(reader.stream_members(wanted))
+        assert len(list(reader.stream_members(["m0"]))) == 1
 
 
 @pytest.mark.parametrize("seed", range(12))

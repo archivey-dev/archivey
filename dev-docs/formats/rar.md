@@ -1262,12 +1262,12 @@ its memory is freed, and once no source in the file still waits for a copy, the 
 deleted and its charge given back; what is left goes when the pass ends. Only copies the
 pass will yield count: a `members=` collection is asked up front (`FileCopyPass.wanted`,
 recording nothing), so a source whose copies it leaves out is not kept; a predicate is
-asked once per member, in order, so every copy counts, except under extraction, which
-turns a predicate into a collection over the listing first when the reader has one.
-Members are still yielded in archive order. A source with no room left, or one the pass
-does not emit (a `unar` refusal), falls back to the named open, which is also what
-`open()` and a non-solid archive use (there a named open decodes only the source).
-Extraction keeps none of the sources it writes from the pass: the pass asks
+asked once per member, in order, as each comes, so every copy counts, except under
+extraction, which turns a predicate into a collection over the listing first when the
+reader has one. Members are still yielded in archive order. A source with no room left,
+or one the pass does not emit (a `unar` refusal), falls back to the named open, which is
+also what `open()` and a non-solid archive use (there a named open decodes only the
+source). Extraction keeps none of the sources it writes from the pass: the pass asks
 (`FileCopyPass.keep_source`) at a source's first decoded byte, and the coordinator says
 no for a member whose stream it is writing. Each later copy is then copied from that
 file, after checking on the opened file that it is still the one written (device, inode,

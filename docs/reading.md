@@ -111,8 +111,10 @@ split one file over all the cores. You can leave both on.
 It works for ZIP members of 1 MiB or more compressed with deflate, and for 7z archives
 compressed with LZMA2 alone. Anything else reads as it does without it, including programs in a 7z,
 encrypted members, remote files and archives inside another archive. It needs up to about 128 MiB
-more memory, plus the memory of one more decompressor for each thread. A pass that skips members may
-decompress some of them for nothing, so leave it off if you only read a few.
+more memory, plus the memory of one more decompressor for each thread. If you only want some of the
+members, choose them with `members=`, as names or a function: archivey then decompresses only those
+ahead, and calls the function for all of them before the pass starts. A member you skip inside your
+loop may have been decompressed for nothing.
 
 ### Members that aren't final
 
