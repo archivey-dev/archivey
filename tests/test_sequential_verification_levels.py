@@ -23,7 +23,8 @@ from archivey import ArchiveFormat, ArchiveyUsageError, StreamFormat, open_archi
 from archivey.formats import ForwardStream, MemberDigest, MemberSpan, SequentialReader
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import ArchiveMember, ContainerFormat, Verification
-from tests.test_ar import _ar
+from tests.ar_samples import ar as _ar
+from tests.conftest import requires
 from tests.test_format_api_sequential import (
     _DECODED_ENTRIES,
     _HEADER,
@@ -81,6 +82,7 @@ def _levels(members: list[ArchiveMember]) -> dict[str, tuple[Verification, ...]]
     return {m.name: (m.verified, m.verifiable) for m in members}
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("codec", list(_COMPRESS))
 @pytest.mark.parametrize("kind", ["cpio", "ar"])
@@ -101,6 +103,7 @@ def test_a_listing_that_reaches_the_checksum_raises_every_file(
     assert _levels(members) == dict.fromkeys(files, _CHECKED)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("kind", ["cpio", "ar"])
 def test_an_uncompressed_archive_has_no_checksum_to_raise_with(
@@ -111,6 +114,7 @@ def test_an_uncompressed_archive_has_no_checksum_to_raise_with(
     assert _levels(members) == dict.fromkeys(files, _UNREAD)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("kind", ["cpio", "ar"])
 def test_a_trailer_that_does_not_match_raises_nothing(
@@ -125,6 +129,7 @@ def test_a_trailer_that_does_not_match_raises_nothing(
         assert {m.verified for m in report.members} <= {Verification.UNLOCKED}
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("kind", ["cpio", "ar"])
 def test_a_file_read_in_a_pass_reaches_checksum_at_the_archive_end(
     kind: str,
@@ -220,6 +225,7 @@ def test_data_the_reader_decodes_is_left_to_its_own_reads(streaming: bool) -> No
     assert len(files) == 4
 
 
+@requires("archivey_package_formats")
 def test_member_reads_during_a_random_access_listing_still_raise_every_file() -> None:
     # Member reads share the codec with the walk. A read back over bytes the walk
     # passed would seek the codec (review round 1, K2); inside a pass it is refused,

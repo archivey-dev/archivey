@@ -385,13 +385,13 @@ def _match_trailer(
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     """Whether ``fmt`` is a plugin's: its container or its stream is one.
 
-    Not for a container that a package reads and archivey's own table knows
-    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
-    data, so they count whatever the policy says of the package: the file is recognised
-    and then refused."""
-    return is_plugin_name(fmt.stream) or (
-        is_plugin_name(fmt.container)
-        and get_registry().hinted_package(fmt.container) is None
+    Not for a name whose package archivey's own table knows
+    (``format_table.HINTED_FORMATS``, and ``CodecEntry.package`` for a stream). Its
+    signatures and extensions are archivey's data, so they count whatever the policy
+    says of the package: the file is recognised and then refused."""
+    return any(
+        is_plugin_name(name) and get_registry().hinted_package(name) is None
+        for name in (fmt.container, fmt.stream)
     )
 
 
@@ -408,6 +408,15 @@ def _signals_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
     a signature or an extension. A half whose signals are archivey's own data
     (``format_table.HINTED_FORMATS``) turns none off, whoever reads it."""
     return _is_plugin_format(fmt) and bool(_barred_owners(formats, fmt))
+
+
+def _probe_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
+    """Whether ``formats`` turns off the content probe of ``fmt``: a probe is its
+    provider's code, except a check archivey keeps for a package's format
+    (``hint_checks``), which is off when a signature of the format would be."""
+    if get_registry().core_probes(fmt.container):
+        return _signals_off(formats, fmt)
+    return _provider_off(formats, fmt)
 
 
 def _barred_owners(
@@ -742,7 +751,11 @@ def _inner_candidates(
         if not _signals_off(formats, ArchiveFormat(sig.format.container, stream_format))
     ]
     kept_checks = [(f, c) for f, c in header_checks if kept(f.container)]
-    kept_probes = [(f, p) for f, p in probes if kept(f.container)]
+    kept_probes = [
+        (f, p)
+        for f, p in probes
+        if not _probe_off(formats, ArchiveFormat(f.container, stream_format))
+    ]
     if workspace is not None and (
         len(kept_magic) < len(inner_magic)
         or len(kept_checks) < len(header_checks)
@@ -2150,6 +2163,8 @@ def _candidate_tables(
             return off
 
         def is_off(fmt: ArchiveFormat) -> bool:
+            if registry.core_probes(fmt.container):
+                return signals_off(fmt)
             barred = formats._barred_names(fmt)
             off_names.update(name.name for name in barred)
             return bool(barred)
@@ -2295,7 +2310,13 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
             0, limit=workspace.read_ceiling, arrived=workspace.forward_only
         )
         for refined, check in refinements:
-            if check(peek, detection.name):
+            if check is None or not detection.formats._allows_provider(refined):
+                # No code to ask, so by the name's extension alone.
+                named = detection.ext_match
+                matches = named is not None and named[0] == refined
+            else:
+                matches = check(peek, detection.name)
+            if matches:
                 magic_fmt = refined
                 break
     # On a forward-only source the inner-container probe reads what has arrived

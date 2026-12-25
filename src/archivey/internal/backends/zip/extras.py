@@ -98,6 +98,8 @@ _ZIP_EXTRA_STRONG_ENCRYPTION = 0x0017
 # Info-ZIP Unicode Path extra field: the name as UTF-8, tied to the header's name bytes
 # by their CRC-32 (`_unicode_path_name`).
 _ZIP_EXTRA_UNICODE_PATH = 0x7075
+#: That tag as an extra blob stores it: a blob without these bytes has no such field.
+_UNICODE_PATH_TAG = b"up"
 # Info-ZIP Unicode Comment extra field: a member comment as UTF-8, tied to the
 # header's comment bytes by their CRC-32 (`_unicode_comment_text`).
 _ZIP_EXTRA_UNICODE_COMMENT = 0x6375
@@ -544,6 +546,62 @@ def _unicode_path_name(
     return _info_zip_unicode_field(
         fields, _ZIP_EXTRA_UNICODE_PATH, stored_name, what="name"
     )
+
+
+def _local_field_renames(stored: bytes, local: bytes, central: bytes) -> bool:
+    """Whether a local header's Unicode Path field gives another name than the
+    directory: both headers hold the ``stored`` bytes, the field makes the local one
+    ``local``, and the directory's name is ``central``.
+
+    A field in the local header alone that gives a non-ASCII name says nothing against
+    the directory: it is what the field is for.
+    """
+    if local in (stored, central):
+        return False
+    return central != stored or local.isascii()
+
+
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _rival_unicode_path(
+    fields: Sequence[ExtraField], stored_name: bytes, used: bytes
+) -> bytes | None:
+    """The name another reader takes, when a Unicode Path extra field (0x7075) about
+    ``stored_name`` lets readers name the entry differently; ``None`` when all agree
+    or the field is there for its purpose. ``used`` is the name archivey takes.
+
+    Writers store one version 1 field, with no UTF-8 flag, for a name that is not
+    ASCII; an ASCII stored name is then a stand-in for it (``#U00e9``, ``?``). Two
+    shapes have no such reason:
+
+    - a field about these bytes gives another name than ``used``: an unknown version,
+      a second field, or a field beside a UTF-8 flag, each of which some reader takes;
+    - the field gives an ASCII name, other than the stored one, which needs no field;
+      a reader without the field does not see it.
+
+    A field whose CRC does not match is stale, not a rival: readers that know the
+    field check it. One that is not UTF-8 names nothing, and is reported as malformed
+    where it is consulted.
+    """
+    for field in fields:
+        if (
+            field.tag == _ZIP_EXTRA_UNICODE_PATH
+            and field.complete
+            and len(field.data) > 5
+            and field.data[5:] != used
+            and struct.unpack_from("<I", field.data, 1)[0] == zlib.crc32(stored_name)
+            and _is_utf8(field.data[5:])
+        ):
+            return field.data[5:]
+    if used != stored_name and used.isascii():
+        return stored_name
+    return None
 
 
 def _unicode_comment_text(

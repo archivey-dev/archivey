@@ -20,6 +20,7 @@ The access-shape rule and the seeks it allows: ``dev-docs/topics/detection.md`` 
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
@@ -498,7 +499,9 @@ class PrefixWorkspace:
         :data:`PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE` and :attr:`read_ceiling`, and return
         ``None`` past that cap (recorded as ``BUDGET_EXHAUSTED``). Short/empty on EOF.
         A seek read that starts inside the prefix takes that part from the prefix, so
-        the bytes are not fetched twice.
+        the bytes are not fetched twice. A range that starts past the end of the source
+        gives ``b""`` without a seek: a header's 64-bit field can name a position that
+        no file has, and the seek there raises an untyped error.
         """
         if offset < 0 or length < 0:
             return None
@@ -516,12 +519,22 @@ class PrefixWorkspace:
                 self._receipt.prefix_bytes += held - offset
                 rest = self._read_at_via_seek(handle, held, end - held)
                 return bytes(self._buf[offset:held]) + rest
+            if self._past_the_end(offset, length):
+                return b""
             return self._read_at_via_seek(handle, offset, length)
 
         if end > min(PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE, self.read_ceiling):
             self.record_skip("content_probe_read_at", TierSkipReason.BUDGET_EXHAUSTED)
             return None
         return self.peek_range(offset, length)
+
+    def _past_the_end(self, offset: int, length: int) -> bool:
+        """Whether no byte is at ``offset``: past the known size, or, whatever the size,
+        a range past the largest position a stream can take."""
+        remaining = self.remaining_known()
+        if remaining is not None and offset >= remaining:
+            return True
+        return (self._entry_pos or 0) + offset + length > sys.maxsize
 
     def _cheap_random_access_handle(self) -> BinaryIO | None:
         """Handle for O(1) probe seeks, or ``None`` to fall back to capped buffering.

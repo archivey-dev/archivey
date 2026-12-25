@@ -65,7 +65,24 @@ archivey = "archivey.fsspec:ArchiveyFileSystem"
 # thing. Removed names must NOT come back as aliases: an extra, once published, can never
 # be removed. See dev-docs/topics/packaging.md.
 [project.optional-dependencies]
+#
+# The formats that archivey's own packages read (packages/) come with [recommended],
+# [free-threaded] and so [all]; each is also installed by its own name, never through an
+# extra named after it. They are released with archivey at the same version: `~=` asks for
+# that version or a later patch of the same minor, as each asks for archivey.
+# scripts/release/release.py moves these, and tests/test_format_packages.py checks them.
 recommended = [
+    # LHA, ARJ and .Z files, and the DOS-era ZIP methods.
+    "archivey-legacy-formats~=0.6.3.dev0",
+    # ISO and other CD and DVD images, and SquashFS images.
+    "archivey-disk-images~=0.6.3.dev0",
+    # LZ4, Brotli, lzop, bzip3, Snappy and mozlz4 files, and 7z and SquashFS data in LZ4,
+    # Brotli or LZO.
+    "archivey-compressors~=0.6.3.dev0",
+    # Apple disk images (.dmg).
+    "archivey-dmg~=0.6.3.dev0",
+    # RPM, Debian and macOS packages, and other installers.
+    "archivey-package-formats~=0.6.3.dev0",
     # >=1.3.3: 1.1.x/1.2.0 return silently wrong bytes on chunked bounded PPMd
     # decodes (premature eof mid-stream); 1.3.2 fixes the crashes on damaged data
     # (GHSA-rhhf-rggw-xcx8, GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88,
@@ -121,6 +138,8 @@ seekable = [
 # NONE, as PPMd: libbzip3 had seven memory-safety CVEs in 2023 (fixed in 1.2.3).
 # >=0.1.10: bundles libbzip3 1.5.3, whose block decoder checks the sizes it is given.
 bzip3 = [
+    # The reader; the library alone would open nothing.
+    "archivey-compressors~=0.6.3.dev0",
     "bzip3>=0.1.10",
 ]
 # The measured subset that leaves sys._is_gil_enabled() False after import on a
@@ -136,6 +155,14 @@ bzip3 = [
 # the GIL still disabled. That gap is also why `pip install archivey[recommended]` fails
 # on 3.13t — documented in docs/install.md, not worked around.
 free-threaded = [
+    # Pure Python, as every format package is.
+    "archivey-legacy-formats~=0.6.3.dev0",
+    # ISO and other CD and DVD images, and SquashFS images.
+    "archivey-disk-images~=0.6.3.dev0",
+    "archivey-compressors~=0.6.3.dev0",
+    # Apple disk images (.dmg).
+    "archivey-dmg~=0.6.3.dev0",
+    "archivey-package-formats~=0.6.3.dev0",
     "lz4>=4.4.5",
     "tqdm>=4.67.0",
     "backports.zstd>=1.0.0; python_version < '3.14'",
@@ -193,19 +220,19 @@ dev = [
     "backports.zstd>=1.0.0; python_version < '3.14'",
     "lz4>=4.4.5",
     "brotli>=1.2.1",
-    # The [bzip3] extra, so tests/test_bzip3.py runs in the default dev env. 0.1.10 has
-    # wheels for CPython 3.11 to 3.14 on Linux and Windows only, and no sdist, so the
+    # The [bzip3] extra, so archivey-compressors' test_bzip3.py runs in the default dev
+    # env. 0.1.10 has wheels for CPython 3.11 to 3.14 on Linux and Windows only, and no sdist, so the
     # markers keep `uv sync` working on macOS, PyPy and 3.15; the tests skip there.
     "bzip3>=0.1.10; sys_platform != 'darwin' and platform_python_implementation == 'CPython' and python_version < '3.15'",
     # pycdlib writes the ISO images the tests read, and is the oracle the native ISO
-    # parser is compared with (tests/test_iso9660_parser.py). archivey does not import it.
+    # parser is compared with (packages/archivey-disk-images/tests/test_iso9660_parser.py). archivey does not import it.
     "pycdlib>=1.22.0",
     # lzfse (Apple's reference C decoder) writes the LZFSE and LZVN streams
-    # tests/test_lzfse_decoder.py decodes, and is the oracle the Python decoder is
+    # packages/archivey-dmg/tests/test_lzfse_decoder.py decodes, and is the oracle the Python decoder is
     # compared with; it runs only in a subprocess there, because importing it re-enables
     # the GIL on free-threaded builds. archivey does not import it.
     "lzfse>=0.4.2",
-    # Two more readers the DMG reader is compared with (tests/test_dmg_oracles.py), each
+    # Two more readers the DMG reader is compared with (packages/archivey-dmg/tests/test_dmg_oracles.py), each
     # run in a subprocess; archivey does not import them. dpp-py is Rust, libyal's three
     # bindings are C. The markers keep to the platforms with wheels (no PyPy for libyal,
     # no 3.15 wheels for libmodi and libfshfs); the tests skip elsewhere.
@@ -254,6 +281,19 @@ fuzz = [
     "atheris>=3.0.0,<3.1; python_version < '3.12'",
     "atheris>=3.0.0; python_version >= '3.12'",
 ]
+
+# The format packages come from this tree, installed in place by `uv sync` when an extra
+# asks for them. The other packages/ folders are projects of their own.
+[tool.uv.workspace]
+members = ["packages/archivey-dmg", "packages/archivey-compressors", "packages/archivey-disk-images", "packages/archivey-legacy-formats", "packages/archivey-package-formats"]
+
+[tool.uv.sources]
+archivey = { workspace = true }
+archivey-dmg = { workspace = true }
+archivey-compressors = { workspace = true }
+archivey-disk-images = { workspace = true }
+archivey-legacy-formats = { workspace = true }
+archivey-package-formats = { workspace = true }
 
 [tool.uv.dependency-groups]
 # Soup Sieve (through mkdocs-llmstxt) has security fixes only in versions that need
@@ -316,8 +356,8 @@ extend-immutable-calls = [
 "scripts/investigations/exploration/brotli_probe_field_survey.py" = ["UP"]
 
 [tool.pyrefly]
-search-path = ["src"]
-project-includes = ["src"]
+search-path = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
+project-includes = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 python_version = "3.11"
 
 [tool.ty]
@@ -325,12 +365,13 @@ python_version = "3.11"
 # is kept clean on both ty and Pyrefly.
 [tool.ty.environment]
 python-version = "3.11"
-root = ["src"]
+root = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 
 [tool.ty.src]
 # Type-check the library, mirroring pyrefly's
 # `project-includes`, so a bare `uv run ty check` is the gate with no path arguments.
-include = ["src"]
+# Each format package under packages/ is in both lists, and in both tools' search paths.
+include = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 
 [tool.ty.rules]
 # Every method that overrides one of a base class carries ``@override``
@@ -339,14 +380,11 @@ include = ["src"]
 missing-override-decorator = "error"
 
 [[tool.ty.overrides]]
-# The CLI and the plugin packages use only archivey's public API, which has no
-# ``override``. tests/test_cli_uses_public_api.py checks that for the CLI; no test
-# checks it for the plugin packages. The CLI's overrides are of stdlib
-# classes, which an archivey rename cannot strand. The plugins' are of archivey's own
-# hooks, and one is unprotected: ``FormatReader.archive_info`` has a default, so a
-# rename leaves each plugin's override silently unused. The packages are being folded
-# into the library, where the rule covers their readers.
-include = ["src/archivey/cli/**", "packages/**"]
+# The CLI uses only archivey's public API, which has no ``override``
+# (tests/test_cli_uses_public_api.py). Its overrides are of stdlib classes, which an
+# archivey rename cannot strand. The format packages do carry it, through a shim of their
+# own: their overrides are of archivey's hooks.
+include = ["src/archivey/cli/**"]
 [tool.ty.overrides.rules]
 missing-override-decorator = "ignore"
 
@@ -363,7 +401,7 @@ exclude_also = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "."]
-testpaths = ["tests", "scripts/tests"]
+testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "packages/archivey-disk-images/tests", "packages/archivey-compressors/tests", "packages/archivey-dmg/tests", "scripts/tests"]
 # --timeout: a hung test fails fast (with a traceback of all threads) instead of stalling
 # the whole job until the CI hard limit. 60s is far above any real test here (all run in
 # milliseconds), so only a genuine hang trips it.
@@ -419,5 +457,6 @@ markers = [
     "sample_archives: declarative parametrization over sample archives and config variants",
     "concurrent_reader: several member streams of one reader read from threads (also run under free-threaded CI)",
     "ppmd_native_stress: PPMd native stress (non-blocking PPMd native stress workflow only)",
+    "requires_for: skip the parameters that need a package which is missing (tests.conftest.requires_for)",
     "allow_resource_leaks: skip the leak-oracle fail for this test (still reaps)",
 ]

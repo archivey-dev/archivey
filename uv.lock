@@ -9,6 +9,16 @@ resolution-markers = [
     "python_full_version < '3.11.5'",
 ]
 
+[manifest]
+members = [
+    "archivey",
+    "archivey-compressors",
+    "archivey-disk-images",
+    "archivey-dmg",
+    "archivey-legacy-formats",
+    "archivey-package-formats",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -198,6 +208,11 @@ source = { editable = "." }
 
 [package.optional-dependencies]
 all = [
+    { name = "archivey-compressors" },
+    { name = "archivey-disk-images" },
+    { name = "archivey-dmg" },
+    { name = "archivey-legacy-formats" },
+    { name = "archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
     { name = "brotli" },
     { name = "compress-utils", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_python_implementation == 'CPython' and sys_platform != 'darwin')" },
@@ -210,9 +225,15 @@ all = [
     { name = "tqdm" },
 ]
 bzip3 = [
+    { name = "archivey-compressors" },
     { name = "bzip3" },
 ]
 free-threaded = [
+    { name = "archivey-compressors" },
+    { name = "archivey-disk-images" },
+    { name = "archivey-dmg" },
+    { name = "archivey-legacy-formats" },
+    { name = "archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
     { name = "compress-utils", marker = "(python_full_version >= '3.14' and platform_machine == 'arm64') or (python_full_version >= '3.14' and sys_platform != 'darwin')" },
     { name = "cryptography", marker = "python_full_version >= '3.14'" },
@@ -220,6 +241,11 @@ free-threaded = [
     { name = "tqdm" },
 ]
 recommended = [
+    { name = "archivey-compressors" },
+    { name = "archivey-disk-images" },
+    { name = "archivey-dmg" },
+    { name = "archivey-legacy-formats" },
+    { name = "archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
     { name = "brotli" },
     { name = "compress-utils", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_python_implementation == 'CPython' and sys_platform != 'darwin')" },
@@ -282,7 +308,18 @@ fuzz = [
 
 [package.metadata]
 requires-dist = [
-    { name = "archivey", extras = ["recommended", "seekable"], marker = "extra == 'all'" },
+    { name = "archivey", extras = ["recommended", "seekable"], marker = "extra == 'all'", editable = "." },
+    { name = "archivey-compressors", marker = "extra == 'bzip3'", editable = "packages/archivey-compressors" },
+    { name = "archivey-compressors", marker = "extra == 'free-threaded'", editable = "packages/archivey-compressors" },
+    { name = "archivey-compressors", marker = "extra == 'recommended'", editable = "packages/archivey-compressors" },
+    { name = "archivey-disk-images", marker = "extra == 'free-threaded'", editable = "packages/archivey-disk-images" },
+    { name = "archivey-disk-images", marker = "extra == 'recommended'", editable = "packages/archivey-disk-images" },
+    { name = "archivey-dmg", marker = "extra == 'free-threaded'", editable = "packages/archivey-dmg" },
+    { name = "archivey-dmg", marker = "extra == 'recommended'", editable = "packages/archivey-dmg" },
+    { name = "archivey-legacy-formats", marker = "extra == 'free-threaded'", editable = "packages/archivey-legacy-formats" },
+    { name = "archivey-legacy-formats", marker = "extra == 'recommended'", editable = "packages/archivey-legacy-formats" },
+    { name = "archivey-package-formats", marker = "extra == 'free-threaded'", editable = "packages/archivey-package-formats" },
+    { name = "archivey-package-formats", marker = "extra == 'recommended'", editable = "packages/archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14' and extra == 'free-threaded'", specifier = ">=1.0.0" },
     { name = "backports-zstd", marker = "python_full_version < '3.14' and extra == 'recommended'", specifier = ">=1.0.0" },
     { name = "brotli", marker = "extra == 'recommended'", specifier = ">=1.2.1" },
@@ -347,6 +384,61 @@ fuzz = [
     { name = "atheris", marker = "python_full_version < '3.12'", specifier = ">=3.0.0,<3.1" },
     { name = "atheris", marker = "python_full_version >= '3.12'", specifier = ">=3.0.0" },
 ]
+
+[[package]]
+name = "archivey-compressors"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-compressors" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
+
+[[package]]
+name = "archivey-disk-images"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-disk-images" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
+
+[[package]]
+name = "archivey-dmg"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-dmg" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
+
+[[package]]
+name = "archivey-legacy-formats"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-legacy-formats" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
+
+[[package]]
+name = "archivey-package-formats"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-package-formats" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
 
 [[package]]
 name = "atheris"

@@ -64,20 +64,20 @@ on:
 # `scope` job). Every job below runs on pull requests unless it says otherwise. On a pull
 # request: lint (with the script tests), the `test`, `test-main` and `test-pull-request`
 # legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only, Windows 3.15 [all]),
-# free-threaded 3.13t, and one job with the structural benchmark and the LZO check against
-# liblzo2. A pull request whose diff misses every `FULL` path runs lint alone, which runs
+# free-threaded 3.13t, the format packages installed from wheels, and one job with the
+# structural benchmark and the LZO check against liblzo2. A pull request whose diff misses every `FULL` path runs lint alone, which runs
 # the script tests. A stacked pull request (its base is another pull request's branch, not
-# main) runs only lint, Linux 3.15 [all] and the benchmark job: every push to a lower
-# branch is merged up through the stack and re-runs every leg of each one. On 2026-12-22
+# main) runs only lint, Linux 3.15 [all], the benchmark job and the format packages: every
+# push to a lower branch is merged up through the stack and re-runs every leg of each one. On 2026-12-22
 # stacked pull requests used 1,575 of 4,336 runner minutes in six and a half hours, and
 # two pull requests at the front of the merge queue timed out waiting for a runner. GitHub
 # starts no new run when the base merges and the pull request moves to main; the merge
 # queue runs its own set before it merges.
 #
 # The merge queue runs lint, the `test` and `test-main` legs, free-threaded 3.13t core-only
-# and 3.15t with extras, the benchmark job, macOS 3.15 (`test-queue`) and PyPy with
-# extras, plus the minimum-versions leg (`test-lowest`) when the group changes the
-# dependencies or CI. A failure in any of them takes the pull request out of the queue.
+# and 3.15t with extras, the benchmark job, the format packages, macOS 3.15 (`test-queue`)
+# and PyPy with extras, plus the minimum-versions leg (`test-lowest`) when the group changes
+# the dependencies or CI. A failure in any of them takes the pull request out of the queue.
 # The set is the smallest that still caught what the queue caught: of the 166 groups that
 # failed a test between 2026-11-09 and 12-23, PyPy was the only job to fail in 52, macOS
 # in 34, Windows in 6, 3.15t with extras in 6, and the legs that moved out of the queue on
@@ -142,9 +142,9 @@ jobs:
         # the everyday recommended install; core-only is covered by the test matrix.
         run: uv sync --group dev --extra all
       - name: Ruff lint
-        run: uv run ruff check src/ tests/ scripts/ benchmarks/
+        run: uv run ruff check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/ packages/archivey-compressors/ packages/archivey-dmg/
       - name: Ruff format
-        run: uv run ruff format --check src/ tests/ scripts/ benchmarks/
+        run: uv run ruff format --check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/ packages/archivey-compressors/ packages/archivey-dmg/
       - name: Pyrefly
         run: uv run pyrefly check
       - name: ty
@@ -336,11 +336,11 @@ jobs:
       # it first on PATH, and a separate step below EXPECTS Ubuntu's /usr/bin/unar to
       # fail the check. The apt package stays installed for that step and for the
       # shared libraries the source build links against.
-      # xorriso builds the hybrid ISOs tests/test_iso_trailing_data.py checks;
-      # genisoimage and udftools (mkudffs) the UDF images tests/test_iso_udf.py reads.
+      # xorriso builds the hybrid ISOs packages/archivey-disk-images/tests/test_iso_trailing_data.py checks;
+      # genisoimage and udftools (mkudffs) the UDF images packages/archivey-disk-images/tests/test_iso_udf.py reads.
       # tabix ships bgzip, the reference BGZF writer tests/test_bgzf_seek.py checks
       # the block walk against. hfsprogs (fsck.hfsplus) checks the HFS+ volumes that
-      # tests/dmg_build.py writes (tests/test_dmg_build.py).
+      # tests/dmg_build.py writes (packages/archivey-dmg/tests/test_dmg_build.py).
       - name: Install unrar, unar, xorriso, bgzip, genisoimage, udftools and hfsprogs (Linux)
         if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         uses: ./.github/actions/apt-install
@@ -514,7 +514,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python-version }} --no-sync
-          pytest tests/
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-compressors/tests packages/archivey-dmg/tests
           --ignore=tests/test_property_safety.py
           --ignore=tests/test_rapidgzip_deflate_zlib.py
           --ignore=tests/test_accelerator_shutdown.py
@@ -595,17 +595,17 @@ jobs:
   # `scripts/ci/ci_scope.py` (the library, the plugin packages, the library tests, the
   # dependencies, this CI, and every script outside the folders its NOT_FULL lists)
   # says `full=false`. On a pull request push that skips the library legs of the pull
-  # request set: `test`, `test-main`, `test-pull-request`, `free-threaded-concurrency`
-  # and `benchmark` (which also runs the LZO check).
+  # request set: `test`, `test-main`, `test-pull-request`, `free-threaded-concurrency`,
+  # `format-packages` and `benchmark` (which also runs the LZO check).
   # Lint, which runs the script tests, still runs. In the merge queue those legs, except
   # `test-pull-request`, run on the merged tree whatever changed, so a script-only pull
-  # request is tested once before it merges; `full=false` there skips the two queue-only
-  # jobs, `test-queue` and `pypy`. A second answer, `lowest`, says whether the diff
-  # changes the dependencies or CI (`DEPS` in that script); in the merge queue
-  # `lowest=false` skips `test-lowest`. The daily run and a dispatch skip this
-  # job and run everything. A skipped or failed scope, and a diff the compare API cut
-  # off, mean the full run. The jobs that wait on it start a few seconds plus a runner
-  # wait later.
+  # request is tested once before it merges; `core=false` there skips the two queue-only
+  # jobs, `test-queue` and `pypy`. `core` is false when `full` is, and when the library
+  # paths changed are a format package's alone. A third answer, `lowest`, says whether the
+  # diff changes the dependencies or CI (`DEPS` in that script); in the merge queue
+  # `lowest=false` skips `test-lowest`. The daily run and a dispatch skip this job and run
+  # everything. A skipped or failed scope, and a diff the compare API cut off, mean the
+  # full run. The jobs that wait on it start a few seconds plus a runner wait later.
   scope:
     name: Scope
     if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
@@ -615,6 +615,7 @@ jobs:
       contents: read
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      core: ${{ steps.scope.outputs.core }}
       lowest: ${{ steps.scope.outputs.lowest }}
     steps:
       - uses: actions/checkout@v4
@@ -696,7 +697,7 @@ jobs:
     outputs:
       ran: ${{ steps.ran.outputs.macOS }}
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # On 2026-12-23 its first five queue runs on Intel took 30 to 38
     # minutes, and the three longest had stopped at a failed test with steps left to run.
@@ -1057,7 +1058,7 @@ jobs:
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
-          pytest tests/ -q -n auto --timeout=120 -o addopts=
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-compressors/tests packages/archivey-dmg/tests -q -n auto --timeout=120 -o addopts=
       - name: Assert the GIL-re-enabling packages stay unimported
         if: matrix.install != 'core'
         # pyppmd, inflate64, brotli and rapidgzip re-enable the GIL when imported, so
@@ -1094,7 +1095,7 @@ jobs:
     outputs:
       ran: ${{ steps.ran.outputs.done }}
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     # Two legs in parallel, each with its own limit: the suite without optional
     # packages (core-only), and with every one that installs on PyPy (extras). As one
@@ -1180,17 +1181,48 @@ jobs:
               echo "::group::$pkg install log"; cat "pip-$pkg.log"; echo "::endgroup::"
             fi
           done
+      # Pure Python and archivey's own, so a failure here is one: no table row.
+      - name: Install the format packages
+        if: ${{ !cancelled() && matrix.suite == 'extras' }}
+        run: uv pip install --python .venv --no-deps -e packages/archivey-package-formats -e packages/archivey-legacy-formats -e packages/archivey-disk-images -e packages/archivey-compressors -e packages/archivey-dmg
       - name: Run full suite (with what installed)
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
         env:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python }} --no-sync
-          pytest tests/ -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-compressors/tests packages/archivey-dmg/tests -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
           -m 'not ppmd_native_stress' --junitxml=pypy-extras.xml -o junit_family=xunit1
       - name: Failures (with what installed), one line each
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
         run: python3 scripts/ci/junit_failure_lines.py pypy-extras.xml
+      # `gate` reads this. Keep it last.
+      - name: Record that this leg ran
+        id: ran
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
+
+  # archivey's wheel and its format packages' installed together in new environments, as
+  # users have them: through an extra, with `-e`, as zip files on the path, and archivey
+  # alone. Every other job imports both from the tree. About a minute.
+  format-packages:
+    name: Format packages, installed from wheels
+    outputs:
+      ran: ${{ steps.ran.outputs.done }}
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Set up Python
+        run: uv python install 3.11
+      - name: Build, install and check
+        run: uv run --python 3.11 --no-project python scripts/ci/check_format_packages.py
       # `gate` reads this. Keep it last.
       - name: Record that this leg ran
         id: ran
@@ -1258,8 +1290,8 @@ jobs:
         # This is the job with python-lzo, so the comparison with liblzo2 runs nowhere
         # else.
         run: >-
-          uv run --no-sync pytest tests/test_squashfs.py tests/test_lzo.py
-          tests/test_lzop.py -q --no-cov -rs
+          uv run --no-sync pytest packages/archivey-disk-images/tests/test_squashfs.py packages/archivey-compressors/tests/test_lzo.py
+          packages/archivey-compressors/tests/test_lzop.py -q --no-cov -rs
       # `gate` reads this. Keep it last.
       - name: Record that this leg ran
         id: ran
@@ -1294,11 +1326,12 @@ jobs:
       || needs.test-main.outputs.windows_ran != 'true'
       || needs.free-threaded-concurrency.outputs.core_ran != 'true'
       || needs.free-threaded-concurrency.outputs.extras_ran != 'true'
+      || needs.format-packages.outputs.ran != 'true'
       || needs.benchmark.outputs.ran != 'true'
       || (needs.test-queue.result != 'skipped' && needs.test-queue.outputs.ran != 'true')
       || (needs.test-lowest.result != 'skipped' && needs.test-lowest.outputs.ran != 'true')
       || (needs.pypy.result != 'skipped' && needs.pypy.outputs.ran != 'true')) }}
-    needs: [scope, lint, test, test-main, test-queue, test-lowest, free-threaded-concurrency, pypy, benchmark]
+    needs: [scope, lint, test, test-main, test-queue, test-lowest, free-threaded-concurrency, pypy, format-packages, benchmark]
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:

@@ -505,7 +505,8 @@ class ListingLimits:
     keeps its listing, so listing again decodes nothing. The bytes a caller reads from
     a member do not count, only those the reader decodes on its own: the header read
     at open, the data a walk passes over to reach the next header, the link targets it
-    reads. A 7z header stored compressed counts too, at open.
+    reads. A 7z header stored compressed counts too, at open, and so does what a format
+    plugin's reader says it decoded there.
 
     :attr:`DecoderLimits.max_ratio` already holds a listing's decode to a multiple of
     the archive's size; this is the absolute cap, for a large archive that compresses
@@ -543,12 +544,11 @@ class DecoderLimits:
     on ``.zst``, ZIP method 93 and 7z, and twice the decoded size a mozlz4 header
     declares (the decode buffer and its copy), and the block size a ``.bz3`` header
     declares, at what libbzip3 allocates for it (about 10 times the block size). A ZIP
-    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to
-    a quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
-    RAR's
-    dictionary is checked too, before ``unrar`` or ``unar`` is started, at what that
-    program allocates for it. ``unar`` writes to the whole declared dictionary, so the
-    declared size counts. ``unrar`` writes to it only as output is produced, so the
+    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to a
+    quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
+    RAR's dictionary is checked too, before ``unrar`` or ``unar`` is started, at what
+    that program allocates for it. ``unar`` writes to the whole declared dictionary, so
+    the declared size counts. ``unrar`` writes to it only as output is produced, so the
     declared size counts only up to the unpacked bytes the read decodes: the member's
     own size, or in a solid archive the members up to and including it. The two decoders
     that allocate what the header says, pyppmd and liblzma, differ. A refused allocation

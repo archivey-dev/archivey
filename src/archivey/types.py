@@ -39,6 +39,8 @@ from archivey.internal.open_names import (
     coerce_name,
     core_name,
     is_core_name,
+    moved_constant,
+    moved_name,
 )
 from archivey.internal.overrides import override
 
@@ -107,57 +109,87 @@ class ContainerFormat(OpenName):
     TAR: ClassVar[ContainerFormat] = core_name("tar")
     RAR: ClassVar[ContainerFormat] = core_name("rar")
     SEVEN_Z: ClassVar[ContainerFormat] = core_name("7z")
-    ISO: ClassVar[ContainerFormat] = core_name("iso")
-    """An ISO 9660 disc image."""
-    AR: ClassVar[ContainerFormat] = core_name("ar")
-    """A Unix ar archive: a static library (``.a``, ``.lib``) or the outer layer of a
-    ``.deb`` package. Read in one forward pass, so from a pipe and inside a compression
-    stream too."""
-    DEB: ClassVar[ContainerFormat] = core_name("deb")
-    """A Debian binary package (``.deb``): an ar archive holding a control tar and a
-    data tar. Listed as the files it installs, the control files under ``DEBIAN/``, as
-    ``dpkg-deb -R`` unpacks it; ``format=ArchiveFormat.AR`` reads the ar layer instead.
-    Read in one forward pass, so from a pipe too."""
-    CPIO: ClassVar[ContainerFormat] = core_name("cpio")
-    """A CPIO archive in any of its variants (binary, odc, newc, crc): an initramfs or
-    an RPM payload, for example. Read in one forward pass, so from a pipe and inside a
-    compression stream too."""
-    RPM: ClassVar[ContainerFormat] = core_name("rpm")
-    """An RPM package, binary or source: its files, listed from its header, with their
-    data from the CPIO payload that follows. Read in one forward pass, so from a pipe
-    too."""
-    MAKESELF: ClassVar[ContainerFormat] = core_name("makeself")
-    """A makeself self-extracting archive (a ``.run`` installer): a shell script that
-    states where its payloads start, followed by one or more compressed TARs. Its
-    files are the TARs' files, payload after payload. Read in one forward pass, so
-    from a pipe too."""
-    SQUASHFS: ClassVar[ContainerFormat] = core_name("squashfs")
-    """A SquashFS 4.0 filesystem image: a snap package or a live system's root, for
-    example. Needs a source that can seek."""
-    XAR: ClassVar[ContainerFormat] = core_name("xar")
-    """A XAR archive (``.xar``), listed as the archive holds it: a macOS installer
-    package's ``Payload`` is one member, not expanded. Needs a source that can seek."""
-    PKG: ClassVar[ContainerFormat] = core_name("pkg")
-    """A macOS installer package (``.pkg``) or Xcode ``.xip``: a XAR archive whose
-    ``Payload``, ``Scripts`` and ``Content`` members are listed as the files they hold,
-    under ``Payload/``, ``Scripts/`` and ``Content/``, as ``pkgutil --expand-full``
-    unpacks a package. ``format=ArchiveFormat.XAR`` reads the XAR layer instead.
-    Needs a source that can seek."""
-    CAB: ClassVar[ContainerFormat] = core_name("cab")
-    """A Microsoft cabinet (``.cab``): Windows updates, drivers and installer
-    payloads. Stored, MSZIP and LZX folders are read; needs a source that can seek."""
-    LHA: ClassVar[ContainerFormat] = core_name("lha")
-    """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs.
-    Header levels 0 to 3 are read, with stored members (``-lh0-``, ``-lz4-``,
-    ``-pm0-``) and the ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``,
-    ``-lzs-`` and ``-lz5-`` methods; needs a source that can seek."""
-    ARJ: ClassVar[ContainerFormat] = core_name("arj")
-    """An ARJ archive (``.arj``), from DOS and ARJ for Unix. Methods 0 to 4 are read;
-    garbled (password-protected) members and members split across volumes are listed
-    but not read. Needs a source that can seek."""
-    DMG: ClassVar[ContainerFormat] = core_name("dmg")
-    """An Apple disk image. archivey recognises one so that opening it can refuse it by
-    name, but cannot read it."""
+    ISO: ClassVar[ContainerFormat] = moved_name(
+        "iso", package="archivey-disk-images", instead='ContainerFormat("iso")'
+    )
+    """Deprecated: the package ``archivey-disk-images`` reads CD and DVD images and has
+    their constant, ``archivey_disk_images.ISO``. Write ``ContainerFormat("iso")``
+    here."""
+    AR: ClassVar[ContainerFormat] = moved_name(
+        "ar", package="archivey-package-formats", instead='ContainerFormat("ar")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads ar archives and has
+    their constant, ``archivey_package_formats.AR``. Write ``ContainerFormat("ar")``
+    here."""
+    DEB: ClassVar[ContainerFormat] = moved_name(
+        "deb", package="archivey-package-formats", instead='ContainerFormat("deb")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads Debian packages and has
+    their constant, ``archivey_package_formats.DEB``. Write ``ContainerFormat("deb")``
+    here."""
+    CPIO: ClassVar[ContainerFormat] = moved_name(
+        "cpio", package="archivey-package-formats", instead='ContainerFormat("cpio")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads CPIO archives and has
+    their constant, ``archivey_package_formats.CPIO``. Write ``ContainerFormat("cpio")``
+    here."""
+    RPM: ClassVar[ContainerFormat] = moved_name(
+        "rpm", package="archivey-package-formats", instead='ContainerFormat("rpm")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads RPM packages and has
+    their constant, ``archivey_package_formats.RPM``. Write ``ContainerFormat("rpm")``
+    here."""
+    MAKESELF: ClassVar[ContainerFormat] = moved_name(
+        "makeself",
+        package="archivey-package-formats",
+        instead='ContainerFormat("makeself")',
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads makeself archives and
+    has their constant, ``archivey_package_formats.MAKESELF``. Write
+    ``ContainerFormat("makeself")`` here."""
+    SQUASHFS: ClassVar[ContainerFormat] = moved_name(
+        "squashfs",
+        package="archivey-disk-images",
+        instead='ContainerFormat("squashfs")',
+    )
+    """Deprecated: the package ``archivey-disk-images`` reads SquashFS images and has
+    their constant, ``archivey_disk_images.SQUASHFS``. Write
+    ``ContainerFormat("squashfs")`` here."""
+    XAR: ClassVar[ContainerFormat] = moved_name(
+        "xar", package="archivey-package-formats", instead='ContainerFormat("xar")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads XAR archives and has
+    their constant, ``archivey_package_formats.XAR``. Write ``ContainerFormat("xar")``
+    here."""
+    PKG: ClassVar[ContainerFormat] = moved_name(
+        "pkg", package="archivey-package-formats", instead='ContainerFormat("pkg")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads macOS installer
+    packages and has their constant, ``archivey_package_formats.PKG``. Write
+    ``ContainerFormat("pkg")`` here."""
+    CAB: ClassVar[ContainerFormat] = moved_name(
+        "cab", package="archivey-package-formats", instead='ContainerFormat("cab")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads Microsoft cabinets and
+    has their constant, ``archivey_package_formats.CAB``. Write
+    ``ContainerFormat("cab")`` here."""
+    LHA: ClassVar[ContainerFormat] = moved_name(
+        "lha", package="archivey-legacy-formats", instead='ContainerFormat("lha")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` reads LHA archives and has
+    their constant, ``archivey_legacy_formats.LHA``. Write ``ContainerFormat("lha")``
+    here."""
+    ARJ: ClassVar[ContainerFormat] = moved_name(
+        "arj", package="archivey-legacy-formats", instead='ContainerFormat("arj")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` reads ARJ archives and has
+    their constant, ``archivey_legacy_formats.ARJ``. Write ``ContainerFormat("arj")``
+    here."""
+    DMG: ClassVar[ContainerFormat] = moved_name(
+        "dmg", package="archivey-dmg", instead='ContainerFormat("dmg")'
+    )
+    """Deprecated: the package ``archivey-dmg`` reads Apple disk images and has their
+    constant, ``archivey_dmg.DMG``. Write ``ContainerFormat("dmg")`` here."""
     DIRECTORY: ClassVar[ContainerFormat] = core_name("directory")
     """A folder on disk, read as if it were an archive."""
     RAW_STREAM: ClassVar[ContainerFormat] = core_name("raw_stream")
@@ -186,36 +218,50 @@ class StreamFormat(OpenName):
     BZIP2: ClassVar[StreamFormat] = core_name("bz2")
     XZ: ClassVar[StreamFormat] = core_name("xz")
     ZSTD: ClassVar[StreamFormat] = core_name("zst")
-    LZ4: ClassVar[StreamFormat] = core_name("lz4")
+    LZ4: ClassVar[StreamFormat] = moved_name(
+        "lz4", package="archivey-compressors", instead='StreamFormat("lz4")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes LZ4. Write
+    ``StreamFormat("lz4")`` here."""
     LZIP: ClassVar[StreamFormat] = core_name("lz")
     LZMA_ALONE: ClassVar[StreamFormat] = core_name("lzma")
     """The legacy ``.lzma`` file format, also called LZMA Alone."""
     ZLIB: ClassVar[StreamFormat] = core_name("zz")
-    BROTLI: ClassVar[StreamFormat] = core_name("br")
-    """Brotli has no signature, so archivey detects it by the file name."""
-    UNIX_COMPRESS: ClassVar[StreamFormat] = core_name("Z")
-    """The Unix ``compress`` format."""
-    LZOP: ClassVar[StreamFormat] = core_name("lzo")
-    """The ``.lzo`` file format ``lzop`` writes: LZO1X blocks behind a header.
-    archivey decodes LZO1X with ``compress-utils`` when it is installed, else in Python,
-    more than 20 times slower on text."""
-    BZIP3: ClassVar[StreamFormat] = core_name("bz3")
-    """The ``.bz3`` files the ``bzip3`` tool writes. Needs ``archivey[bzip3]``; the
-    decoder runs in a child process unless ``process_isolation`` is ``NONE``."""
-    MOZLZ4: ClassVar[StreamFormat] = core_name("mozlz4")
-    """Firefox's ``mozLz40`` files (``.jsonlz4``, ``.mozlz4``, ``.baklz4``, and
-    ``addonStartup.json.lz4``): one raw LZ4 block behind a magic and the decoded size.
-    Needs ``lz4``, as LZ4 does."""
-    SNAPPY: ClassVar[StreamFormat] = core_name("sz")
-    """Snappy's framing format (``.sz``), as ``snzip`` and the Snappy libraries write
-    it: 64 KiB chunks, each with a CRC-32C. archivey decodes it in Python; ``cramjam``
-    or ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or
-    ``crc32c`` speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no
-    signature and are not read."""
-    PBZX: ClassVar[StreamFormat] = core_name("pbzx")
-    """Apple's pbzx framing: xz chunks, or chunks stored as they are, behind a chunk
-    size. A macOS ``.pkg`` stores its ``Payload`` this way, and a ``.xip`` its
-    ``Content``, each around a CPIO archive."""
+    BROTLI: ClassVar[StreamFormat] = moved_name(
+        "br", package="archivey-compressors", instead='StreamFormat("br")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Brotli. Write
+    ``StreamFormat("br")`` here."""
+    UNIX_COMPRESS: ClassVar[StreamFormat] = moved_name(
+        "Z", package="archivey-legacy-formats", instead='StreamFormat("Z")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` decodes Unix ``compress``
+    files. Write ``StreamFormat("Z")`` here."""
+    LZOP: ClassVar[StreamFormat] = moved_name(
+        "lzo", package="archivey-compressors", instead='StreamFormat("lzo")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes ``lzop``'s ``.lzo``
+    files. Write ``StreamFormat("lzo")`` here."""
+    BZIP3: ClassVar[StreamFormat] = moved_name(
+        "bz3", package="archivey-compressors", instead='StreamFormat("bz3")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes ``.bz3`` files. Write
+    ``StreamFormat("bz3")`` here."""
+    MOZLZ4: ClassVar[StreamFormat] = moved_name(
+        "mozlz4", package="archivey-compressors", instead='StreamFormat("mozlz4")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Firefox's
+    mozlz4 files. Write ``StreamFormat("mozlz4")`` here."""
+    SNAPPY: ClassVar[StreamFormat] = moved_name(
+        "sz", package="archivey-compressors", instead='StreamFormat("sz")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Snappy's
+    ``.sz`` files. Write ``StreamFormat("sz")`` here."""
+    PBZX: ClassVar[StreamFormat] = moved_name(
+        "pbzx", package="archivey-package-formats", instead='StreamFormat("pbzx")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` decodes pbzx. Write
+    ``StreamFormat("pbzx")`` here."""
     UU: ClassVar[StreamFormat] = core_name("uu")
     """uuencoded files (``.uu``, ``.uue``), including the ``begin-base64`` variant
     ``uuencode -m`` writes. Text before the ``begin`` line (a mail or news post's
@@ -402,47 +448,153 @@ ArchiveFormat.TAR_GZ = ArchiveFormat(ContainerFormat.TAR, StreamFormat.GZIP)
 ArchiveFormat.TAR_BZ2 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP2)
 ArchiveFormat.TAR_XZ = ArchiveFormat(ContainerFormat.TAR, StreamFormat.XZ)
 ArchiveFormat.TAR_ZST = ArchiveFormat(ContainerFormat.TAR, StreamFormat.ZSTD)
-ArchiveFormat.TAR_LZ4 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4)
+ArchiveFormat.TAR_LZ4 = moved_constant(
+    "ArchiveFormat.TAR_LZ4",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")),
+    package="archivey-compressors",
+    instead='ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4"))',
+)
 ArchiveFormat.GZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.GZIP)
 ArchiveFormat.BZ2 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2)
 ArchiveFormat.XZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.XZ)
 ArchiveFormat.ZST = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZSTD)
-ArchiveFormat.LZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZ4)
+ArchiveFormat.LZ4 = moved_constant(
+    "ArchiveFormat.LZ4",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lz4")),
+    package="archivey-compressors",
+    instead="archivey_compressors.LZ4",
+)
 ArchiveFormat.LZIP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZIP)
 ArchiveFormat.LZMA_ALONE = ArchiveFormat(
     ContainerFormat.RAW_STREAM, StreamFormat.LZMA_ALONE
 )
 ArchiveFormat.ZLIB = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZLIB)
-ArchiveFormat.BROTLI = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BROTLI)
-ArchiveFormat.Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS)
-ArchiveFormat.LZOP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)
-ArchiveFormat.MOZLZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)
-ArchiveFormat.SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.SNAPPY)
-ArchiveFormat.BZIP3 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP3)
-ArchiveFormat.PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.PBZX)
+ArchiveFormat.BROTLI = moved_constant(
+    "ArchiveFormat.BROTLI",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br")),
+    package="archivey-compressors",
+    instead="archivey_compressors.BROTLI",
+)
+ArchiveFormat.Z = moved_constant(
+    "ArchiveFormat.Z",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z")),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.Z",
+)
+ArchiveFormat.LZOP = moved_constant(
+    "ArchiveFormat.LZOP",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo")),
+    package="archivey-compressors",
+    instead="archivey_compressors.LZOP",
+)
+ArchiveFormat.MOZLZ4 = moved_constant(
+    "ArchiveFormat.MOZLZ4",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("mozlz4")),
+    package="archivey-compressors",
+    instead="archivey_compressors.MOZLZ4",
+)
+ArchiveFormat.SNAPPY = moved_constant(
+    "ArchiveFormat.SNAPPY",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("sz")),
+    package="archivey-compressors",
+    instead="archivey_compressors.SNAPPY",
+)
+ArchiveFormat.BZIP3 = moved_constant(
+    "ArchiveFormat.BZIP3",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("bz3")),
+    package="archivey-compressors",
+    instead="archivey_compressors.BZIP3",
+)
+ArchiveFormat.PBZX = moved_constant(
+    "ArchiveFormat.PBZX",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx")),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.PBZX",
+)
 ArchiveFormat.UU = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UU)
 ArchiveFormat.BASE64 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BASE64)
 ArchiveFormat.SEVEN_Z = ArchiveFormat(
     ContainerFormat.SEVEN_Z, StreamFormat.UNCOMPRESSED
 )
 ArchiveFormat.RAR = ArchiveFormat(ContainerFormat.RAR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.ISO = ArchiveFormat(ContainerFormat.ISO, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.AR = ArchiveFormat(ContainerFormat.AR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.DEB = ArchiveFormat(ContainerFormat.DEB, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.CPIO = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.RPM = ArchiveFormat(ContainerFormat.RPM, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.MAKESELF = ArchiveFormat(
-    ContainerFormat.MAKESELF, StreamFormat.UNCOMPRESSED
+ArchiveFormat.ISO = moved_constant(
+    "ArchiveFormat.ISO",
+    ArchiveFormat("iso"),
+    package="archivey-disk-images",
+    instead="archivey_disk_images.ISO",
 )
-ArchiveFormat.SQUASHFS = ArchiveFormat(
-    ContainerFormat.SQUASHFS, StreamFormat.UNCOMPRESSED
+ArchiveFormat.AR = moved_constant(
+    "ArchiveFormat.AR",
+    ArchiveFormat("ar"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.AR",
 )
-ArchiveFormat.XAR = ArchiveFormat(ContainerFormat.XAR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.PKG = ArchiveFormat(ContainerFormat.PKG, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.CAB = ArchiveFormat(ContainerFormat.CAB, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.LHA = ArchiveFormat(ContainerFormat.LHA, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.ARJ = ArchiveFormat(ContainerFormat.ARJ, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.DMG = ArchiveFormat(ContainerFormat.DMG, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.DEB = moved_constant(
+    "ArchiveFormat.DEB",
+    ArchiveFormat("deb"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.DEB",
+)
+ArchiveFormat.CPIO = moved_constant(
+    "ArchiveFormat.CPIO",
+    ArchiveFormat("cpio"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.CPIO",
+)
+ArchiveFormat.RPM = moved_constant(
+    "ArchiveFormat.RPM",
+    ArchiveFormat("rpm"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.RPM",
+)
+ArchiveFormat.MAKESELF = moved_constant(
+    "ArchiveFormat.MAKESELF",
+    ArchiveFormat("makeself"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.MAKESELF",
+)
+ArchiveFormat.SQUASHFS = moved_constant(
+    "ArchiveFormat.SQUASHFS",
+    ArchiveFormat("squashfs"),
+    package="archivey-disk-images",
+    instead="archivey_disk_images.SQUASHFS",
+)
+ArchiveFormat.XAR = moved_constant(
+    "ArchiveFormat.XAR",
+    ArchiveFormat("xar"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.XAR",
+)
+ArchiveFormat.PKG = moved_constant(
+    "ArchiveFormat.PKG",
+    ArchiveFormat("pkg"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.PKG",
+)
+ArchiveFormat.CAB = moved_constant(
+    "ArchiveFormat.CAB",
+    ArchiveFormat("cab"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.CAB",
+)
+ArchiveFormat.LHA = moved_constant(
+    "ArchiveFormat.LHA",
+    ArchiveFormat("lha"),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.LHA",
+)
+ArchiveFormat.ARJ = moved_constant(
+    "ArchiveFormat.ARJ",
+    ArchiveFormat("arj"),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.ARJ",
+)
+ArchiveFormat.DMG = moved_constant(
+    "ArchiveFormat.DMG",
+    ArchiveFormat("dmg"),
+    package="archivey-dmg",
+    instead="archivey_dmg.DMG",
+)
 ArchiveFormat.DIRECTORY = ArchiveFormat(
     ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED
 )
@@ -824,7 +976,7 @@ class CompressionAlgorithm(OpenValue):
     which is not the same as ``IMPLODE``. Old installers and games use it too."""
     LZO: ClassVar[CompressionAlgorithm] = core_name("lzo")
     """Raw LZO1X with no header, as SquashFS stores a block. Not the ``.lzo`` file
-    format, which is ``StreamFormat.LZOP``."""
+    format, which is ``StreamFormat("lzo")``."""
     LZX: ClassVar[CompressionAlgorithm] = core_name("lzx")
     """Microsoft's LZX, as cabinets store it: LZ77 with Huffman codes over a window
     of 32 KiB to 2 MiB."""
@@ -843,12 +995,12 @@ class CompressionAlgorithm(OpenValue):
     which is the archive format."""
     LZW: ClassVar[CompressionAlgorithm] = core_name("lzw")
     """LZW as the Unix ``compress`` tool writes it, the method of a ``.Z`` file
-    (``StreamFormat.UNIX_COMPRESS``)."""
+    (``StreamFormat("Z")``)."""
     BZIP3: ClassVar[CompressionAlgorithm] = core_name("bzip3")
     """bzip3's block-sorting compression, the method of a ``.bz3`` file
-    (``StreamFormat.BZIP3``). Not the same as ``BZIP2``."""
+    (``StreamFormat("bz3")``). Not the same as ``BZIP2``."""
     SNAPPY: ClassVar[CompressionAlgorithm] = core_name("snappy")
-    """Snappy, the method of a ``.sz`` file (``StreamFormat.SNAPPY``)."""
+    """Snappy, the method of a ``.sz`` file (``StreamFormat("sz")``)."""
     LZFSE: ClassVar[CompressionAlgorithm] = core_name("lzfse")
     """Apple's LZFSE, as macOS disk images (``ULFO``) store their data. A stream may
     hold LZVN blocks too, so excluding ``LZVN`` excludes LZFSE as well."""

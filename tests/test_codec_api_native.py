@@ -24,7 +24,7 @@ from archivey import (
     open_stream,
 )
 from archivey.config import ProcessIsolation
-from archivey.exceptions import ResourceUnavailableError
+from archivey.exceptions import PluginError, ResourceUnavailableError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -36,6 +36,7 @@ from archivey.internal import native_codec
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
+from tests.memory_util import wait_for_finalizer
 
 _TEXT = b"the native object decodes this\n" * 200
 
@@ -167,7 +168,7 @@ def test_a_native_error_is_a_plain_exception() -> None:
 
 
 def test_a_codec_without_a_native_object_cannot_ask_for_one() -> None:
-    with pytest.raises(ArchiveyUsageError, match="native"):
+    with pytest.raises(PluginError, match="native"):
         _read(StreamFormat("nbzp"), b"x")
 
 
@@ -907,9 +908,9 @@ def test_a_library_that_failed_to_import_is_warned_about_once_and_not_offered_ag
 
 @pytest.mark.usefixtures("fake_native")
 def test_optional_needs_speedups_and_owns_libraries() -> None:
-    with pytest.raises(ArchiveyUsageError, match="speedups"):
+    with pytest.raises(PluginError, match="speedups"):
         _optional_call("NONE", ()).native(optional=True)
-    with pytest.raises(ArchiveyUsageError, match="libraries= itself"):
+    with pytest.raises(PluginError, match="libraries= itself"):
         _optional_call("NONE", ("zlib",)).native(optional=True, libraries=("x",))
 
 
@@ -1050,31 +1051,26 @@ def test_a_registered_handler_with_speedups_reads_and_notes_them(
         assert _FastHandler.used_python == 0
 
 
-def test_a_core_entry_reports_its_missing_speedups() -> None:
-    """``core_handler_codec(missing_speedups=)`` reaches the registry's
-    ``codec_missing_speedups`` with the caller's excluded libraries."""
-    from archivey.internal.streams.codecs import Codec
-    from archivey.internal.streams.codecs.core_handler import (
+def test_a_codec_hint_reports_its_missing_speedups() -> None:
+    """``CodecHint.missing_speedups`` reaches the registry's ``codec_missing_speedups``
+    with the caller's excluded libraries."""
+    from archivey.internal.codec_adapter import packaged_codec
+    from archivey.internal.streams.codecs.codec_hints import (
         LZ4_REQUIREMENT,
-        core_handler_codec,
+        CodecHint,
     )
     from archivey.types import OptionalLibrary, StreamFormat
 
-    seen: list[frozenset[OptionalLibrary]] = []
+    seen: list[frozenset[str]] = []
 
-    def missing(excluded: frozenset[OptionalLibrary]) -> tuple[Any, ...]:
+    def missing(excluded: frozenset[str]) -> tuple[Any, ...]:
         seen.append(excluded)
         return (LZ4_REQUIREMENT,)
 
-    entry = core_handler_codec(
-        f"{__name__}:_FastHandler",
-        codec=Codec.LZ4,
-        stream_format=StreamFormat.LZ4,
-        magic=(b"\x04\x22\x4d\x18",),
-        concatenated=False,
-        restart_points=False,
-        holds_back_errors=False,
-        missing_speedups=missing,
+    entry = packaged_codec(
+        StreamFormat("toyfast"),
+        "archivey-toy",
+        hint=CodecHint(missing_speedups=missing),
     )
     excluded = frozenset({OptionalLibrary.LZ4})
     assert entry.missing_speedups(excluded, ArchiveyConfig()) == (LZ4_REQUIREMENT,)
@@ -1121,6 +1117,12 @@ def test_a_failing_close_in_a_reused_child_runs_once(tmp_path: Any) -> None:
     assert second._child._lease.process is None
 
 
+def _closed_mark(folder: Any) -> str | None:
+    """What the fake objects' closes have written so far."""
+    mark = folder / "closed"
+    return mark.read_text() if mark.exists() else None
+
+
 @_PLACES
 @pytest.mark.usefixtures("fake_native")
 def test_an_object_the_codec_drops_is_closed(isolation: str, tmp_path: Any) -> None:
@@ -1134,7 +1136,8 @@ def test_an_object_the_codec_drops_is_closed(isolation: str, tmp_path: Any) -> N
     try:
         assert call.native().probe() is True
         gc.collect()
-        assert (tmp_path / "closed").read_text() == "x"
+        wait_for_finalizer(lambda: _closed_mark(tmp_path) == "x")
+        assert _closed_mark(tmp_path) == "x"
     finally:
         speedups_of(call).lease.release()
     assert (tmp_path / "closed").read_text() == "x"
@@ -1157,7 +1160,8 @@ def test_a_method_kept_past_its_object_keeps_it_open(
         assert reset() is None
         del reset
         gc.collect()
-        assert (tmp_path / "closed").read_text() == "x"
+        wait_for_finalizer(lambda: _closed_mark(tmp_path) == "x")
+        assert _closed_mark(tmp_path) == "x"
     finally:
         speedups_of(call).lease.release()
 

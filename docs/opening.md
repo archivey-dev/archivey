@@ -409,13 +409,17 @@ compressed with Shrink, Implode, Reduce or DCL Implode, methods only PKZIP 1.x a
 Everything else is refused: disk images, packages, cabinets, the rarer compressions, plugin
 formats, and any format a later release adds. Their readers and their pure-Python decoders then
 never run on what you're sent, and no plugin's code runs either. To add a format, build on it, which
-keeps every other setting:
+keeps every other setting. A format one of archivey's packages reads needs that package in
+`providers=` too:
 
 ```python
 import dataclasses
 
+COMMON = FormatPolicy.COMMON
 COMMON_AND_LZ4 = dataclasses.replace(
-    FormatPolicy.COMMON, only=FormatPolicy.COMMON.only | {S.LZ4}
+    COMMON,
+    only=COMMON.only | {S("lz4")},
+    providers=COMMON.providers | {"archivey-compressors"},
 )
 ```
 

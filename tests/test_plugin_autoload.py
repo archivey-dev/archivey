@@ -9,9 +9,12 @@ import io
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
+import tomllib
 import zipfile
+import zlib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -35,16 +38,25 @@ from archivey.cli.main import main
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.formats import (
     IndexedFormatHandler,
+    Magic,
     ProviderInfo,
     ProviderStatus,
+    ReaderContext,
+    SequentialFormatHandler,
+    SequentialReader,
     list_providers,
     load_provider,
     register_format,
 )
 from archivey.internal import autoload, discovery
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.manifest import read_manifest
 from archivey.internal.registry import get_registry
+from archivey.testing import (
+    FormatSample,
+    check_extraction_stays_inside,
+    check_not_detected,
+    check_sample,
+)
 from archivey.types import FormatSupport
 from tests.plugin_packages import (
     RECORD_RUN,
@@ -79,7 +91,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         yield path
     exposing.cache_clear()
     for name in set(sys.modules) - before:
-        if name.startswith("zoo_"):
+        if name.startswith(("zoo_", "archivey_toya")):
             del sys.modules[name]
 
 
@@ -164,7 +176,7 @@ def step(name):
         for fmt in ("zip", "zoo"):
             format_availability(fmt, config=config)
         list_supported_formats(config=config)
-        assert [p.name for p in list_providers()] == ["archivey-zoo"]
+        assert "archivey-zoo" in [p.name for p in list_providers()]
         return "ok"
     if what == "detect":
         for data in files.values():
@@ -334,9 +346,10 @@ def _zoo_with(old: str, new: str) -> dict[str, str]:
         ('"zoo"', '"tar.gz"', "already names"),
         ('"5a4f4f500001"', '"504b0304"', "ZIP's"),
         ('"5a4f4f500001"', '"1f8b"', "GZ's"),
+        ('"zoo"', '"zoo"\nsalvage = true', "archivey's own packages"),
     ],
 )
-def test_a_taken_name_or_signature_refuses_the_format(
+def test_what_a_plugin_cannot_have_refuses_the_format(
     site: Path, old: str, new: str, problem: str
 ) -> None:
     before = list_known_formats()
@@ -356,7 +369,7 @@ def test_a_taken_extension_is_left_out_alone(site: Path) -> None:
     assert info.status is ProviderStatus.LOADED
     assert len(info.problems) == 1
     assert "'.ISO'" in info.problems[0]
-    assert get_registry().extension_map()[".iso"] == ArchiveFormat.ISO
+    assert get_registry().extension_map()[".iso"] == ArchiveFormat("iso")
     assert get_registry().extension_map()[".zoo"] == ZOO
 
 
@@ -871,10 +884,77 @@ def test_the_version_report_lists_the_packages(
     assert "7.2" in out
 
 
-def test_the_guide_s_manifest_is_accepted() -> None:
+def _guide_block(language: str, has: str) -> str:
+    """The plugin guide's one code block in ``language`` with ``has`` in it."""
     guide = Path(__file__).parents[1] / "docs" / "adding-a-format.md"
-    (manifest,) = re.findall(
-        r"```toml\n(api = .*?)```", guide.read_text(encoding="utf-8"), re.DOTALL
-    )
-    (entry,) = read_manifest(manifest.encode(), package="archivey_zoo").formats
-    assert entry.format == ZOO
+    text = guide.read_text(encoding="utf-8")
+    blocks = re.findall(rf"^```{language}\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+    (found,) = [block for block in blocks if has in block]
+    return found
+
+
+def _toya(files: Mapping[str, bytes], encoding: str = "utf-8") -> bytes:
+    names = [name.encode(encoding) for name in files]
+    start = 12 + sum(2 + len(name) + 17 for name in names)
+    index = data = b""
+    for name, body in zip(names, files.values(), strict=True):
+        index += struct.pack("<H", len(name)) + name
+        at = start + len(data)
+        index += struct.pack("<BIIQ", 0, len(body), zlib.crc32(body), at)
+        data += body
+    return b"TOYARC1\n" + struct.pack("<I", len(files)) + index + data
+
+
+def test_the_guide_s_package_works_as_written(site: Path) -> None:
+    project = tomllib.loads(_guide_block("toml", 'name = "archivey-toya"'))["project"]
+    ((point, package),) = project["entry-points"]["archivey.plugins"].items()
+    module, call, after = _guide_block(
+        "python", "\nregister_format(ToyHandler)\n"
+    ).partition("register_format(ToyHandler)\n")
+    assert call and not after
+    files = {
+        f"{package}/__init__.py": "",
+        f"{package}/archivey-manifest.toml": _guide_block("toml", 'api = "1.0"'),
+        f"{package}/reader.py": module,
+    }
+    install(site, project["name"], files, points=f"{point} = {package}")
+    _load()
+    assert _provider(project["name"]).problems == ()
+    content = {"a.txt": b"hello", "docs/b.bin": bytes(1000)}
+    check_sample(FormatSample(_toya(content), "toya", content))
+    check_not_detected("toya")
+    check_extraction_stays_inside(lambda name: _toya({name: b"x"}), "toya")
+    # The manifest's ``encoding`` reaches the reader.
+    data = _toya({"caf\xe9": b""}, "latin-1")
+    config = ArchiveyConfig(fallback_encoding="latin-1")
+    with open_archive(io.BytesIO(data), config=config) as archive:
+        assert [member.name for member in archive.members()] == ["caf\xe9"]
+
+
+def test_the_guide_s_one_pass_reader_works_as_written() -> None:
+    space: dict[str, Any] = {}
+    exec(_guide_block("python", "class ToysReader("), space)  # noqa: S102
+
+    class ToysHandler(SequentialFormatHandler):
+        format = ArchiveFormat("toys")
+        extensions = (".toys",)
+        magic = (Magic(0, b"TSF"), Magic(0, b"TSL"), Magic(0, b"TSE"))
+        uses_encoding = True
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return space["ToysReader"](context)
+
+    def header(code: bytes, name: bytes, body: bytes) -> bytes:
+        return struct.pack(
+            "<2scHII", b"TS", code, len(name), len(body), zlib.crc32(body)
+        )
+
+    content = {"a.txt": b"hello", "docs/b.bin": bytes(1000)}
+    data = b""
+    for name, body in content.items():
+        raw = name.encode()
+        data += header(b"F", raw, body) + raw + body + bytes(-len(body) % 4)
+    data += header(b"E", b"", b"")
+    with registration_scope():
+        register_format(ToysHandler)
+        check_sample(FormatSample(data, "toys", content))

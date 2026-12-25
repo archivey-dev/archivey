@@ -51,6 +51,7 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.types import ArchiveFormat, ExtractionStatus, MemberType
 from tests.caller_stop_util import carried, raises_carried
+from tests.conftest import requires
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
 
@@ -1082,7 +1083,7 @@ def test_auto_detected_open_without_encoding_is_not_reported_unused(
 
 
 def test_unused_argument_context_carries_no_password_material() -> None:
-    """`diagnostics`: no diagnostic surface may contain passwords or candidate counts."""
+    """Diagnostics page: no diagnostic surface may contain passwords or candidate counts."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("a.txt", b"hello")
@@ -1252,8 +1253,8 @@ def test_strict_preset_does_not_raise_on_argument_hygiene(tmp_path: Path) -> Non
 
 
 def test_strict_preset_does_not_raise_on_empty_archive() -> None:
-    """An empty archive is legitimate; the diagnostics spec forbids treating zero
-    members as an error, so STRICT must not turn it into one."""
+    """An empty archive is legitimate; zero members are no error (ADR 0015), so
+    STRICT must not turn it into one."""
     import tarfile
 
     buf = io.BytesIO()
@@ -2031,6 +2032,7 @@ def test_a_checksum_error_out_of_a_listing_diagnostic_delivery_stops_verify_all(
     assert caught.value is stop
 
 
+@requires("archivey_package_formats")
 def test_an_error_out_of_a_diagnostic_delivery_inside_a_package_payload_stops() -> None:
     """S79-C15 (Antigravity A2): a stop raised by a diagnostic reported while a
     ``.pkg`` payload is listed stops the listing as itself, not taken for a payload

@@ -2206,7 +2206,7 @@ def test_archive_stem_uses_format_extension() -> None:
     # The suffix-stripping fallback (name does not end in the format's extension).
     assert _archive_stem(Path("...bin"), format=ArchiveFormat.ZIP) == "archive"
     assert _archive_stem(Path("..bin"), format=ArchiveFormat.ZIP) == "archive"
-    tar_z = ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS)
+    tar_z = ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z"))
     assert _archive_stem(Path("data.tar.Z"), format=tar_z) == "data"
 
 

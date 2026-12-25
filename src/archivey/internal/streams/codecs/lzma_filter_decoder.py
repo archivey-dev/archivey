@@ -142,10 +142,6 @@ class FilterDecoder(BaseDecoder):
         return not self._pending
 
 
-# Decode what can be decoded of ``data`` whose first byte is at ``pc``: returns a
-# prefix of the decoded stream, and the bytes after it wait for more input.
-BranchDecode = Callable[[bytes, int], bytes]
-
 # The branch filters Python's ``lzma`` will not build, and the class that decodes each
 # in :func:`archivey.internal.kernels.filters`.
 BRANCH_FILTERS: dict[int, str] = {

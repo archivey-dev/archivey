@@ -3,26 +3,43 @@ its own code (DMG's runs, APFS's trees, the partition checksums):
 ``charge_retained_metadata``, ``charge_listing_decoded``,
 ``check_compression_allowed``, ``check_archive_ratio``, ``register_spanning_pass`` and
 ``is_callback_error``, each on a context built by hand.
-``tests/test_dmg.py`` runs them through the DMG reader (the ratio,
+``packages/archivey-dmg/tests/test_dmg.py`` runs them through the DMG reader (the ratio,
 ``max_metadata_bytes`` and close-during-pass tests)."""
 
 from __future__ import annotations
+
+import io
+from collections.abc import Iterator
+from contextlib import nullcontext
 
 import pytest
 
 from archivey import (
     ArchiveyConfig,
-    ArchiveyUsageError,
     FormatPolicy,
     ResourceLimitError,
     UnsupportedFeatureError,
+    open_archive,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.formats import ReaderContext, is_callback_error
+from archivey.exceptions import PluginError
+from archivey.formats import (
+    MemberData,
+    MemberRecord,
+    ReaderContext,
+    ReaderSource,
+    SequentialReader,
+    is_callback_error,
+    register_format,
+)
 from archivey.internal.callback_scope import is_own_refusal
+from archivey.internal.format_adapter import registration_scope
 from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.internal.streams.callers_source import mark_source_callback
-from archivey.types import CompressionAlgorithm
+from archivey.types import ArchiveMember, CompressionAlgorithm, MemberType
+from tests.conftest import requires
+from tests.test_format_api import ToyHandler, ToyReader, build_toya
+from tests.test_format_api_sequential import ToysHandler, build_toys
 
 
 def _unused(*args: object) -> object:
@@ -74,9 +91,7 @@ def test_no_metadata_limit_keeps_any_amount() -> None:
 
 @pytest.mark.parametrize("n", [-1, 1.5, True, "3"])
 def test_a_kept_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(
-        ArchiveyUsageError, match=r"charge_retained_metadata\(\) takes an int"
-    ):
+    with pytest.raises(PluginError, match=r"charge_retained_metadata\(\) takes an int"):
         _context().charge_retained_metadata(n, what="x")  # type: ignore[arg-type]
 
 
@@ -96,11 +111,62 @@ def test_decoded_bytes_are_not_counted_on_a_hand_built_context() -> None:
     _context().charge_listing_decoded(1 << 40)
 
 
+@pytest.mark.parametrize(
+    ("at_open", "in_listing", "fails"),
+    [(1001, 0, "open"), (600, 600, "list"), (500, 500, None)],
+)
+def test_what_the_open_decodes_counts_with_the_first_listing(
+    at_open: int, in_listing: int, fails: str | None
+) -> None:
+    class Reader(ToyReader):
+        def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
+            super().__init__(source, context)
+            context.charge_listing_decoded(at_open)
+
+        def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
+            self._context.charge_listing_decoded(in_listing)
+            return super().iter_members()
+
+        def open_member(
+            self, member: ArchiveMember, locator: tuple[int, int]
+        ) -> MemberData:
+            self._context.charge_listing_decoded(1 << 40)  # not listing work
+            return super().open_member(member, locator)
+
+    class Handler(ToyHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
+            return Reader(source, context)
+
+    data = io.BytesIO(build_toya([("a", MemberType.FILE, b"hello")]))
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    refused = pytest.raises(ResourceLimitError, match="max_decoded_bytes=1000")
+    with registration_scope():
+        register_format(Handler)
+        with (
+            refused if fails == "open" else nullcontext(),
+            open_archive(data, format="toya", config=config) as archive,
+            refused if fails == "list" else nullcontext(),
+        ):
+            assert archive.read("a") == b"hello"
+
+
+def test_what_a_one_pass_open_decodes_counts_too() -> None:
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            context.charge_listing_decoded(1001)
+            return super().open_sequential(context)
+
+    data = io.BytesIO(build_toys([("a", MemberType.FILE, b"hello")]))
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    with registration_scope():
+        register_format(Handler)
+        with pytest.raises(ResourceLimitError, match="max_decoded_bytes=1000"):
+            open_archive(data, format="toys", config=config)
+
+
 @pytest.mark.parametrize("n", [-1, 1.5, False])
 def test_a_decoded_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(
-        ArchiveyUsageError, match=r"charge_listing_decoded\(\) takes an int"
-    ):
+    with pytest.raises(PluginError, match=r"charge_listing_decoded\(\) takes an int"):
         _context().charge_listing_decoded(n)  # type: ignore[arg-type]
 
 
@@ -165,7 +231,7 @@ def test_the_ratio_refusal_carries_the_readers_refusal_stamp() -> None:
 
 @pytest.mark.parametrize("n", [-1, 2.0, True])
 def test_a_ratio_total_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(ArchiveyUsageError, match=r"check_archive_ratio\(\) takes"):
+    with pytest.raises(PluginError, match=r"check_archive_ratio\(\) takes"):
         _context().check_archive_ratio(n, archive_size=1, what="x")  # type: ignore[arg-type]
 
 
@@ -203,14 +269,16 @@ def test_register_spanning_pass_says_whether_archivey_will_run_the_pass() -> Non
     assert context.register_spanning_pass(_unused) is True
 
 
+@requires("archivey_dmg")
 def test_a_dmg_reader_lists_a_checked_image_on_a_hand_built_context() -> None:
     """Its partition checks are made only when archivey runs the pass: a context built
     by hand runs no ``verify_all()``, and ``spanning_check`` refuses there."""
     import io
     from pathlib import Path
 
+    from archivey_dmg.dmg import DmgHandler, DmgReader
+
     from archivey.formats import ReaderSource
-    from archivey.internal.backends.dmg_reader import DmgHandler, DmgReader
 
     path = Path(__file__).parent / "fixtures/external/dmg_hdiutil/apfs-UDRO.dmg"
     data = path.read_bytes()

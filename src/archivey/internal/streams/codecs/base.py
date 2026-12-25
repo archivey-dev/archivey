@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, BinaryIO, ClassVar
 from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
-    ArchiveyUsageError,
     PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
@@ -41,6 +40,7 @@ from archivey.internal.excluded_libraries import (
     as_excluded,
 )
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.probe_verdict import PROBE_REJECTED, ProbeVerdict
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
     from archivey.formats import Decompressor
     from archivey.internal.sfx import HitValidator
+    from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 CodecSource = str | os.PathLike[str] | BinaryIO
@@ -178,12 +179,12 @@ class CodecParams:
       pad after it is not input after the end marker. Must match the bytes passed to
       ``PpmdDecoder.feed`` (not an enclosing member size). Gates post-eof empty
       drains; when omitted, PPMd recovery stays conservative (single capped NUL only).
-    - ``implode_large_window`` / ``implode_literal_tree`` — ZIP method-6 Implode
-      settings, from general-purpose bits 1 (an 8 KiB window, else 4 KiB) and 2 (three
-      Shannon-Fano trees, else two). Implode also needs ``unpack_size``: its data has no
-      end marker. Shrink (method 1) ends at ``unpack_size`` when it is given.
-    - ``reduce_factor`` — ZIP Reduce's compression factor, 1 to 4 (methods 2 to 5).
-      Reduce also needs ``unpack_size``: its data has no end marker.
+    - ``method_id`` / ``method_flags`` — a ZIP member's method number and its
+      general-purpose flags, which the ZIP reader sets for every member. Only a codec
+      written on the public interface reads them (``CodecCall.method_id``,
+      ``CodecCall.method_flags``): Reduce serves ZIP methods 2 to 5, one per compression
+      factor, and Implode reads bits 1 and 2. The built-in codecs get their settings
+      from the named fields.
     - ``single_stream`` — the coder's data is one stream of its codec: a bzip2 ZIP
       member or 7z coder, or a bzip2 or LZMA Alone XAR member. The decoder ends at the
       first stream's end rather than reading a further stream as a concatenated file's,
@@ -198,12 +199,16 @@ class CodecParams:
     - ``input_runs_on`` — the source does not end where the coder's data does: a ZIP
       member read from a stream that cannot seek, its sizes in a data descriptor after
       its data, is followed by the rest of the archive. A codec must then not wait for
-      the source's end before decoding. Only PPMd8 reads it (it otherwise holds its
-      input until the whole pack is in); the other codecs ZIP uses decode as input
-      arrives, and a ``refuse_input_after_end`` stream stops at their end.
+      the source's end before decoding. PPMd8 reads it (it otherwise holds its input
+      until the whole pack is in), and so does Shrink, whose data has no end marker; the
+      other codecs ZIP uses decode as input arrives, and a ``refuse_input_after_end``
+      stream stops at their end.
     - ``restart`` — the block a codec with ``restart_points`` starts this decompressor
       at, inside its stream (:class:`BlockStart`); ``None`` at a stream's start. Set
       only by :class:`FramedDecoder`, for a seek.
+    - ``restarts`` — where a seek in raw LZMA2 with no other filter and no
+      ``unpack_size`` may resume (:class:`Lzma2Restarts`), found from its chunk headers
+      and shared by the decoders of one stream. ``None``: a seek decodes from the start.
     """
 
     filters: list[dict] | None = None
@@ -211,14 +216,14 @@ class CodecParams:
     ppmd_order: int | None = None
     ppmd_mem_size: int | None = None
     ppmd_restore_method: int = 0
-    implode_large_window: bool = False
-    implode_literal_tree: bool = False
-    reduce_factor: int | None = None
+    method_id: int | None = None
+    method_flags: int = 0
     unpack_size: int | None = None
     pack_size: int | None = None
     single_stream: bool = False
     input_runs_on: bool = False
     restart: BlockStart | None = None
+    restarts: Lzma2Restarts | None = None
 
 
 _DEFAULT_PARAMS = CodecParams()
@@ -672,7 +677,7 @@ class StreamCodec:
 
         A codec with ``restart_points`` must return a decompressor that reports its
         blocks, and one without must not, or its blocks would never be seek points:
-        either raises ``ArchiveyUsageError``, after releasing ``decompressor``. A
+        either raises ``PluginError``, after releasing ``decompressor``. A
         detection probe is exempt, since it keeps no seek points (bzip2 probes with
         the standard library's decompressor), and so is a bounded read that takes
         bytes before their check (``StreamConfig.bounded_unchecked_read``).
@@ -681,7 +686,7 @@ class StreamCodec:
             reports = callable(getattr(decompressor, "block_starts", None))
             if reports != self.restart_points:
                 release_decoder(decompressor)
-                raise ArchiveyUsageError(
+                raise codec_plugin_error(
                     f"{self.stream_name}: a codec "
                     + ("with" if self.restart_points else "without")
                     + " restart_points returned a decompressor "

@@ -32,10 +32,10 @@ the first two.
 
 Damage can look like something else, and then the exception names what it looks like. In an
 encrypted member, a format with no reliable password check can't tell damaged data from a wrong
-password, so it raises `EncryptionError`. That's the case for 7z, and for the old ZIP encryption,
-whose check is a single byte. WinZip AES and RAR 5 check the password on its own, so damage there
-raises `CorruptionError`. A damaged header field that nothing else checks, such as a ZIP entry's
-compression method, can look like a feature archivey doesn't support and raise
+password, so it raises `EncryptionError`. That's the case for 7z, for RAR 4 and older, and for the
+old ZIP encryption, whose check is a single byte. WinZip AES and RAR 5 check the password on its
+own, so damage there raises `CorruptionError`. A damaged header field that nothing else checks, such
+as a ZIP entry's compression method, can look like a feature archivey doesn't support and raise
 `UnsupportedFeatureError`. Either way, you can't use the file.
 
 If reading fails and the format was only a guess, the exception has `format_unconfirmed=True`. That
@@ -78,6 +78,15 @@ catch-all for archive problems never hides a bug. The ones you're most likely to
 [Choosing how to read](reading.md) explains the first two. A source that isn't a path or a file
 object raises `TypeError`, and asking for a member name the archive doesn't have raises `KeyError`,
 as a dictionary would.
+
+### Bugs in a plugin
+
+A format or codec plugin that breaks archivey's plugin interface raises
+`archivey.exceptions.PluginError`. The archive may be fine and so may your code, so it is
+neither an `ArchiveyError` nor an `ArchiveyUsageError`. Report it to the package that ships the
+plugin: the message ends with its name, which is also in `e.provider`, and `e.plugin` is the name
+of the plugin's class. An error in the plugin's own code, such as an `AttributeError`, reaches you
+as it is.
 
 ## Damaged archives
 

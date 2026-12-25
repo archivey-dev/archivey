@@ -12,7 +12,9 @@ the name is asked when a call resolves it (``format_args``, ``FormatPolicy``).
 
 A constant is the only object of its value: ``ContainerFormat("zip") is
 ContainerFormat.ZIP``, through ``pickle`` and ``copy`` too, so ``is`` works on the
-constants as it did when these were enums. Any other name is compared with ``==``.
+constants as it did when these were enums. That holds for a constant whose format moved
+to a package (:func:`moved_name`) while archivey keeps it. Any other name is compared
+with ``==``.
 """
 
 from __future__ import annotations
@@ -49,6 +51,43 @@ def core_name(text: str) -> Any:  # each constant declares its own type
     return _CoreName(text)
 
 
+class _MovedConstant:
+    """A constant whose format left archivey for a package of its own (design.md §2). It
+    works for one minor release after that (DR-12a), with a warning at the caller's
+    line."""
+
+    def __init__(self, label: str, value: Any, package: str, instead: str) -> None:
+        self.value = value
+        self.package = package
+        self.instead = instead
+        self.notice = (
+            f"{label} moved to the package {package}, and the next minor release drops "
+            f"it from archivey. Use {instead}."
+        )
+
+    def __get__(self, instance: object, owner: type | None = None) -> Any:
+        self.warn(stacklevel=2)
+        return self.value
+
+    def warn(self, *, stacklevel: int) -> None:
+        """Give the notice, at the frame ``stacklevel`` counts to from the caller."""
+        warnings.warn(self.notice, DeprecationWarning, stacklevel=stacklevel + 1)
+
+
+def moved_constant(label: str, value: Any, *, package: str, instead: str) -> Any:
+    """``value`` as the class attribute ``label``, deprecated: ``package`` has the
+    format now, and ``instead`` is what a caller writes. A type checker sees the type
+    the class declares for the attribute."""
+    return _MovedConstant(label, value, package, instead)
+
+
+def moved_name(text: str, *, package: str, instead: str) -> Any:
+    """:func:`moved_constant` in the body of an open name class, which :func:`core_name`
+    constants share. ``text`` is a plugin's name from then on: ``is_core_name`` is
+    false for it, and :func:`core_names` leaves it out."""
+    return _MovedConstant("", text, package, instead)
+
+
 def _deprecated(cls: Any, what: str) -> None:
     warnings.warn(
         f"{cls.__name__} is no longer an enum, and {what} will stop working in the "
@@ -64,6 +103,8 @@ class _OpenNameType(type):
 
     _core: Mapping[str, Any]
     _constant_names: Mapping[str, str]
+    _moved: Mapping[str, Any]
+    _moved_values: Mapping[str, Any]
 
     def __new__(
         mcs, name: str, bases: tuple[type, ...], namespace: dict[str, Any]
@@ -76,15 +117,25 @@ class _OpenNameType(type):
         cls._constant_names = MappingProxyType({t: k for k, t in texts.items()})
         for constant, text in texts.items():
             setattr(cls, constant, core[text])
+        moved = {k: v for k, v in namespace.items() if isinstance(v, _MovedConstant)}
+        cls._moved = MappingProxyType(
+            {constant: cls._build(v.value) for constant, v in moved.items()}
+        )
+        # By text, so that the constructor gives a moved constant's own object back.
+        cls._moved_values = MappingProxyType({m.value: m for m in cls._moved.values()})
+        for constant, v in moved.items():
+            label = f"{name}.{constant}"
+            again = _MovedConstant(label, cls._moved[constant], v.package, v.instead)
+            setattr(cls, constant, again)
         return cls
 
     def __iter__(cls) -> Iterator[Any]:
         _deprecated(cls, f"iterating over {cls.__name__}")
-        return iter(cls._core.values())
+        return iter(_members(cls).values())
 
     def __len__(cls) -> int:
         _deprecated(cls, f"len({cls.__name__})")
-        return len(cls._core)
+        return len(_members(cls))
 
     def __bool__(cls) -> bool:
         return True
@@ -100,7 +151,8 @@ class _OpenNameType(type):
 
 
 def _members(cls: _OpenNameType) -> dict[str, Any]:
-    return {name: cls._core[text] for text, name in cls._constant_names.items()}
+    core = {name: cls._core[text] for text, name in cls._constant_names.items()}
+    return {**core, **cls._moved}
 
 
 class _Named(metaclass=_OpenNameType):
@@ -110,6 +162,8 @@ class _Named(metaclass=_OpenNameType):
 
     _core: ClassVar[Mapping[str, Any]]
     _constant_names: ClassVar[Mapping[str, str]]
+    _moved: ClassVar[Mapping[str, Any]]
+    _moved_values: ClassVar[Mapping[str, Any]]
     _listing: ClassVar[str] = (
         "archivey.core.list_known_formats() lists the formats, a plugin's included"
     )
@@ -130,7 +184,7 @@ class _Named(metaclass=_OpenNameType):
                 f"{cls.__name__}() takes a name as a string, but got {value!r} "
                 f"({type(value).__name__})."
             )
-        known = cls._core.get(value)
+        known = cls._core.get(value) or cls._moved_values.get(value)
         if known is not None:
             return known
         if _NAME.fullmatch(value) is None:

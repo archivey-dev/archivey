@@ -36,6 +36,11 @@ first. The next `read`, `skip`, `take` or `decompress` on the `ForwardStream` SH
 what the stream left unread; a read of the stream after that SHALL raise
 `ArchiveyUsageError`.
 
+`ForwardStream.read1(n)` SHALL return at least one and at most `n` bytes of what has
+arrived, wait only while none has, and return `b""` only at the end of the archive (or
+for `n` of 0). The `read1` of a `take` stream SHALL do the same within its bytes, and an
+archive opened on that stream SHALL be decoded from what has arrived.
+
 `ReaderContext.open_nested(data, format)`, called from `SequentialReader.walk`, SHALL
 read `data` with archivey's reader for `format` (or the caller's `FormatPolicy`
 replacement for it) in one forward pass and yield one `MemberSpan` per inner member, in
@@ -73,11 +78,12 @@ that member's inner archive.
 | The same name twice across two inner archives | One `MEMBER_NAME_DUPLICATE` |
 | An inner archive shorter than its `take` | The walk resumes after the taken bytes |
 | A ZIP inside, read from a pipe | Its members |
+| A `.tar.gz` inside a `.deb`, cut after 30 KB, from a pipe its writer keeps open | The members whose bytes have arrived |
 | A 7z inside | `UnsupportedFeatureError` |
-| `open_nested` called outside `walk()` | `ArchiveyUsageError` |
+| `open_nested` called outside `walk()` | `PluginError` |
 | A format that names itself as its inner format, 9 levels deep | `UnsupportedFeatureError` |
 | An `open_nested` archive inside a reader opened with `parent=` 8 levels below the outermost | `UnsupportedFeatureError` |
-| A `take` stream read after the walk moved on, one byte read before | `ArchiveyUsageError` |
+| A `take` stream read after the walk moved on, one byte read before | `PluginError` |
 
 ### Requirement: A reader names the borders between the trees it joins
 
@@ -97,12 +103,12 @@ directory at a symlink's path. With `keep_out`, the path steps taken inside syml
 targets and in re-resolving earlier targets SHALL count against
 `ListingLimits.max_members` (`ResourceLimitError`); with `under` alone no target is
 resolved. A rooted folder, one with `..`, an empty one, or a single `str` for
-`keep_out` SHALL raise `ArchiveyUsageError`.
+`keep_out` SHALL raise `PluginError`.
 
 `ReaderContext.read_nested(span)` SHALL return the whole data of a span `open_nested`
 yielded and the span with its data served from those bytes, which count once toward
 `ListingLimits.max_decoded_bytes`. A span whose data `open_nested` did not make SHALL
-raise `ArchiveyUsageError`.
+raise `PluginError`.
 
 #### Scenario: borders
 
@@ -117,7 +123,7 @@ raise `ArchiveyUsageError`.
 | `under="Payload/"`, 20 chained symlinks, `max_members=100` | Lists |
 | `keep_out=("DEBIAN/",)`, inner `debian/control`, `d -> .` then `d/DEBIAN/control`, `x -> y/DEBIAN/control` then `y -> .` | `CorruptionError` |
 | `keep_out=("DEBIAN/",)`, inner `usr/share/DEBIAN`, `usr/lib/libfoo.so -> libfoo.so.1` | Lists |
-| `under="/Payload"`, `under="a/../b"`, `keep_out="DEBIAN/"` | `ArchiveyUsageError` |
+| `under="/Payload"`, `under="a/../b"`, `keep_out="DEBIAN/"` | `PluginError` |
 | `read_nested` of each span of a 50 kB `.tar.xz` file, `max_decoded_bytes` 80 000 | Lists; the same bytes in a `BytesIO` raise `ResourceLimitError` |
 
 ### Requirement: An indexed reader reads an archive stored inside its archive
@@ -132,7 +138,7 @@ archive forward to that member SHALL report nothing the listing reported. When t
 member's data stream is closed, the next member opened further on in the same inner
 archive SHALL carry on from that point, so a pass over the members in order reads each
 inner archive once. Called from `open_member` for any other member, it SHALL raise
-`ArchiveyUsageError`.
+`PluginError`.
 
 #### Scenario: nested reads from an indexed reader
 
@@ -141,7 +147,7 @@ inner archive once. Called from `open_member` for any other member, it SHALL rai
 | An indexed reader lists a `.tar` and a `.tar.xz` and opens their members out of order, and again | The bytes; a hard link names its prefixed target |
 | An inner TAR header with an unknown type, then every member read | One `MEMBER_TYPE_UNKNOWN`, `member_id` 2 |
 | `extract_all` of a package with two payloads | Each payload read once after the listing |
-| `open_nested` from `open_member` of a member no inner archive holds | `ArchiveyUsageError` |
+| `open_nested` from `open_member` of a member no inner archive holds | `PluginError` |
 
 ### Requirement: A plugin unlocks an encrypted unit by handing archivey a NeedsPassword request
 
@@ -162,7 +168,7 @@ come back `INCONCLUSIVE` SHALL run `full_check` on each in order until one is
 `full_check` when one is given, and a `REJECTED` answer SHALL lead to the next provider
 call. An exception from either callback SHALL stop resolution and then go through the
 plugin's `translate_exception`. A request handed over by a plugin whose handler does not
-set `supports_password` SHALL be a plugin bug (`ArchiveyUsageError`), and a concrete
+set `supports_password` SHALL raise `PluginError`, and a concrete
 `password=` (a value or a list) given for its format SHALL be reported with
 `PASSWORD_ARGUMENT_UNUSED`; a provider callable SHALL stay uncalled and unreported.
 
@@ -178,7 +184,7 @@ set `supports_password` SHALL be a plugin bug (`ArchiveyUsageError`), and a conc
 | `check` raises `CorruptionError` | Resolution stops; that error, after `translate_exception` |
 | `check` raises `EncryptionError` | Resolution stops; that error, not a wrong-password exhaustion |
 | `check` raises a library exception the plugin translates | The translated error |
-| A callback returns a non-tuple, or `None` data with `CONFIRMED` | Plugin bug |
+| A callback returns a non-tuple, or `None` data with `CONFIRMED` | `PluginError` |
 | Static `["a", "b"]`, `a` `INCONCLUSIVE`, `b` `CONFIRMED` | `b`'s data |
 | Static `["a", "b"]`, `a` `INCONCLUSIVE`, `b` `REJECTED` | `a`'s data; `full_check` not called |
 | Static `["a", "b"]`, both `INCONCLUSIVE`, `full_check`: `a` `REJECTED`, `b` `CONFIRMED` | `(b's data, CONFIRMED)` |
@@ -188,9 +194,9 @@ set `supports_password` SHALL be a plugin bug (`ArchiveyUsageError`), and a conc
 | ARJ trial: source ends early inside a decoder pull | `TruncatedError` propagates (source-side), next password not tried |
 | Static `["a", "b"]`, both `INCONCLUSIVE`, no `full_check` | `a`'s data; `a` is not promoted |
 | Provider answers wrong then right, `check` always `INCONCLUSIVE`, `full_check` given | Second answer's data; `full_check` rejected the first |
-| Handler without `supports_password` returns or yields a request | `ArchiveyUsageError` |
-| `open_member` returns a request without `then` | Plugin bug |
-| `walk` yields a request with `then` | Plugin bug |
+| Handler without `supports_password` returns or yields a request | `PluginError` |
+| `open_member` returns a request without `then` | `PluginError` |
+| `walk` yields a request with `then` | `PluginError` |
 | `then` returns a second request (headers, then data) | Resolved in turn; its `then` returns the `MemberData` |
 | `then` raises | That error, after `translate_exception` |
 | Handler without `supports_password`, `password="x"` | `PASSWORD_ARGUMENT_UNUSED` |
@@ -250,7 +256,7 @@ same for a codec, against the call's `limits`, noting in the usage of the reader
 call decodes for; a call built by hand SHALL note nowhere.
 `ReaderContext.metadata_limit_error(detail)` SHALL return the listing-limit
 `ResourceLimitError` for `max_metadata_bytes`, stamped as the reader's own refusal, and
-SHALL raise `ArchiveyUsageError` when that limit is `None`.
+SHALL raise `PluginError` when that limit is `None`.
 `ReaderContext.skip_decoded(read, n)` SHALL decode up to `n` bytes through `read`, draw
 each read's bytes from the nest's `max_nest_decoded_bytes`, ask at most one byte past
 what the cap leaves, and return the bytes skipped. `ReaderContext.mark_checked(member)`
@@ -259,8 +265,9 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 `max_metadata_bytes` with what the listing holds, at any time, until the reader closes,
 and SHALL raise `ResourceLimitError` when they would cross it; on a context archivey did
 not build it SHALL bound the kept bytes alone. `ReaderContext.charge_listing_decoded(n)`
-SHALL count `n` toward `max_decoded_bytes` while archivey lists the archive and SHALL do
-nothing during a member read; `decompress()` and `decompress_block()` SHALL NOT draw
+SHALL count `n` toward `max_decoded_bytes` while archivey opens or lists the archive
+(what the open decodes is part of the first listing) and SHALL do nothing during a
+member read; `decompress()` and `decompress_block()` SHALL NOT draw
 that budget themselves.
 `ReaderContext.check_archive_ratio(total, archive_size=, what=)` SHALL raise
 `ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
@@ -282,9 +289,10 @@ return `False` on a context archivey did not build.
 | `max_nest_decoded_bytes=50`, skip 200 | One read of 51 bytes, then `ResourceLimitError` |
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
-| `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
+| `declared` or `n` negative, a `bool` or not an `int` | `PluginError`; nothing noted or read |
 | `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `charge_retained_metadata` raises `ResourceLimitError` |
 | `charge_listing_decoded(n)` during a member read | Nothing counted |
+| `max_decoded_bytes=1000`, 600 charged in `open()` and 600 in the first listing | `ResourceLimitError` in the listing |
 | `exclude={LZVN}`, `check_compression_allowed(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
 | `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` whose message names `what` |
 | A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |
@@ -325,12 +333,13 @@ decoded bytes; `one_stream` SHALL mean what it means for `decompress`. `LZ4` SHA
 one raw LZ4 block with no frame. A `max_size` above `max_decoder_memory` SHALL raise
 `ResourceLimitError` before the decode, for every method. A block that decodes to more
 than `max_size` bytes, or whose stream stops before its end, SHALL raise
-`CorruptionError`. Raw `LZMA` or `LZMA2`, a `max_size` that is not an `int` of 0 or
-more, and a context archivey did not build, SHALL raise `ArchiveyUsageError`.
-`ReaderContext.check_compression_allowed(method)` SHALL raise `UnsupportedFeatureError`
-for a method `config.formats` turns off and `PackageNotInstalledError` for one whose
-library is missing or turned off, before any data is read; on a context archivey did not
-build it SHALL ask the policy only. For `LZ4` it SHALL check the raw-block library only.
+`CorruptionError`. Raw `LZMA` or `LZMA2`, and a `max_size` that is not an `int` of 0 or
+more, SHALL raise `PluginError`, and a context archivey did not build
+`ArchiveyUsageError`. `ReaderContext.check_compression_allowed(method)` SHALL raise
+`UnsupportedFeatureError` for a method `config.formats` turns off and
+`PackageNotInstalledError` for one whose library is missing or turned off, before any
+data is read; on a context archivey did not build it SHALL ask the policy only. For
+`LZ4` it SHALL check the raw-block library only.
 
 #### Scenario: a block call
 
@@ -343,7 +352,7 @@ build it SHALL ask the policy only. For `LZ4` it SHALL check the raw-block libra
 | `LZ4`, a raw block | Its bytes; past `max_size`, `CorruptionError` |
 | `LZ4` with lz4 excluded by `exclude_libraries` | `PackageNotInstalledError` |
 | A zlib bomb, `max_size` above `max_decoder_memory` | `ResourceLimitError`, nothing decoded |
-| Raw `LZMA` or `LZMA2` | `ArchiveyUsageError` |
+| Raw `LZMA` or `LZMA2` | `PluginError` |
 | `check_compression_allowed(LZ4)`, `exclude={LZ4}` | `UnsupportedFeatureError` |
 | `check_compression_allowed(LZ4)`, `exclude_libraries={LZ4}` | `PackageNotInstalledError` |
 | The same on a context archivey did not build | returns: the policy only is asked |
@@ -364,7 +373,7 @@ before returning when the total would pass the cap, leaving the total unchanged.
 | Cap `20_000`, third charge of `10_000` | `ResourceLimitError` before the third derivation; total stays 20 000 |
 | Charge at `open` (DMG) | Counted on the same total |
 | `rounds=0` | Returns; total unchanged |
-| `rounds=-1` or `1.5` | Plugin bug; total unchanged |
+| `rounds=-1` or `1.5` | `PluginError`; total unchanged |
 | Cap `None` | Never raises |
 | A nested archive inside the plugin's archive | Its own reader and budget |
 
@@ -399,7 +408,7 @@ it starts, the first open of a lazy `stream_members()` or extraction handle). It
 never call it on a replacement open of an already unlocked stream, and SHALL give a
 replacement stream the new `unlocked` verdict (a respawn's `MemberData`, a data walk's
 span). A replacement whose `digests`, `checked` or `bounded` differ from the first
-open's SHALL be refused as a plugin bug. When resolution fails for a yielded request,
+open's SHALL raise `PluginError`. When resolution fails for a yielded request,
 archivey SHALL close the generator and the error SHALL end the walk. Two workers needing
 the provider at once SHALL be served one after the other.
 
@@ -490,7 +499,7 @@ one that differs only in case or in `-` for `_`, or is a constant's name (`seven
 | Case | Expected |
 | --- | --- |
 | Plugin container named `"zip"`, `"Zip"`, `"xz"`, `"raw-stream"` or `"seven_z"` | `ArchiveyUsageError` |
-| Plugin codec named `"zip"` or `"z"` (`"Z"` is a built-in stream) | `ArchiveyUsageError` |
+| Plugin codec named `"zip"` or `"z"` (archivey keeps `"Z"` for `archivey-legacy-formats`) | `ArchiveyUsageError` |
 | Plugin extension `".tar"` | `ArchiveyUsageError` |
 | Same plugin registered twice | `ArchiveyUsageError` |
 
@@ -510,7 +519,7 @@ raises it.
 | Case | Expected |
 | --- | --- |
 | A plugin declares magic `PK\x03\x04`; a ZIP is detected | `ArchiveFormat.ZIP` |
-| A plugin declares magic `55 AA` at 510; an isohybrid ISO is detected | `ArchiveFormat.ISO` (far magic is a built-in signal) |
+| A plugin declares magic `55 AA` at 510; an isohybrid ISO is detected | `ArchiveFormat("iso")` (far magic is a signal archivey keeps for the format) |
 | A plugin declares magic `MZ` at 0; a ZIP behind a PE stub is detected | `ArchiveFormat.ZIP` (the SFX scan is a built-in signal) |
 
 ### Requirement: Plugin member data is checked like built-in member data
@@ -538,6 +547,11 @@ pass through `stream_members()`, iteration and `extract_all()`, with the listing
 enforced as members arrive. The adapter SHALL own each member's data window and skip
 what the caller leaves unread. On a seekable source the adapter SHALL serve random
 access without an `open_member` from the plugin.
+`ReaderContext.read_tail(n)` SHALL return the last `n` bytes of the archive (all of it
+when it is shorter) without moving the walk's stream, and `None` where the end is not
+cheap to reach (a pipe, a stream of unknown size, one whose seeks decode, an archive
+inside a compression stream), in an indexed reader and on a context archivey did not
+build.
 
 #### Scenario: sequential plugin sources
 
@@ -546,6 +560,8 @@ access without an `open_member` from the plugin.
 | An archive of a sequential plugin format piped to `open_archive(stream, pipe=True)`; `stream_members()` | Every member with its data, in one pass |
 | `x.lha.gz` from a file; `open(member)` on the third member | Its data |
 | A caller reads half of a member's stream and advances | The next member's header and data are read correctly |
+| `read_tail(16)` at open, from a path | The last 16 bytes; the walk then lists every member |
+| `read_tail(16)` from a pipe or in a `.gz` | `None` |
 
 ### Requirement: Sequential plugins may hand over decoded member data
 
@@ -566,7 +582,7 @@ same members in the same order.
 | A file; `open()` on a member before the last one opened | Its data, through a walk from the start |
 | Decoded data longer than the listed size | `CorruptionError` |
 | Decoded data shorter than the listed size | `TruncatedError` when read |
-| A second walk yields another member at the opened member's place | `ValueError` (a plugin bug) |
+| A second walk yields another member at the opened member's place | `PluginError` |
 
 ### Requirement: A sequential plugin may list from a header and read data on demand
 
@@ -630,15 +646,17 @@ A handler declares a `StreamFormat` of its own as its `stream_format`, and its
 `decompressor(call)` returns a decoder with the interface of `bz2.BZ2Decompressor`.
 The `CodecCall` it is given SHALL carry the `size` and `properties` a format reader
 passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, during a
-detection probe only, the probe's output bound.
-After `register_codec()`, archivey SHALL read the format as a single compressed file,
-around a TAR, around each sequential plugin format registered before or after it, in
-`open_stream()` and in `ReaderContext.decompress()`, and `detect_format`,
-`format_availability`, the format lists and `format=` SHALL know it. The decoder's
-output SHALL be held to the decoder limits and the ratio guard, and its end of data
-SHALL follow the rules of the built-in one-stream codecs (truncation, zero padding,
-further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar the codec
-unless it lists its provider.
+detection probe only, the probe's output bound. For a ZIP member it SHALL also carry the
+member's method number (`method_id`) and general-purpose flags (`method_flags`), and
+`input_runs_on` SHALL be true where the input goes on after a member whose size the
+reader does not know. After `register_codec()`, archivey SHALL read the format as a
+single compressed file, around a TAR, around each sequential plugin format registered
+before or after it, in `open_stream()` and in `ReaderContext.decompress()`, and
+`detect_format`, `format_availability`, the format lists and `format=` SHALL know it.
+The decoder's output SHALL be held to the decoder limits and the ratio guard, and its
+end of data SHALL follow the rules of the built-in one-stream codecs (truncation, zero
+padding, further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar
+the codec unless it lists its provider.
 
 #### Scenario: a registered codec
 
@@ -650,6 +668,8 @@ unless it lists its provider.
 | A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat("lha", "toy")` |
 | The stream cut short | `TruncatedError` |
 | `ReaderContext.decompress(data, StreamFormat("toy"), size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
+| A ZIP member of method 5 (Reduce, factor 4) | `CodecCall.method_id == 5`, `method_flags` the member's flags; `None` and `0` for a file, and for `ReaderContext.decompress` |
+| A Shrink member with a data descriptor, read from a pipe | `CodecCall.input_runs_on`, `size` `None`: the decoder raises `UnsupportedFeatureError` |
 | The inner-TAR probe decodes the codec | `CodecCall.probe_bound` set; `None` on a read |
 | A module in `requires` missing | `FormatSupport.NONE` with the handler's install hint |
 | `open_stream(format=StreamFormat("toy"))` before `register_codec()` | `ArchiveyUsageError` before the source is read, as `open_archive` refuses an unregistered format |
@@ -673,7 +693,7 @@ reached are held, and MAY keep a spaced subset of the blocks once the seek table
 its entry cap (262,144) or its total for plugin block states (16 MiB), reporting
 `SEEK_TABLE_THINNED`; it SHALL NOT leave out any other block that starts inside the
 stream's output, after the point the decompressor started from. A decompressor that does
-not match its handler's `restart_points` SHALL raise `ArchiveyUsageError`, except during
+not match its handler's `restart_points` SHALL raise `PluginError`, except during
 a detection probe, and so SHALL a `BlockStart` whose offsets are not non-negative
 `int`s, whose `input_offset` is past the input fed so far or not past the stream's
 previous block's, whose `output_offset` is before the previous block's, or whose `state`
@@ -690,16 +710,16 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | --- | --- |
 | `open_stream(seekable=True)`, read to the end, seek back into block 5 | the decompressor is built with `CodecCall.restart == BlockStart(<block 5's input offset>, <its output offset>, 5)`, and the bytes match |
 | the same, `seekable=False` | no decompressor is built with a `restart` |
-| `restart_points = True`, the decompressor has no `block_starts()` | `ArchiveyUsageError` |
-| `restart_points = False`, the decompressor has `block_starts()` | `ArchiveyUsageError` |
+| `restart_points = True`, the decompressor has no `block_starts()` | `PluginError` |
+| `restart_points = False`, the decompressor has `block_starts()` | `PluginError` |
 | `restart_points = 1` | `ArchiveyUsageError` at registration |
 | an empty block, then a block at the same output offset | the later block is the seek point, on every read |
-| `block_starts()` reports a negative or non-`int` offset, an input offset past the input fed, or a state that is not a small plain value, seekable or not | `ArchiveyUsageError` |
+| `block_starts()` reports a negative or non-`int` offset, an input offset past the input fed, or a state that is not a small plain value, seekable or not | `PluginError` |
 | a seek into the first block | the decompressor is built with no `restart` |
 | a second decode reports a kept block at another input offset | `CorruptionError` |
 | a call returns 192 one-byte blocks with their output | 191 seek points, none left out |
 | every block reported only at the stream's end, after its output | each is a seek point; a seek back into block 5 restarts there |
-| a block reported past its stream's output, seekable or forward | `ArchiveyUsageError` when the stream ends |
+| a block reported past its stream's output, seekable or forward | `PluginError` when the stream ends |
 | a restart call with a plain-value state | pickles and round-trips |
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
@@ -714,7 +734,7 @@ one the library policy turns off SHALL be listed with the policy as its reason.
 `CodecCall.native(optional=True)` SHALL return `None` when none of `speedups` is
 installed and allowed, SHALL otherwise build the `native` object with `libraries=`
 those that are, in the handler's order, here or in a decoder child alike, and SHALL
-raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that passes
+raise `PluginError` for a handler with no `speedups` or a caller that passes
 `libraries=`. When the object has a `libraries_used()` method, archivey SHALL list what
 it returns in `backends_used` and SHALL return `None` when it returns none; without
 the method, archivey SHALL list every library passed. A detection probe's decode SHALL
@@ -791,7 +811,7 @@ seek points as decoder reports do, under the same checks, thinning and
 last. A returned size SHALL give the stream's size. A result that is not an iterator,
 a block whose offsets are not non-negative `int`s or out of order, a state that breaks
 the `BlockStart` rule, a bad size, or a block past the size SHALL raise
-`ArchiveyUsageError`. A decode that reports another input offset or state for an
+`PluginError`. A decode that reports another input offset or state for an
 indexed block SHALL raise `CorruptionError`. An `ArchiveyError` or an error
 `translate_exception` maps, raised from the call or the walk, SHALL drop the whole
 index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
@@ -805,7 +825,7 @@ index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
 | `seekable=False`, read to the end | the hook is not called |
 | the hook raises `CorruptionError` or a mapped error, at the call or after 6 blocks | no index, `SEEK_INDEX_DEGRADED`; the seek decodes from the start and the bytes match |
 | the hook raises an unmapped error | the error propagates |
-| blocks out of order, a negative offset, a bad state, a bad size, a block past the size, or a list | `ArchiveyUsageError` |
+| blocks out of order, a negative offset, a bad state, a bad size, a block past the size, or a list | `PluginError` |
 | an empty block between blocks 2 and 3, seek to 40 or to 5 | the bytes match; no `CorruptionError` |
 | more blocks than the seek-table cap | a spaced subset, `SEEK_TABLE_THINNED`; memory stays at the cap |
 | the index gives block 5 another state than the decode reports, read through it | `CorruptionError` |
@@ -827,7 +847,7 @@ child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
 raised as `ArchiveyError` subclasses. It SHALL give back its decoder child when its xz
 stream ends, and archivey SHALL give back one it still holds when the member stream
 closes, as for `CodecCall.speedup`. Any other stream format SHALL raise
-`ArchiveyUsageError`. A call built by hand SHALL decode with default isolation and no
+`PluginError`. A call built by hand SHALL decode with default isolation and no
 usage record.
 
 #### Scenario: a core xz decoder inside a codec
@@ -837,7 +857,7 @@ usage record.
 | a hand-built call, one xz stream then `b"tail"` | the stream's bytes; `eof`; `unused_data == b"tail"` |
 | bytes that are not xz | `CorruptionError`, no `LZMAError` |
 | `max_decoder_memory=8 MiB`, a 64 MiB dictionary | `ResourceLimitError` naming the cap |
-| `StreamFormat.GZIP` | `ArchiveyUsageError` |
+| `StreamFormat.GZIP` | `PluginError` |
 | a pbzx stream under `NATIVE_DECODERS`, closed part-way | each chunk's child is given back at close |
 | a pbzx stream of five xz chunks under `NATIVE_DECODERS`, each decoder kept referenced | at most one child leased at a time |
 
@@ -873,7 +893,7 @@ SHALL be called with the detection bytes and a `ProbeContext` as `context=`; one
 SHALL be called with the bytes alone, whatever else it accepts. `ProbeContext.read_at`
 and `read_available` SHALL serve the bytes detection holds first and read further only
 under the detection budget, returning `None` past it, and SHALL raise
-`ArchiveyUsageError` for a negative offset or length. `ProbeContext.decodes()` SHALL
+`PluginError` for a negative offset or length. `ProbeContext.decodes()` SHALL
 decode the handed bytes with the handler's own decompressor under the caller's decoder
 limits and process isolation, failing a stream that has not ended when the bytes are the
 whole source. `decodes(end)` SHALL decode the source's first `end` bytes, charged to the
@@ -891,7 +911,7 @@ any other error SHALL be no match, logged.
 | the same on a damaged stream | both `False`; detection refuses the source |
 | `decodes(2 MiB)` on a 1.3 MB source | `None` |
 | `decodes(source_length + 1)`, whole source held or a prefix | `None` |
-| `read_at(-1, 4)`, `decodes(-1)` | `ArchiveyUsageError` |
+| `read_at(-1, 4)`, `decodes(-1)` | `PluginError` |
 | a probe of one argument | called with the bytes alone |
 | a probe `(prefix, extra=None)` | called with the bytes alone |
 
@@ -923,9 +943,9 @@ arrive.
 decoder of archivey-speedups when it can run: the package is installed and recent
 enough, the caller's library policy allows it, and, for the decoders, under
 `ProcessIsolation.NATIVE_DECODERS`, a decoder child can run it. The `"crc16_arc"`
-checksum SHALL follow the in-process checksum rule under every isolation setting.
-Otherwise they SHALL return `None`. A name that is not a speedup SHALL raise
-`ArchiveyUsageError`. `archivey.speedups` SHALL name the interface of each speedup.
+and `"crc32c"` checksums SHALL follow the in-process checksum rule under every isolation
+setting. Otherwise they SHALL return `None`. A name that is not a speedup SHALL raise
+`PluginError`. `archivey.speedups` SHALL name the interface of each speedup.
 archivey SHALL give back the decoder child of each object it handed out when the member
 stream (for a codec) or the reader closes, and when the codec's `decompressor()` or the
 reader's open raises. Each decompressor SHALL own what its call handed out, whatever its
@@ -942,10 +962,37 @@ can start then.
 | archivey-speedups installed, default config | each name returns a callable |
 | `FormatPolicy(exclude_libraries={"archivey-speedups"})` | each name returns `None` |
 | `ProcessIsolation.NATIVE_DECODERS` | a decoder is asked to run in a decoder child |
-| the same, no decoder child can run | `"crc16_arc"` returns a callable; the decoders return `None` |
+| the same, no decoder child can run | `"crc16_arc"` and `"crc32c"` return a callable; the decoders return `None` |
 | two live decompressors that compare equal; the first stream closes | only the first one's child is given back |
 | `decompressor()` or the reader's open raises after making an LZW decompressor | the child is given back before the error reaches the caller |
-| `speedup("bcj2")` | `ArchiveyUsageError` |
+| `speedup("bcj2")` | `PluginError` |
 | a reader made an LZW decompressor in a decoder child; the reader closes | the child is given back |
 | the same, the object is in this process | it is closed, which does nothing: it keeps decoding |
 | a reader closes its LZW decompressor when the member is done | the child is given back then, and closing again at reader close is harmless |
+
+### Requirement: Published checks for a plugin's reader
+
+`archivey.testing` SHALL give a plugin's author checks that need no test framework and
+raise `AssertionError` (R19 of the plugin plan for the checks themselves).
+`check_sample()` SHALL run every check of `SAMPLE_CHECKS` on a `FormatSample`: an
+archive, the format that reads it, and its files. The checks SHALL use archivey's public
+API only, take no network access, and give the same result on every run. archivey's own
+format packages SHALL run them on their readers.
+
+#### Scenario: what the checks refuse
+
+| Reader | Check | Expected |
+| --- | --- | --- |
+| Raises something other than `ArchiveyError` on a damaged copy | `cut_short`, `damaged` | `AssertionError` with the exception and the place of the damage |
+| Gives wrong bytes for a file of an archive that ends early, without an error | `cut_short` | `AssertionError` |
+| Reads differently from a pipe or in short reads | `pipe`, `short_reads` | `AssertionError` |
+| Refuses a pipe at the open with `StreamNotSeekableError` | `pipe` | Passes |
+| Has a probe and no signature, and the probe refuses the format's own archive | `detection` | `AssertionError` |
+| Is detected as its own format, while the sample says `detected=False` | `detection` | `AssertionError` |
+| Known by its extension only, and its bytes are detected as another format; the sample says `detected=False` | `detection` | Passes |
+| Raises when it is closed with a file open, or with a pass suspended | `early_close` | `AssertionError` |
+| Lists or passes a file twice | `reads`, `short_reads`, `pipe` | `AssertionError` |
+| Any reader that works, on an archive with no members | every check | Passes |
+| Has a probe that takes a text file | `check_not_detected()` | `AssertionError` naming the kind of file |
+| Any, given by a name no format goes by | `check_not_detected()` | `ArchiveyUsageError` |
+| Writes a file by itself outside the destination, by an absolute name in the temporary directory or a relative one | `check_extraction_stays_inside()` | `AssertionError` with the path |

@@ -32,9 +32,10 @@ from archivey import (
     open_archive,
 )
 from archivey.format_policy import excluded_method_refusal
-from archivey.internal.streams.codecs import lzma_codec, xz_decoder, zip_legacy_codec
+from archivey.internal.streams.codecs import lzma_codec, xz_decoder
 from archivey.types import CompressionAlgorithm, CompressionMethod
-from tests.streams_util import NonSeekableBytesIO
+from tests.conftest import has_package, requires, requires_for
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 from tests.zip_legacy_build import (
     LegacyEntry,
     build_zip,
@@ -55,7 +56,10 @@ def no_legacy_decoders(monkeypatch: pytest.MonkeyPatch) -> None:
     def _fail(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("an excluded method's decoder was started")
 
-    monkeypatch.setattr(zip_legacy_codec, "_decompressor", _fail)
+    if has_package("archivey_legacy_formats"):
+        from archivey_legacy_formats import zip_methods
+
+        monkeypatch.setattr(zip_methods, "_decompressor", _fail)
 
 
 def _legacy_zip(*, descriptor: bool = False) -> bytes:
@@ -75,11 +79,11 @@ def _legacy_zip(*, descriptor: bool = False) -> bytes:
 
 
 def test_exclude_takes_compression_methods() -> None:
-    policy = FormatPolicy(exclude={A.IMPLODE, ContainerFormat.ISO})
-    assert policy.exclude == frozenset({A.IMPLODE, ContainerFormat.ISO})
+    policy = FormatPolicy(exclude={A.IMPLODE, ContainerFormat("iso")})
+    assert policy.exclude == frozenset({A.IMPLODE, ContainerFormat("iso")})
     # A method is about members, not the file opened.
     assert policy.allows(ArchiveFormat.ZIP)
-    assert not policy.allows(ArchiveFormat.ISO)
+    assert not policy.allows(ArchiveFormat("iso"))
 
 
 @pytest.mark.parametrize(
@@ -193,6 +197,7 @@ def test_extraction_refuses_an_excluded_member(tmp_path: Path) -> None:
         reader.extract_all(tmp_path)
 
 
+@requires("archivey_legacy_formats")
 def test_the_default_policy_still_decodes_legacy_methods() -> None:
     with open_archive(io.BytesIO(_legacy_zip())) as reader:
         assert reader.read("shrunk.txt") == _DATA
@@ -274,10 +279,10 @@ def test_the_common_preset_is_pinned() -> None:
         (ArchiveFormat.SEVEN_Z, True),
         (ArchiveFormat.RAR, True),
         (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2), True),
-        (ArchiveFormat.ISO, False),
-        (ArchiveFormat(ContainerFormat.CAB, StreamFormat.UNCOMPRESSED), False),
-        (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS), False),
-        (ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4), False),
+        (ArchiveFormat("iso"), False),
+        (ArchiveFormat("cab"), False),
+        (DOT_Z, False),
+        (ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")), False),
         (ArchiveFormat(ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED), False),
     ],
     ids=lambda v: v.display_name if isinstance(v, ArchiveFormat) else None,
@@ -306,10 +311,10 @@ def test_the_common_preset_refuses_legacy_zip_members() -> None:
         (A.DEFLATE, ArchiveFormat.TAR_GZ),
         (A.DEFLATE, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZLIB)),
         (A.LZMA, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZIP)),
-        (A.LZ4, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)),
-        (A.LZO, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)),
-        (A.LZW, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS)),
-        (A.BZIP3, ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3)),
+        (A.LZ4, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("mozlz4"))),
+        (A.LZO, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo"))),
+        (A.LZW, DOT_Z),
+        (A.BZIP3, ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3"))),
     ],
     ids=lambda v: v.display_name if isinstance(v, ArchiveFormat) else v.name,
 )
@@ -320,8 +325,7 @@ def test_a_method_entry_refuses_a_file_compressed_with_it(
     assert not policy.allows(fmt)
     assert policy._refusal(fmt) == (
         f"ArchiveyConfig.formats does not allow {fmt.display_name}: exclude= lists "
-        f"CompressionAlgorithm.{method.name}, which StreamFormat.{fmt.stream.name} "
-        "decodes with."
+        f"CompressionAlgorithm.{method.name}, which {fmt.stream!r} decodes with."
     )
 
 
@@ -400,14 +404,28 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
         assert reader.info.comment is None
 
 
+@requires_for("archivey_disk_images", "squashfs")
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     ("fixture", "method"),
     [
-        ("rpm/payload-gzip.rpm", A.DEFLATE),
-        ("rpm/payload-bzip2.rpm", A.BZIP2),
-        ("rpm/payload-lzma.rpm", A.LZMA),
-        ("rpm/payload-xz.rpm", A.XZ),
-        ("rpm/payload-xz.rpm", A.LZMA2),
+        pytest.param(
+            "rpm/payload-gzip.rpm",
+            A.DEFLATE,
+            marks=requires("archivey_package_formats"),
+        ),
+        pytest.param(
+            "rpm/payload-bzip2.rpm", A.BZIP2, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "rpm/payload-lzma.rpm", A.LZMA, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "rpm/payload-xz.rpm", A.XZ, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "rpm/payload-xz.rpm", A.LZMA2, marks=requires("archivey_package_formats")
+        ),
         ("squashfs/gzip.sqfs", A.DEFLATE),
         ("squashfs/lz4.sqfs", A.LZ4),
         ("squashfs/xz.sqfs", A.XZ),
@@ -415,8 +433,12 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
         ("deb/hello-gzip.deb", A.DEFLATE),
         ("deb/hello-xz.deb", A.XZ),
         ("deb/hello-xz.deb", A.LZMA2),
-        ("makeself/xz-2.7.1.run", A.XZ),
-        ("makeself/xz-2.7.1.run", A.LZMA2),
+        pytest.param(
+            "makeself/xz-2.7.1.run", A.XZ, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "makeself/xz-2.7.1.run", A.LZMA2, marks=requires("archivey_package_formats")
+        ),
     ],
 )
 def test_a_format_compressing_inside_itself_is_refused_at_open(
@@ -612,6 +634,7 @@ def test_an_xz_zip_member_with_an_excluded_filter_is_refused() -> None:
             reader.read("x.bin")
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("method", [A.BCJ, A.DELTA])
 def test_a_tar_xz_or_deb_with_an_excluded_filter_is_refused(
     method: CompressionAlgorithm,
@@ -632,6 +655,7 @@ def test_a_tar_xz_or_deb_with_an_excluded_filter_is_refused(
             _read_all(data, config)
 
 
+@requires("archivey_disk_images")
 def test_squashfs_xz_blocks_are_checked_for_excluded_filters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

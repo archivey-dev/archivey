@@ -16,6 +16,14 @@ path.
     signatures = [{ offset = 20, hex = "dca7c4fd" }]
     handler = "archivey_zoo.reader:ZooHandler"
 
+    [[codec]]
+    name = "zoz"
+    signatures = [{ offset = 0, hex = "5a4f5a" }]
+    handler = "archivey_zoo.zoz:ZozHandler"
+
+A ``[[codec]]`` is a compressed file type, which a ``CodecHandler`` decodes, and a
+``[[method]]`` is a compression method that only containers use, such as ZIP's Shrink.
+
 :func:`read_manifest` reads the envelope first, which is the ``api`` line and each
 entry's name. Those keep their meaning in every API version, so a package made for
 another one is reported by the names of its formats. The rest is read only when this
@@ -29,11 +37,16 @@ import re
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, TypeAlias, TypeVar
 
 from archivey.exceptions import ArchiveyUsageError
-from archivey.internal.format_table import HandlerEntry
-from archivey.types import ArchiveFormat
+from archivey.internal.format_table import HandlerCodecEntry, HandlerEntry
+from archivey.types import (
+    ArchiveFormat,
+    CompressionAlgorithm,
+    ContainerFormat,
+    StreamFormat,
+)
 
 API_VERSION = (1, 0)
 """The plugin interface this archivey offers, as ``(major, minor)``. It has numbers of
@@ -43,10 +56,20 @@ its own: within a major it only grows, and a minor counts what was added. A mani
 MAX_MANIFEST_BYTES = 1 << 20
 """A larger file is refused unread. The largest of archivey's own is a few KiB."""
 
+EntryName: TypeAlias = ContainerFormat | StreamFormat | CompressionAlgorithm
+
+_KINDS: dict[str, type[EntryName]] = {
+    "format": ContainerFormat,
+    "codec": StreamFormat,
+    "method": CompressionAlgorithm,
+}
+"""The tables of a manifest, each with the type its ``name`` is of."""
+
 _T = TypeVar("_T")
 
 _API = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
-_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*|Z")
+"""Lower case, but for ``Z``, the name archivey has always had for Unix compress."""
 _TARGET = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*)", re.ASCII)
 _MODULE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
 
@@ -58,12 +81,16 @@ class ManifestError(Exception):
 
 @dataclass(frozen=True)
 class Manifest:
-    """A manifest as read. ``names`` are its formats' names, for any ``api``;
-    ``formats`` is empty unless :attr:`compatible`."""
+    """A manifest as read. ``names`` are its entries' names, for any ``api``: a
+    :class:`~archivey.types.ContainerFormat` for a ``[[format]]``, a
+    :class:`~archivey.types.StreamFormat` for a ``[[codec]]`` and a
+    :class:`~archivey.types.CompressionAlgorithm` for a ``[[method]]``. ``formats`` and
+    ``codecs`` (the last two) are empty unless :attr:`compatible`."""
 
     api: tuple[int, int]
-    names: tuple[str, ...]
+    names: tuple[EntryName, ...]
     formats: tuple[HandlerEntry, ...] = ()
+    codecs: tuple[HandlerCodecEntry, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -88,21 +115,43 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
         raise ManifestError("its tables are nested too deep") from exc
 
     api = _api(document.get("api"))
-    tables = _tables(document)
-    names = tuple(_name(table) for table in tables)
-    if len(set(names)) != len(names):
-        raise ManifestError(f"it lists a format twice: {', '.join(names)}")
-    envelope = Manifest(api, names)
+    tables = {kind: _tables(document, kind) for kind in _KINDS}
+    names: list[EntryName] = []
+    for kind, role in _KINDS.items():
+        texts = [_name(table, kind) for table in tables[kind]]
+        if len(set(texts)) != len(texts):
+            raise ManifestError(f"it lists a {kind} twice: {', '.join(texts)}")
+        names += map(role, texts)
+    envelope = Manifest(api, tuple(names))
     if not envelope.compatible:
         return envelope
-    if unknown := document.keys() - {"api", "format"}:
+    if unknown := document.keys() - {"api", *_KINDS}:
         raise ManifestError(
             f"it has {_listed(unknown)}, which API {api[0]}.{api[1]} does not"
         )
-    if not tables:
-        raise ManifestError("it lists no [[format]]")
+    if not names:
+        raise ManifestError("it lists no [[format]], [[codec]] or [[method]]")
+    formats = tuple(_format(t, package=package, api=api) for t in tables["format"])
+    earlier: list[ArchiveFormat] = []
+    for entry in formats:
+        for base, _check in entry.refines:
+            # Formats are registered in this order, and a check goes with the wider
+            # format's entry, which has to be there by then.
+            if base not in earlier:
+                raise ManifestError(
+                    f"format {entry.format.container.value!r}: refines names "
+                    f"{base.container.value!r}, which is no earlier format of this file"
+                )
+        earlier.append(entry.format)
     return Manifest(
-        api, names, tuple(_format(t, package=package, api=api) for t in tables)
+        api,
+        envelope.names,
+        formats,
+        tuple(
+            _codec(t, kind, package=package, api=api)
+            for kind in ("codec", "method")
+            for t in tables[kind]
+        ),
     )
 
 
@@ -121,32 +170,35 @@ def _api(value: object) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
-def _tables(document: Mapping[str, Any]) -> list[dict[str, Any]]:
-    tables = document.get("format", [])
+def _tables(document: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
+    tables = document.get(kind, [])
     if not isinstance(tables, list) or not all(isinstance(t, dict) for t in tables):
-        raise ManifestError("its formats are not [[format]] tables")
+        raise ManifestError(f"its {kind}s are not [[{kind}]] tables")
     return tables
 
 
-def _name(table: Mapping[str, Any]) -> str:
+def _name(table: Mapping[str, Any], kind: str) -> str:
     name = table.get("name")
     if not isinstance(name, str) or _NAME.fullmatch(name) is None:
         raise ManifestError(
-            f"a format's name is {_shown(name)}: use lower-case ASCII letters, digits, "
+            f"a {kind}'s name is {_shown(name)}: use lower-case ASCII letters, digits, "
             "'.', '_' and '-'"
         )
     return name
 
 
 class _Fields:
-    """The keys of one ``[[format]]`` table, each read once with its type checked."""
+    """The keys of one entry, each read once with its type checked."""
 
-    def __init__(self, table: Mapping[str, Any], name: str) -> None:
+    def __init__(self, table: Mapping[str, Any], kind: str, package: str) -> None:
         self._left = dict(table)
-        self._name = name
+        self.name = _name(table, kind)
+        del self._left["name"]
+        self._who = f"{kind} {self.name!r}"
+        self._package = package
 
     def error(self, key: str, problem: str) -> ManifestError:
-        return ManifestError(f"format {self._name!r}: {key} {problem}")
+        return ManifestError(f"{self._who}: {key} {problem}")
 
     def take(self, key: str, read: Callable[[object], _T | None], default: _T) -> _T:
         """The value of ``key`` through ``read``, which gives ``None`` for a value of
@@ -159,8 +211,45 @@ class _Fields:
             raise self.error(key, f"is {_shown(raw)}, which it cannot be")
         return value
 
-    def rest(self) -> set[str]:
-        return set(self._left)
+    def target(self, value: object) -> str | None:
+        """A ``module:name`` path into the manifest's own package."""
+        match = _TARGET.fullmatch(value) if isinstance(value, str) else None
+        if match is None or match[1].partition(".")[0] != self._package:
+            return None
+        return match[0]
+
+    def refinements(
+        self, value: object
+    ) -> tuple[tuple[ArchiveFormat, str], ...] | None:
+        """``{ format, check }`` tables: a format of this manifest, and the path of the
+        function that tells this one from it."""
+        if not isinstance(value, list):
+            return None
+        found = []
+        for each in value:
+            if not isinstance(each, dict) or each.keys() != {"format", "check"}:
+                return None
+            base, check = each["format"], self.target(each["check"])
+            if not isinstance(base, str) or _NAME.fullmatch(base) is None or not check:
+                return None
+            found.append((ArchiveFormat(base), check))
+        return tuple(found)
+
+    def handler(self) -> str:
+        handler = self.take("handler", self.target, None)
+        if handler is None:
+            raise self.error(
+                "handler", f'is missing: name it as "{self._package}.module:Class"'
+            )
+        return handler
+
+    def done(self, api: tuple[int, int]) -> None:
+        """Refuse the keys nothing has taken."""
+        if self._left:
+            raise ManifestError(
+                f"{self._who} has {_listed(set(self._left))}, which API "
+                f"{api[0]}.{api[1]} does not"
+            )
 
 
 def _bool(value: object) -> bool | None:
@@ -214,52 +303,66 @@ def _signatures(value: object) -> tuple[tuple[int, bytes], ...] | None:
 def _format(
     table: Mapping[str, Any], *, package: str, api: tuple[int, int]
 ) -> HandlerEntry:
-    name = _name(table)
-    fields = _Fields(table, name)
-
-    def target(value: object) -> str | None:
-        """A ``module:name`` path into the manifest's own package."""
-        match = _TARGET.fullmatch(value) if isinstance(value, str) else None
-        return (
-            match[0]
-            if match is not None and match[1].partition(".")[0] == package
-            else None
-        )
-
-    fields.take("name", _text, name)
-    handler = fields.take("handler", target, None)
-    if handler is None:
-        raise fields.error(
-            "handler", f'is missing: name it as "{package}.module:Class"'
-        )
+    fields = _Fields(table, "format", package)
     try:
-        fmt = ArchiveFormat(name)
+        fmt = ArchiveFormat(fields.name)
     except ArchiveyUsageError as exc:
-        raise ManifestError(f"format {name!r}: {exc}") from exc
+        raise ManifestError(f"format {fields.name!r}: {exc}") from exc
     sequential = fields.take("sequential", _bool, False)
-    requires = fields.take("requires", _modules, ())
     entry = HandlerEntry(
-        handler,
+        fields.handler(),
         fmt,
         extensions=fields.take("extensions", _extensions, ()),
         magic=fields.take("signatures", _signatures, ()),
-        probe=fields.take("probe", target, None),
+        probe=fields.take("probe", fields.target, None),
         supports_password=fields.take("password", _bool, False),
-        requires=requires,
+        requires=fields.take("requires", _modules, ()),
         install_hint=fields.take("install_hint", _text, None),
         sequential=sequential,
         uses_encoding=fields.take("encoding", _bool, False),
         non_seekable_reason=fields.take("non_seekable_reason", _text, None),
+        refines=fields.take("refines", fields.refinements, ()),
+        salvage=fields.take("salvage", _bool, False),
     )
-    if unknown := fields.rest():
-        raise ManifestError(
-            f"format {name!r} has {_listed(unknown)}, which API {api[0]}.{api[1]} does "
-            "not"
-        )
+    fields.done(api)
     if sequential and entry.non_seekable_reason is not None:
         raise fields.error(
             "non_seekable_reason", "is for a format that is not sequential"
         )
+    return entry
+
+
+def _codec(
+    table: Mapping[str, Any], kind: str, *, package: str, api: tuple[int, int]
+) -> HandlerCodecEntry:
+    """A ``[[codec]]``, or a ``[[method]]``, which has no file of its own to find."""
+    fields = _Fields(table, kind, package)
+    handler = fields.handler()
+    requires = fields.take("requires", _modules, ())
+    speedups = fields.take("speedups", _modules, ())
+    if both := set(requires) & set(speedups):
+        raise fields.error("speedups", f"lists {_listed(both)}, and requires does too")
+    install_hint = fields.take("install_hint", _text, None)
+    if kind == "method":
+        entry = HandlerCodecEntry(
+            handler,
+            CompressionAlgorithm(fields.name),
+            requires=requires,
+            speedups=speedups,
+            install_hint=install_hint,
+        )
+    else:
+        entry = HandlerCodecEntry(
+            handler,
+            StreamFormat(fields.name),
+            extensions=fields.take("extensions", _extensions, ()),
+            magic=fields.take("signatures", _signatures, ()),
+            probe=fields.take("probe", fields.target, None),
+            requires=requires,
+            speedups=speedups,
+            install_hint=install_hint,
+        )
+    fields.done(api)
     return entry
 
 

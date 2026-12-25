@@ -67,6 +67,7 @@ PUBLIC_MODULES = (
     "archivey.formats",
     "archivey.writing",
     "archivey.speedups",
+    "archivey.testing",
     "archivey.terminal",
     "archivey.fsspec",
 )

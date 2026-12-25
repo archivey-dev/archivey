@@ -3,8 +3,12 @@
 Current maintainer truth for the ISO backend. An ISO image is not an archive of members;
 it is a filesystem laid out in 2048-byte sectors, with one data area and up to three
 directory trees pointing into it. Most of what is peculiar here follows from that.
-archivey parses every tree itself: `internal/backends/iso9660.py` the ISO 9660, Joliet
-and Rock Ridge trees (§2.2), `internal/backends/udf.py` the UDF tree (§2.6). Until 0.6.0
+The reader ships in
+[`archivey-disk-images`](../../packages/archivey-disk-images/README.md) with SquashFS's,
+a package of archivey's own that `[recommended]` installs. Without it archivey still
+recognises an image and refuses it with `pip install archivey-disk-images`. The package
+parses every tree itself: `archivey_disk_images/iso9660.py` the ISO 9660, Joliet and
+Rock Ridge trees (§2.2), `archivey_disk_images/udf.py` the UDF tree (§2.6). Until 0.6.0
 the first three went through `pycdlib`, a library written to *author* images, behind
 about 1,500 lines of hooks and a second parse of the raw bytes; §6 records why that
 ended. Registers keep the status — this page states the behaviour and links the row.
@@ -19,7 +23,8 @@ ended. Registers keep the status — this page states the behaviour and links th
 | Listing cost | `INDEXED`. Every tree the image has is parsed inside `open_archive()`; listing after that reads nothing, except the records a Rock Ridge link target that is not UTF-8 is followed through, which were parsed at open too (§2.2) |
 | Access cost | `DIRECT` — every file is one extent (or one run of extents) at an absolute sector |
 | Stream capability | `SEEKABLE` |
-| Core dependencies | None: the core install reads every tree |
+| Dependencies | None beside archivey: the package reads every tree |
+| Contract | [Guarantees](#guarantees) below. ISO has no OpenSpec spec of its own |
 | Refuses | Non-seekable sources (`StreamNotSeekableError`) · raw CD sector images (`.bin`) other than Mode 1 / Mode 2 Form 1, by name, before the tree is parsed (the two data layouts are read through `cd_sectors.cooked_source`) · damaged directory records and descriptors (`CorruptionError`, §4) · a multi-extent file, or a UDF file, whose extents overlap each other (`CorruptionError`) · a UDF tree in a sparable or virtual partition, when the image has no ISO 9660 tree to list instead (`UnsupportedFeatureError`) · reading a zisofs2 member · reading a file stored interleaved, in units with gaps between them (`UnsupportedFeatureError`, §2.3) · writing |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 | `fallback_encoding` | Applied to a Rock Ridge or plain name, or a Rock Ridge link target, whose bytes are not valid UTF-8; without it, such a Rock Ridge name takes its Joliet name when the two line up (§2.2) |
@@ -32,6 +37,58 @@ that reaches the descriptors, path tables or directories fails the open with
 `TruncatedError` (§2.3). And the namespace archivey picks decides which *files* exist,
 not only how they are named, because the trees are independent (§1): a Windows install
 image keeps only a README in its ISO 9660 tree, and its real files in UDF.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows, and the numbered rules they link to by name: [Raw
+sector rules](#raw-sector-rules), [Cue sheet rules](#cue-sheet-rules), [Namespace
+rules](#namespace-rules), [Parsing rules](#parsing-rules), [Listing limit
+rules](#listing-limit-rules), [Record rules](#record-rules), [Name rules](#name-rules),
+[System Use rules](#system-use-rules), [zisofs rules](#zisofs-rules), [Image end
+rules](#image-end-rules), [Cut image rules](#cut-image-rules) and [UDF bound
+rules](#udf-bound-rules). Rows also promised in `docs/formats.md` ("ISO 9660") change
+only together with it. Anything else on this page describes how the reader behaves today
+and may change. Behaviour every reader shares (duplicate names, the listing limits, how
+extraction writes a lone surrogate, concurrent member streams) is not repeated here.
+
+**Opening an image**
+
+| Guarantee | Why |
+| --- | --- |
+| The source must be able to seek. Any other is refused at open, and archivey does not copy it to make it so | The descriptors and records sit at absolute offsets. A silent copy of a disc image could fill a disk |
+| Listing costs `INDEXED` and reading a member `DIRECT` | Every directory tree is read at open, and each file is at a known place. A caller plans its reads by the cost |
+| ISO 9660, Joliet, Rock Ridge and UDF need only the package `archivey-disk-images` | It is one install, in `[recommended]`, and brings no library of anyone else's |
+| A raw CD sector image (the `.bin` of a `.bin`/`.cue` pair) reads as the ISO it holds, and lists the newest session of the disc ([Raw sector rules](#raw-sector-rules)) | It is how CDs are dumped, and the drive that mounts the disc shows that session |
+| A `.cue` sheet reads as the disc it describes, and so does a `.bin` opened by its path when a sheet with the same stem beside it lists it ([Cue sheet rules](#cue-sheet-rules)) | The sheet holds what the `.bin` lost: which tracks are data and where the sessions start |
+
+**Members**
+
+| Guarantee | Why |
+| --- | --- |
+| One directory tree is listed: Rock Ridge, else UDF, else Joliet, else plain ISO 9660. `extra["iso.namespace"]` names it ([Namespace rules](#namespace-rules)) | Rock Ridge has the most metadata, then UDF. The trees can hold different files, so the caller must know which one it sees |
+| Each directory record is one member. A name that holds `/`, or that another record has too, costs no other member ([Record rules](#record-rules)) | A lookup by name would lose the files with odd names (DR-2) |
+| A stored name reads as UTF-8 when it can, and decoding never raises ([Name rules](#name-rules)) | Rock Ridge names have no declared encoding, and one name must not cost the image |
+| The older versions of a file (`;1` beside `;2`) are listed and are not current | Extraction writes the newest, and nothing is missing from the listing |
+| A file compressed with zisofs lists its real size and reads as its content ([zisofs rules](#zisofs-rules)) | On Linux the mounted disc shows the content |
+
+**Damaged and cut images**
+
+| Guarantee | Why |
+| --- | --- |
+| A malformed Rock Ridge entry costs its own record only ([System Use rules](#system-use-rules)) | One odd record would otherwise cost every file (DR-2) |
+| A damaged descriptor or directory record is `CorruptionError` at open; an image cut there is `TruncatedError` ([Parsing rules](#parsing-rules), [Cut image rules](#cut-image-rules)) | A caller with a partial download sees the type that every format uses for a cut (DR-4) |
+| An image that ends before the size it declares is reported at open as `ARCHIVE_EOF_MARKER_MISSING`, and reads as far as it goes ([Cut image rules](#cut-image-rules)) | Without it, a partial download lists as if it were whole (DR-1, DR-3) |
+| Non-zero bytes after the end of the image are reported as `ARCHIVE_TRAILING_DATA`. The EFI partition and the backup partition table of a hybrid image are part of it ([Image end rules](#image-end-rules)) | Hidden bytes must not go unnoticed, and a warning on every Linux installer would teach callers to ignore it (DR-3) |
+| Non-zero bytes in the padding of a directory block do not fail the open. Each such block is reported as `ARCHIVE_TRAILING_DATA` (`expected_marker="directory_padding"`) with the offset of its first such byte, in every tree | A record whose length byte was damaged to zero is lost there. No member data is damaged, so it is a report and not an error (DR-3) |
+
+**Limits**
+
+| Guarantee | Why |
+| --- | --- |
+| The listing limits hold while the trees are read at open, over all trees together ([Listing limit rules](#listing-limit-rules)) | Every tree is kept in memory. A limit for each one would let an image cost it three times (DR-9) |
+| The directories of one ISO 9660 or Joliet tree may not declare more bytes than the image holds. Past that, `CorruptionError` is raised before the directory that crosses it is read | Directories of an honest image do not overlap, and a crafted one could make the reader read the image once for each directory |
+| The chains that UDF lets point anywhere have fixed bounds ([UDF bound rules](#udf-bound-rules)) | Real writers come nowhere near them (DR-9) |
 
 ## 1. Shape
 
@@ -106,75 +163,8 @@ a source known to be shorter than the span, and the far tier has its own byte bu
 the module docstring of `internal/detection.py`.
 
 The second magic is the 12-byte CD sync pattern at offset 0: a raw sector image (`.bin`).
-A Mode 1 or Mode 2 Form 1 image, 2352- or 2448-byte sectors, is read through
-`cd_sectors.cooked_source`, a `ReaderSource` that strips each sector to its 2048 bytes of
-user data (checking sync and mode per sector, not EDC/ECC) and maps read hints back to raw
-sectors; `IsoHandler.open` wraps the source, so the parser sees a plain image.
-
-Without a `.cue`, the sessions come from the sector headers (`cd_sessions.py`, davitf
-2026-11-17: a stream lists what the path with its sheet lists). Each data sector names
-its address (BCD minutes, seconds, frames, from 150 sectors before sector 0), and a
-`.bin` holds the tracks back to back without the gaps between sessions, so address minus
-file position is constant inside a track and jumps by the session gap (11 400 or 6 900)
-at a session boundary. `last_session_source` reads sector 0 and the last 32 sectors
-first: if the last data sector there has sector 0's offset, the image is one session and
-nothing else is read, which is also what a mixed-mode disc (audio to the end) costs.
-Otherwise it splits the file into runs of one offset and one data mode, following each
-by probes at doubling distances and bisection, and reading only non-data sectors (audio,
-a Form 2 postgap) in 64-sector batches; runs whose offsets differ by 4 500 sectors (a
-lead-in) or more are in different sessions. A data sector is a Mode 1 or a Mode 2 Form 1
-sector, whatever mode sector 0 is in, and each run is read in its own mode, as a sheet
-reads each track in the mode its `TRACK` line names: a Mode 1 first session, then a
-CD-ROM XA one, lists the later session. The first run of the last session is chosen, its
-volume descriptors are looked for from its sector 16 on (a pregap kept in the file puts
-them 150 later), and a candidate is kept only when the root directory's `.` record names
-its own sector through that mapping and its descriptor set, through the terminator and
-one sector more, is in data sectors (`cue_sheet.find_volume`: two sector reads per
-candidate, so 4 096 crafted candidates cost about 8 200 sector reads). The result is a
-`DiscSource` over the `.bin` itself, so read hints map back to its sectors
-(`DiscSource.file_range`). Addresses that go backwards, more than 256 runs, or a last
-session without a volume that passes the check leave the image read from its first track
-(`cooked_source`), as before.
-
-Read from its first track, the trailing-data scan stops at the first sector that is not
-a data sector, so a mixed-mode disc's audio is not reported. When a sector of that scan
-starts with a primary volume descriptor (`01 CD001 01`), the image holds another volume
-the headers did not place (they restart at 0, say, as a `.bin` built by joining two
-`.iso`-derived dumps does): `ARCHIVE_UNREAD_SESSION` names its sector
-(`IsoReader._report_unread_session`), in place of `ARCHIVE_TRAILING_DATA`, and the
-listing stays the first track's. Other layouts are refused by name in `open_archive`
-with `UnsupportedFeatureError`, before the tree is parsed (`refuse_raw_sector_image`); a
-replacement reader is refused every raw image.
-
-A `.cue` sheet (claimed by extension; it has no magic) or a `.bin` with a same-stem
-`.cue` beside it that lists it is read through `cue_sheet.disc_source`. The track files
-are opened by path on local disk (`os.open`, beside the sheet), so only a sheet opened
-by its local path is read: a `.cue` opened from a stream or through fsspec (even
-`file://`) is refused with `UnsupportedFeatureError` that says so, and its track file
-opened alone reads as a sheet-less `.bin`. The `DiscSource` places every data track's
-sectors at its absolute address (files back to back, plus `PREGAP`s and the 11 400 / 6
-900-sector gaps between sessions), reads sectors 0 to the end of the volume descriptor
-set (plus the version descriptor after it) from the chosen track's start, and fails a
-read of a sector in no data track. The chosen track is the first data track of the last
-session with one, as a mount picks it. The session gap is checked against the root
-directory's `.` record (it names its own sector) and searched for in the track's first
-4096 sectors when it disagrees. `FILE` names must be plain names beside the sheet.
-`parse_cue` refuses a `FILE` with no `TRACK` after it, so a sheet names at most 99 files
-and opens at most 99 handles (a 64 KiB sheet of bare `FILE` lines held about 5 000 open
-at once), and `FILE` lines naming one file share its handle, which is found by device
-and inode, so through a link or another case of the name too. It also refuses track
-numbers that do not increase: the chosen track is found by number, so a repeated number
-picked the first session's track. When the sector addresses of a data track after the
-chosen one jump past the track before it by a session gap the sheet's addresses lack (a
-sheet with no `REM SESSION` lines), and `cue_sheet.find_volume` finds a volume there
-(the same check the sheet-less reading runs, on the tracks placed by their addresses),
-`ARCHIVE_UNREAD_SESSION` names that volume's descriptor address
-(`cue_sheet._hidden_session`, two header reads per track): without the sheet the image
-lists that session, and the listing follows the sheet. A later session with no volume is
-not reported, since both readings agree. The trailing-data scan covers only the rest of
-the chosen track, and member hints are empty (the opened file is the sheet). A
-non-seekable source is refused with `StreamNotSeekableError`: the descriptors and
-records sit at absolute offsets. The extension is `.iso`.
+A `.cue` sheet is claimed by its extension, since it has no magic. The extension of an
+image is `.iso`.
 
 A UDF-only image has `BEA01` at 32 769, where an ISO 9660 image has `CD001`: a third far
 magic, matched the same way. The reader then checks for `NSR02` or `NSR03` after it, and
@@ -183,7 +173,266 @@ magic is validated past the match; there is no SFX scan and no validator,
 because an image cannot sit behind a prefix. High Sierra has `CDROM` at 32 777 and is
 not detected.
 
+#### Raw sector rules
+
+These rules are part of the guarantee about raw CD sector images: each numbered rule is
+a promise.
+
+1. A file that starts with the 12-byte sync pattern (`00 FF×10 00`) is a raw image, and
+   `detect_format` gives `ISO`.
+2. Mode 1 and Mode 2 Form 1 are read, with sectors of 2352 or 2448 bytes, which the
+   second sync shows. Each sector counts for its 2048 bytes of user data. Any other
+   layout, one sector alone included, raises `UnsupportedFeatureError`, which names it,
+   before a directory is read. A replacement reader is refused every raw image.
+3. A sector is checked when it is read: one without the sync or with another mode byte
+   raises `CorruptionError`, and a Mode 2 Form 2 one `UnsupportedFeatureError`, for the
+   read that reaches it. A sector read ahead and not asked for fails nothing. EDC and
+   ECC are not checked.
+4. With no sheet, the sessions come from the addresses in the sector headers. Data
+   sectors whose address minus their place in the file is the same form a run, and runs
+   that differ there by 4 500 sectors (a lead-in) or more are in different sessions. The
+   first run of the last session is listed, each run read in its own mode.
+5. That holds only when a volume is there: a primary volume descriptor in the first 4096
+   sectors, from sector 16 on, whose root directory is at the sector it names and whose
+   descriptors are all in data sectors. With no such volume, addresses that go
+   backwards, more than 256 runs or no later session, the image is read from its first
+   track.
+6. Read from its first track, only the data sectors that continue the track count as
+   bytes after the image, so the audio of a mixed disc is not reported. When one of them
+   starts another volume, `ARCHIVE_UNREAD_SESSION` names that sector, in place of
+   `ARCHIVE_TRAILING_DATA`, and the first track stays the listing.
+
+#### Cue sheet rules
+
+These rules are part of the guarantee about `.cue` sheets: each numbered rule is a
+promise.
+
+1. The tracks of a sheet are its `FILE`s with their `INDEX 01`, `PREGAP` and
+   `REM SESSION` lines. The data modes are `MODE1/2352`, `MODE2/2352` and `MODE1/2048`.
+   Files follow each other on the disc, and a later session starts after the gap that
+   recorders leave: 11 400 sectors after the first session, 6 900 after the others.
+2. The first data track of the last session that has one is listed, with its volume
+   descriptors read from that track's start plus 16 sectors. When the root
+   directory is not at the sector it names, the first 4096 sectors of the track are
+   searched for it, and the session moves there.
+3. A read of a sector in no data track raises `CorruptionError`. A track file that ends
+   early raises `TruncatedError`, and so does one that is missing.
+4. A `FILE` name must be a plain name beside the sheet. A path separator, `..`, an
+   absolute name or a drive raises `UnsupportedFeatureError` before any file is opened.
+5. A sheet over 64 KiB, one with no data track and one with an unknown track mode raise
+   `UnsupportedFeatureError`. A malformed `TRACK`, `INDEX` or time, a track with no
+   `INDEX 01`, a `FILE` with no `TRACK` after it, track numbers that do not increase,
+   and more than 99 tracks raise `CorruptionError`. Both come before any file is opened.
+6. The files are looked for on local disk only. A sheet with no local path (a file
+   object, `fsspec`, `file://` too) raises `UnsupportedFeatureError`, unless it holds
+   `CD001` or `BEA01` at offset 32 769 and so is an image. Its data track file, given
+   the same way (a file object or `fsspec`), reads as a raw image without a sheet.
+7. When a later data track's sector addresses jump by a session gap that the sheet does
+   not have, and a volume there passes Raw sector rule 5, `ARCHIVE_UNREAD_SESSION` names
+   the address of its descriptor. The listing follows the sheet. With no such volume
+   nothing is reported.
+8. The search for trailing data covers only the rest of the chosen track.
+
+#### How raw images and sheets are read
+
+`cd_sectors.cooked_source` is a `ReaderSource` that strips each sector and maps read
+hints back to raw sectors; the backend wraps the source at open, so the parser sees a
+plain image. The hints name the raw sectors that hold a member, and a span over two runs
+has none.
+
+The sessions of an image with no sheet come from `cd_sessions.py` (davitf 2026-11-17: a
+stream lists what the path with its sheet lists). Each data sector names its address
+(BCD minutes, seconds, frames, from 150 sectors before sector 0), and a `.bin` holds the
+tracks back to back without the gaps between sessions, so address minus file position is
+constant inside a track and jumps by the session gap at a session boundary.
+`last_session_source` reads sector 0 and the last 32 sectors first, which is all that an
+image of one session costs, and all that a mixed-mode disc (audio to the end) costs.
+Otherwise it follows each run by probes at doubling distances and bisection, and reads
+only non-data sectors (audio, a Form 2 postgap) in turn, in batches of 64. A pregap kept
+in the file puts the volume descriptors 150 sectors later, which is why they are
+searched for (`cue_sheet.find_volume`: two sector reads per candidate, so 4 096 crafted
+candidates cost about 8 200 sector reads). The result is a `DiscSource` over the `.bin`
+itself (`DiscSource.file_range` maps hints). A volume that the headers did not place is
+what a `.bin` built by joining two dumps made from `.iso` files holds: the addresses
+restart at 0.
+
+A sheet is read through `cue_sheet.disc_source`. The `DiscSource` places every data
+track's sectors at its absolute address, and the chosen track is the one a mount picks.
+`FILE` lines that name one file, by device and inode, share one handle. Members have no
+read hints, since the opened file is the sheet.
+A 64 KiB sheet of bare `FILE` lines held about 5 000 files open at once, which is why
+such a line is refused. The chosen track is found by number, so a repeated number picked
+the first session's track, which is why numbers must increase.
+`cue_sheet._hidden_session` looks for the session a sheet lacks, at two header reads per
+track. Without the sheet the image lists that session.
+
+A source that cannot seek is refused with `StreamNotSeekableError`.
+
 ### 2.2 Open and list
+
+#### Namespace rules
+
+These rules are part of the guarantee about which tree is listed: each numbered rule is
+a promise.
+
+1. The first of these that the image has is listed, and is the value of
+   `extra["iso.namespace"]`: `"rock_ridge"`, `"udf"`, `"joliet"`, `"iso9660"`.
+2. A UDF tree in a sparable or virtual partition, or with extended allocation
+   descriptors, is passed over when the image has an ISO 9660 tree. An image with only
+   such a tree raises `UnsupportedFeatureError` at open.
+3. An image with UDF only, as most Blu-ray discs are, is an ISO image too.
+4. A tree is Rock Ridge when its records carry System Use entries and an `ER` entry
+   names RRIP (`RRIP_1991A` or `IEEE_P1282`).
+5. A UDF tree in a metadata partition (UDF 2.50 and later) lists and reads, and so do
+   Extended File Entries, data inside the File Entry, continued allocation extents and
+   unrecorded extents. An unrecorded extent reads as zeros.
+
+#### Parsing rules
+
+These rules are part of the guarantee about damaged images: each numbered rule is a
+promise. What they call damaged is `CorruptionError` at open unless [Cut image
+rules](#cut-image-rules) make it `TruncatedError`.
+
+1. The volume descriptors are read from sector 16 up to the first sector that is not
+   one. An image with no UDF volume and no primary descriptor is damaged, and so is a
+   set of ISO 9660 descriptors with no terminator.
+2. So is a primary or Joliet descriptor whose version, zero fields or two byte orders do
+   not hold, or whose logical block is not 512, 1024 or 2048 bytes.
+3. So is a directory record that is shorter than its fixed fields or runs past its
+   directory, and one whose extent or volume sequence number differs between its two
+   byte orders.
+4. So is a directory tree that loops, in any of the trees.
+
+#### Listing limit rules
+
+These rules are part of the guarantee about the listing limits: each numbered rule is a
+promise. A limit that is crossed raises `ResourceLimitError`, which names it, from
+`open_archive`.
+
+1. `max_metadata_bytes` holds the sum over every tree of the image: each ISO 9660 and
+   Joliet record as stored, before more of its directory is read; each Rock Ridge
+   continuation area each time it is read; and each UDF directory, File Entry and
+   Indirect Entry. A UDF entry is read and counted once, however many names lead to it.
+2. `max_members` is counted for each tree, since a Joliet tree repeats every file.
+3. The full paths of a UDF tree are held to `max_metadata_bytes` in a sum of their own,
+   by the rule the listing uses for a name plus the stored bytes. So a tree whose names
+   normalization shortens can be refused at open although its listing would fit.
+
+#### Record rules
+
+These rules are part of the guarantee about directory records: each numbered rule is a
+promise.
+
+1. Each directory extent is entered once.
+2. A Rock Ridge mode gives the type. A device, FIFO or socket is `OTHER` with no `size`
+   when its extent is empty. Over data it is a `FILE` with those bytes, and
+   `MEMBER_SPECIAL_FILE_HAS_DATA` is reported. `extra["special_file_type"]` names the
+   kind in both cases.
+3. In plain ISO 9660 and Joliet, a file loses its `;N` and the dot of an empty extension
+   (`FOO.;1` is `FOO`), and `extra["iso.version"]` has the number. A directory keeps a
+   `;N`, in its own name and in its children's paths. A file whose name before the `;N`
+   is empty or only dots (`;1`, `...;1`) keeps its stored spelling. These have no
+   `iso.version`.
+4. Of several versions of one name in a directory, the highest has the bare name. The
+   others list under their stored identifier with `is_current=False`, a repeated one
+   too. In Joliet the versions of a name list together, the highest last, and the other
+   files keep their order.
+5. A file record with the multi-extent flag goes on in the next record when that has the
+   same identifier and is a file record of the same kind (associated file or not). These
+   are one file. Any other record is a member of its own, whatever other record has its
+   identifier.
+6. In a Rock Ridge tree, a record with no Rock Ridge entries, and one whose name entries
+   spell an empty name, list under the ISO 9660 identifier, without the version and the
+   dot of an empty extension. `MEMBER_HEADER_RECORD_SKIPPED` says so (`record="NM"` for
+   the second).
+7. A relocated directory lists at its logical place, and the root-level directory that
+   holds only relocated directories is not listed. A directory whose `..` says that it
+   was relocated, but that no `CL` entry the listing reaches points at, lists where it
+   is stored. A `CL` that can be reached only through that directory does not count.
+8. A `CL` entry has this effect in a Rock Ridge tree only.
+
+#### Name rules
+
+These rules are part of the guarantee about names: each numbered rule is a promise. How
+`fallback_encoding="auto"` guesses is in `archive-reading`.
+
+1. Rock Ridge names, plain ISO 9660 identifiers, Rock Ridge link targets and the volume
+   identifier read as UTF-8 when their bytes are valid UTF-8. Otherwise they are decoded
+   with `fallback_encoding`, and without one, or when it raises on the bytes, as UTF-8.
+   Both use `surrogateescape`, so no byte is lost.
+2. Without a `fallback_encoding`, or when it raises on the bytes, a Rock Ridge name
+   first takes the name that the same file or directory has in the Joliet tree. It is
+   the same when its data is (a directory is known by a file under it), and when the
+   ASCII parts of the two names agree. Under `"auto"` the guess comes after this.
+3. A relative link target that is not UTF-8 is followed from the link's directory, and
+   each component that names a record there reads as that record's name does. Under
+   `"auto"` it is guessed a component at a time.
+4. A member whose stored path is not UTF-8 reports `MEMBER_NAME_FALLBACK_ENCODING`. The
+   report and `name_encoding` name the codec of the deepest component that a fallback
+   decoded (`"surrogateescape"` for rule 1's last step). When Joliet gave every such
+   component, the report's codec is empty and `name_encoding` is `None`.
+5. Joliet names are UTF-16BE, whatever `fallback_encoding` says. A surrogate without its
+   partner stays in the name, and an odd byte at the end becomes U+FFFD.
+6. `raw_name` is the stored bytes in the Rock Ridge and plain namespaces.
+7. The volume identifier takes nothing from Joliet, and it is never guessed.
+
+#### System Use rules
+
+These rules are part of the guarantee about malformed Rock Ridge entries: each numbered
+rule is a promise.
+
+1. A malformed entry ends the System Use area of its record. The member lists from the
+   entries before it, and reports `MEMBER_HEADER_RECORD_SKIPPED` with
+   `list_truncated=True` and an empty `record`. The other members are not affected.
+2. Malformed is: a length under 4 or past the area; a version other than 1 on a SUSP or
+   RRIP entry (a `ZF` of version 2 is zisofs2, [zisofs rule](#zisofs-rules) 4); an `NM`
+   with more than one of CONTINUE, CURRENT and PARENT; a `PX` that is not 36 or 44 bytes
+   or whose byte orders disagree; an `SL` component with bad flags or cut short; a `TF`
+   with fewer times than its flags say; a short `CE`, `CL` or `PL`; an `SP` without its
+   check bytes; and a `CE` whose area runs past its logical block or past the end of a
+   full-length image. A chain of `CE` entries is followed at most 32 times.
+3. A symlink cut this way has `link_target=None` and reports
+   `SYMLINK_TARGET_UNAVAILABLE`. A name cut this way gives way to the ISO 9660
+   identifier.
+4. An entry of an unknown type is skipped, as SUSP says. The skip count in the root's
+   `SP` entry applies to every other area.
+
+#### zisofs rules
+
+These rules are part of the guarantee about zisofs: each numbered rule is a promise.
+
+1. A file with a `ZF` entry lists `size` from that entry, `compressed_size` as its
+   stored length, and one `DEFLATE` entry in `compression`.
+2. Reading gives the decoded bytes, one block at a time and never past the block size,
+   and can seek by block.
+3. A block that decodes past its size, a damaged block, and a header that disagrees with
+   the `ZF` entry raise `CorruptionError`. Data cut by the end of the image raises
+   `TruncatedError`.
+4. zisofs2 (`ZF` version 2, or a `Z2` entry), a `ZF` or `Z2` entry too short for its
+   fields, an algorithm other than `pz`, a header size other than 16 bytes and a block
+   size outside 32 to 128 KiB list with `CompressionAlgorithm.UNKNOWN`. Reading such a
+   member raises `UnsupportedFeatureError`, and the others read.
+
+#### Image end rules
+
+These rules are part of the guarantee about bytes after the image: each numbered rule is
+a promise.
+
+1. The image ends at the furthest of the end of its volume space (the size in the
+   primary volume descriptor), of its UDF volume (§2.6), of every partition that its MBR
+   lists, and of what its GPT lists.
+2. The MBR counts with its signature (`0x55AA`). Its empty entries and its protective
+   one (`0xEE`) do not. It has no checksum, so its entries are taken as written.
+3. The GPT counts, with its backup header, when the CRC of its header and of its entries
+   both match, its entries are 128 bytes times a power of two, and their array is at
+   most 512 KiB.
+4. A partition or backup header that goes past the end of the file counts. So a hybrid
+   image cut inside its EFI partition reports nothing here.
+5. At most 1 MiB past the end is looked at. The first non-zero byte there is reported
+   once (`expected_marker="zeros_to_eof"`, `observed_kind="nonzero"`, `observed_bytes`
+   its distance from the end), which `STRICT` refuses. Zeros are silent.
+
+#### How the trees are read
 
 **Every tree is parsed at open.** `IsoReader.__init__` builds an `iso9660.IsoVolume`
 over the source's `read_at`, so every read is bounded by the image and takes the
@@ -191,12 +440,13 @@ source's lock. The volume reads the volume descriptors from sector 16 (at most 2
 sectors, to the terminator), checks the fixed fields of the primary and Joliet
 descriptors (version, zero fields, both-endian copies, a block size of 512, 1024 or
 2048), and walks the primary tree and then the first Joliet tree, breadth first, each
-directory extent once. Rock Ridge is parsed in the primary tree only; a Joliet record's
-System Use area is not read. Path tables are not read to list, as Linux's isofs and
-7-Zip do not: only a source that takes read hints (a URL) reads the little-endian table
-of each tree, once, to hint where the directories are (`directory_hints`), and that
-read never raises. `udf.UdfVolume` parses the UDF tree right after, whole, under the
-same budget (§2.6).
+directory extent once. A second primary or Joliet descriptor is ignored, and a record's
+data length is read little-endian only. Rock Ridge is parsed in the primary tree only; a
+Joliet record's System Use area is not read. Path tables are not read to list, as
+Linux's isofs and 7-Zip do not, so an image lists when they are damaged: only a source
+that takes read hints (a URL) reads the little-endian table of each tree, once, to hint
+where the directories are (`directory_hints`), and that read never raises.
+`udf.UdfVolume` parses the UDF tree right after, whole, under the same budget (§2.6).
 
 That is where the cost is, so `ListingLimits` are checked there, as the parser reads,
 rather than only when members are registered (`IsoBudget`, implemented by the reader's
@@ -279,50 +529,29 @@ directory lists as the file record it is.
 
 What is ISO-specific in turning a record into a member:
 
-- **Names.** Rock Ridge `NM` bytes, plain identifiers and Rock Ridge link targets decode
-  as UTF-8. Bytes that are not valid UTF-8 decode with `fallback_encoding` when the
-  caller passed one, the rule TAR applies to a PAX `path`, and as UTF-8 with
-  `surrogateescape` when nothing better is found; either way the name emits
-  `MEMBER_NAME_FALLBACK_ENCODING` naming the codec. Nothing in the image names the
-  charset, and a name that is valid UTF-8 is far more likely UTF-8 than Latin-1 that
-  happens to parse, so `fallback_encoding` cannot turn a valid UTF-8 name into mojibake.
-  Without `fallback_encoding` (or when it raises), a Rock Ridge name that is not UTF-8
-  takes the Joliet name of the same file or directory, with
-  `MEMBER_NAME_FALLBACK_ENCODING` (`_joliet_name`). The trees are separate, so the
-  match goes through the data: a file by its extent, a directory as the Joliet parent of a
-  non-empty file found in the first 64 records under it. `fallback_encoding="auto"`
-  guesses a name only when no Joliet name lines up, and never the volume identifier. The
-  Joliet name is used only when its ASCII runs equal the stored bytes'
-  (`_ascii_runs_match`), which rejects a Joliet name cut at 64 characters and singles
-  out one of several empty files sharing an extent. Joliet files are indexed by extent
-  and ASCII runs together, because every empty file of a genisoimage image shares one
-  extent: matching each name against all of them made listing quadratic. A record with
-  Rock Ridge entries but no `NM` (RRIP allows it, and an area cut before its `NM` leaves
-  one) lists under its ISO 9660 identifier, `;1` and an empty extension's dot removed
-  (`_iso_ident_name`). An `NM` that spells an empty name does the same, with
-  `member_header_record_skipped` (`record="NM"`), as Linux's isofs falls back: joined
-  into a path, the empty component would list the directory's children one level up.
-  When the ISO 9660 identifier is empty too, no name is left and the empty component
-  collapses as `a//b` does in any format, with `member_name_normalized`. A directory
+- **Names** ([Name rules](#name-rules)). Nothing in the image names the charset, and a
+  name that is valid UTF-8 is far more likely UTF-8 than Latin-1 that happens to parse,
+  so `fallback_encoding` cannot turn a valid UTF-8 name into mojibake. It is the rule
+  TAR applies to a PAX `path`. The Joliet match (`_joliet_name`) goes through the data,
+  because the trees are separate: a file by its extent, a directory as the Joliet parent
+  of a non-empty file found in the first 64 records under it. The check of the ASCII
+  runs (`_ascii_runs_match`) rejects a Joliet name cut at 64 characters and singles out
+  one of several empty files sharing an extent. Joliet files are indexed by extent and
+  ASCII runs together, because every empty file of a genisoimage image shares one
+  extent: matching each name against all of them made listing quadratic. A directory
   with no such file under it, or a multi-byte legacy name whose trail bytes are ASCII
-  (Shift-JIS), stays escaped unless it is guessed. A relative link
-  target that falls through is followed from the symlink's directory
-  (`_decode_link_target`), and each component that names a record there decodes as that
-  record's name does, so a link keeps naming its target's member; an absolute target
-  points outside the image and stays escaped. For a borrowed Joliet name the
-  `MEMBER_NAME_FALLBACK_ENCODING` context leaves `fallback_encoding` empty, because no
-  decode of the stored bytes made the name. The walk carries each component's provenance
-  (`_entry_name`): a path's report and `name_encoding` name the codec of its deepest
-  component a fallback codec decoded, the one that component decoded with alone. When
-  every component that is not UTF-8 borrowed a Joliet name, the report's codec is empty
-  and `name_encoding` is `None`, as for a UTF-8 file under a borrowed directory name.
-  Joliet decodes as UTF-16BE with `surrogatepass` (`_decode_joliet`), as 7z names do: a
-  lone surrogate stays in the name, for the Joliet namespace and for a Rock Ridge name
-  that borrows it, and extraction writes it by the cross-format rule in
-  `safe-extraction` ("Lone surrogates in a member name"); 7-Zip 23.01 writes it as it
-  does a 7z name. Only an odd trailing byte becomes U+FFFD. Joliet ignores
-  `fallback_encoding`.
-  Neither shape emits `MEMBER_NAME_ENCODING_MISMATCH`, though Joliet declares UCS-2 and
+  (Shift-JIS), stays escaped unless it is guessed. A link target is followed
+  (`_decode_link_target`) so that it keeps naming its target's member; an absolute
+  target points outside the image and stays escaped. The walk carries each component's
+  provenance (`_entry_name`). RRIP allows a record with no `NM`, and an area cut before
+  its `NM` leaves one (`_iso_ident_name` gives its name). An `NM` that spells an empty
+  name falls back as in Linux's isofs: joined into a path, the empty component would
+  list the directory's children one level up. When the ISO 9660 identifier is empty too,
+  no name is left and the empty component collapses as `a//b` does in any format, with
+  `member_name_normalized`. Joliet decodes with `surrogatepass` (`_decode_joliet`), as
+  7z names do, for the Joliet namespace and for a Rock Ridge name that borrows it; 7-Zip
+  23.01 writes such a name as it does a 7z name. Neither shape emits
+  `MEMBER_NAME_ENCODING_MISMATCH`, though Joliet declares UCS-2 and
   both break it. A lone surrogate is an NTFS name that Windows-side mastering copies as
   it is, so a well-intentioned writer makes it. For the odd trailing byte no writer was
   found that makes one, which the rule would allow to emit; it stays silent (a maintainer
@@ -333,78 +562,45 @@ What is ISO-specific in turning a record into a member:
   Decoding never raises. Backslash is an ordinary character. `raw_name` is the stored
   bytes in the Rock Ridge and plain namespaces, and the UTF-8 of the decoded path in
   Joliet (a lone surrogate as its three `surrogatepass` bytes).
-- **System Use entries.** The parser reads `PX`, `NM`, `SL`, `TF`, `CE`, `CL`, `PL`,
-  `RE`, `ZF` and `Z2`, `ER` and `SP`, and skips any other type, as SUSP 1.12 §5 has a
-  reader do. An entry that does not parse ends the record's area there, because every
-  later entry would be read at an untrusted offset: a header with a length under 4 or
-  past the area, a version other than 1, a body of the wrong length for its type, a
-  both-endian field whose copies disagree, an `SL` component with bad flags or cut
-  short, a `TF` shorter than its flags, an `NM` with more than one of its CONTINUE,
-  CURRENT and PARENT flags, or a `CE` whose area runs past its logical block (Linux's
-  `rock_continue` refuses the same) or that is the 33rd in a chain. The member lists
-  from the entries before it and carries `MEMBER_HEADER_RECORD_SKIPPED` with
-  `list_truncated` and the reason; a symlink cut this way also loses its `link_target`,
-  with `SYMLINK_TARGET_UNAVAILABLE`, because the target may have run on past the cut.
-  An `NM` name whose last part was cut off names nothing, and the record lists under
-  its ISO 9660 identifier. `isoinfo` and `xorriso` stop at the same place but show the
-  cut target. The root's `SP` skip count is applied to every other area, as SUSP and
-  Linux apply it; writers record 0.
+- **System Use entries** ([System Use rules](#system-use-rules)). The parser reads `PX`,
+  `NM`, `SL`, `TF`, `CE`, `CL`, `PL`, `RE`, `ZF` and `Z2`, `ER` and `SP`. A malformed
+  entry ends the area because every later entry would be read at an untrusted offset.
+  Linux's `rock_continue` refuses a `CE` area past its block too. A cut symlink loses
+  its target because the target may have run on past the cut; `isoinfo` and `xorriso`
+  stop at the same place but show the cut target. Writers record 0 in `SP`.
 - **Directory padding.** A zero length byte starts the padding that fills the rest of a
-  directory's logical block. The parser skips the padding, as the Linux kernel does
-  (`do_isofs_readdir`), and notes each block whose padding holds a non-zero byte; each
-  is reported as `ARCHIVE_TRAILING_DATA` with `expected_marker="directory_padding"`: a
-  record whose length byte was damaged to zero would be lost there, so `STRICT` refuses
-  (DR-3). `pycdlib` refused the whole image on such padding, in any tree; one damaged
-  byte in a Joliet directory's padding refused an image whose 40 files all read.
-- **Versions.** In the plain and Joliet namespaces the `;N` suffix of a file and the `.`
-  of an empty extension are removed (`FOO.;1` is `FOO`) and the number goes to
-  `extra["iso.version"]`. Joliet inherits the syntax, and Windows-era writers put `;1`
-  on Joliet names; Windows and Linux's isofs drop it, and so does archivey. A Joliet
-  directory's record order is not the sort of its names, so only the versions of one
-  name are brought together there; plain files are sorted by (name, version). When a
-  directory holds several versions, the highest takes the bare name; older ones are
-  listed under their stored identifier with `is_current=False`, the RAR file-history
-  shape, so extraction writes only the newest. ECMA-119 gives a version only to a file
-  identifier, so a directory identifier that ends in `;N` keeps it: the directory then
-  lists under the same path its children's paths start with. A file stem that is empty
-  or only dots (`;1`, `..;1`, `...;1`) keeps its stored spelling with no version:
-  removing the version and the empty extension's `.` would make up `.` or `..`.
-- **Rock Ridge gaps.** A record with no Rock Ridge entries in a Rock Ridge image is kept
-  under its ISO 9660 name, with `MEMBER_HEADER_RECORD_SKIPPED` attached to it. The
-  `rr_moved` directory is not listed: it is recognised by its contents (every child is a
-  relocated directory whose `..` carries `PL` and that a reachable `CL` points at),
-  not by its name, and its subtrees appear where they belong.
-- **Type.** An `SL` record makes a symlink, the directory flag a directory, and a `PX`
-  mode naming a device, FIFO or socket makes `OTHER` when the extent is empty (what
-  genisoimage and xorriso write). Over a non-empty extent such a mode gives a `FILE`
-  whose bytes are the content, with `MEMBER_SPECIAL_FILE_HAS_DATA` (DR-25); both carry
-  `extra["special_file_type"]`. Everything else is a `FILE`. There is no `HARDLINK`: records sharing an extent are
+  directory's logical block. The parser skips it, as the Linux kernel does
+  (`do_isofs_readdir`). `pycdlib` refused the whole image on non-zero padding, in any
+  tree; one damaged byte in a Joliet directory's padding refused an image whose 40 files
+  all read.
+- **Versions** ([Record rules](#record-rules) 3 and 4). Joliet inherits the syntax, and
+  Windows-era writers put `;1` on Joliet names; Windows and Linux's isofs drop it, and
+  so does archivey. A Joliet directory's record order is not the sort of its names, so
+  only the versions of one name are brought together there; plain files are sorted by
+  (name, version). Old versions have the RAR file-history shape. ECMA-119 gives a
+  version only to a file identifier, which is why a directory keeps its `;N`. Removing
+  the version of `..;1` would make up `..`.
+- **`rr_moved`** is recognised by its contents, not by its name (Record rule 7).
+- **Type.** An `SL` record makes a symlink, the directory flag a directory. genisoimage
+  and xorriso write a device or FIFO with an empty extent; a mode over data is DR-25.
+  Everything else is a `FILE`. There is no `HARDLINK`: records sharing an extent are
   independent files. Records with the hidden flag are listed like any other.
 - **Size.** The sum of the lengths of every extent record of the file. `compression` is
   one `STORED` entry. Directories and links have `size=None`.
-- **zisofs.** A file whose Rock Ridge area carries `ZF` stores zisofs blocks: a 16-byte
-  header, one 32-bit pointer per block plus one, then each block as its own zlib
-  stream, with two equal pointers standing for a block of zeros. It lists `size` from
-  the `ZF` entry, `compressed_size` from its extents, and one `DEFLATE` entry in
-  `compression`. `_ZisofsStream` reads it decoded and seeks by block, inflating one block
-  at a time through
+- **zisofs** ([zisofs rules](#zisofs-rules)). The file stores a 16-byte header, one
+  32-bit pointer per block plus one, then each block as its own zlib stream, with two
+  equal pointers standing for a block of zeros. `_ZisofsStream` inflates one block at a
+  time through
   `ReaderContext.decompress_block(..., StreamFormat.ZLIB, max_size=, one_stream=True)`
-  (archivey's limits and process isolation) and never past the block's length, so a
-  crafted block cannot inflate further. The block call checks the block's length (32 to
-  128 KiB) against `max_decoder_memory` before it decodes, and raises a cut stream,
-  bytes after its end and an over-long block as `CorruptionError`
-  (`zisofs block N: ...`); a block that decodes short of its length is checked here. The
-  header must agree with the `ZF` entry, and each block's zlib stream must end, checksum
-  included, exactly at the next pointer; a pointer span longer than zlib's bound for the
-  block size is refused before it is read. zisofs2 (`ZF` version 2, or the `Z2` tag
-  libisofs offers for kernels that misread it;
-  `xorriso -zisofs version_2=on -set_filter_r --zisofs /`), a `ZF` or `Z2` entry too
-  short to parse, another algorithm, a header size other than 16 bytes, or a block size
-  outside 32 to 128 KiB lists with `UNKNOWN` in `compression` and refuses to read with
-  `UnsupportedFeatureError`; the member beside it reads. A block that inflates past the
-  block size is `CorruptionError`, and a file cut by the end of the image raises
-  `TruncatedError` where its stored data runs out, so the declared-length check other
-  files get is off.
+  (archivey's limits and process isolation), so a crafted block cannot inflate further.
+  The block call checks the block's length (32 to 128 KiB) against `max_decoder_memory`
+  before it decodes, and raises a cut stream, bytes after its end and an over-long block
+  as `CorruptionError` (`zisofs block N: ...`); a block that decodes short of its length
+  is checked here. Each block's zlib stream must end, checksum included, exactly at the
+  next pointer; a pointer span longer than zlib's bound for the block size is refused
+  before it is read. libisofs offers the `Z2` tag for kernels that misread `ZF` version
+  2 (`xorriso -zisofs version_2=on -set_filter_r --zisofs /`). A cut file raises where
+  its stored data runs out, so the declared-length check other files get is off.
 - **Times.** `modified` is the Rock Ridge `TF` modification time when there is one, else
   the record's 7-byte date; `TF` also supplies `accessed`. The parser reads the `TF`
   flag bits in RRIP 1.12 order (bit 1 the modification time, bit 2 the access time), as
@@ -417,16 +613,16 @@ What is ISO-specific in turning a record into a member:
   attribute-change time (POSIX `st_ctime`) goes to `ctime` and never to `created`. That
   is the rule after PR #470; before it, `created` fell back to the attribute-change time.
 - **POSIX fields.** `mode` (permission bits only), `uid` and `gid` come from `PX`, and
-  are `None` outside Rock Ridge. `link_target` is the `SL` path. genisoimage and xorriso
+  `link_target` is the `SL` path. A UDF tree has all of them too (§2.6). In Joliet and
+  plain ISO 9660 they are `None`. genisoimage and xorriso
   store the empty component of a `//` as a ROOT component, so one that is not the first
   adds a `/` and drops nothing, as in Linux.
-- **Archive info.** `comment` is the primary descriptor's volume identifier, decoded as
-  a plain ISO 9660 name is (UTF-8, else `fallback_encoding`, else `surrogateescape`): the
-  standard allows only d-characters there, but xorriso 1.5.6 stores `-V` as UTF-8. The
-  Joliet descriptor's copy is not read, because xorriso writes each non-ASCII byte of it
-  as `_` and it holds 16 characters to the primary's 32 bytes. `format_version` is
-  `None`: ISO 9660 stores no interchange level.
-  `member_count` is `None`.
+- **Archive info.** `comment` is the volume identifier of the primary descriptor,
+  without its trailing spaces, in every namespace. The standard allows only d-characters
+  there, but xorriso 1.5.6 stores `-V` as UTF-8. The Joliet descriptor's copy is not
+  read, because xorriso writes each non-ASCII byte of it as `_` and it holds 16
+  characters to the primary's 32 bytes. `format_version` is `None`: ISO 9660 stores no
+  interchange level. `member_count` is `None`.
 
 A bootable image's **El Torito boot catalog** (`boot.catalog`, `BOOT.CAT`) is listed as
 an ordinary 2048-byte file, as 7-Zip lists it. archivey does not add 7-Zip's synthetic
@@ -434,6 +630,33 @@ an ordinary 2048-byte file, as 7-Zip lists it. archivey does not add 7-Zip's syn
 tree is listed there.
 
 ### 2.3 Member data
+
+#### Cut image rules
+
+These rules are part of the guarantees about cut images: each numbered rule is a
+promise.
+
+1. An image is cut when the file ends before its volume space does, or, when a volume
+   descriptor itself runs past the end of the file, before the end of that descriptor. A
+   UDF volume is cut when the file ends before the partitions it declares.
+2. An open that fails because a read of the image's structures ran into the end of a cut
+   image raises `TruncatedError`, when the read started at or before the end that rule 1
+   declares. The structures are the volume descriptors, the ISO 9660 and Joliet records
+   with their System Use and continuation areas, and the UDF anchor, descriptors, File
+   Entries and directories.
+3. In a full-length image, a structure that points past the end is a wrong pointer:
+   `CorruptionError`. So it is when the read started past the end of the volume space.
+4. When the directories survive, the image opens, and each file lists its declared
+   length. A read that reaches the cut raises `TruncatedError`, and a file wholly before
+   it reads.
+5. `ARCHIVE_EOF_MARKER_MISSING` is reported at open for an image that ends before its
+   volume space (`expected_marker="end_of_volume_space"`, `observed_kind="short"`,
+   `expected_bytes` the declared size, `observed_bytes` the file's), which `STRICT`
+   refuses. Up to 150 missing blocks are silent when no file of the primary tree runs
+   past the end. A raw sector image, a `.cue` sheet and an image with UDF only are not
+   checked.
+
+#### How member data is read
 
 Reading a file is a view of the archive source over the file's extent
 (`ReaderSource.view`), or one view per extent joined into one stream
@@ -517,10 +740,27 @@ build most ISO fixtures, but nothing in archivey writes one.
 
 ### 2.6 The UDF tree
 
-`internal/backends/udf.py` is a read-only parser of ECMA-167 and OSTA UDF 1.02 to 2.60,
-in pure Python. It came first (0.5.0), because `pycdlib` could not open an image without
-a primary volume descriptor, read only the first partition, and could not follow a
-metadata partition (UDF 2.50 and later, which Blu-ray discs use).
+#### UDF bound rules
+
+These rules are part of the guarantee about UDF chains: each numbered rule is a promise.
+They are bounds on the structure, and no limit setting changes them.
+
+1. Past any of these the image is refused at open with `CorruptionError`: 16 extents of
+   volume descriptors with 256 descriptors in them, 64 partition maps, 64 indirect
+   entries or 64 continued allocation extents for one File Entry, and a symlink target
+   of 64 KiB.
+2. A UDF descriptor after the first 64 of the volume recognition area is not seen, and
+   the image is not read as UDF.
+3. An extent that a metadata partition splits over its runs costs one step for each run
+   it covers, where runs that follow each other on disc count as one. Each run after the
+   first counts 16 bytes against `max_metadata_bytes`.
+
+#### How UDF is read
+
+`archivey_disk_images/udf.py` is a read-only parser of ECMA-167 and OSTA UDF 1.02 to
+2.60, in pure Python. It came first (0.5.0), because `pycdlib` could not open an image
+without a primary volume descriptor, read only the first partition, and could not follow
+a metadata partition (UDF 2.50 and later, which Blu-ray discs use).
 
 **What it reads.** The Volume Recognition Sequence (`BEA01`, then `NSR02` or `NSR03`,
 after any `CD001` descriptors), one descriptor every 2048 bytes, or every 4096 on a
@@ -587,11 +827,12 @@ sequence, and an anchor at the image's last block or 256 before it.
 ## 3. In the wild
 
 **Most of the corpus is `pycdlib`'s output.** Most ISOs in `tests/` are written by
-`pycdlib` (`sample_archives._iso_build` and the builders in `tests/test_iso.py`);
-`tests/test_iso9660_parser.py` also builds images with genisoimage and xorriso, and
-compares the parser's tree with `pycdlib`'s on every image both open. Real producers
-differ. Measured on genisoimage 1.1.11 and xorriso 1.5.6, and on the ISO images in
-libarchive's test directory:
+`pycdlib` (`sample_archives._iso_build` and the builders in
+`packages/archivey-disk-images/tests/test_iso.py`);
+`packages/archivey-disk-images/tests/test_iso9660_parser.py` also builds images with
+genisoimage and xorriso, and compares the parser's tree with `pycdlib`'s on every image
+both open. Real producers differ. Measured on genisoimage 1.1.11 and xorriso 1.5.6, and
+on the ISO images in libarchive's test directory:
 
 | Image | archivey |
 | --- | --- |
@@ -687,8 +928,8 @@ ISO-specific only. General extraction and name hazards are §2.4.
   read the UDF parser makes is one block, or a directory's or symlink's declared data,
   weighed against `max_metadata_bytes` first; a symlink is also capped at 64 KiB, which
   no system comes near. Chains (volume descriptor pointers, indirect entries, allocation
-  extents) stop at 16 or 64 links: structural bounds, not policy limits (spec "Bound the
-  UDF chains structurally"). An extent split over a metadata partition's runs costs one
+  extents) stop at 16 or 64 links: structural bounds, not policy limits ([UDF bound
+  rules](#udf-bound-rules)). An extent split over a metadata partition's runs costs one
   step per run it covers, and each run covered after the first is weighed as a 16-byte
   descriptor; runs that follow each other on disc are merged into one first.
   Extents that overlap are refused on read; unrecorded extents are zeros the member's
@@ -724,7 +965,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 | Choice | Why | Rejected |
 | --- | --- | --- |
-| Read ISO 9660, Joliet and Rock Ridge with archivey's own parser (0.6.0) | `pycdlib` was written to author images. Reading damaged ones safely took about 1,500 lines of hooks on its private methods, a second parse of the raw directories, and a version floor for its loop check, and it still refused images Linux and 7-Zip open (a directory and a file with one name, damaged path tables or padding, an odd System Use entry). A parser shaped like `udf.py` parses each tree once under the budget, keeps each record's image offset for salvage, and moves ISO into the zero-dependency core. Its tree matches `pycdlib`'s on every image both open (differential tests, real images by URL). davi, 2026-11-19 and 2026-11-20; tracked internally for 0.6.0 | Keeping `pycdlib` behind its hooks; `libarchive` bindings, which are native code outside the defended surface |
+| Read ISO 9660, Joliet and Rock Ridge with archivey's own parser (0.6.0) | `pycdlib` was written to author images. Reading damaged ones safely took about 1,500 lines of hooks on its private methods, a second parse of the raw directories, and a version floor for its loop check, and it still refused images Linux and 7-Zip open (a directory and a file with one name, damaged path tables or padding, an odd System Use entry). A parser shaped like `udf.py` parses each tree once under the budget, keeps each record's image offset for salvage, and needs no library. Its tree matches `pycdlib`'s on every image both open (differential tests, real images by URL). davi, 2026-11-19 and 2026-11-20; tracked internally for 0.6.0 | Keeping `pycdlib` behind its hooks; `libarchive` bindings, which are native code outside the defended surface |
 | Pick one namespace per image, Rock Ridge then UDF then Joliet then plain | Rock Ridge carries the most: long names, POSIX metadata, links. UDF next: long Unicode names, permissions and owners, and on a Windows install image the only tree with the files. Ruled by davi, 2026-11-18 (decision card, thread "Add UDF reading to ISO images"). Reporting the choice lets a caller reason about fidelity | Merging the trees, which have different file sets; UDF or Joliet first, as Windows and 7-Zip do, which loses modes and links on a `genisoimage -R -udf` image |
 | Read UDF with archivey's own parser | `pycdlib` could not open a UDF-only image, read one partition, and had no metadata partition; one parser, weighed by the budget as it reads (2026-11-18) | `pycdlib`'s UDF tree, which left Blu-ray discs out; a separate UDF format, which would split one disc image across two formats and two detections |
 | Walk records, not names | A name that does not round-trip through a path lookup cost the whole listing, and a duplicated directory name re-walked its subtree | `pycdlib`'s `walk()` plus `get_record()` per name |
@@ -763,16 +1004,16 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_iso9660_parser.py tests/test_iso.py \
-    tests/test_iso_metadata_bounds.py tests/test_iso_raw_sectors.py tests/test_iso_udf.py \
-    tests/test_iso_other_trees.py tests/test_corpus_sweep.py -k "iso or ISO or udf"
+./scripts/test.sh packages/archivey-disk-images/tests/test_iso9660_parser.py packages/archivey-disk-images/tests/test_iso.py \
+    packages/archivey-disk-images/tests/test_iso_metadata_bounds.py packages/archivey-disk-images/tests/test_iso_raw_sectors.py packages/archivey-disk-images/tests/test_iso_udf.py \
+    packages/archivey-disk-images/tests/test_iso_other_trees.py tests/test_corpus_sweep.py -k "iso or ISO or udf"
 ```
 
 | Claim |
 | --- |
 | Detection by far magic; a bootable image is not taken by a probe; a short source falls through |
 | Raw sector images refused by name, before the tree is parsed |
-| A `.bin` of two or three data sessions lists its last session by path (with or without its `.cue`) and from a file object; sectors between sessions and a pregap in the file are skipped; one session costs two reads (`tests/test_iso_sessions.py`) |
+| A `.bin` of two or three data sessions lists its last session by path (with or without its `.cue`) and from a file object; sectors between sessions and a pregap in the file are skipped; one session costs two reads (`packages/archivey-disk-images/tests/test_iso_sessions.py`) |
 | A `.bin` whose later volume the addresses do not place lists its first track and reports `ARCHIVE_UNREAD_SESSION`; so does a sheet with no `REM SESSION` over a disc whose addresses jump |
 | Bytes after the volume space reported, zeros silent, strict refuses, 1 MiB bound; MBR and GPT partitions after the volume space (hand-built, and `xorriso` hybrids; `xorriso` is installed by `setup-dev-env.sh` and on the Linux `all` CI legs) are part of the image; a GPT with a bad CRC or out-of-range fields, a protective MBR entry, or an MBR without its signature widens nothing; a valid GPT partition reaching past the file (entry sizes 128, 1024, 4096) still counts, the test that fails if such a partition is dropped |
 | Cost, seekable-only, write refused, password unused |
@@ -791,8 +1032,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | UDF-only images detected by `BEA01` and read: File Entries and Extended File Entries, long allocation descriptors, a metadata partition, inline data, continued allocation extents, unrecorded extents, indirect entries, symlinks, a FIFO, permissions, owners, times; genisoimage bridge images and mkudffs file systems; a virtual partition refused |
 | A UDF file only the ISO 9660 tree holds is reported when UDF is listed |
 | Damaged UDF descriptors, extents shorter than the length, overlapping extents, cut UDF images |
-| A path table past the image is not read, and one that fills `max_members` does not refuse an image; a `CE` area past its block is not read, for the record's own `CE` and a chained one, and one ending at the block end is read; a `CE` in the Joliet tree is not followed (`tests/test_iso_metadata_bounds.py`) |
-| Directories that together claim more than the image refused before they are read; a large directory read a chunk at a time; small directories weighed by their records (`tests/test_iso9660_parser.py`); handles released on failure |
+| A path table past the image is not read, and one that fills `max_members` does not refuse an image; a `CE` area past its block is not read, for the record's own `CE` and a chained one, and one ending at the block end is read; a `CE` in the Joliet tree is not followed (`packages/archivey-disk-images/tests/test_iso_metadata_bounds.py`) |
+| Directories that together claim more than the image refused before they are read; a large directory read a chunk at a time; small directories weighed by their records (`packages/archivey-disk-images/tests/test_iso9660_parser.py`); handles released on failure |
 | Corrupt input is `CorruptionError`, and a 300-image bit-flip campaign raises nothing else; a source `OSError` is not translated |
 | An image cut inside its descriptors, path tables, directories, System Use areas or the UDF structures read at open is `TruncatedError` at open; a UDF image cut after them opens |
 | A cut image whose failing read started past its volume space is `CorruptionError`; a full-length image whose volume space size is damaged upwards reads as cut |
@@ -830,14 +1071,13 @@ only as nested `.Z` streams, not as ISO.
   anchor, partition maps, the metadata partition, File Entries and File Identifiers
 - [`pycdlib`](https://github.com/clalancette/pycdlib), the reader until 0.6.0 and the
   suite's image writer
-- Specs: [`format-iso`](../../openspec/specs/format-iso/spec.md) ·
-  [`format-detection`](../../openspec/specs/format-detection/spec.md)
-- Code: `internal/backends/iso_reader.py` (reader, raw-sector refusal) ·
-  `internal/backends/iso9660.py` (the ISO 9660, Joliet and Rock Ridge parser) ·
-  `internal/backends/udf.py` (the UDF parser) ·
-  `internal/backends/cd_sectors.py` (raw sectors) · `internal/backends/cd_sessions.py`
-  (sessions from sector addresses) · `internal/backends/cue_sheet.py` (`.cue` sheets) ·
-  `internal/detection.py` (far magic)
+- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md)
+- Code: `archivey_disk_images/iso.py` (reader, raw-sector refusal) ·
+  `archivey_disk_images/iso9660.py` (the ISO 9660, Joliet and Rock Ridge parser) ·
+  `archivey_disk_images/udf.py` (the UDF parser) · `archivey_disk_images/cd_sectors.py`
+  (raw sectors) · `archivey_disk_images/cd_sessions.py` (sessions from sector addresses)
+  · `archivey_disk_images/cue_sheet.py` (`.cue` sheets) · `internal/detection.py` (far
+  magic)
 - ECMA-130 §14: the sector header and its address in BCD minutes, seconds and frames
 - Registers: [`threat-model.md`](../threat-model.md) O16 and the cycle finding
 - Handbook: [`zip.md`](zip.md) · [`7z.md`](7z.md) · [`rar.md`](rar.md) (the file-history

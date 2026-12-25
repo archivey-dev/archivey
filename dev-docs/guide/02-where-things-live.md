@@ -18,8 +18,17 @@ answers "what is this directory for, and why is it split this way?".
 archivey/
 ├── src/archivey/        the library (and the CLI, in src/archivey/cli/)
 ├── packages/
-│   └── archivey-cli/    a package with no code: installs the `archivey` command
+│   ├── archivey-cli/    a package with no code: installs the `archivey` command
 │                        together with archivey[recommended]
+│   ├── archivey-compressors/   LZ4, Brotli, lzop, bzip3 and Snappy: a plugin
+│                        package of our own
+│   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS:
+│                        another
+│   ├── archivey-dmg/    Apple disk images, with HFS+, APFS and encryption: another
+│   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
+│                        methods: another
+│   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
+│                        CAB and makeself: another
 ├── tests/               ~330 files; one declarative corpus built in every format
 ├── benchmarks/          the cost harness: seeks, bytes read, decodes; baselines per PR
 ├── scripts/             check.sh / test.sh (the gates), fixture builders,
@@ -122,11 +131,12 @@ data:
 | TAR | `tar/parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar/reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
 | RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
-| Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec | internal |
+| Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec, a package's too (`.lz4`, `.Z`) | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
-| DMG | `udif.py`: recognized so detection can name it, then refused | internal |
-| ISO, SquashFS, CAB, XAR | `<fmt>_reader.py`, each an `IndexedReader` | `archivey.formats` |
-| CPIO, ar, RPM, deb | `<fmt>_reader.py`, each a `SequentialReader` | `archivey.formats` |
+| DMG | `dmg.py`, with `udif.py`, `hfsplus.py` and `apfs.py`, in `packages/archivey-dmg/src/archivey_dmg/`, an `IndexedReader` | `archivey.formats` |
+| ISO, SquashFS | `iso.py` and `squashfs.py` in `packages/archivey-disk-images/src/archivey_disk_images/`, each an `IndexedReader` | `archivey.formats` |
+| RPM, deb, ar, CPIO, makeself | `<fmt>.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
+| XAR and macOS packages, CAB | `xar.py`, `pkg.py` and `cab.py` in the same package, each an `IndexedReader` | `archivey.formats` |
 
 The "tier" column is the most important split in the backends, and it has its own
 section on [page 5](05-formats-and-plugins.md). In short: the internal tier subclasses
@@ -136,8 +146,9 @@ adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
 `rar/reader.py` (~7,500 lines), `zip/reader.py` (~4,700)
-plus the forward reader (~2,700), `iso_reader.py` (~2,900), `sevenzip/reader.py`
-(~2,300). Size here usually means corner cases with a test each, not tangled design.
+plus the forward reader (~2,700), the disk-images package's `iso.py` (~2,900),
+`sevenzip/reader.py` (~2,300). Size here usually means corner cases with a test each,
+not tangled design.
 
 ## `internal/streams/`: bytes
 

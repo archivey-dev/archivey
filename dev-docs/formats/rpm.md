@@ -4,19 +4,23 @@ Current maintainer truth for RPM packages, binary and source. A package is two h
 and then a CPIO payload inside a compressor. The main header lists every file, so
 archivey lists the package from the headers alone and decodes the payload only when a
 member's data is read, in one forward pass, from a pipe too. The reader is written
-against `archivey.formats`, the API a format added from outside uses, and is registered
-as a built-in the way ar and CPIO are.
+against `archivey.formats`, the API a format added from outside uses, and ships in a
+package of its own, `archivey-package-formats`
+([`packages/archivey-package-formats/`](../../packages/archivey-package-formats/README.md)),
+which `archivey[recommended]` installs. archivey itself keeps the format's name,
+extension and magic (`internal/format_table.py`, `HINTED_FORMATS`), so without the
+package an RPM is still recognised, and refused with what to install.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/rpm_reader.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/rpm.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
 | Listing cost | `INDEXED`: the file list is the header's, and listing decodes none of the payload |
 | Access cost | `SOLID`: one compression stream holds every file (`DIRECT` for an uncompressed payload) |
-| Core dependencies | None. The payload is decoded by archivey's codecs (gzip, bzip2, xz, LZMA Alone, Zstandard) |
+| Dependencies | archivey. The payload is decoded by archivey's codecs (gzip, bzip2, xz, LZMA Alone, Zstandard) |
 | Encryption | None |
 | Checksums | The main header's SHA-256 and SHA-1 digests from the signature header, each one stored checked as the header is read; each regular file's digest from `FILEDIGESTS` (SHA-256 in current packages, MD5 in old ones), checked as it is read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
@@ -276,7 +280,8 @@ surface is memory a header can ask for:
 
 ## 6. Decisions
 
-- **Built in, written against `archivey.formats`,** as ar and CPIO are.
+- **In a package of archivey's own,** `archivey-package-formats`, written against
+  `archivey.formats`, as ar and CPIO are.
 - **The header is the truth, the payload only carries data.** That is how rpm installs a
   package, and the only way to read the stripped form, whose entries hold nothing but an
   index. A newc entry whose size disagrees with the header is `CorruptionError`.
@@ -326,13 +331,16 @@ surface is memory a header can ask for:
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_rpm.py
+./scripts/test.sh packages/archivey-package-formats/tests
+python scripts/ci/check_format_packages.py   # installed from wheels, as CI does
 ```
 
 `tests/fixtures/rpm/make-rpms.sh` writes the fixtures again with rpmbuild (as root: the
 package has a device node); with `RPM6_PREFIX` set to an rpm 6.0 install it writes
 `rpm6.rpm` alone. Other stripped payloads, RPM 6 headers and damaged packages are built
-in the tests.
+in the tests with `tests/rpm_builder.py`. The fixtures and the builder stay in the
+repository's `tests/`, because archivey's own tests, the fuzz seeds and the library
+comparisons use them too.
 
 ## 9. References
 

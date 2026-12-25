@@ -35,8 +35,8 @@ from archivey import (
 )
 from archivey.config import DecoderLimits
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
-from tests.conftest import binary_refusal, requires
-from tests.test_rpm import _F, _build, _Package
+from tests.conftest import binary_refusal, requires, requires_for
+from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 from tests.xar_util import pack_xar
 
 _KIB = 1024
@@ -86,10 +86,10 @@ def _iso_sharing_one_extent(count: int) -> bytes:
 
 def _rpm_hard_link_set(count: int) -> bytes:
     """An RPM whose ``count`` files form one hard-link set over one payload copy."""
-    files = [_F(b"/opt/s", mode=0o040755)] + [
-        _F(f"/opt/s/h{i}".encode(), data=_DATA, inode=7) for i in range(count)
+    files = [RpmFile(b"/opt/s", mode=0o040755)] + [
+        RpmFile(f"/opt/s/h{i}".encode(), data=_DATA, inode=7) for i in range(count)
     ]
-    return _build(_Package(files))
+    return build_rpm(RpmPackage(files))
 
 
 def _tar_links(count: int, link_type: bytes) -> bytes:
@@ -116,18 +116,18 @@ _BUILDERS = {
     "tar-symlinks": lambda count: _tar_links(count, tarfile.SYMTYPE),
 }
 _FORMATS = {
-    "xar-stored": ArchiveFormat.XAR,
-    "xar-gzip": ArchiveFormat.XAR,
-    "iso": ArchiveFormat.ISO,
-    "rpm": ArchiveFormat.RPM,
+    "xar-stored": ArchiveFormat("xar"),
+    "xar-gzip": ArchiveFormat("xar"),
+    "iso": ArchiveFormat("iso"),
+    "rpm": ArchiveFormat("rpm"),
     "tar-hardlinks": ArchiveFormat.TAR_GZ,
     "tar-symlinks": ArchiveFormat.TAR_GZ,
 }
 _CASES = [
-    pytest.param("xar-stored"),
-    pytest.param("xar-gzip"),
+    pytest.param("xar-stored", marks=requires("archivey_package_formats")),
+    pytest.param("xar-gzip", marks=requires("archivey_package_formats")),
     pytest.param("iso", marks=requires("pycdlib")),
-    pytest.param("rpm"),
+    pytest.param("rpm", marks=requires("archivey_package_formats")),
     pytest.param("tar-hardlinks"),
     pytest.param("tar-symlinks"),
 ]
@@ -151,6 +151,7 @@ def _drain_all(reader: ArchiveReader) -> int:
     return total
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("case", _CASES)
 def test_reads_of_members_sharing_data_stop_at_the_archive_ratio(case: str) -> None:
     raw = _BUILDERS[case](_SHARERS)
@@ -161,6 +162,7 @@ def test_reads_of_members_sharing_data_stop_at_the_archive_ratio(case: str) -> N
         _drain_all(reader)
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("case", _PASS_CASES)
 def test_a_pass_over_members_sharing_data_stops_at_the_archive_ratio(
     case: str,
@@ -175,12 +177,11 @@ def test_a_pass_over_members_sharing_data_stops_at_the_archive_ratio(
                 stream.read()
 
 
-@pytest.mark.parametrize("case", ["xar-stored", "xar-gzip", "iso"])
+@requires_for("archivey_disk_images", "iso")
+@pytest.mark.parametrize("case", _PASS_CASES)
 def test_extracting_members_sharing_data_stops_at_the_archive_ratio(
     case: str, tmp_path: Path
 ) -> None:
-    if case == "iso":
-        pytest.importorskip("pycdlib")
     raw = _BUILDERS[case](_SHARERS)
     with (
         _open(case, raw, _TIGHT) as reader,
@@ -189,6 +190,7 @@ def test_extracting_members_sharing_data_stops_at_the_archive_ratio(
         reader.extract_all(tmp_path)
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("case", _CASES)
 def test_a_few_members_sharing_data_read_under_the_default_limits(case: str) -> None:
     """Sharing is how these formats store identical files and hard links, not damage:

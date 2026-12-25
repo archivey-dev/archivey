@@ -137,7 +137,6 @@ def _refusal_cases() -> dict[str, Callable[[], object]]:
 
     from archivey import ArchiveFormat, open_archive
     from archivey.internal import filters
-    from archivey.internal.backends import ar_reader, cpio_reader, rpm_reader
 
     esc = "\x1b[2K"
     raw = esc.encode()
@@ -151,16 +150,11 @@ def _refusal_cases() -> dict[str, Callable[[], object]]:
         "colon": lambda: filters._reject_unsafe_segments(
             f"a:{esc}", member_name="m", where="member name"
         ),
-        "ar": lambda: ar_reader._field(raw, 10, "size", 8),
-        "cpio": lambda: cpio_reader._number(raw, 16, "filesize", 0),
-        "rpm": lambda: rpm_reader._hex(raw, "filesize", 0),
         "lzip": lambda: _list(open_archive(io.BytesIO(raw), format=ArchiveFormat.LZIP)),
     }
 
 
-@pytest.mark.parametrize(
-    "case", ["bidi", "reserved", "colon", "ar", "cpio", "rpm", "lzip"]
-)
+@pytest.mark.parametrize("case", ["bidi", "reserved", "colon", "lzip"])
 def test_archive_text_in_a_refusal_is_escaped_once(case: str) -> None:
     """The archive's text in each of these messages is escaped once. The dots-only
     segment refusal is not here: its segment is only dots and spaces, so it has
@@ -170,16 +164,6 @@ def test_archive_text_in_a_refusal_is_escaped_once(case: str) -> None:
     message = info.value.message
     assert "\x1b" not in message
     assert "\\x1b" in message and "\\\\x1b" not in message, message
-
-
-def test_a_quote_in_a_header_field_does_not_hide_where_it_ends() -> None:
-    """``quoted()`` picks the delimiter, so a ``'`` in the field is not read as its
-    end, and a non-ASCII byte shows as its octet rather than as a letter."""
-    from archivey.internal.backends import ar_reader
-
-    with pytest.raises(ArchiveyError) as info:
-        ar_reader._field(b"1'x\xe9", 10, "size", 8)
-    assert '"1\'x\\xe9"' in info.value.message, info.value.message
 
 
 def test_raw_message_of_avoids_doubling_when_wrapping() -> None:

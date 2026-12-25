@@ -10,6 +10,7 @@ import io
 import lzma
 import struct
 import subprocess
+import types
 import zipfile
 import zlib
 from pathlib import Path
@@ -353,7 +354,8 @@ def _zip_lzma_body(props: bytes) -> bytes:
 
 
 def test_zip_lzma_lc_lp_over_four_is_unsupported() -> None:
-    """format-zip: an LZMA member liblzma cannot decode is unsupported, not corrupt,
+    """An LZMA member liblzma cannot decode is unsupported, not corrupt
+    (``dev-docs/formats/zip.md``, Compressed data),
     as for a 7z LZMA coder; the same shared check decides both."""
     data = _build_minimal_zip(
         b"lc8.txt", _zip_lzma_body(_LZMA_LC8_PROPS), _PAYLOAD, method=14
@@ -762,3 +764,20 @@ def test_zip_ppmd_member_without_an_end_mark_is_corrupt(
                 with ar.open(member) as stream:
                     while stream.read(chunk):
                         pass
+
+
+@pytest.mark.parametrize("method", [8, 12, 14, 93, 98])
+def test_every_members_params_have_its_method(method: int) -> None:
+    """Each branch that sets a method's own settings, and the ones with none."""
+    from archivey.internal.backends.zip.reader import ZipReader
+
+    reader = object.__new__(ZipReader)
+    bodies = {
+        14: b"\x09\x14\x05\x00" + bytes((0x5D,)) + (1 << 16).to_bytes(4, "little")
+    }
+    bodies[98] = ((8 - 1) | (1 << 4)).to_bytes(2, "little")
+    loc = types.SimpleNamespace(flags=0x2)
+    params = reader._member_codec_params(
+        loc, io.BytesIO(bodies.get(method, b"")), method=method, size=10, keyed=False
+    )
+    assert (params.method_id, params.method_flags) == (method, 0x2)

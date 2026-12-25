@@ -353,11 +353,11 @@ class FormatPolicy:
       changelog line. To add a format, build on it, which keeps every other setting::
 
           common = FormatPolicy.COMMON
-          dataclasses.replace(common, only=common.only | {S.LZ4})
+          dataclasses.replace(common, only=common.only | {S.LZIP})
 
-      For a plugin's format, add its provider to ``providers`` too. ``COMMON`` bounds
-      which code runs, not how long it runs: a 7z member's BCJ2 filter and ZipCrypto
-      still decode in Python.
+      For a format of a plugin or of one of archivey's packages, add its provider to
+      ``providers`` too. ``COMMON`` bounds which code runs, not how long it runs: a 7z
+      member's BCJ2 filter and ZipCrypto still decode in Python.
     """
 
     COMMON: ClassVar[FormatPolicy]
@@ -391,9 +391,9 @@ class FormatPolicy:
     format that compresses data inside itself without listing the method on its
     members (a ``.deb``'s ``data.tar.xz``, an RPM payload, SquashFS blocks, a
     makeself payload) is refused when it opens, with ``UnsupportedFeatureError``.
-    ``.Z`` and bzip3 have no method member, so only ``S.UNIX_COMPRESS`` and
-    ``S.BZIP3`` refuse them. ``STORED`` and ``UNKNOWN`` cannot be listed: the first
-    decodes nothing, and the second names no method. ``only`` takes no methods.
+    ``.Z`` and bzip3 have no method member, so only ``S("Z")`` and ``S("bz3")`` refuse
+    them. ``STORED`` and ``UNKNOWN`` cannot be listed: the first decodes nothing, and
+    the second names no method. ``only`` takes no methods.
 
     Use it to keep slow or rarely used decoders from running on files you did not
     make: ``{CompressionAlgorithm.SHRINK, CompressionAlgorithm.IMPLODE,
@@ -579,7 +579,8 @@ class FormatPolicy:
                     f"{_CALL} got packages in both only_libraries= and "
                     f"exclude_libraries=: {names}."
                 )
-        libraries_off = PolicyLibraries(libraries, only_libs)
+        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
+        libraries_off = PolicyLibraries(libraries, only_libs, held)
         _check_named_plugins(replace_parsed, only_parsed, libraries_off)
         object.__setattr__(self, "replace", replace_parsed)
         object.__setattr__(self, "exclude_libraries", libraries)
@@ -587,7 +588,6 @@ class FormatPolicy:
         object.__setattr__(self, "_libraries_off", libraries_off)
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
-        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
         object.__setattr__(self, "providers", held)
         listed = (
             *(only_parsed or ()),
@@ -612,13 +612,22 @@ class FormatPolicy:
         )
         return self.providers != {CORE_PROVIDER}
 
-    def _provider_refusal(self, name: ContainerFormat | StreamFormat) -> str | None:
+    def _provider_refusal(
+        self, name: ContainerFormat | StreamFormat | CompressionAlgorithm
+    ) -> str | None:
         """Why :attr:`providers` bars the code behind ``name``, or ``None``."""
-        if self.providers is None or not is_plugin_name(name):
+        if self.providers is None:
             return None
         from archivey.internal.registry import get_registry
 
-        provider = get_registry().provider_of(name)
+        if isinstance(name, CompressionAlgorithm):
+            provider = get_registry().method_package(name)
+            if provider is None:
+                return None
+        elif is_plugin_name(name):
+            provider = get_registry().provider_of(name)
+        else:
+            return None
         if provider is None:
             return (
                 f"providers= is set, and the plugin for {_entry_name(name)} was "
@@ -789,6 +798,12 @@ class FormatPolicy:
                 return (
                     f"ArchiveyConfig.formats does not allow {_entry_name(codec)}: "
                     f"exclude= lists {_entry_name(listed)}, which it decodes with"
+                )
+            barred = self._provider_refusal(codec)
+            if barred is not None:
+                return (
+                    f"ArchiveyConfig.formats does not allow {_entry_name(codec)}: "
+                    f"{barred}"
                 )
             return None
         method = self._listed_stream_method(codec)

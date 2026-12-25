@@ -75,6 +75,27 @@ What is read without a program, and with which options, is in
 | `archivey-cli` installs `archivey[recommended]` at its own version, fsspec with HTTP support, and what `[bzip3]` and `[seekable]` bring where they have a wheel. It has the commands `archivey` and `archivey-cli`, and no code | `uvx archivey` cannot name a default extra, and `uvx` runs the command that is called like the package |
 | `fsspec.filesystem("archivey", …)` works without importing archivey first. Without fsspec, `import archivey.fsspec` raises Python's own `ModuleNotFoundError` | fsspec finds protocols by entry point. A `PackageNotInstalledError` would name an extra, and there is none |
 
+**Formats in packages of archivey's own**
+
+[`plugin-packages.md`](plugin-packages.md) has how archivey finds them. There are five:
+
+| Package | What it reads |
+| --- | --- |
+| `archivey-package-formats` | RPM, Debian packages, ar, CPIO, XAR, macOS installer packages, pbzx, CAB, makeself |
+| `archivey-disk-images` | ISO 9660, UDF and raw CD images, SquashFS |
+| `archivey-dmg` | Apple disk images |
+| `archivey-legacy-formats` | LHA, ARJ, `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode methods |
+| `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, LZO, bzip3, Snappy |
+
+| Guarantee | Why |
+| --- | --- |
+| A format that such a package reads needs only the package installed: nothing to import or register. Without it, opening a file of the format raises `PackageNotInstalledError` with the command that installs it. So does a 7z or ZIP member or a SquashFS block whose method a missing package decodes | archivey still recognises the file, so it can say what is missing |
+| When the format needs a library too, one command installs both: `pip install archivey-compressors lz4` | The library is in archivey's extras and is no dependency of the package, so `pip install archivey-compressors` alone would not be enough |
+| Such a package has archivey's version and is published with it. It needs that minor of archivey (`~=`) and no other package | A user never has to find out which versions go together |
+| `[recommended]` and `[free-threaded]` bring it, and so do `[all]` and `archivey-cli`. No extra is named after a package | It is installed alone by its own name |
+| `[bzip3]` brings `archivey-compressors` with the library | An extra has to make its format open |
+| The constants that a moved format had (`ArchiveFormat.RPM`, `StreamFormat.LZ4`) work for one minor release after the move, with a `DeprecationWarning` that names the package | [DR-12a](../design-rules.md) |
+
 **What can be imported**
 
 | Guarantee | Why |
@@ -97,7 +118,8 @@ functions, so a program that uses them gets the same names and the same selectio
   `[recommended-lite]`) do not come back as aliases: they were called after formats and
   held shared methods, so the install advice named the wrong thing. `[bzip3]` is the one
   extra for a format, for the reason in the table above.
-- **An extra lists only what `src/` imports at run time.** What only tests, fixtures or
+- **An extra lists only archivey's own format packages and what `src/` imports at run
+  time.** What only tests, fixtures or
   fuzzing use is in a dependency group: `dev` (`py7zr`, `rarfile`, `pycdlib`,
   `ncompress` and others), `docs` or `fuzz` (`atheris`). A test compares the extras with
   the imports, and has a short list for a package that is added ahead of its code.
@@ -131,6 +153,14 @@ error for `"bzip3"` says so.
 
 ## 3. How the source is laid out
 
+- A format package under `packages/` uses only archivey's public names, as any plugin
+  has to, so the plugin interface is tried by real formats. archivey keeps the format's
+  name, extensions and signatures, equal to the package's manifest, and names the format
+  nowhere else, except in its old constants. In 0.7 the packages of archivey's own may
+  also use three private modules (`archivey.internal.salvage`, `archivey.internal.sfx`
+  and `archivey.internal.watched_take`), only the names that `tests/public_names.py`
+  lists. archivey keeps those working for the oldest 0.7 release of each package, and a
+  test runs that release. In 0.8 they use public names only.
 - A public class is defined in a public module. A function may live under `internal/`,
   and then its `__module__` is set to the module that exports it.
 - The root exports what most callers need. Everything else is only in its submodule,
@@ -146,8 +176,9 @@ error for `"bzip3"` says so.
 
 ## 4. What is uploaded
 
-The build backend is hatchling. A tag builds `archivey` and `archivey-cli` together, and
-the job stops before the upload when a version differs from the tag.
+The build backend is hatchling. A tag builds `archivey`, `archivey-cli` and the format
+packages together, and the job stops before the upload when a version differs from the
+tag.
 
 The source packages hold only what a build needs. Tests are left out: many of them read
 files that exist only in a git checkout, so they would fail from an unpacked source
@@ -164,6 +195,6 @@ rapidgzip on free-threaded Python 3.14 for Windows, which has no wheel.
 `check_free_threaded_gil.py`, `test_package_not_installed.py`,
 `test_exclude_libraries.py`, `test_only_libraries.py`, `test_crypto_boundary.py`,
 `test_cli_uses_public_api.py`, `test_cli_companion_package.py`,
-`test_sdist_contents.py`, `test_public_api.py`, `test_api_surface.py`,
+`test_format_packages.py`, `test_sdist_contents.py`, `test_public_api.py`, `test_api_surface.py`,
 `test_paths_match_glob.py`, `test_fsspec_filesystem.py`, `test_rar_winrar_fallback.py`,
 `test_rar_unar.py` and `test_rar_no_decompressor.py`.

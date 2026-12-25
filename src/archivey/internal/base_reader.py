@@ -92,6 +92,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
+    TypeAlias,
     TypeVar,
     assert_never,
     cast,
@@ -579,9 +580,9 @@ class SolidRun(NamedTuple):
     ``key`` names the run (a 7z folder, a solid RAR archive). ``offset`` is the member's
     first byte in the run's decoded output, ``size`` its length. ``start`` is where this
     open's decode begins: 0, the run's start, unless the backend goes on from where an
-    earlier open left its decoder. ``reports_stop``: the backend calls
-    :meth:`BaseArchiveReader._solid_open_stopped` when the open's stream closes, with
-    how far it decoded.
+    earlier open left its decoder, or starts at a restart point. ``reports_stop``: the
+    backend calls :meth:`BaseArchiveReader._solid_open_stopped` when the open's stream
+    closes, with how far it decoded.
     """
 
     key: Hashable
@@ -591,22 +592,16 @@ class SolidRun(NamedTuple):
     reports_stop: bool = False
 
 
-class _SolidDecoded:
-    """What opens have decoded of one solid run: up to ``end``, and of that the ranges
-    they decoded only to skip. Those are kept apart, sorted and disjoint: a member
-    between two of them was read, not skipped."""
+class _Ranges:
+    """A set of offsets, as sorted and disjoint ranges."""
 
-    __slots__ = ("_starts", "_stops", "end")
+    __slots__ = ("_starts", "_stops")
 
     def __init__(self) -> None:
-        self.end = 0
         self._starts: list[int] = []
         self._stops: list[int] = []
 
-    def add(self, run: SolidRun) -> None:
-        """Record an open that has decoded ``run``."""
-        self.end = max(self.end, run.offset + run.size)
-        start, stop = run.start, run.offset
+    def add(self, start: int, stop: int) -> None:
         if start >= stop:
             return
         # The ranges that touch the new one, which joins them.
@@ -618,35 +613,57 @@ class _SolidDecoded:
         self._starts[first:last] = [start]
         self._stops[first:last] = [stop]
 
-    def _skipped(self, start: int, stop: int) -> Iterator[tuple[int, int]]:
-        """The skipped ranges inside ``start`` to ``stop``, in order."""
+    def _inside(self, start: int, stop: int) -> Iterator[tuple[int, int]]:
+        """The ranges cut to ``start`` to ``stop``, in order."""
         for i in range(bisect_right(self._stops, start), len(self._starts)):
             if self._starts[i] >= stop:
                 return
             yield max(start, self._starts[i]), min(stop, self._stops[i])
 
+    def count(
+        self, start: int, stop: int, others: Iterable[tuple[int, int]] = ()
+    ) -> int:
+        """How many offsets in ``start`` to ``stop`` are in the set or in ``others``."""
+        ranges = list(self._inside(start, stop))
+        ranges += [(max(start, low), min(stop, high)) for low, high in others]
+        total, at = 0, start
+        for low, high in sorted(ranges):
+            total += max(0, high - max(low, at))
+            at = max(at, high)
+        return total
+
+
+class _SolidDecoded:
+    """What opens have decoded of one solid run, and of that what they decoded only to
+    skip. An open can start past bytes no open has decoded (a restart point in a 7z
+    folder), so both are ranges."""
+
+    __slots__ = ("decoded", "skipped")
+
+    def __init__(self) -> None:
+        self.decoded = _Ranges()
+        self.skipped = _Ranges()
+
+    def add(self, run: SolidRun) -> None:
+        """Record an open that has decoded ``run``."""
+        self.decoded.add(run.start, run.offset + run.size)
+        self.skipped.add(run.start, run.offset)
+
     def bytes_again(
         self,
         run: SolidRun,
         others: Iterable[SolidRun] = (),
-        claims: Iterable[int] = (),
+        claims: Iterable[tuple[int, int]] = (),
     ) -> int:
         """How many of the bytes ``run`` would decode were decoded before, counting
-        ``others`` as decoded too, and the run through each of ``claims``. The member's
-        own count only where they were skipped: a read of the same member again pays
-        for them in an archive that is not solid too."""
+        ``others`` and the ranges ``claims`` as decoded too. The member's own count only
+        where they were skipped: a read of the same member again pays for them in an
+        archive that is not solid too."""
         others = tuple(others)
-        stop = run.offset + run.size
-        end = max(self.end, *claims, *(o.offset + o.size for o in others), 0)
-        skipped = list(self._skipped(run.offset, stop))
-        skipped += [
-            (max(run.offset, other.start), min(stop, other.offset)) for other in others
-        ]
-        own, at = 0, run.offset
-        for low, high in sorted(skipped):
-            own += max(0, high - max(low, at))
-            at = max(at, high)
-        return max(0, min(run.offset, end) - run.start) + own
+        decoded = [(other.start, other.offset + other.size) for other in others]
+        prefix = self.decoded.count(run.start, run.offset, [*decoded, *claims])
+        skipped = [(other.start, other.offset) for other in others]
+        return prefix + self.skipped.count(run.offset, run.offset + run.size, skipped)
 
 
 @dataclass(frozen=True)
@@ -792,6 +809,10 @@ def open_at_script_payload(
         left -= len(chunk)
 
 
+RefinementCheck: TypeAlias = Callable[[Callable[[int], bytes], str | None], bool]
+"""``check(peek, name)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`."""
+
+
 class ReadBackend(ABC):
     """Stateless factory for creating ArchiveReader instances.
 
@@ -875,10 +896,10 @@ class ReadBackend(ABC):
     # ``peek(end)`` returns the source's first ``end`` bytes, within detection's read
     # ceiling; on a forward-only one it may return only what detection already holds
     # (the near window), so detection never waits on a pipe for it. The check keeps
-    # its own read small and bounded, as it runs on every hit of that magic.
-    MAGIC_REFINEMENTS: tuple[
-        tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]], ...
-    ] = ()
+    # its own read small and bounded, as it runs on every hit of that magic. ``None`` in
+    # its place is a check whose package is missing: detection then goes by the name's
+    # extension alone, as it does under a policy that bars the package.
+    MAGIC_REFINEMENTS: tuple[tuple[ArchiveFormat, RefinementCheck | None], ...] = ()
     # False when the backend exists so detection can name the format, and open
     # refuses it. Availability is NONE with nothing to install.
     READ_IMPLEMENTED: bool = True
@@ -925,6 +946,10 @@ class ReadBackend(ABC):
     # The distribution that has the reader, when this class only stands in for it: the
     # format is recognised and not read (``format_table.HINTED_FORMATS``).
     READS_FOR: str | None = None
+    # Whether ``CONTENT_PROBES`` is archivey's own check of a format that a package
+    # reads (``hint_checks``). It then runs on every install and under every provider
+    # policy.
+    CORE_PROBES: ClassVar[bool] = False
     # The installed package whose manifest the backend comes from, or None.
     PROVIDER: ClassVar[str | None] = None
 
@@ -1059,10 +1084,6 @@ class ProviderAwareRLock:
         if not self._depth:
             self._owner = None
         self._lock.release()
-
-    def is_owned(self) -> bool:
-        """Whether the calling thread holds the lock."""
-        return self._owner == threading.get_ident()
 
 
 def _member_decodes(member: ArchiveMember) -> bool:
@@ -1513,10 +1534,10 @@ class BaseArchiveReader(ArchiveReader):
         # ``_note_solid_open`` adds it, ``_settle_solid_open`` moves it into
         # ``_solid_decoded`` once the open succeeded, or drops it when it failed.
         self._solid_inflight: dict[Hashable, list[SolidRun]] = {}
-        # Per run, where the member of each stream still open ends, for a backend that
-        # reports where a stream stopped (``SolidRun.reports_stop``): it may read that
-        # far, so another open counts it as decoded until ``_solid_open_stopped``.
-        self._solid_claims: dict[Hashable, list[int]] = {}
+        # Per run, the bytes of each stream's member while it is open, for a backend
+        # that reports where a stream stopped (``SolidRun.reports_stop``): it may read
+        # that far, so another open counts it as decoded until ``_solid_open_stopped``.
+        self._solid_claims: dict[Hashable, list[tuple[int, int]]] = {}
         self._solid_redecode_reported = False
         self._solid_decoded_lock = threading.Lock()
 
@@ -2062,7 +2083,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
-        method in ``member``'s compression chain.
+        method in ``member``'s compression chain, or bars the package that decodes it.
 
         Every path that hands out or reads a member's data calls it before the
         member's decoder runs: :meth:`_open_member_handle`, :meth:`_lazy_member_stream`,
@@ -2073,17 +2094,26 @@ class BaseArchiveReader(ArchiveReader):
         with that member as its ``link_target_member``) is checked by the member
         whose data is decoded.
         """
-        if not self._config.formats.exclude:
+        formats = self._config.formats
+        if not formats.exclude and formats.providers is None:
             return
         decoded = member
         if member.type is MemberType.FILE and member.link_target_member is not None:
             decoded = member.link_target_member
-        excluded = self._config.formats._excluded_methods(
-            member.compression + decoded.compression
-            if decoded is not member
-            else member.compression
-        )
+        chain = member.compression
+        if decoded is not member:
+            chain += decoded.compression
+        excluded = formats._excluded_methods(chain)
         if not excluded:
+            for method in chain:
+                barred = formats._codec_refusal(method.algo)
+                if barred is not None:
+                    raise UnsupportedFeatureError(
+                        f"{quoted(member.name)}: {barred}.",
+                        source_format=self._format,
+                        archive_name=self._archive_name,
+                        member_name=member.name,
+                    )
             return
         subject = (
             f"{quoted(member.name)} is"
@@ -5968,8 +5998,9 @@ class BaseArchiveReader(ArchiveReader):
         a member of its own, or a backend that keeps one decoder position across opens
         (compressed TAR, whose backward seeks ``STREAM_REWIND_REDECOMPRESSES``
         reports). A backend whose open decodes the member's solid run (7z folders,
-        solid RAR) returns that run. Must not raise or decode: it reads the member's
-        listed position, and where a kept decoder stands.
+        solid RAR) returns that run. Must not decode: it reads the member's listed
+        position, where a kept decoder stands, and at most the headers that show a
+        restart point, whose read raises what the open's own reads would.
         """
         del member
         return None
@@ -5995,8 +6026,8 @@ class BaseArchiveReader(ArchiveReader):
             if decoded:
                 if run.reports_stop:
                     # The member's own bytes are not decoded yet, and may never be.
-                    end = run.offset + run.size
-                    self._solid_claims.setdefault(run.key, []).append(end)
+                    claim = (run.offset, run.offset + run.size)
+                    self._solid_claims.setdefault(run.key, []).append(claim)
                     run = run._replace(size=0)
                 self._solid_decoded.setdefault(run.key, _SolidDecoded()).add(run)
 
@@ -6007,29 +6038,30 @@ class BaseArchiveReader(ArchiveReader):
             runs = self._solid_inflight.get(key, ())
             return {run.start for run in runs if run.offset == offset}
 
-    def _solid_open_stopped(self, key: Hashable, end: int, position: int) -> None:
-        """A stream of the member that ends at ``end`` in the run ``key`` closed, with
-        the run decoded through ``position``.
+    def _solid_open_stopped(
+        self, key: Hashable, offset: int, end: int, position: int
+    ) -> None:
+        """A stream of the member at ``offset`` to ``end`` in the run ``key`` closed,
+        with the member decoded through ``position``.
 
         Does nothing for a stream whose open was not settled as decoded: it failed, or
         nothing judged it.
         """
         with self._solid_decoded_lock:
             claims = self._solid_claims.get(key)
-            if claims is None or end not in claims:
+            if claims is None or (offset, end) not in claims:
                 return
-            claims.remove(end)
+            claims.remove((offset, end))
             if not claims:
                 del self._solid_claims[key]
-            known = self._solid_decoded[key]
-            known.end = max(known.end, position)
+            self._solid_decoded[key].decoded.add(offset, position)
 
     def _note_solid_open(self, member: ArchiveMember, run: SolidRun) -> None:
         """Report when an ``open()`` decodes again what an earlier open decoded.
 
         ``run`` is ``member``'s :meth:`_solid_run`. The open decodes the run from
-        ``run.start`` through ``run.offset + run.size``. Per run the reader keeps how
-        far opens have decoded and what they skipped (:class:`_SolidDecoded`). This open
+        ``run.start`` through ``run.offset + run.size``. Per run the reader keeps what
+        opens have decoded and what they skipped (:class:`_SolidDecoded`). This open
         decodes again the part of its skipped prefix that an earlier open decoded, plus
         the part of its own member an earlier open decoded and skipped. A
         member's own bytes do not count when the same member is read again, since a

@@ -31,7 +31,7 @@ for arg in "$@"; do
   esac
 done
 
-PATHS=(src/ tests/ scripts/ benchmarks/)
+PATHS=(src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/ packages/archivey-compressors/ packages/archivey-dmg/)
 FAILED=()
 
 # The gates below run with `--no-sync`, which assumes this tree already has an

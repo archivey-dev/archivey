@@ -20,7 +20,8 @@ how archivey makes sure that only the package's own code runs. To write a packag
 | `archivey.formats.list_providers()` and `archivey --version -v` list every package found, with what was refused and why | Otherwise "it does not work" has no answer |
 | A format of a package that cannot be used is still known by name, and opening it raises `PackageNotInstalledError` with the reason | "No such format" would send the user the wrong way |
 | `ARCHIVEY_PLUGIN_AUTOLOAD=0` or `disable_autoload()` turns the search off for the process, and `load_provider()` then loads one by name | A program can name what it accepts |
-| **A format that moves from archivey to a package of its own is still recognised without it.** The open names the package to install, and only that package can fill the place, unless the caller passes a `replace=` reader | The file is the same thing on every install. It is never read as something else, and no other package can pose as it |
+| **A format or a compressed file type that moves from archivey to a package of its own is still recognised without it.** The open names the package to install, and only that package can fill the place, unless the caller passes a `replace=` reader for a format the table marks as replaceable | The file is the same thing on every install. It is never read as something else, and no other package can pose as it |
+| An archive whose members use a compression method that a package decodes opens and lists on every install, with none of the package's code run. Reading such a member names the package to install, or `providers=` when the policy leaves the package out | Only the members that need the package are out of reach without it |
 
 ## 1. The format table
 
@@ -38,8 +39,8 @@ leaves nothing behind, so the next one starts again. Threads that ask at the sam
 all see the whole table.
 
 A probe whose module does not import counts as "no", with a warning in the log. A
-refinement check or a stub check that does not import raises, because without it a file
-could be taken for another format.
+refinement check or a stub check of core's own that does not import raises, because
+without it a file could be taken for another format.
 
 Detection asks core's signatures first, and then those of each package in turn. A longer
 signature goes first only among those of the same owner.
@@ -47,10 +48,22 @@ signature goes first only among those of the same owner.
 ## 2. The hint table
 
 `HINTED_FORMATS` keeps the entry of each format that left core, with the name of the
-package in place of its code. It is empty until the first format moves. Detection uses
-the signatures and extensions in it under every policy, whether or not the package is
-there. So a file does not change its format with what is installed, also inside a
-compression stream: such a TAR-like format in gzip is never reported as a plain `.gz`.
+package in place of its code. A row of `CORE_CODECS` with a `package` does the same for
+a codec: a compressed file type, alone or around a TAR, or a method that only containers
+use. Detection uses the signatures and extensions in both under every policy, whether or
+not the package is there. So a file does not change its format with what is installed,
+also inside a compression stream: such a TAR-like format in gzip is never reported as a
+plain `.gz`.
+
+The table may say that a format refines another of the same package, as a macOS `.pkg`
+refines XAR. The check is the package's code. Where it cannot run, a name with the
+narrower format's extension decides, and any other file is the wider format. Both opens
+name the same package.
+
+A format whose signature is too weak keeps a probe of core's own
+(`internal/hint_checks.py`), today for the header of a binary CPIO. It runs where any
+probe runs and under every policy, installed package or not, and the package names no
+probe itself. It is arithmetic on the bytes detection already holds.
 
 At the open the policy is checked first, then the package. The error tells these apart:
 not installed, wrong version, refused, not loaded (it names `load_provider()` and no
@@ -58,19 +71,31 @@ install command), or installed without this format.
 
 What the package's manifest has beyond the table (a signature, an extension) is left out
 and reported. `register_format()` with a name in the table is refused. With only the
-same signature it is accepted, and is asked after the table.
+same signature it is accepted, and is asked after the table. A `[[method]]` that the
+table does not keep for the distribution is refused, and the package's formats and
+codecs are kept.
 
 With a `replace=` reader for such a format, `format_info.provider` stays the package's
 name, and `providers=` has to list it.
 
 ## 3. Reading a manifest
 
+A manifest has tables for formats (`[[format]]`), compressed file types (`[[codec]]`)
+and methods that only archives use (`[[method]]`). The rules on this page for a format
+hold for a codec too, whose name is a `StreamFormat`. `list_providers()` lists a codec
+among the formats, as its `RAW_STREAM` file, and the methods apart.
+
 An entry point in the group `archivey.plugins` names one top-level package. Its
 `archivey-manifest.toml` is read as a file of the distribution that has the entry point.
 `api` is checked first: same major version, and a minor version no higher than
-archivey's. For any other version only the names of the formats are read. In an accepted
-one an unknown key is an error, so that a typo is not lost. Every path to code in it
-(`handler`, `probe`) has to begin with the manifest's own package.
+archivey's. For any other version only the names of the formats, codecs and methods are
+read. In an accepted one an unknown key is an error, so that a typo is not lost. Every
+path to code in it (`handler`, `probe`) has to begin with the manifest's own package.
+
+For a file that a package's codec compresses, detection already runs the codec, when the
+policy allows it: it reads the start of the data, which may be a TAR. When the codec
+needs a library that is missing or turned off, nothing of the package runs, and the open
+names the library.
 
 | Outcome | When |
 | --- | --- |
@@ -78,6 +103,12 @@ one an unknown key is an error, so that a typo is not lost. Every path to code i
 | Refused | Two packages have the same top-level name; the metadata does not say which files are the package's (an editable install through an import hook); the package has the name of archivey or of a standard library module; or it has more than one entry point, or one that names no top-level package |
 | Unreadable | No manifest, not TOML, over 1 MiB, a value of the wrong kind |
 | Incompatible | It asks for another version. Both versions are reported |
+
+A format may refine only an earlier one of the same manifest (`refines`). A check that
+raises counts as "no", with a warning in the log, and the file stays the wider format.
+`salvage`, which says that the reader searches past damage, is accepted only for a
+format of the hint table: the search has no public names, so another package cannot do
+it, and its format is refused.
 
 The manifest may say more than the handler and never less. A handler with an attribute
 that its manifest leaves out is refused at the open, because the policy was applied to
@@ -100,8 +131,13 @@ otherwise the open is refused. One case is left: an import hook that is added *d
 the import, by the module itself or by another thread. Its file is refused after it ran.
 A package that does this could run the code itself, so nothing is lost.
 
+A codec's `native` may name a module of its own package. The decoder child then gets
+that module's listed file, which may be inside a zip file on `sys.path`, and runs it
+without importing the package. A module that the distribution does not list is refused
+before any decode. A `native` that names a library's module is imported by name.
+
 ## 5. Where the tests are
 
 `test_format_table.py`, `test_registry.py`, `test_plugin_manifest.py`,
-`test_plugin_discovery.py`, `test_plugin_autoload.py`, `test_hinted_formats.py` and
-`test_open_names.py`.
+`test_packaged_codecs.py`, `test_plugin_discovery.py`, `test_plugin_autoload.py`,
+`test_hinted_formats.py` and `test_open_names.py`.
