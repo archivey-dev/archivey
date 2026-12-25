@@ -12,9 +12,9 @@ members](../guide/04-readers-and-members.md) pages walk through the code, and us
 Neighbouring pages, each with its own Guarantees: [passwords](passwords.md),
 [volumes](volumes.md), [limits](limits.md), [archives inside
 archives](nested-archives.md), [salvage mode](salvage.md) and
-[verification](verification.md), and [`access-modes.md`](access-modes.md) (one pass or any
-order), `concurrency.md` (threads, passes, closing), `member-model.md` (what a member's
-fields mean) and `member-streams.md` (what a stream's `read()` promises).
+[verification](verification.md), and [`access-modes.md`](access-modes.md) (one pass or
+any order), `concurrency.md` (threads, passes, closing), `member-model.md` (what a
+member's fields mean) and `member-streams.md` (what a stream's `read()` promises).
 
 ## Guarantees
 

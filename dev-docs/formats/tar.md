@@ -21,7 +21,7 @@ keep the status; this page states the behaviour and links the row.
 | Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
 | Encryption | None in the format. A password is accepted in every form and never consulted; a concrete one emits `PASSWORD_ARGUMENT_UNUSED` |
 | Refuses | Random access on a non-seekable source · a start offset, so no prefixed or self-extracting tar · writing. Device, FIFO and socket members list as `OTHER` and are blocked at extraction by the shared filter |
-| Contract | Cost, the end of the archive, damage and sparse files: [Guarantees](#guarantees) below. Member metadata, names, header encodings and salvage mode: the [`format-tar`](../../openspec/specs/format-tar/spec.md) spec |
+| Contract | [Guarantees](#guarantees) below. TAR has no OpenSpec spec of its own |
 
 **Four things a reader might expect and will not find.** `ArchiveInfo.member_count` is
 always `None`, because nothing short of the walk knows it (§1). Listing a `.tar.gz`
@@ -34,18 +34,19 @@ flipped byte in a member comes back as a wrong byte with no error (§4). And a p
 ## Guarantees
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
-keeping. The contract is these rows, and the numbered rules they link to by name: [End
-rules](#end-rules), [Damaged header rules](#damaged-header-rules) and [Sparse
-rules](#sparse-rules). The table does not cover member metadata, names, header encodings
-and salvage mode, whose contract is the
-[`format-tar`](../../openspec/specs/format-tar/spec.md) spec. Rows also promised in the
+keeping. The contract is these rows, and the rules they link to by name: [Number
+rules](#number-rules), [Member type rules](#member-type-rules), [Declared size
+rules](#declared-size-rules), [PAX rules](#pax-rules), [Name rules](#name-rules),
+[Ambiguous header shapes](#ambiguous-header-shapes), [End rules](#end-rules), [Damaged
+header rules](#damaged-header-rules), [Salvage rules](#salvage-rules) and [Sparse
+rules](#sparse-rules). Rows also promised in the
 public docs (`docs/formats.md`, TAR; the `DiagnosticCode` reference) change only
 together with them. Anything else on this page describes how the reader behaves today
 and may change. Behaviour every reader shares (how a listing that ends in an error
 delivers its members, listing limits, path safety, `OnError`, which member a hard link
 names and how it is extracted, concurrent reads) is not repeated here. "Both modes"
 means random access and a streaming pass, from a file or a pipe. The rows describe the
-default listing: salvage mode goes on past damage that ends it.
+default listing, except the one on salvage mode.
 
 **Cost and access**
 
@@ -55,6 +56,23 @@ default listing: salvage mode goes on past damage that ends it.
 | `stream_members()` and `extract_all()`, called before the archive was listed, decode a compressed tar once. Opening members one by one can decode earlier bytes again | A listing before the pass would decode it twice |
 | `extract_all()` writes every hard link in that one pass. Only a selection that takes a link and leaves out its source costs a second one, however many such links there are | The source always comes before the link, so nothing has to be planned. A compressed tar is then decoded twice at most |
 | On a compressed tar, `MemberStreams.CONCURRENT` gains no speed | There is one decompressor, so there is nothing to run in parallel |
+
+**Members**
+
+| Guarantee | Why |
+| --- | --- |
+| Headers in the v7, POSIX ustar and old GNU forms read, with GNU long names, PAX records, and numbers in octal or base 256 ([Number rules](#number-rules)). The same archive gives the same members and bytes on every supported Python version | These are what `tar` programs write. The standard library's `tarfile` answers differently between Python releases (§6) |
+| A PAX record wins over a GNU long name, and that over the header's field. PAX records combine as GNU tar combines them ([PAX rules](#pax-rules)) | The later layers exist because the field is too small. A name or a size taken from another record than GNU tar takes would show another archive (DR-6) |
+| The typeflag decides a member's type, and for a few of them the final name or the size does ([Member type rules](#member-type-rules)) | GNU tar and 7-Zip read them so (DR-25) |
+| A folder or a link whose header declares a size is reported, and `STRICT` refuses the report. What follows the header decides whether there is data. Nothing is reported only when the walk has read everything that the size could hide ([Declared size rules](#declared-size-rules)) | Two readers can make two archives of such a header, or lose the members after it (DR-3) |
+| A header shape that no known writer makes, and that other readers read differently, is read as GNU tar reads it and reported with `MEMBER_HEADER_AMBIGUOUS`, which `STRICT` refuses ([Ambiguous header shapes](#ambiguous-header-shapes)) | It can hide a member from a scanner that uses another reader (DR-3) |
+| Names, link names and owner names read as UTF-8 when their bytes are UTF-8, whatever the machine's locale is ([Name rules](#name-rules)). `raw_name` is the stored bytes of whatever supplied the name, and is never `None` | An old TAR header does not say which encoding it uses. A listing must not depend on the machine (DR-5) |
+| `modified` is the PAX `mtime` with its fraction, else the header's, in UTC. `accessed`, `ctime` and `created` come only from the PAX records `atime`, `ctime` and `LIBARCHIVE.creationtime`, and are `None` without them. `ctime` never fills `created` | The header has one time. `ctime` is when the file's metadata changed, not when the file was made |
+| A header `mtime` of only NULs and blanks gives `modified=None` with no report. A time that is no number, or that `datetime` cannot hold, gives `None` and `MEMBER_TIMESTAMP_INVALID`. A PAX time is a number only as GNU tar reads one: digits, a sign `-` before them, a fraction after them | The first records no time, and 1970 would be a guess (DR-1). The second had one |
+| `mode` is the header's lower 12 bits. `uid`, `gid`, `uname` and `gname` come from the PAX record, else the header. A PAX `uid` or `gid` that is no number or is over 2³² - 1 is ignored, and the header's is kept | The higher bits repeat the type. GNU tar keeps the header's id too |
+| A hard link's target is normalized as a member name: `./b` lists as `b`, and `./` alone as `.`. A final `/` stays. A symlink's target stays as stored | The first names a member, which lists as `b`. The second is text for the file system |
+| `extra["tar.type"]` is the stored typeflag byte. `extra["tar.pax_headers"]` holds the PAX records in force for the member, the global ones included. Changing it raises `TypeError`; `json.dumps` takes it, and a copy or a pickle gives a plain `dict` | Callers read keywords that archivey does not. Members share one copy, since a copy for each cost the global records again for every 512-byte header |
+| The headers in front of one member can be a chain of any length. Each is counted against `ListingLimits.max_metadata_bytes` at its declared size before it is read | A few bytes of header can declare gigabytes (DR-9) |
 
 **The end of the archive and damage**
 
@@ -68,6 +86,7 @@ default listing: salvage mode goes on past damage that ends it.
 | The first non-zero byte after the trailer, up to 1 MiB past it (4 MiB inside a compressor that can carry a checksum), is reported as `ARCHIVE_TRAILING_DATA`, and nothing after it is listed. Zeros there are silent. `STRICT` refuses the archive | Zeros are the padding every `tar` writes. Other bytes can be a second archive, which the caller should know about (DR-3; §6). The limit keeps the check from decoding a tail of any size (DR-9) |
 | When the bytes after the trailer are zeros, or there are none, a failed checksum of the compressed stream is never passed over in silence: the reader raises `CorruptionError`, or reports `DIGEST_UNVERIFIABLE` when it cannot tell whether the check passed ([End rules](#end-rules) 4 to 6) | On a compressed tar it is the only check over the members' data, and it can come after the last member is read |
 | A header that fails only its checksum is followed when the block that its size points at confirms it. The member lists, each read of it reports `MEMBER_HEADER_DAMAGED`, the members after it list, and the pass ends in `CorruptionError` ([Damaged header rules](#damaged-header-rules)) | One changed byte in a name should not cost every later member (DR-2). The report says that the header's other fields can be wrong too |
+| In salvage mode, a walk that meets damage looks for the next header and goes on there. What it finds is marked, what it passed over is reported, and the pass still ends in the error ([Salvage rules](#salvage-rules)) | The caller asked for what is left, and must be able to tell it from a whole listing (DR-1, DR-2) |
 
 **Sparse files**
 
@@ -345,20 +364,174 @@ numbered rule is a promise.
    a pipe, save the archive to a file; from a file opened with `streaming=True`, open it
    without `streaming=True`.
 
+#### Salvage rules
+
+These rules are part of the guarantee about salvage mode: each numbered rule is a
+promise. What salvage mode does in every format is in
+[`salvage.md`](../topics/salvage.md).
+
+1. The search starts where the default walk ends on damage: at a header that fails its
+   checksum and is not followed, a block that is not a header, or a chain that is not
+   confirmed. It goes forward in steps of 512 bytes, counted from the start of the
+   archive. A clean end starts no search: the end marker, then zeros or nothing.
+2. A block is taken as a header when its checksum passes and it has the `ustar` magic,
+   POSIX or old GNU. One with no magic is taken when it can be a v7 header: its checksum
+   is octal text between 0o400 and 0o377000, and its `mode`, `uid`, `gid`, `size` and
+   `mtime` are octal numbers.
+3. A header that is found is read as any other, with the extended headers in front of
+   it. Its member lists with `MEMBER_FOUND_BY_SCAN`.
+4. It is confirmed when the block after its data is again a header by rule 2, or the
+   clean end. The normal walk then goes on from it, and later damage starts a new
+   search. Otherwise the member lists with `confirmed=False`, and the search goes on at
+   the block after its header.
+5. A name that fills its field, with no long name in front of it, can be cut. The report
+   then has `"name"` in `unchecked`.
+6. Each range with no header in it is reported once, with `ARCHIVE_REGION_SKIPPED`.
+7. A compressed tar is searched in its decoded bytes. Where the compressed stream itself
+   is damaged, the walk goes on in the next part of it that decodes, for the compressors
+   that salvage mode can restart (bzip2 and xz; [`single-file.md`](single-file.md)
+   §2.2). For any other compressor the walk ends there.
+8. When the stream shows how many bytes were lost, the walk goes on at the place where
+   it expects the next header, and searches by rule 2 when there is none. The member's
+   report then has `method="stream_segment"`, or `"header_search"` after a search.
+9. When it does not, a header can start at any byte. Every byte is tried, and only a
+   header with the `ustar` magic is taken; from there the walk goes in steps of 512
+   bytes again. The report has `decoded_offset_known=False`.
+10. A PAX `x` header or a GNU long name that such a gap separates from its member is
+    dropped, and the member lists by its own header.
+
+#### Number rules
+
+These rules are part of the guarantee about the header forms: each numbered rule is a
+promise.
+
+1. An octal field is read as GNU tar 1.35 reads it: one leading NUL and leading blanks
+   are skipped, then come digits up to the first NUL or blank. The bytes after that are
+   not read. A field with no digits is 0, `mtime` aside. The checksum field is read in
+   the same way.
+2. A field whose first byte is `0x80` or `0xFF` is a base-256 number.
+3. The checksum may be the unsigned sum or the signed one.
+4. The `prefix` field is joined to the name only under the ustar magic. A GNU
+   incremental archive has a time in its place, and its names come out without it.
+5. `devmajor` and `devminor` are read only for a character or block device in a ustar or
+   GNU header. When one is no number, the device lists without them and
+   `MEMBER_HEADER_RECORD_SKIPPED` is reported. A v7 header has no `uname` and `gname`.
+6. A PAX `size`, `GNU.sparse.size` or `GNU.sparse.realsize` of more than 20 digits,
+   leading zeros aside, and a number of more than 20 digits in a PAX 1.0 sparse map,
+   raise `CorruptionError`. A PAX `uid` or `gid` that long is ignored.
+
+#### Member type rules
+
+These rules are part of the guarantee about a member's type: each numbered rule is a
+promise. They hold in both modes.
+
+1. `5` is a directory, and so is GNU's `D`, whose list of contents is skipped with no
+   `size` and no report. `2` is a symlink and `1` a hard link. `0`, NUL, `7` and the old
+   GNU sparse `S` are files.
+2. A header with the typeflag `0`, NUL or `7` whose final name ends in `/` is a
+   directory. The final name is the one after a PAX `path` or a GNU long name. An `S`
+   with such a name stays a file.
+3. `3`, `4` and `6` are `OTHER`, and `extra["special_file_type"]` says `"char_device"`,
+   `"block_device"` or `"fifo"`. A size on such a header, its own or from a PAX record,
+   a global one included, raises `CorruptionError` at that header.
+4. GNU's volume header `V` and its multi-volume `M` are `OTHER`. Their data is skipped
+   by its size, with no report.
+5. A typeflag that archivey does not know is a file of the declared size, which reads
+   and extracts. With a size of 0 it is `OTHER`, with no `size`, and is not extracted.
+   Both report `MEMBER_TYPE_UNKNOWN` once at listing, which `STRICT` reads.
+6. The types in rules 4 and 5 have no `extra["special_file_type"]`.
+
+#### Declared size rules
+
+These rules are part of the guarantee about a folder or a link that declares a size:
+each numbered rule is a promise. They hold in both modes. Each report comes once, at
+listing.
+
+1. A directory by type rule 2 with a size keeps that `size`, and `MEMBER_DATA_IGNORED`
+   is reported. `open()` and the stream of `stream_members()` give the bytes. Extraction
+   creates the directory only. The same holds for a `5` header whose size comes from a
+   PAX record, its own or a global one.
+2. For a `5`, `2` or `1` header with a size in its own field, the next block decides.
+   When it is a header, the size names no data: the member lists with no `size`, that
+   header is read next, and `MEMBER_HEADER_AMBIGUOUS` says `size_on_no_data`.
+3. When it is not, and the header is a `5`: if the walk ends on a zero block inside the
+   declared span, the directory lists with no `size` and `MEMBER_DATA_IGNORED` is
+   reported. It has no data to open, and the end of the archive is judged as after a
+   file. A walk that ends at the end of the span or later reports nothing. A block that
+   is neither a header nor zero right after the directory raises `CorruptionError`,
+   which names it.
+4. When it is not, and the header is a link: the declared blocks are skipped, so a zero
+   block among them does not end the listing. The link lists with no `size`,
+   `MEMBER_DATA_IGNORED` is reported, and extraction creates the link and writes the
+   bytes nowhere. The declared span is read at most once, to its end and no further.
+   Blocks that the archive cuts short raise `TruncatedError` after the link is listed.
+5. One case of rule 4 is different: all the declared bytes that the archive holds are
+   zeros, and no header comes after them. Then the first of these blocks ends the walk,
+   and the end of the archive is judged from there. So a link that declares 600 bytes in
+   front of an ordinary trailer gives the report about the link alone.
+6. A link whose size comes from a PAX record, its own or a global one, has its blocks
+   skipped whatever comes after the header, and `MEMBER_DATA_IGNORED` is reported. Rules
+   2 and 5 do not apply to it: blocks that the archive cuts short raise
+   `TruncatedError`, and an archive that ends where the span does reports
+   `ARCHIVE_EOF_MARKER_MISSING`.
+
+#### PAX rules
+
+These rules are part of the guarantee about how PAX records combine: each numbered rule
+is a promise.
+
+1. A global (`g`) header replaces the records of any earlier one, and does not merge
+   with them. Only `hdrcharset` carries over.
+2. A later `x` header for one member replaces an earlier one, its sparse map included. A
+   `g` header between them does not drop it.
+3. A key repeated in one header keeps its last value in an `x` header and its first in a
+   `g` header. This holds for `hdrcharset` too, and the one kept decides how the names
+   of that header are decoded.
+4. An empty value sets `linkpath`, `uname` and `gname` to empty. A link with an empty
+   `linkpath` has no target: `SYMLINK_TARGET_UNAVAILABLE` at listing, and at extraction
+   `LINK_TARGET_UNAVAILABLE`, after which the run goes on. An empty `size` raises
+   `CorruptionError`. An empty `path`, `mtime`, `atime`, `ctime`, `uid`, `gid` or
+   `hdrcharset` is skipped, so the earlier record of the same header, the global record
+   or the header's field stays in force. Any other empty value is kept in
+   `extra["tar.pax_headers"]`.
+5. A `path`, `GNU.sparse.name`, `linkpath`, `uname` or `gname` ends at its first NUL.
+   The cut comes before rule 4.
+
+#### Name rules
+
+These rules are part of the guarantee about names: each numbered rule is a promise. How
+`fallback_encoding="auto"` guesses is in [`member-model.md`](../topics/member-model.md)
+§2.
+
+1. The fields of a ustar, v7 or GNU header, long names included, declare no encoding.
+   When their bytes are not UTF-8, they are decoded with `fallback_encoding`, and
+   without one as UTF-8. Both use `surrogateescape`, so a byte that the codec leaves
+   undefined stays as a lone surrogate. Under `"auto"` a name and a link's target take
+   the guessed codec when it decodes them, and `uname` and `gname` are decoded as with
+   no `fallback_encoding`.
+2. A PAX record is UTF-8. When its bytes are not, rule 1 applies to it. Under
+   `hdrcharset=BINARY`, in its own header or in the global header in force, it declares
+   no encoding, and rule 1 applies from the start.
+3. A member whose name went through a fallback reports `MEMBER_NAME_FALLBACK_ENCODING`
+   with the codec: the caller's, or `"surrogateescape"`.
+4. A codec that raises even with `surrogateescape`, such as `idna`, or `utf-16` over an
+   odd number of bytes, fails neither the open nor the listing: the field is decoded as
+   with no `fallback_encoding`. A codec that would read ASCII as something else, such as
+   `cp037`, never sees an ASCII field.
+5. The values in `extra["tar.pax_headers"]` are decoded as the names are.
+
 #### Header fields and member metadata
 
-**Header numbers.** An octal field is read as GNU tar 1.35's `from_header` reads it:
-one leading NUL skipped (an old writer put it there when the previous field
-overflowed), leading blanks, then digits up to the first NUL or blank. The bytes after
-that terminator are not read, so `644\0XYZ\0` is 0644 and `12 34\0` is 012, as in GNU
-tar; a byte other than a NUL or a blank right after the digits refuses the header. The
-checksum field is read the same way; the checksum match is what guards the block. A
-field with no digits is 0, as `tarfile` reads it; GNU tar reports a field of only
-blanks and reads it as -1. A character or block device whose `devmajor` or
-`devminor` is not a number still lists, as in GNU tar, but with no device numbers and
-`MEMBER_HEADER_RECORD_SKIPPED` (`record="device_numbers"`); GNU tar lists it with a
-garbage number. An old GNU sparse real size that is negative or past 2**63 - 1
-refuses the header and stops the walk, where GNU tar reads on (§5, §6).
+**Header numbers** ([Number rules](#number-rules)). GNU tar's reader is `from_header`.
+It skips one leading NUL because an old writer put it there when the previous field
+overflowed. So `644\0XYZ\0` is 0644 and `12 34\0` is 012; a byte other than a NUL or a
+blank right after the digits refuses the header. The checksum match is what guards the
+block. A field of only blanks is 0 here and in `tarfile`; GNU tar reports it and reads
+-1. GNU tar lists a device whose number does not parse with a garbage number. An old GNU
+sparse real size that is negative or past 2**63 - 1 refuses the header and stops the
+walk, where GNU tar reads on (§5, §6). The limit of 20 digits is GNU tar's buffer for a
+sparse map's numbers. The digits are counted before `int()` sees them, so its own limit
+on long numbers never shows.
 
 **The walk stops at the listing caps.** Listing pulls one header per call and registers
 the member, counting it against `ListingLimits`, before the next header is parsed, so a
@@ -392,18 +565,40 @@ pass.
 
 | Field | From |
 | --- | --- |
-| `type` | The typeflag. `5`, and GNU's dumpdir `D` (from `tar -G`; its contents list is structure GNU tar defines and reads itself, so it is skipped with no `size` and no report), are directories; `2` a symlink; `1` a hardlink; `0`, NUL, contiguous `7` and old GNU sparse `S` files. A typeflag outside `_KNOWN_TYPES` (`9`, `z`, the obsolete GNU `N` ...) that declares data is a `FILE` of that size, readable and extracted, as GNU tar 1.35 extracts it with "Unknown file type '9', extracted as normal file" and 7-Zip 23.01 lists and extracts it (both measured on `9` and `z`; DR-25; maintainer ruling 2026-10-17); with no data it is `OTHER`. Both are reported with `MEMBER_TYPE_UNKNOWN` (advisory). Devices, FIFOs, multi-volume (`M`) and volume (`V`) headers (§6 says why) and an unknown type with no data are `OTHER`; every member has `extra["tar.type"]` holding the typeflag byte; a device or FIFO (`3`, `4`, `6`) also gets `extra["special_file_type"]`, the cross-format kind. TAR has no data-bearing special entry: GNU tar and libarchive ignore the size field of a device or FIFO header, so a non-zero size there is damage (`CorruptionError`), never a `FILE`. A `DIRTYPE` (`5`) header with a non-zero size is not refused by itself: GNU tar, bsdtar and 7-Zip read the next header straight after it, and so does the walker (`NO_DATA_TYPES`), so when that header parses the directory lists with no `size`; when the walk ends on a zero block inside the span the size declares, `_verify_tar_eof` reports the directory with `MEMBER_DATA_IGNORED` (the declared blocks, if there, were read as the marker and hid the members behind them; nothing tells that from a trailer after blocks never written), and a block that is neither a header nor zero where the data would begin is `CorruptionError` naming the directory (§6). A walk that stops at or past the span's end, behind an extended-header chain that filled it, read all the size could hide and reports nothing. A symlink or hardlink (`2`, `1`) header with a non-zero size is in `NO_DATA_TYPES` too, but `TarWalker._place_link_data` decides at its header where the next one starts: when the block right after it parses as a member header, the size names no data and nothing is reported (the `DIRTYPE` clean case); otherwise the declared blocks are skipped, so a zero block among them does not end the walk (unless they are all zeros with no member header after them: then the span's first block ends the walk and the trailer checks run from it), and the link is reported with `MEMBER_DATA_IGNORED` (maintainer ruling, 2026-10-17; §6). All of this is about the header's own size field. A PAX `size`, the member's own or a global one, frames a data area after a `DIRTYPE` or link header, as GNU tar 1.35 skips it (measured 2026-10-30): the `DIRTYPE` directory keeps that `size` and is reported with `MEMBER_DATA_IGNORED` like an old-style one (`_directory_has_data`), and a link's blocks are skipped whatever follows them and reported with `MEMBER_DATA_IGNORED` (`LinkData.FRAMED`), with no all-zero exception, so a span the archive cuts short is `TruncatedError` and one ending the archive reports `ARCHIVE_EOF_MARKER_MISSING`. A device or FIFO with a PAX `size` stays `CorruptionError` (§6). An old-style (v7) regular-file header, typeflag NUL (`AREGTYPE`), `0` (`REGTYPE`) or `7` (`CONTTYPE`), whose final name ends in `/` is a directory, as in GNU tar 1.35, whose `extract.c` sends all three to `extract_dir` on a trailing slash. 7-Zip agrees for NUL and `0`; it lists a contiguous `d/` as the file `d` and then fails to extract `d/f` under it, so GNU tar decides. DR-25's ruling names NUL and `0`, where the two tools agree; `7` follows from the "When consistency and the official tool disagree" factors in `design-rules.md`: 7-Zip's reading leaves `d/f` unextractable, and extraction output is what users compare with the tool. Old GNU sparse `S` named `d/` stays a file, as GNU tar extracts it. The final name is the one after a PAX `path` or a GNU long name; `TarWalker._resolve` decides it. `extra["tar.type"]` stays the stored byte. The data blocks its `size` declares are skipped by extraction, which creates the directory as GNU tar and 7-Zip do; such a directory keeps the declared `size`, is reported with `MEMBER_DATA_IGNORED` (in `ARCHIVE_INTEGRITY_CODES`, so `STRICT` refuses the archive), and `open()` delivers the bytes from its data area, as does the stream `stream_members()` yields for it in both access modes (DR-3: the bytes are named and reachable, never silently dropped) |
+| `type` | By [Member type rules](#member-type-rules) and [Declared size rules](#declared-size-rules); the text after this table says how. `extra["tar.type"]` holds the typeflag byte |
 | `name` | The name the walker resolved: a PAX `GNU.sparse.name` or `path` record, else a GNU long name, else the header's `name` (with `prefix` joined under the ustar magic only). Decoded as below and normalized with `backslash_is_separator=False`, since a backslash is a legal POSIX filename character. `./` prefixes go and a directory gets a trailing `/`, with `MEMBER_NAME_NORMALIZED` for other changes (`//`, a `/./` inside the name, a trailing `/` on a link). A leading `./` alone is not reported (maintainer ruling 2026-10-31): `tar czf a.tar.gz .` writes it on every member, and every reader strips it |
-| `raw_name` | The stored bytes of whatever supplied the name, always. Never `None` |
 | `link_target` | The link name (a PAX `linkpath`, else a GNU long link name, else the header's `linkname`), decoded as below, for symlinks and hardlinks; the walker drops a link name on any other type before keeping it. A symlink's target stays as stored. A hardlink's target names a member, so it is normalized as a member name at registration (`normalize_hardlink_target`; maintainer ruling 2026-11-11): a tar made from `./d` stores `./d/b` and lists it as `d/b`, the `name` of the member it links to. A final `/` stays, so the target names only a directory, and a root-only target (`./`, `/`) lists as `.` and names no member. `link_target_member` is the resolved one |
 | `size` | The logical size for a file, which for a sparse member is the size its sparse records declare, not the bytes stored. `None` for everything else. `compressed_size` is never set |
-| `modified` | The PAX `mtime` record when there is one, parsed once with its fraction, else the header's `mtime`. A value `datetime` cannot hold is `None` plus `MEMBER_TIMESTAMP_INVALID`. So is a PAX `mtime` that is not a number: it lists as `None`, not as the Unix epoch. A header `mtime` field of only NUL bytes and blanks is `None` with no report (`HeaderBlock.mtime`): it records no time, and reading it as 0, as GNU tar 1.35 and `tarfile` do for all NULs, would be a guess (DR-1; maintainer ruling 2026-10-30; §6). An octal zero stays the epoch |
-| `accessed` | PAX `atime` only. A record that is not a number, or out of range, is `None` plus `MEMBER_TIMESTAMP_INVALID`, as for `modified`; the same holds for `created` and `ctime`. A number is what GNU tar 1.35 reads, `-?digits(.digits*)?`; Python float syntax beyond that (`+1000`, `1e3`, `1_000`, blanks, `.5`, `inf`) is not one, and the report quotes the first 40 characters of the value |
-| `created` | The PAX `LIBARCHIVE.creationtime` keyword, which libarchive writes when the source OS has a birth time. No other TAR writer is known to store one, so it is `None` for most archives |
-| `ctime` | PAX `ctime` only. It is the inode-change time (`st_ctime`), so it never fills `created`. A libarchive tar can carry both |
-| `mode`, `uid`, `gid`, `uname`, `gname` | From the header; a PAX record of the same name overrides `uid`, `gid`, `uname` or `gname`. A PAX `uid` or `gid` that is not a number, or is past 4294967295 (2**32 - 1, the range of `uid_t` and `gid_t` on every platform GNU tar ships on), is ignored and the header's value kept, as GNU tar 1.35 keeps it. GNU tar also reports such an id ("out of range", exit 2); archivey keeps the header's value silently. A v7 header has no `uname` or `gname`: its bytes 257.. are not fields, and GNU tar reads none there. `mode` keeps the permission and setuid/setgid/sticky bits only, masked before `stat.S_IMODE`, so a negative or wider-than-32-bit base-256 mode cannot fail the listing |
+| `modified` | As the Guarantees say. The PAX record is parsed once, with its fraction. `HeaderBlock.mtime` is `None` for a field of NULs and blanks, which GNU tar 1.35 and `tarfile` read as 0 when it is all NULs (maintainer ruling 2026-10-30; §6). An octal zero stays the epoch |
+| `accessed`, `created`, `ctime` | PAX records only. A number is `-?digits(.digits*)?`, as in GNU tar 1.35. Python's wider float syntax (`+1000`, `1e3`, `1_000`, blanks, `.5`, `inf`) is not one. The report quotes the first 40 characters of the value |
+| `created` | libarchive writes `LIBARCHIVE.creationtime` when the source OS has a birth time. No other TAR writer is known to store one, so `created` is `None` for most archives |
+| `mode`, `uid`, `gid`, `uname`, `gname` | As the Guarantees say. 2³² - 1 is the end of `uid_t` and `gid_t` on every platform GNU tar ships on. GNU tar also reports an id past it ("out of range", exit 2); archivey says nothing. `mode` is masked before `stat.S_IMODE`, so a negative or wider-than-32-bit base-256 mode cannot fail the listing |
 | `is_sparse` | True for an `S` typeflag in an old GNU header and for all three PAX sparse encodings. Sparse records on a link, device, FIFO or directory make no sparse member |
-| `extra` | `tar.type` always; `special_file_type` on device and FIFO members; `tar.pax_headers` when there are any (read-only, a `dict` subclass whose changes raise `TypeError`; members with no records of their own share one per set of global records); `tar.devmajor` / `tar.devminor` for a character or block device (`3`, `4`) in a ustar or GNU header, the only headers GNU tar reads them from; a FIFO or a v7 header has none, and bytes in those fields there are not read. A device whose field is not a number has none either, and carries `MEMBER_HEADER_RECORD_SKIPPED` |
+| `extra` | `tar.type` always; `special_file_type` on device and FIFO members; `tar.pax_headers` when there are any (a read-only `dict` subclass; members with no records of their own share one per set of global records); `tar.devmajor` / `tar.devminor` for a character or block device (`3`, `4`) in a ustar or GNU header, the only headers GNU tar reads them from; a FIFO or a v7 header has none, and bytes in those fields there are not read. A device whose field is not a number has none either, and carries `MEMBER_HEADER_RECORD_SKIPPED` |
+
+**How the types and declared sizes are decided.** `TarWalker._resolve` decides on an
+old-style directory, once the final name is known. GNU tar 1.35 sends `0`, NUL and `7`
+to `extract_dir` on a trailing slash (`extract.c`), and an old GNU sparse `S` to a file.
+7-Zip agrees for NUL and `0`. It lists a contiguous `d/` as the file `d` and then fails
+to extract `d/f` under it, so GNU tar decides: DR-25's ruling names NUL and `0`, and `7`
+follows from the "When consistency and the official tool disagree" factors in
+`design-rules.md`. An unknown typeflag that declares data is extracted by GNU tar 1.35
+("Unknown file type '9', extracted as normal file") and listed and extracted by 7-Zip
+23.01, both measured on `9` and `z` (DR-25; maintainer ruling 2026-10-17). GNU tar and
+libarchive ignore the size field of a device or FIFO header; §6 says why archivey
+refuses it. GNU tar 1.35 skips the bytes that a PAX `size` declares after a folder or a
+link (measured 2026-10-30), and a member stored in them is no member to it.
+
+A `5`, `1` or `2` header is in `NO_DATA_TYPES`, so the walker reads the next header
+straight after it, as GNU tar, bsdtar and 7-Zip do for a `5`. `_verify_tar_eof` reports
+the directory whose declared span the walk ended in: nothing tells whether the zero
+block is its data, read as the marker, with members hidden behind it, or the trailer
+after blocks that were never written. For a link `TarWalker._place_link_data` decides at
+its header where the next one starts, and reads the span at most once. GNU tar and
+`tarfile` skip no blocks after a link: a zero span ends their listing, and other bytes
+are "Skipping to next header" (exit 2). 7-Zip skips a symlink's blocks but not a hard
+link's, so it loses a member that follows a symlink header at once.
+`_directory_has_data` and `LinkData.FRAMED` are the cases with a PAX `size` (§6).
 
 A pass that is the listing (a streaming pass, or a random-access pass with no listing
 call before it) yields every member with `member_state_final=False`, since TAR has no
@@ -417,62 +612,45 @@ read `True`. A TAR link target is in the header, so nothing else is late: unlike
 read from a pipe ([`zip.md`](zip.md) §2.2.2), no TAR member changes type, name or mode
 after it is yielded.
 
-Names keep their bytes until `_to_member` decodes them, once, knowing where each came
-from. A ustar or GNU field (name, link target, `uname`, `gname`) declares no encoding, so
-it is read as UTF-8 when its bytes are valid UTF-8, as every format reads an undeclared
-name (design rules, ruled 2026-10-07), and with the caller's `fallback_encoding`
-otherwise. Without `fallback_encoding` the fallback is UTF-8 with `surrogateescape`, not
-the process locale's codec, so a listing does not depend on the locale. A name that
-went through the fallback emits `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used
-(`"surrogateescape"` when none was given), as every format does: a different
+**How names are decoded** ([Name rules](#name-rules)). Names keep their bytes until
+`_to_member` decodes them, once, knowing where each came from. UTF-8 comes first for an
+undeclared name in every format (design rules, ruled 2026-10-07). UTF-8 is tried before
+the codec for ASCII too, so an ASCII name never reaches it: `cp037` read `abc` as `/ÂÄ`,
+and `utf-16` failed the open. Codecs that can fail on a name are `utf-16` on an odd byte
+count, `utf-32` on a code point out of range, `utf-7` on a bad `+` shift, and `idna`,
+which has no `surrogateescape`. The report on a fallback shows that another
 `fallback_encoding` could change that name and no other. With `fallback_encoding="auto"`
 the codec is guessed from the names and link targets so far
-(`internal/name_encoding.py`); `uname` and `gname` are neither guessed nor evidence. A
-PAX record is decoded strictly as UTF-8 first and falls back to the archive codec (with
-`surrogateescape`) only when that fails, so `fallback_encoding` changes a PAX name only
-when its bytes are not UTF-8. A PAX record under `hdrcharset=BINARY`, in its own header
-or in a global header before it that no later global header reset, declares no encoding
-and is read as a ustar field is. UTF-8 is tried before the codec for ASCII too, so an
-ASCII name never reaches it: `cp037` read `abc` as `/ÂÄ`, and `utf-16` failed the open.
-A codec that fails on bytes that are not UTF-8 (`utf-16` on an odd byte count, `utf-7`
-on a bad `+` shift, `idna`) gives way to the UTF-8 escape decode, as in ZIP, RAR and
-ISO, and nothing is reported. `extra["tar.pax_headers"]` decodes each value by the same
-rule.
+(`internal/name_encoding.py`); `uname` and `gname` are neither guessed nor evidence.
 
-PAX records combine as GNU tar 1.35 combines them, which is not quite what POSIX says or
-what `tarfile` does; each difference below would frame or name a member differently from
-GNU tar (DR-6, measured 2026-10-30):
+**How PAX records combine** ([PAX rules](#pax-rules)). GNU tar 1.35 combines them so
+(measured 2026-10-30), which is not quite what POSIX says or what `tarfile` does. Each
+difference would frame or name a member differently from GNU tar (DR-6):
 
-- A global (`g`) header replaces the global records of any earlier one; it does not merge
-  with them. `hdrcharset` alone carries over, which is archivey's reading: a listing cannot
-  show what GNU tar does with it.
-- A later `x` header for one member replaces an earlier one, its sparse 0.0 map too; a `g`
-  header between them does not drop it. Merging them, as archivey did, let a dropped
-  `size` frame the next member as data. GNU tar cannot read a 0.0 map split across `x`
-  headers either ("excess GNU.sparse.offset").
-- A key repeated in one header keeps its last value in an `x` header and its first in a
-  `g` header. `hdrcharset` follows the same rule, and the one kept decides how the
-  header's names decode.
-- An empty value sets `linkpath`, `uname` and `gname` to empty: a symlink or hard link with
-  an empty `linkpath` has no target (`SYMLINK_TARGET_UNAVAILABLE`, and
-  `LINK_TARGET_UNAVAILABLE` at extraction, which goes on; GNU tar substitutes `.` for an
-  empty hard link target and fails that link). An empty `size` is
-  `CorruptionError`, as GNU tar calls it malformed. An empty `path`, `mtime`, `atime`,
-  `ctime`, `uid`, `gid` or `hdrcharset` is skipped (`_EMPTY_VALUE_SKIPPED`), so the
-  global record or the header field stays: POSIX would delete both, and GNU tar keeps
-  an empty `path` from naming anything. Any other empty value is stored, so a key
-  archivey does not read, such as GNU tar's `SCHILY.xattr.<name>` for an empty
-  extended attribute, stays in `extra["tar.pax_headers"]` with an empty value
-  (maintainer ruling 2026-10-31: it is the only trace that the attribute exists).
-- A `path`, `GNU.sparse.name`, `linkpath`, `uname` or `gname` value ends at its first
-  NUL, as a header field and an `L` or `K` name do. The cut comes first (in
-  `parse_pax_records`), so a `path` that is empty after it is skipped and the earlier
-  record, the global one or the header field stays.
+- POSIX and `tarfile` merge global headers. That `hdrcharset` carries over is archivey's
+  reading: a listing cannot show what GNU tar does with it.
+- Merging two `x` headers, as archivey did, let a dropped `size` frame the next member
+  as data. GNU tar cannot read a 0.0 map split across `x` headers either ("excess
+  GNU.sparse.offset").
+- POSIX deletes the header's field on an empty value. GNU tar calls an empty `size`
+  malformed, and keeps an empty `path` from naming anything. For an empty hard link
+  target it substitutes `.`, and fails that link. The keywords that are skipped when
+  empty are `_EMPTY_VALUE_SKIPPED`.
+- GNU tar writes an empty `SCHILY.xattr.<name>` for an empty extended attribute, and the
+  record is the only trace that the attribute exists (maintainer ruling 2026-10-31).
+- The cut at a NUL is in `parse_pax_records`. A header field and an `L` or `K` name end
+  there too.
 
-Where a difference above, or a shape like it, comes from no known writer, the member is
-reported with `MEMBER_HEADER_AMBIGUOUS` (`HeaderAmbiguityContext`, in
-`ARCHIVE_INTEGRITY_CODES`; maintainer request 2026-10-30: match GNU tar, and report what
-no real writer writes), once per shape. `TarWalker._next_entry` collects them as
+#### Ambiguous header shapes
+
+The list of `MEMBER_HEADER_AMBIGUOUS` shapes below is part of the guarantee about header
+shapes that no known writer makes. Which header makes each shape is a promise. What
+other programs do with it is background.
+
+Where a difference that the PAX rules settle, or a shape like it, comes from no known
+writer, the member is reported with `MEMBER_HEADER_AMBIGUOUS` (`HeaderAmbiguityContext`,
+in `ARCHIVE_INTEGRITY_CODES`; maintainer request 2026-10-30: match GNU tar, and report
+what no real writer writes), once per shape. `TarWalker._next_entry` collects them as
 `TarEntry.ambiguities` (`Ambiguity`), one entry per shape and field, and the reader folds
 the entries of one shape into one report: `field` is the first, `more_fields` counts the
 others, and the message names at most three of them; a global header's are reported on the member
@@ -488,8 +666,9 @@ with every case's result under each policy.
   keeps the last, `tarfile` the first), a PAX key twice in one `x` or `g` header, or two `x` headers for one member (field `x`: GNU tar drops
   all but the last, `tarfile` merges them). The sparse 0.0 map's `GNU.sparse.offset` and
   `GNU.sparse.numbytes` repeat by design and are not reported.
-- `nul_in_value`: a NUL inside one of the string values above; `tarfile` keeps the bytes after it.
-  Or a NUL in any PAX keyword: archivey uses the whole keyword, and a reader that cuts it
+- `nul_in_value`: a NUL inside a `path`, `GNU.sparse.name`, `linkpath`, `uname` or
+  `gname` value (PAX rule 5); `tarfile` keeps the bytes after it. Or a NUL in any PAX
+  keyword: archivey uses the whole keyword, and a reader that cuts it
   at the NUL reads another key (`path\0junk=evil` as `path=evil`).
 - `both_families`: a GNU `L` (or `K`) header whose name a PAX record overrode, as
   `_resolve` decided it (`name_source`/`linkname_source` is `PAX`): the member's own or a
@@ -506,7 +685,7 @@ with every case's result under each policy.
 - `global_in_chain` (field `g`): a `g` header between an `x` or `L` header and its
   member. GNU tar applies the `x` or `L` header to the member; a reader that applies it to
   the `g` header names the member by its header (tar-minefield F19).
-- `empty_value`: an `x` record whose empty value the rule above skips: `path` (a reader
+- `empty_value`: an `x` record whose empty value PAX rule 4 skips: `path` (a reader
   that follows POSIX's "delete" literally can drop the header name too) or a number (GNU
   tar reports it as invalid and exits 2). Not in a `g` header, where an empty value is
   how POSIX unsets a global record (tar-minefield N22). Only `path`, `mtime`, `atime`,
@@ -555,18 +734,21 @@ with every case's result under each policy.
   `comment` (tar-minefield F13, F28). A newline in the keyword is reported too, whatever
   the keyword: it is the same smuggled record one byte earlier (`k\n12 size=512`).
 
-The empty-value rule is not reported for `uname`, `gname` or `linkpath`, which it
-stores as empty: an empty `uname` or `linkpath` is how a writer clears a global value
+An empty value is not reported for `uname`, `gname` or `linkpath`, where
+it is stored: an empty `uname` or `linkpath` is how a writer clears a global value
 (an empty link target is reported as `SYMLINK_TARGET_UNAVAILABLE`), and an empty `size`
 is already `CorruptionError`. A ustar or GNU header field that differs from the PAX record
 overriding it is not reported either: writers put a cut name or a capped size there on
 purpose.
 
-Shapes real writers produce, which other readers make another tree of, are read as GNU
-tar reads them and reported with `MEMBER_READERS_DISAGREE` (`ReaderDisagreementContext`,
-attached to the member; advisory, out of `ARCHIVE_INTEGRITY_CODES` and logged at INFO:
-maintainer request 2026-10-31, so a caller checking an archive that another tool will
-extract can refuse them with `PEDANTIC` or `raise_on=`). `_to_member` emits the TAR ones:
+#### Shapes that readers disagree on
+
+Shapes that real writers produce, and that other readers make another tree of, are read
+as GNU tar reads them and reported with `MEMBER_READERS_DISAGREE`
+(`ReaderDisagreementContext`, attached to the member; advisory, out of
+`ARCHIVE_INTEGRITY_CODES` and logged at INFO: maintainer request 2026-10-31, so a caller
+checking an archive that another tool will extract can refuse them with `PEDANTIC` or
+`raise_on=`). `_to_member` emits the TAR ones:
 
 - `file_named_as_directory`: an old-style directory, a regular-file header whose final
   name ends in `/` (tar-minefield K01; v7 tars of sendmail and tcp_wrappers).
@@ -1026,9 +1208,7 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
   (old GNU, PAX 0.0, 0.1 and 1.0)
 - Python [`tarfile`](https://docs.python.org/3/library/tarfile.html), the fixture writer
   and the differential test's second reader
-- Specs: [`format-tar`](../../openspec/specs/format-tar/spec.md) (member metadata,
-  names, header encodings and salvage mode) ·
-  [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
+- Specs: [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
 - Registers: [`threat-model.md`](../threat-model.md) O1, O15 ·
   [ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)

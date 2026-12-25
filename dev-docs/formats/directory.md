@@ -423,7 +423,8 @@ the `_identity_stat` seam rather than by timing. A junction needs Windows: `cmd 
 - Windows reparse points: `FILE_ATTRIBUTE_REPARSE_POINT`, `IO_REPARSE_TAG_MOUNT_POINT`,
   `IO_REPARSE_TAG_SYMLINK` (winnt.h); the archive-side parser is
   `internal/windows_reparse.py`
-- Reading: [`reading-members.md`](../topics/reading-members.md) (the uniform stream contract)
+- Reading: [`reading-members.md`](../topics/reading-members.md) (the uniform stream
+  contract)
 - Code: `internal/backends/directory_reader.py` · `internal/source.py` (`for_path`) ·
   `internal/detection.py` (`directory_format_info`) · `core.py` (the `format=` refusal)
 - Registers: [`threat-model.md`](../threat-model.md) O21 (the tree changing between listing

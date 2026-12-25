@@ -195,6 +195,8 @@ RarOptions(decompressor="none")   # run no program
   reading a member with data in the missing volume raises `TruncatedError`.
 - **Encryption:** RAR5 stores a password check, so a list of passwords is tried quickly. RAR 1.5-4
   doesn't, so each wrong candidate costs a decode, and putting the likely password first is faster.
+  For the same reason, a wrong password and a damaged member fail there with the same
+  `EncryptionError`.
 - **File versions:** older revisions are listed under names like `path;1`, as `unrar`
   names them, with the number in `extra["rar.file_version"]` and `is_current=False`. Extraction
   skips them by default.

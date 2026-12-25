@@ -1124,7 +1124,8 @@ def test_unknown_member_name_still_raises_keyerror(archive: Path) -> None:
     """``KeyError`` for an absent name is specified, and the member guard keeps it.
 
     The guard added for a wrong-typed member sits on the other branch; a string that
-    names nothing must still behave like a mapping lookup (``topics/reading-members.md``).
+    names nothing must still behave like a mapping lookup
+    (``topics/reading-members.md``).
     """
     with open_archive(archive) as reader, pytest.raises(KeyError):
         reader.open("nope.txt")
