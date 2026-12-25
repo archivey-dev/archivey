@@ -28,7 +28,7 @@ attribute archivey.ArchiveFormat.MOZLZ4 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.PBZX = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.PKG = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.RAR = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.RPM = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.RPM = <_MovedConstant>
 attribute archivey.ArchiveFormat.SEVEN_Z = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.SNAPPY = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.SQUASHFS = ArchiveFormat(...)
@@ -186,7 +186,6 @@ value archivey.ContainerFormat.ISO = 'iso'
 value archivey.ContainerFormat.AR = 'ar'
 value archivey.ContainerFormat.DEB = 'deb'
 value archivey.ContainerFormat.CPIO = 'cpio'
-value archivey.ContainerFormat.RPM = 'rpm'
 value archivey.ContainerFormat.MAKESELF = 'makeself'
 value archivey.ContainerFormat.SQUASHFS = 'squashfs'
 value archivey.ContainerFormat.XAR = 'xar'
@@ -198,6 +197,7 @@ value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+attribute archivey.ContainerFormat.RPM = <_MovedConstant>
 property archivey.ContainerFormat.name: str
 property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
@@ -1428,8 +1428,11 @@ field archivey.formats.BlockStart.input_offset: int
 field archivey.formats.BlockStart.output_offset: int
 field archivey.formats.BlockStart.state: Hashable = None
 class archivey.formats.CodecCall()
-init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None) -> None
+init archivey.formats.CodecCall(size: int | None = None, properties: bytes | None = None, limits: DecoderLimits = <factory>, probe_bound: int | None = None, restart: BlockStart | None = None, method_id: int | None = None, method_flags: int = 0, input_runs_on: bool = False) -> None
+field archivey.formats.CodecCall.input_runs_on: bool = False
 field archivey.formats.CodecCall.limits: DecoderLimits = <factory>
+field archivey.formats.CodecCall.method_flags: int = 0
+field archivey.formats.CodecCall.method_id: int | None = None
 field archivey.formats.CodecCall.probe_bound: int | None = None
 field archivey.formats.CodecCall.properties: bytes | None = None
 field archivey.formats.CodecCall.restart: BlockStart | None = None
@@ -1565,8 +1568,9 @@ method archivey.formats.ProbeContext.read_at(self, offset: int, length: int) -> 
 method archivey.formats.ProbeContext.read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None
 property archivey.formats.ProbeContext.source_length: int | None
 class archivey.formats.ProviderInfo()
-init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = ()) -> None
+init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = (), methods: tuple[CompressionAlgorithm, ...] = ()) -> None
 field archivey.formats.ProviderInfo.formats: tuple[ArchiveFormat, ...] = ()
+field archivey.formats.ProviderInfo.methods: tuple[CompressionAlgorithm, ...] = ()
 field archivey.formats.ProviderInfo.name: str
 field archivey.formats.ProviderInfo.problems: tuple[str, ...] = ()
 field archivey.formats.ProviderInfo.status: ProviderStatus
@@ -1748,6 +1752,18 @@ property archivey.speedups.ZipLegacyDecompressor.needs_input: bool
 property archivey.speedups.ZipLegacyDecompressor.unused_data: bytes
 class archivey.speedups.ZipLegacyFactory(Protocol)
 init archivey.speedups.ZipLegacyFactory(*args, **kwargs)
+module archivey.testing
+class archivey.testing.FormatSample()
+init archivey.testing.FormatSample(data: bytes, format: ArchiveFormat | str, files: Mapping[str, bytes], password: str | bytes | None = None, detected: bool = True) -> None
+field archivey.testing.FormatSample.data: bytes
+field archivey.testing.FormatSample.detected: bool = True
+field archivey.testing.FormatSample.files: Mapping[str, bytes]
+field archivey.testing.FormatSample.format: ArchiveFormat | str
+field archivey.testing.FormatSample.password: str | bytes | None = None
+constant archivey.testing.SAMPLE_CHECKS = <mappingproxy>
+function archivey.testing.check_extraction_stays_inside(build: Callable[[str], bytes | None], format: ArchiveFormat | str) -> None
+function archivey.testing.check_not_detected(format: ArchiveFormat | str) -> None
+function archivey.testing.check_sample(sample: FormatSample) -> None
 module archivey.terminal
 function archivey.terminal.display_path(path: str | os.PathLike[str]) -> str
 function archivey.terminal.escape_control_chars(text: str) -> str

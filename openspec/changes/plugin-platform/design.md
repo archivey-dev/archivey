@@ -128,9 +128,11 @@ trailer = { offset = -512, hex = "6b6f6c79" }      # "koly"
 preempts = ["bz2", "xz"]
 handler = "archivey_dmg.reader:DmgHandler"
 
-[[codec]]
-name = "lzfse"
-decoder = "archivey_dmg.lzfse:LzfseCodec"
+[[codec]]                                          # a compressed file type (§6)
+name = "toz"
+extensions = [".tzz"]                              # besides .toz
+signatures = [{ offset = 0, hex = "544f5a0001" }]
+handler = "archivey_toz.codec:TozHandler"
 ```
 
 - A format entry carries what `FormatHandler` declares as class attributes today:
@@ -886,24 +888,34 @@ the rule is exercised and not hidden by it.
 ### 6. Codecs
 
 ```toml
-[[codec]]
-name = "shrink"
-decoder = "archivey_legacy_formats.zip_methods:ShrinkCodec"
-methods = { zip = [1] }        # a vacant slot in ZIP's method namespace
-# native = "somelib:Decompressor"   a native decoder object, for process isolation
-# isolation = "known_crashes"       the lowest setting that isolates it (bzip3)
-# requires = ["somelib"]            without it the format is unavailable
-# speedups = ["fastlib"]            without it the package's Python decoder runs
-# stream = { extensions = [".lzo"], hex = "..." }   for a file format of its own
+[[codec]]                      # a compressed file type, alone or around a TAR
+name = "lzo"                   # its StreamFormat; .lzo is its extension
+signatures = [{ offset = 0, hex = "894c5a4f000d0a1a0a" }]
+handler = "archivey_compressors.lzop:LzopHandler"
+speedups = ["compress_utils"]  # without it the package's Python decoder runs
+# requires = ["somelib"]       without it the format is unavailable
+
+[[method]]                     # a method that only containers use
+name = "shrink"                # its CompressionAlgorithm
+handler = "archivey_legacy_formats.zip_methods:ShrinkHandler"
 ```
 
-- **Method binding.** The ZIP reader reads method 1 and asks the registry for
-  `("zip", 1)`. With the package installed it gets the decoder. Without it, the hint
-  table names the method and the package, and the member lists and refuses to read with
-  that hint. 7z coder ids use the `"7z"` namespace. A plugin container may open a
-  namespace of its own.
-- **Stream facet.** What `CodecHandler` declares today: the single-file format and the
-  `.tar.<ext>` pair.
+This is the shape as built (maintainer, 2026-12-23: approved the public names
+`[[codec]]`, `[[method]]` and `ProviderInfo.methods` on a decision card in the project
+thread of this change). `native`, its error names and its isolation floor are
+attributes of the handler (task 4.6a).
+
+- **Method binding.** core's own table (`format_table.CORE_CODECS`) says which ZIP
+  method or 7z coder is which codec, and which package decodes a codec that left core
+  (`CodecEntry.package`). The manifest names the method by its algorithm alone, with no
+  namespace and no number. With the package installed the ZIP reader gets its decoder
+  for method 1. Without it the member lists, and reading it raises the package's hint.
+- **A `[[method]]` is taken only from the package that core's table names for it.**
+  Binding a vacant ZIP method number or 7z coder id from an outside package, and a
+  namespace of a plugin container's own, are for later; both only add keys.
+- **A compressed file type** has the keys of a `[[format]]` that apply to it: the
+  extensions, the signatures and the probe, at the top level of the table. archivey
+  reads it alone and as the outside of a TAR (`.tar.<ext>`).
 - **By name from a reader.** `ReaderContext.decompress(data, "<name>", ...)` takes a
   string. The caller's limits and `FormatPolicy` apply inside the call, the same for
   every codec. An option asks for one stream with nothing after it, which xar needs.
@@ -988,10 +1000,9 @@ caller keeps such a package out.
 member that already decoded. Priority alone would allow that, so eligibility comes
 first:
 
-- **A vacant slot may be filled.** The owner of a method namespace (ZIP's reader for
-  `"zip"`) says which numbers it decodes itself. Any other number is vacant unless the
-  hint table reserves it (§4), and one package may fill it: legacy ZIP Shrink at
-  `("zip", 1)`. A slot has one owner, like a name.
+- **A slot that core keeps for a package is filled by that package only**: ZIP's Shrink
+  by `archivey-legacy-formats`. A slot has one owner, like a name. A method that core
+  does not know at all is vacant; no package can fill one yet (above).
 - **An occupied slot or an existing name is replaced only with consent.** A second
   implementation is eligible when the owner of the name lists it or when the calling
   program selects it in its policy. An unlisted package that claims a higher priority
@@ -1004,7 +1015,8 @@ first:
 - **An allow-list keeps its decoder set.** Under `only={ZIP}` the decoders that may run
   are the ones ZIP's owner approved, before and after an unrelated wheel is installed.
 
-Tests: a vacant slot with and without its provider; an unrelated distribution claiming
+Tests: a slot core keeps for a package, with and without that package; a method core
+does not know (refused); an unrelated distribution claiming
 a higher priority for a stock method (refused, reported, the stock decoder runs); a
 test wheel that the owner lists, and its fallback.
 
