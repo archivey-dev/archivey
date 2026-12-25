@@ -3,19 +3,20 @@
 Current maintainer truth for Microsoft cabinets: what `makecab`, `gcab` and the Windows
 packaging tools write. A cabinet keeps its file table at the start and its data in
 folders, each one compressed stream, so archivey reads it from a source that can seek.
-The reader is written against `archivey.formats` and registered as a built-in, as ISO,
-SquashFS and ar are.
+The reader is written against `archivey.formats` and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/cab_reader.py`, a `CabHandler` (`IndexedFormatHandler`) and a `CabReader` (`IndexedReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/cab.py`, a `CabHandler` (`IndexedFormatHandler`) and a `CabReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file or a stream that can seek. Not a pipe: the file table points at folders anywhere in the file |
 | Listing cost | From the index (the `CFFILE` table) |
 | Access cost | `SOLID` when any folder is compressed, else `DIRECT` |
-| Core dependencies | None. MSZIP through stdlib `zlib`; LZX through `internal/streams/codecs/lzx_decoder.py`, archivey's own, in Python, or `archivey-speedups`' port of it when installed |
+| Dependencies | archivey. MSZIP through stdlib `zlib`; LZX through the package's own `lzx_decoder.py`, in Python, or `archivey-speedups`' port of it when installed |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format. The `_A_NAME_IS_UTF` attribute adds nothing: valid UTF-8 already wins |
 | Checksums | A 32-bit XOR checksum per data block, over its stored bytes, two size fields and reserve area; 0 means none |
@@ -288,17 +289,17 @@ without block checksums, an uncompressed block up to 2 bytes short decodes with 
 for the missing bytes, as cabextract 1.11 does, and 3 bytes short is refused. Its speed
 is in [CAB measurements](../investigations/cab-measurements.md).
 
-The reader decodes through `kernels.lzx(...).Decompressor`, the API of
-`archivey_speedups.lzx`: archivey-speedups' Rust port of this decoder when it is
-installed and allowed (in the decoder child under `NATIVE_DECODERS`), else the Python
-twin in `kernels/python/lzx.py`, which runs `LzxDecoder` in push mode. Both take input
+The reader asks `ReaderContext.speedup("lzx")` for archivey-speedups' Rust port of this
+decoder, which it gets when that is installed and allowed (in the decoder child under
+`NATIVE_DECODERS`). Otherwise it uses `lzx_decoder.Decompressor`, the Python twin with
+the same API, which runs `LzxDecoder` in push mode. Both take input
 pushed to them and keep their place when it runs out inside a frame, so
 `_FolderStream._lzx_frame` gives the decoder the next block only when it has used all it
 was given, where the pull decoder would ask for it. A block whose checksum fails raises
 from the same frame with either. `tests/test_kernels.py` compares the two on clean, cut
 and damaged cabinets, including unchecked damage before a failed block,
-`tests/test_cab.py` runs with each, and the package's parity tests drive both through
-the same code.
+`test_cab.py` runs with each, and archivey-speedups' parity tests drive both through the
+same code.
 
 ### 2.5 A cabinet inside a program
 
@@ -311,17 +312,17 @@ against 7-Zip's):
 | Microsoft's update packages (Visual C++ 2008, 2010) | `.rsrc`, after the last resource and in none | A 4-byte checksum, zeros, the certificate |
 | A WiX bundle (Visual C++ 2022) | Right after the program: the setup screens | The payload's cabinet, the certificate |
 
-Detection's stub scan finds it (`cab_reader.validate_stub_hit`, [prefixed
-archives](../topics/prefixed-archives.md)), and the reader runs the same scan for a
-forced `format=`. When that finds none and the file starts with `MSCF`, a forced open
-reads from byte 0: a cabinet whose reserved field is not zero, which detection does not
-take. No checksum covers a cabinet's header, so the check is on its fields:
-version 1.3, a folder and a file at least, the first record of each inside the size the
-header gives, and a file name. A cabinet cut after the name of its first
-file is taken, since its table comes first and lists; one cut before that is not found
-by detection. The bytes after the cabinet are the program's when `ProgramResources` says
-so. The trailing-data check then goes on after the program, so bytes appended to an
-installer are reported; its certificate table is not.
+Detection's stub scan finds it (`hint_checks.cabinet_header`, which core runs whether or
+not the package is installed, [prefixed archives](../topics/prefixed-archives.md)), and
+archivey runs the same scan for a forced `format=`. When that finds none and the file
+starts with `MSCF`, a forced open reads from byte 0: a cabinet whose reserved field is
+not zero, which detection does not take. No checksum covers a cabinet's header, so the
+check is on its fields: version 1.3, a folder and a file at least, the first record of
+each inside the size the header gives, and a file name. A cabinet cut after the name of
+its first file is taken, since its table comes first and lists; one cut before that is
+not found by detection. The bytes after the cabinet are the program's when
+`ProgramResources` says so. The trailing-data check then goes on after the program, so
+bytes appended to an installer are reported; its certificate table is not.
 
 A WiX bundle's payload cabinets are not joined to the first one: the program's own
 `.wixburn` section says where each is, and archivey does not read it, as 7-Zip does not.
@@ -329,14 +330,14 @@ The trailing-data report tells the caller.
 
 ## 3. Tests
 
-`tests/test_cab.py`, `tests/test_cab_sets.py` for sets, which `7z` reads too, and
-`tests/test_cab_sfx.py` for a cabinet inside a program.
-Cabinets are written at test time by `tests/cab_util.py`, which holds
-the only LZX encoder available here (no Linux tool writes LZX): greedy matching, the
-repeated offsets, all three block types, the E8 translation, and code-length runs.
-`cabextract` reads every cabinet the tests write (checked whenever it is installed), so the
-decoder is not checked only against its own reading. Four cabinets from libarchive's test
-suite, written by `makecab.exe`, are in `tests/fixtures/external/cab_libarchive/`: stored,
+`packages/archivey-package-formats/tests/test_cab.py`, `test_cab_sets.py` beside it for
+sets, which `7z` reads too, and `test_cab_sfx.py` for a cabinet inside a program.
+Cabinets are written at test time by `tests/cab_util.py`, which holds the only LZX
+encoder available here (no Linux tool writes LZX): greedy matching, the repeated
+offsets, all three block types, the E8 translation, and code-length runs. `cabextract`
+reads every cabinet the tests write (checked whenever it is installed), so the decoder
+is not checked only against its own reading. Four cabinets from libarchive's test suite,
+written by `makecab.exe`, are in `tests/fixtures/external/cab_libarchive/`: stored,
 MSZIP, LZX and a cp932 name.
 
 ## 6. Decisions
@@ -367,7 +368,7 @@ are added.)
   the entry the table lists last is the current one. Until 2026-11-17 the reader kept
   table order for such a cabinet to honour it, and paid for that: a crafted table that
   repeats one name and is out of data order decoded its folder again for each member
-  (found in a sweep of `cab_reader.py`; [CAB
+  (found in a sweep of the reader; [CAB
   measurements](../investigations/cab-measurements.md)). Now the table is sorted in two
   groups (§2.2). The entry the table lists last comes after every entry it supersedes,
   so the generic last-entry-wins rule picks it, and each block decodes at most twice.

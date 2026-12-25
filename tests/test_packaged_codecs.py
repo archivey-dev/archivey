@@ -36,6 +36,7 @@ from archivey import (
 from archivey.cli.version_report import _provider_lines
 from archivey.config import ProcessIsolation
 from archivey.core import list_known_formats, list_supported_formats
+from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
     CodecHandler,
@@ -46,13 +47,14 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal import autoload, discovery
-from archivey.internal.codec_adapter import register_codec_hint
+from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
+from tests.conftest import requires
 from tests.plugin_packages import RAN, RECORD_RUN, install, zoo_package
 from tests.zip_legacy_build import build_zip, shrink_entry
 
@@ -126,7 +128,7 @@ name = "shrink"
 handler = "toz_plugin.shrink:Shrink"
 """
 METHOD = """
-from archivey.internal.streams.codecs.zip_legacy_codec import ShrinkHandler
+from archivey_legacy_formats.zip_methods import ShrinkHandler
 
 
 class Shrink(ShrinkHandler):
@@ -186,6 +188,8 @@ def _vacate(codec: Codec) -> None:
     codec_registry._STREAM_CODECS.remove(held)
     if held.stream_format is not None:
         del codec_registry._BY_STREAM_FORMAT[held.stream_format]
+    if isinstance(held, PackagedCodec):
+        del get_registry()._hinted_codecs[held.name]
 
 
 @pytest.fixture
@@ -651,6 +655,7 @@ def test_a_method_without_its_package_lists_and_is_refused(site: Path) -> None:
             archive.read(member)
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.usefixtures("method_hint")
 def test_the_package_s_method_decodes_the_members(site: Path) -> None:
     info = _install(site, _package(METHOD_MANIFEST))
@@ -665,6 +670,22 @@ def test_the_package_s_method_decodes_the_members(site: Path) -> None:
         pytest.raises(UnsupportedFeatureError, match="providers= does not list"),
     ):
         archive.read("a.txt")
+
+
+@requires("archivey_legacy_formats")
+@pytest.mark.usefixtures("method_hint")
+def test_a_bug_in_the_package_s_method_names_the_package(site: Path) -> None:
+    """A method's handler has no stream format to look its package up by."""
+    broken = """
+class Shrink(ShrinkHandler):
+    def decompressor(self, call):
+        return None
+"""
+    modules = {"toz_plugin/shrink.py": METHOD.partition("\n\n\n")[0] + "\n\n" + broken}
+    _install(site, _package(METHOD_MANIFEST, more=modules))
+    with open_archive(_zip()) as archive, pytest.raises(PluginError) as info:
+        archive.read("a.txt")
+    assert (info.value.plugin, info.value.provider) == ("Shrink", OWNER)
 
 
 @pytest.mark.usefixtures("method_hint")

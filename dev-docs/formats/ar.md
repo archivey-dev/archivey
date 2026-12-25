@@ -4,18 +4,21 @@ Current maintainer truth for Unix ar archives: static libraries (`.a`, Windows `
 the outer layer of a `.deb` package. The format is a magic and then one header after
 another, with no index, so archivey reads it in one forward pass, from a pipe and inside a
 compression stream too. The reader is written against `archivey.formats`, the API a
-format added from outside uses, and is registered as a built-in the way ISO is.
+format added from outside uses, and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). Its salvage search is
+archivey's, which has no public name yet (`archivey.internal.salvage`).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/ar_reader.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/ar.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.a.gz`, `.ar.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
-| Core dependencies | None |
+| Dependencies | archivey |
 | Encryption | None |
 | Checksums | None. Damage shows only as a header that does not parse |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
@@ -41,7 +44,7 @@ row's cases.
 | --- | --- |
 | Both dialects can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Callers can process an archive as it arrives, without keeping a seekable copy. The format allows it: there is no index and no trailer (§1) |
 | Every listed member is a `FILE` | Callers can treat every member as a regular file. ar has no directory or link entry, and mode bits from the archive never make one, so extraction never creates a link the archive chose |
-| Reading an uncompressed ar archive needs no optional dependency; a compression wrapper may need its own | Static libraries and `.deb` packages are read by build and packaging tools, which should not need an extra install; the format needs only header parsing |
+| Reading an uncompressed ar archive needs `archivey-package-formats` and no third-party library; a compression wrapper may need its own | Static libraries and `.deb` packages are read by build and packaging tools, which should not need a compiled library; the format needs only header parsing |
 | `format_version` is `None` | GNU and BSD are dialects, and neither is a version of the other; the dialect is in `extra["ar.dialect"]`. TAR, whose dialects (v7, ustar, GNU, PAX) are the nearest precedent, reports `None` too |
 | Symbol tables are skipped, not listed; `extra["ar.symbol_table"]` says one was seen | A symbol table is the linker's index, not a file the caller put in. GNU ar `t`, bsdtar and llvm-ar hide them too. Callers that care (a build tool checking for `ranlib`) can still ask |
 | `extra["ar.dialect"]` is `"gnu"` or `"bsd"` when the walk has seen dialect evidence (a name or a symbol table), and absent when it has not. Zero listed members does not mean no evidence: a symbol table alone sets it | Callers must be able to tell GNU, BSD and unknown apart, so archivey never guesses a dialect |
@@ -170,11 +173,12 @@ memory a header can ask for:
 
 ## 6. Decisions
 
-- **Built in, not a separate package.** The maintainer's call (2026-10-28): with
-  explicit `register_format()` and no entry-point autoload, a package needs an install
-  and a registration call, which breaks one library for every format. The reader still
-  imports only public names (core's format table registers its handler), so it stays an
-  example of a format written against `archivey.formats`.
+- **In a package of archivey's own, not in core.** `archivey-package-formats` reads it
+  (plugin-platform task 5.1), and archivey finds the package by itself. Until then it
+  was built in (the maintainer's call, 2026-10-28), because a package needed an install
+  and a registration call. For 0.7 only, the reader uses the salvage search's three
+  names, which are not public (maintainer ruling, 2026-12-23); 0.8 makes them public
+  first (task 5.1b).
 - **macOS padding stays part of the member.** It is counted in the size, and llvm-ar and
   bsdtar extract it; trimming would need a guess about which trailing `\n` are padding,
   and a wrong guess removes real file contents. Reconsider if a reliable way to tell
@@ -192,7 +196,7 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_ar.py tests/test_salvage_cpio_ar.py
+./scripts/test.sh packages/archivey-package-formats/tests/test_{ar,salvage_cpio_ar}.py
 ```
 
 The fixtures in `tests/fixtures/ar/` were written by GNU ar 2.42, bsdtar 3.7.2 and

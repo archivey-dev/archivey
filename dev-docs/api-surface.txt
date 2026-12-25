@@ -5,44 +5,44 @@ class archivey.ArchiveFormat()
 init archivey.ArchiveFormat(container: ContainerFormat | str, stream: StreamFormat | str = StreamFormat.UNCOMPRESSED) -> None
 field archivey.ArchiveFormat.container: ContainerFormat
 field archivey.ArchiveFormat.stream: StreamFormat = StreamFormat.UNCOMPRESSED
-attribute archivey.ArchiveFormat.AR = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.ARJ = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.AR = <_MovedConstant>
+attribute archivey.ArchiveFormat.ARJ = <_MovedConstant>
 attribute archivey.ArchiveFormat.BASE64 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.BROTLI = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.BROTLI = <_MovedConstant>
 attribute archivey.ArchiveFormat.BZ2 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.BZIP3 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.CAB = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.CPIO = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.DEB = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.BZIP3 = <_MovedConstant>
+attribute archivey.ArchiveFormat.CAB = <_MovedConstant>
+attribute archivey.ArchiveFormat.CPIO = <_MovedConstant>
+attribute archivey.ArchiveFormat.DEB = <_MovedConstant>
 attribute archivey.ArchiveFormat.DIRECTORY = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.DMG = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.DMG = <_MovedConstant>
 attribute archivey.ArchiveFormat.GZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.ISO = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.LHA = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.LZ4 = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.ISO = <_MovedConstant>
+attribute archivey.ArchiveFormat.LHA = <_MovedConstant>
+attribute archivey.ArchiveFormat.LZ4 = <_MovedConstant>
 attribute archivey.ArchiveFormat.LZIP = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.LZMA_ALONE = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.LZOP = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.MAKESELF = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.MOZLZ4 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.PBZX = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.PKG = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.LZOP = <_MovedConstant>
+attribute archivey.ArchiveFormat.MAKESELF = <_MovedConstant>
+attribute archivey.ArchiveFormat.MOZLZ4 = <_MovedConstant>
+attribute archivey.ArchiveFormat.PBZX = <_MovedConstant>
+attribute archivey.ArchiveFormat.PKG = <_MovedConstant>
 attribute archivey.ArchiveFormat.RAR = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.RPM = <_MovedConstant>
 attribute archivey.ArchiveFormat.SEVEN_Z = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.SNAPPY = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.SQUASHFS = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.SNAPPY = <_MovedConstant>
+attribute archivey.ArchiveFormat.SQUASHFS = <_MovedConstant>
 attribute archivey.ArchiveFormat.TAR = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_BZ2 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_GZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.TAR_LZ4 = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.TAR_LZ4 = <_MovedConstant>
 attribute archivey.ArchiveFormat.TAR_XZ = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_ZST = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UNKNOWN = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UU = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.XAR = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.XAR = <_MovedConstant>
 attribute archivey.ArchiveFormat.XZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.Z = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.Z = <_MovedConstant>
 attribute archivey.ArchiveFormat.ZIP = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZLIB = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZST = ArchiveFormat(...)
@@ -182,22 +182,22 @@ value archivey.ContainerFormat.ZIP = 'zip'
 value archivey.ContainerFormat.TAR = 'tar'
 value archivey.ContainerFormat.RAR = 'rar'
 value archivey.ContainerFormat.SEVEN_Z = '7z'
-value archivey.ContainerFormat.ISO = 'iso'
-value archivey.ContainerFormat.AR = 'ar'
-value archivey.ContainerFormat.DEB = 'deb'
-value archivey.ContainerFormat.CPIO = 'cpio'
-value archivey.ContainerFormat.MAKESELF = 'makeself'
-value archivey.ContainerFormat.SQUASHFS = 'squashfs'
-value archivey.ContainerFormat.XAR = 'xar'
-value archivey.ContainerFormat.PKG = 'pkg'
-value archivey.ContainerFormat.CAB = 'cab'
-value archivey.ContainerFormat.LHA = 'lha'
-value archivey.ContainerFormat.ARJ = 'arj'
-value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+attribute archivey.ContainerFormat.AR = <_MovedConstant>
+attribute archivey.ContainerFormat.ARJ = <_MovedConstant>
+attribute archivey.ContainerFormat.CAB = <_MovedConstant>
+attribute archivey.ContainerFormat.CPIO = <_MovedConstant>
+attribute archivey.ContainerFormat.DEB = <_MovedConstant>
+attribute archivey.ContainerFormat.DMG = <_MovedConstant>
+attribute archivey.ContainerFormat.ISO = <_MovedConstant>
+attribute archivey.ContainerFormat.LHA = <_MovedConstant>
+attribute archivey.ContainerFormat.MAKESELF = <_MovedConstant>
+attribute archivey.ContainerFormat.PKG = <_MovedConstant>
 attribute archivey.ContainerFormat.RPM = <_MovedConstant>
+attribute archivey.ContainerFormat.SQUASHFS = <_MovedConstant>
+attribute archivey.ContainerFormat.XAR = <_MovedConstant>
 property archivey.ContainerFormat.name: str
 property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
@@ -339,19 +339,19 @@ value archivey.StreamFormat.GZIP = 'gz'
 value archivey.StreamFormat.BZIP2 = 'bz2'
 value archivey.StreamFormat.XZ = 'xz'
 value archivey.StreamFormat.ZSTD = 'zst'
-value archivey.StreamFormat.LZ4 = 'lz4'
 value archivey.StreamFormat.LZIP = 'lz'
 value archivey.StreamFormat.LZMA_ALONE = 'lzma'
 value archivey.StreamFormat.ZLIB = 'zz'
-value archivey.StreamFormat.BROTLI = 'br'
-value archivey.StreamFormat.UNIX_COMPRESS = 'Z'
-value archivey.StreamFormat.LZOP = 'lzo'
-value archivey.StreamFormat.BZIP3 = 'bz3'
-value archivey.StreamFormat.MOZLZ4 = 'mozlz4'
-value archivey.StreamFormat.SNAPPY = 'sz'
-value archivey.StreamFormat.PBZX = 'pbzx'
 value archivey.StreamFormat.UU = 'uu'
 value archivey.StreamFormat.BASE64 = 'b64'
+attribute archivey.StreamFormat.BROTLI = <_MovedConstant>
+attribute archivey.StreamFormat.BZIP3 = <_MovedConstant>
+attribute archivey.StreamFormat.LZ4 = <_MovedConstant>
+attribute archivey.StreamFormat.LZOP = <_MovedConstant>
+attribute archivey.StreamFormat.MOZLZ4 = <_MovedConstant>
+attribute archivey.StreamFormat.PBZX = <_MovedConstant>
+attribute archivey.StreamFormat.SNAPPY = <_MovedConstant>
+attribute archivey.StreamFormat.UNIX_COMPRESS = <_MovedConstant>
 property archivey.StreamFormat.name: str
 property archivey.StreamFormat.value: str
 class archivey.TruncatedError(CorruptionError)
@@ -815,6 +815,10 @@ class archivey.exceptions.OpenError(ArchiveyError)
 init archivey.exceptions.OpenError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.exceptions.OpenError.report: ExtractionReport | None
 reexport archivey.exceptions.PackageNotInstalledError = archivey.PackageNotInstalledError
+class archivey.exceptions.PluginError(Exception)
+init archivey.exceptions.PluginError(message: str) -> None
+field archivey.exceptions.PluginError.plugin: str | None
+field archivey.exceptions.PluginError.provider: str | None
 class archivey.exceptions.ReadError(ArchiveyError)
 init archivey.exceptions.ReadError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.exceptions.ReadError.report: ExtractionReport | None
@@ -1091,8 +1095,8 @@ field archivey.diagnostics.FormatConflictContext.kind: Literal['format_conflict'
 field archivey.diagnostics.FormatConflictContext.source_name: str | None = None
 method archivey.diagnostics.FormatConflictContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.HeaderAmbiguityContext(_JsonSafeContext)
-init archivey.diagnostics.HeaderAmbiguityContext(kind: Literal['header_ambiguity'] = 'header_ambiguity', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused'] = 'repeated', field: str = '', more_fields: int = 0) -> None
-field archivey.diagnostics.HeaderAmbiguityContext.ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused'] = 'repeated'
+init archivey.diagnostics.HeaderAmbiguityContext(kind: Literal['header_ambiguity'] = 'header_ambiguity', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused', 'unicode_path'] = 'repeated', field: str = '', more_fields: int = 0) -> None
+field archivey.diagnostics.HeaderAmbiguityContext.ambiguity: Literal['both_families', 'repeated', 'global_member_field', 'nul_in_value', 'global_replaced', 'mixed_chain', 'global_in_chain', 'empty_value', 'leading_zero', 'field_tail', 'size_on_no_data', 'signed_checksum', 'magic_version', 'newline_in_value', 'copies_differ', 'zip64_unused', 'unicode_path'] = 'repeated'
 field archivey.diagnostics.HeaderAmbiguityContext.archive_name: str | None = None
 field archivey.diagnostics.HeaderAmbiguityContext.field: str = ''
 field archivey.diagnostics.HeaderAmbiguityContext.kind: Literal['header_ambiguity'] = 'header_ambiguity'
@@ -1109,11 +1113,11 @@ field archivey.diagnostics.LinkDataContext.member_name: str = ''
 field archivey.diagnostics.LinkDataContext.size: int = 0
 method archivey.diagnostics.LinkDataContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.LocalHeaderContext(_JsonSafeContext)
-init archivey.diagnostics.LocalHeaderContext(kind: Literal['local_header'] = 'local_header', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: Literal['name', 'method', 'crc32', 'offset'] = 'name', local_raw_name_base64: str | None = None, local_crc32: int | None = None, local_method: int | None = None, central_method: int | None = None, local_offset: int | None = None, central_offset: int | None = None) -> None
+init archivey.diagnostics.LocalHeaderContext(kind: Literal['local_header'] = 'local_header', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, field: Literal['name', 'method', 'crc32', 'offset', 'size'] = 'name', local_raw_name_base64: str | None = None, local_crc32: int | None = None, local_method: int | None = None, central_method: int | None = None, local_offset: int | None = None, central_offset: int | None = None) -> None
 field archivey.diagnostics.LocalHeaderContext.archive_name: str | None = None
 field archivey.diagnostics.LocalHeaderContext.central_method: int | None = None
 field archivey.diagnostics.LocalHeaderContext.central_offset: int | None = None
-field archivey.diagnostics.LocalHeaderContext.field: Literal['name', 'method', 'crc32', 'offset'] = 'name'
+field archivey.diagnostics.LocalHeaderContext.field: Literal['name', 'method', 'crc32', 'offset', 'size'] = 'name'
 field archivey.diagnostics.LocalHeaderContext.kind: Literal['local_header'] = 'local_header'
 field archivey.diagnostics.LocalHeaderContext.local_crc32: int | None = None
 field archivey.diagnostics.LocalHeaderContext.local_method: int | None = None

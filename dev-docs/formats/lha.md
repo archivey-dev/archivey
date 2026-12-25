@@ -3,19 +3,22 @@
 Current maintainer truth for LHA (also called LZH): what LHarc, LHA for DOS, UNLHA32,
 LHa for UNIX, Amiga LhA, LHARK, PMarc and LArc write. An LHA archive is a run of members,
 each a header and then its data, ended by a zero byte. There is no index, and each member
-is compressed on its own. The reader is written against `archivey.formats` and registered
-as a built-in, as CAB, XAR and ar are.
+is compressed on its own. The reader is written against `archivey.formats` and ships in
+[`archivey-legacy-formats`](../../packages/archivey-legacy-formats/README.md), a package
+of archivey's own that `[recommended]` installs. Without it archivey still recognises an
+LHA archive, behind a self-extracting stub too, and refuses it with
+`pip install archivey-legacy-formats`.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/lha_reader.py`, a `LhaHandler` (`IndexedFormatHandler`) and a `LhaReader` (`IndexedReader`), registered from core's format table |
+| Read | Yes. `archivey_legacy_formats/lha.py`, a `LhaHandler` (`IndexedFormatHandler`) and a `LhaReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§2.6). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |
-| Core dependencies | None. Every method through `internal/streams/codecs/lzh_decoder.py` and `lharc_decoder.py`, archivey's own, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`) decodes the same bytes in Rust (about 260 MB/s on `-lh5-` text) |
+| Dependencies | None but archivey. Every method through the package's `lzh_decoder.py` and `lharc_decoder.py`, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`) decodes the same bytes in Rust (about 260 MB/s on `-lh5-` text) |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16/ARC of each member's data, checked by the read; an 8-bit header sum (levels 0 and 1) or a header CRC-16 (the common record, levels 1 to 3), checked when the header is read |
@@ -39,7 +42,7 @@ page. Rows also promised in the public docs (`docs/formats.md`, LHA, and its pip
 self-extracting sections) change only together with that page. Behaviour every reader
 shares (the reader API, `format=` spellings, detection and its self-extractor scan,
 `fallback_encoding`, limits, extraction rules) is not repeated here: in particular, a
-forced `format=ArchiveFormat.LHA` opens the archive detection finds, by the detection
+forced `format="lha"` opens the archive detection finds, by the detection
 rules, not by a rule of this page. The tests in the file §3 names explore each row's
 cases.
 
@@ -241,13 +244,14 @@ the real input, or a call that ends past it, raises `TruncatedError`. A cut memb
 therefore raises at the first command past its data, where the old pull decoder read up
 to 32 zero bytes and the CRC often refused it first.
 
-Each table decodes through `huffman_table.py`'s two-level table, shared with LZX: a root
-of at most 10 bits and sub-tables under it. A block can carry up to 65 535 commands and
-three tables, so a run of blocks with no commands costs three table builds each, as in
-LZX: with the fullest tables the format allows, about 2.2 µs an input byte (CPython
-3.11), producing nothing (threat model, §No CPU or wall-clock bound).
-The hot loop keeps the bit buffer and both tables in locals and reads a whole command
-without a call: about 8 MB/s on text, 4 to 5 on random data (CPython 3.11).
+Each table decodes through a two-level table, built as CAB's LZX decoder builds its own
+(`lzh_decoder.py` has its own copy of that code): a root of at most 10 bits and
+sub-tables under it. A block can carry up to 65 535 commands and three tables, so a run
+of blocks with no commands costs three table builds each, as in LZX: with the fullest
+tables the format allows, about 2.2 µs an input byte (CPython 3.11), producing nothing
+(threat model, §No CPU or wall-clock bound). The hot loop keeps the bit buffer and both
+tables in locals and reads a whole command without a call: about 8 MB/s on text, 4 to 5
+on random data (CPython 3.11).
 
 ### 2.5 The older methods
 
@@ -272,30 +276,35 @@ An LHA self-extractor is a program with the archive after it: DOS `.COM` and `.E
 stubs (LHarc, LHA, LArc, PMarc), Windows (LHMelt's WinSFX, ExpLzh's DECLHA), the Amiga
 (LhASFX), the Atari ST and the X68000. The archive is found by its first header, as
 lhasa finds it, but with the shared SFX scan (`internal/sfx.py`): the method at offset 2
-of a header is the needle (`SFX_MAGIC`, offset 2), and `validate_stub_hit` reads the
-header there and checks its sum or CRC, so a stub that names the methods in its code is
-passed over. Detection runs it behind an executable cue, and as the leading-bytes scan
-when nothing else matched: a `.COM`, Amiga hunk or Atari TOS stub has no cue.
-`LhaReader` runs the same scan itself when byte 2 is not a method, so a forced
-`format=LHA` reads what detection finds (`SFX_PARSER_SCANS`).
+of a header is the needle, and `lha_member` (`internal/hint_checks.py`) reads the header
+there and checks its layout and, in levels 0 and 1, its 8-bit sum, so a stub that names
+the methods in its code is passed over. A level-2 or level-3 header's CRC-16 is the
+reader's to check: an archive whose first header fails it is still found, and read with
+the damage reported. Detection runs the scan behind an executable cue, and as the
+leading-bytes scan when nothing else matched: a `.COM`, Amiga hunk or Atari TOS stub has
+no cue. When byte 2 is not a method, archivey runs the same scan before it opens the
+reader (`IndexedReaderAdapter._past_a_stub`), so a forced `format="lha"` reads what
+detection finds.
 
 Where lhasa skips the first header after the names `LHA-SFX` and `LhASFX V1.2,`, the
 validator walks the members after the first instead: an archive that ends, with more
 than padding after its end byte, before the file does is `VALID_SHORT`, and the scan
 looks on. Amiga LhASFX keeps its usage text as such an archive inside the stub. The walk
-stops after `_WALK_MAX` (8) members and then grades the candidate `VALID`, so a decoy of
-nine or more members is taken: a window of valid headers makes each one a candidate,
-and an unbounded walk from each costs time quadratic in the window. A next header that
-does not read grades the candidate `DAMAGED`, so a stub header that passes its 8-bit sum
-by chance loses to the real archive; opening still falls back to it. ExpLzh's
-DECLHA stubs carry no decoy, and lhasa's skip passes over their real archive (it lists
-nothing); archivey reads it.
+stops after `_LHA_WALK_MAX` (8) members and then grades the candidate `VALID`, so a
+decoy of nine or more members is taken: a window of valid headers makes each one a
+candidate, and an unbounded walk from each costs time quadratic in the window. A next
+header that does not read grades the candidate `DAMAGED`, so a stub header that passes
+its 8-bit sum by chance loses to the real archive; opening still falls back to it.
+ExpLzh's DECLHA stubs carry no decoy, and lhasa's skip passes over their real archive
+(it lists nothing); archivey reads it.
 
-The format API gives a reader no start offset, so core's format table
-(`internal/format_table.py`) sets `SFX_MAGIC` for LHA and `IndexedReaderAdapter` reads
-detection's `[payload_offset, payload_end)` as the reader's whole source
-(`ReadBackend.open_read`'s promise). A plugin cannot declare `SFX_MAGIC`, and still
-refuses an offset.
+The scan is archivey's, not the package's: the row for LHA in core's hint table
+(`internal/format_table.py`, `behind_stub` and `stub_validator`) turns it on, so a
+self-extractor is recognised the same with the package and without it. The format API
+gives a reader no start offset: `IndexedReaderAdapter` hands it the archive as its whole
+source (`ReadBackend.open_read`'s promise), and the reader asks `sfx.file_offset` where
+that starts for the offsets in its messages. A manifest cannot declare a stub scan, and
+an outside plugin's format still refuses an offset.
 
 Measured once (2026-11-09) on lhasa's 15 self-extractors: the 12 lhasa extracts read the
 same, auto-detected and forced; PMarc's is listed and its `-pm2-` member refused; the two
@@ -303,11 +312,13 @@ DECLHA ones read the GPL text lhasa does not reach.
 
 ## 3. Tests
 
-`tests/test_lha.py`. Archives are written at test time by `tests/lha_util.py`, which
-writes headers of every level and holds an `-lh4-` to `-lh7-` encoder (no Linux tool
-here writes LHA; lhasa only extracts). lhasa reads every archive the tests write (checked
-whenever it is installed), so the decoder is not checked only against its own reading.
-Twenty-two archives from lhasa's test suite, written by eleven tools and by hand, are in
+`tests/test_lha.py` in `packages/archivey-legacy-formats`, and
+`tests/test_hint_checks.py` for what archivey does without the package. Archives are
+written at test time by `tests/lha_util.py`, which writes headers of every level and
+holds an `-lh4-` to `-lh7-` encoder (no Linux tool here writes LHA; lhasa only
+extracts). lhasa reads every archive the tests write (checked whenever it is installed),
+so the decoder is not checked only against its own reading. Twenty-two archives from
+lhasa's test suite, written by eleven tools and by hand, are in
 `tests/fixtures/external/lha_lhasa/`: every decoded method, every header level, Unix and
 OS-9 modes, symlinks, directories, LHARK, `-lh1-`, `-lzs-` and `-lz5-` (one crafted to
 copy the whole starting ring). Commons Compress's fifteen

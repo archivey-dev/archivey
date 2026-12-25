@@ -11,9 +11,9 @@ repos:
     hooks:
       - id: ruff
         args: [--fix]
-        files: ^(src|tests|scripts|benchmarks|packages/archivey-package-formats)/
+        files: ^(src|tests|scripts|benchmarks|packages/archivey-package-formats|packages/archivey-legacy-formats|packages/archivey-disk-images|packages/archivey-compressors|packages/archivey-dmg)/
       - id: ruff-format
-        files: ^(src|tests|scripts|benchmarks|packages/archivey-package-formats)/
+        files: ^(src|tests|scripts|benchmarks|packages/archivey-package-formats|packages/archivey-legacy-formats|packages/archivey-disk-images|packages/archivey-compressors|packages/archivey-dmg)/
   # Markdown lines a commit adds stay within 100 columns (scripts/checks/check_line_width.py).
   - repo: local
     hooks:

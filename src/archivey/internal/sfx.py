@@ -1345,9 +1345,11 @@ def scan_reader_source(
 
 def scan_miss_error(format_name: str, scan: MagicScan) -> CorruptionError:
     """The error for a forced ``format=`` whose scan found no candidate. ``format_name``
-    carries its article (``an LHA``)."""
+    is read letter by letter: a CAB, an LHA."""
+    article = "an" if format_name[0] in "AEFHILMNORSX" else "a"
     return CorruptionError(
-        f"Not {format_name} archive: " + describe_scan_miss(scan, limit=SFX_MAX)
+        f"Not {article} {format_name} archive: "
+        + describe_scan_miss(scan, limit=SFX_MAX)
     )
 
 
