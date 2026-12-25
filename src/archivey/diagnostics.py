@@ -183,7 +183,8 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     ``tar czf a.tar.gz .`` writes, or for a directory gaining its trailing ``/``."""
     MEMBER_NAME_FALLBACK_ENCODING = "member_name_fallback_encoding"
     """A member's name declares no encoding its bytes fit and is not valid UTF-8, so
-    the fallback decoded it: ``ArchiveyConfig.fallback_encoding``, or the format's own
+    the fallback decoded it: ``ArchiveyConfig.fallback_encoding`` (the code page
+    guessed, with ``"auto"``), or the format's own
     (cp437 for ZIP, surrogate escapes for most others). A different
     ``fallback_encoding`` could change the name; the context names the codec used."""
     MEMBER_NAME_ENCODING_MISMATCH = "member_name_encoding_mismatch"
@@ -612,13 +613,14 @@ class NameEncodingContext(_JsonSafeContext):
 
     ``fallback_encoding`` is the codec of the decode that gave ``member_name``, and
     the member's ``name_encoding``: the caller's
-    ``ArchiveyConfig.fallback_encoding`` or the format's own fallback, such as
+    ``ArchiveyConfig.fallback_encoding``, the codec guessed under
+    ``fallback_encoding="auto"``, or the format's own fallback, such as
     ``"cp437"`` for ZIP, or ``"surrogateescape"`` when each byte that is not UTF-8 was
     kept as a lone surrogate. Where a format decodes a path one component at a time
     (ISO, XAR), it is the codec of the deepest component a fallback decoded, which
     the joined bytes need not decode with. It is empty when no decode of the stored
     bytes produced the name: ISO takes a Rock Ridge name that is not UTF-8 from the
-    file's Joliet record instead, unless a ``fallback_encoding`` is set.
+    file's Joliet record instead, unless ``fallback_encoding`` names a codec.
 
     ``raw_name_base64`` is the member's ``raw_name``, the name as stored, kept as
     evidence. A format may decode other bytes than these: RPM decodes its payload's
@@ -2081,7 +2083,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.SALVAGE_UNAVAILABLE,
     }
 )
-"""Codes whose log record is INFO rather than WARNING (``logging`` spec).
+"""Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of

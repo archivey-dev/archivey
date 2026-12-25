@@ -20,7 +20,7 @@ states the behaviour and links the row.
 | Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
-codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+codecs is shared with 7z or TAR. See [`packaging.md`](../topics/packaging.md).
 
 How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
 [`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
@@ -290,7 +290,12 @@ walk has already listed, so no member is listed twice. A walk over the local hea
 that meets a listing limit raises the limit instead. One that cannot get past a member's
 data lists that member, whose read fails, never as `TruncatedError` (the end record
 follows it), and the listing still raises the damage; the pass meets that error first
-and raises it.
+and raises it. That holds too for a bit-3 member with no descriptor that fits its data:
+where a pipe reports `UnsupportedFeatureError`, as a file could be read by its
+directory, here no directory the reader can use gives the size either, so it is
+`CorruptionError`. The last member the walk added may end where the walk saw the members
+end, past the start the end record gives a directory that lost its first bytes. An entry
+of the directory never may, as it can point inside another member's data.
 
 A damaged name, extra or comment length can swallow the entries after it: the entry
 then ends at a later entry, or past the directory's end. Stdlib cuts the field at the
@@ -434,8 +439,12 @@ ones.
 Each name that took `fallback_encoding` or cp437 emits `MEMBER_NAME_FALLBACK_ENCODING`
 naming the codec: a different `fallback_encoding` could change that name. A name read as
 UTF-8, flagged or not, does not, and neither does a pure-ASCII name.
-The sniff is validation rather than guessing: UTF-8 is self-checking, so a clean decode is
-near-conclusive evidence. No equivalent is possible for the legacy tail — see §5.
+With `fallback_encoding="auto"` the codec for those names is guessed from the archive's
+own names, in listing order (`internal/name_encoding.py`); a name the guess leaves open
+takes cp437, and so does every comment. The guess is only ever the caller's choice. The
+sniff is validation rather than guessing: UTF-8 is self-checking, so a clean decode is
+near-conclusive evidence. No such check exists for the legacy tail, so the guess can be
+wrong; see §5.
 
 Before any of that, an unflagged name with a Unicode Path extra field (`0x7075`) in its
 central-directory entry is named by the field when the field is version 1, its CRC-32
@@ -489,7 +498,7 @@ took nothing from in `extra["zip.extra_fields"]`.
 | `is_encrypted` | general-purpose bit 0, or method 99: a WinZip AES member is encrypted even when a writer left bit 0 clear, and opening it asks for a password either way, so listing and opening share one predicate | — |
 | `hashes["crc32"]` | CDH CRC (the local header's or data descriptor's on a listing from local headers; `_crc_is_digest` says which members carry one), as four big-endian bytes — present for AE-1 (and verified on read); omitted for AE-2, where the format zeroes the field and the HMAC is the integrity signal | WinZip AE-2 members |
 | `comment` | CDH member comment. APPNOTE puts it under the name's bit 11, so it decodes as the name would: UTF-8 when flagged over a valid UTF-8 name; unflagged, or flagged over a name that is not UTF-8, the same sniff as an unflagged name (UTF-8 if valid, else `fallback_encoding`, else cp437), with no diagnostic; a byte the codec leaves undefined survives as a lone surrogate. Before the sniff, an Info-ZIP Unicode Comment field (`0x6375`) gives the comment by the Unicode Path field's rules (above): version 1 with the CRC-32 of the stored comment, read as 7-Zip reads it (Info-ZIP `unzip` 6.00 prints the header bytes instead); a malformed one is dropped with `MEMBER_HEADER_RECORD_SKIPPED` (`record="unicode_comment"`). The field is read only when bit 11 is clear, as for a name, so a flag the name refutes leaves it unread, as in 7-Zip 23.01. When the field gives the comment, the header's comment bytes are not kept: unlike a name, a comment is never looked up, so there is no `alternate_raw_name` counterpart, and 7-Zip shows only the field's text too. `ArchiveInfo.comment` (the end record's, which has no flag) decodes as an unflagged one | The entry stores none, which is the common case |
-| `create_system` | CDH "version made by", high byte | Never — an unrecognised value maps to `CreateSystem.UNKNOWN` rather than to nothing |
+| `create_system` | CDH "version made by", high byte. 11 is `WINDOWS_NTFS`, as `10` is: APPNOTE gives 11 to MVS, but Info-ZIP's `zip` on Windows stamps it for NTFS and `unzip` reads it so | Never — an unrecognised value maps to `CreateSystem.UNKNOWN` rather than to nothing |
 | `extra` | `zip.compress_type`, plus `zip.aes_vendor_version` / `zip.aes_strength` / `zip.aes_actual_method` on AE members, plus `is_reparse_point` from the attribute bit and `is_junction` when a stored reparse buffer says so (§2.2.1) | — |
 | `extra["zip.extra_fields"]` | The CDH extra fields archivey took no value from, as `{tag: data}`: unknown tags (a vendor's field, the `jar` tool's empty `0xcafe`) and known ones that gave nothing (malformed, a Unicode Path field about another name, a `0x5855` under a `0x5455`). The first of several fields with one tag; a tag any copy of which gave a value is left out, and so are the structural ZIP64, WinZip AES and Strong Encryption fields. Charged to `max_metadata_bytes` at 72 bytes per field plus its data (an empty field retains about 70 bytes). A pipe pass sets it when it reaches the directory | Every field gave a value, or there are none: the usual case |
 
@@ -810,7 +819,10 @@ have (DR-5a). The next five come from staging the
 members before the directory is read, and DR-5a names each of them. The rest come from
 damage, from the directory's refusals the file read is to drop, or, for the last one
 only, from the bound the pass puts on the data it keeps for link targets, which an
-ordinary archive can reach:
+ordinary archive can reach. Under `fallback_encoding="auto"` there is one more, outside
+the count: where the two headers store different bytes or UTF-8 flags for a name, the
+pass has guessed from the local one and the file read from the directory's, so the names
+after it can differ.
 
 - A data descriptor that understates a STORED member, or a bit-3 codec member the pass
   reads past, and the reversed same-name pair, fail a member the file read writes.
@@ -993,23 +1005,31 @@ one flag set is held until its input ends and decoded by the early rule. Unless 
 rule alone ends exactly at the declared size with all the input used, the ordinary
 decoder gets it (`EarlyImplodeDecompressor`). Of
 about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
-flag set, all by the APPNOTE rule, so few members pay for it. One of those archives,
-from a Unix ZIP writer of 1991, has one or two bytes left after the end of 11 of its 17
-members: refused here and by 7-Zip, where `unzip` warns. The test-only encoders in
-`tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
-Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
-makes no output, so no limit sees it: the decoder keeps a child count per slot and the
-set of leaves, and a clear costs the slots it frees, not a walk over the table.
-Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to 256
-bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not a
-walk up its parents; only a slot added under a free parent (an orphan) and the slots
-below it walk, since that parent slot can be taken over. That and an inline bit loop
-made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on text, about
-half the unix-compress decoder's speed). The caps bound the memory: a full 13-bit table
-of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked), where flat
-strings would hold about 32 MiB. `unshrink_reference` in `tests/zip_legacy_build.py`
-walks every code and scans the table at each clear; the tests check the decoder against
-it on mutated streams with long links, clears and orphans.
+flag set, all by the APPNOTE rule, so few members pay for it.
+
+One of those archives, `DSKUTL11.ZIP` (`PC/UNIX` on the garbo CD, at
+`http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991
+whose entries say Unix, version 0.7. It coded one more literal, a zero, after the last
+byte of all 17 members. In 11 of them that takes one or two whole bytes more, which
+`unzip` warns of and 7-Zip refuses. They are read as the member's end when they hold
+that zero literal and nothing after it, since nothing can hide in them. Any other byte
+left over is refused as in every method (DR-3). The CRC-32 of all 17 matches.
+
+The test-only encoders in `tests/zip_legacy_build.py` make the fixtures, checked with
+`unzip` and 7-Zip 26.05; Commons Compress's five PKZIP archives match it in the corpus
+test. A partial clear makes no output, so no limit sees it: the decoder keeps a child
+count per slot and the set of leaves, and a clear costs the slots it frees, not a walk
+over the table. Shrink stores each slot's string as unix-compress's LZW decoder does
+(flat up to 256 bytes, then links with 128-byte tails, its `_expand`), so a code is one
+lookup, not a walk up its parents; only a slot added under a free parent (an orphan) and
+the slots below it walk, since that parent slot can be taken over. That and an inline
+bit loop made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on
+text, about half the unix-compress decoder's speed). The caps bound the memory: a full
+13-bit table of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked),
+where flat strings would hold about 32 MiB. `unshrink_reference` in
+`tests/zip_legacy_build.py` walks every code and scans the table at each clear; the
+tests check the decoder against it on mutated streams with long links, clears and
+orphans.
 
 Reduce (methods 2 to 5, PKZIP 0.9x) has no end marker either, so it is ended and
 refused from a pipe the same way. Its decoder follows APPNOTE 5.2 and Info-ZIP
@@ -1484,7 +1504,7 @@ ours.
 | A single `.zip.001` handed over without its siblings is refused rather than read as a ZIP | **archivey** | Joining needs parts `1..N` beside it. The part opens with `PK\x03\x04`, so it looks like a ZIP to a detector, but the central directory is in the *last* part, so no end record is found and not even a listing is available. "Rejoin first" names the actual problem. A numbering gap is `TruncatedError` instead |
 | An archive cut before its end record lists its members without mode, host or comment, then raises | **format** | Those fields live only in the directory. With no end record in the tail, the reader walks the local headers, lists what they hold as a pipe read does before its directory, then raises the walk's error (`TruncatedError` for a cut). A damaged *directory* lists the entries before the damage and the local headers' past it, then raises (§2.2) |
 | A member listed from its local header alone (no central directory, damage before it, or a pipe cut before it) has `name_encoding` set and no `MEMBER_NAME_FALLBACK_ENCODING` report | **archivey** | The name report is made when the central directory entry is read (§2.2); a member that never reaches one is not reported. The field comes from the local header's own decode, so it is still right |
-| A legacy name that is not valid UTF-8 renders garbled and no setting fixes it | **format** | Unless the writer added a Unicode Path field (§2.2), which Info-ZIP `zip` does and many writers do not, every candidate codepage decodes every byte, so there is no oracle, and a filename is far too short for a statistical detector. The garble is honest and `raw_name` round-trips; a wrong guess is neither. Opt-in detection is post-1.0 ([`IDEAS.md`](../IDEAS.md)) |
+| A legacy name that is not valid UTF-8 renders garbled unless the caller names its encoding or asks for a guess | **format** | Unless the writer added a Unicode Path field (§2.2), which Info-ZIP `zip` does and many writers do not, many codepages decode the same bytes, so nothing proves which one was used. The garble is honest and `raw_name` round-trips. `fallback_encoding="auto"` guesses from all the names so far (§2.2): it can leave a name garbled, most often the first, and it can be wrong ([measurements](../investigations/name-encoding-guess.md)) |
 | A wrong ZipCrypto password can be accepted, and a damaged ZipCrypto member reads as a password error | **format** | One-byte verifier. With several candidates, confirmation narrows it; nothing eliminates it. Data that then fails its CRC or decompressor raises `EncryptionError` naming both causes, because a damaged member read with the right password fails the same way |
 | A DEFLATE member that holds two streams, with a size and CRC that cover both, reads as both under rapidgzip and is `DataAfterEndError` without it | **library** / **archivey** | Only when the second stream holds the last point of rapidgzip's index, so a short second stream is refused either way. rapidgzip does not say where a stream ends, and finding the first one's end costs a decode from the start (§2.3, DR-5a). 7-Zip and Info-ZIP read the first stream and fail the CRC; no known writer makes such a member. `use_rapidgzip=OFF` refuses it |
 | After a forward seek in a STORED ZipCrypto member, no CRC checks it, and a wrong password that passed the check byte goes unnoticed | **format** / **archivey** | The CRC is the only content check ZipCrypto has, and it covers the plaintext in order. A seek back keeps it, and so does a compressed member's forward seek, whose skipped bytes the verifier reads and hashes (ADR 0014, since 2026-10-10). A STORED member's forward seek jumps, so a read past it gives the CRC up and returns whatever the key produced. `ENCRYPTED_MEMBER_UNVERIFIED` (`reason="seek"`) says so on close when only the check byte vouched for the password (§2.3). WinZip AES keeps its HMAC across seeks |
@@ -1518,7 +1538,7 @@ ours.
 | Apply the fields only the directory holds at the end of a forward pass (2026-10-02) | Matches the file read on disk without buffering anything (ADR 0010) | Treating every member as a regular file, as libarchive's streaming reader does (a symlink becomes a file: DR-1); spooling the archive to read the directory first |
 | A STRICT refusal the central directory reveals (a UTF-8 flag over a name that is not UTF-8) refuses before any file is placed, from a pipe as from a file; under the default policy both write every file (davi, 2026-12-03) | A pipe extraction stages each member and places it only after the pass reads the directory, so the pipe answers as the file read does (DR-5). The 2026-10-14 rule (davi) kept the files a pipe had already written when it learned of the refusal only at the end; staging removed that gap | Keeping the files already written, the 2026-10-14 behaviour from before staging |
 | Seeking and concurrent member streams off by default, on ZIP too | A rewind always re-decodes from the start of that member (or its nearest seek point), which is why both stay opt-in even here — not merely because TAR/7z can be worse. Concurrent opens also share one archive handle — `zip/reader.py` keeps a single `fp` behind its own re-entrant lock (a source whose read closes the archive re-enters it on the same thread), for a path source exactly as for a caller-supplied stream, so it is serialized seeks (multiplexing) either way rather than a second handle. ZIP's advantage is only the absence of cross-member decode dependency, plus a source that is always seekable for random access, because a pipe is read only by the forward pass, whose streams never seek. The strict default is reversible before 1.0; the permissive one is not | Enabling them where member access is `DIRECT` ([ADR 0003](../decisions/0003-member-streams-opt-in.md)) |
-| Sniff unflagged names for UTF-8 validity; do not guess legacy codepages | Validation is near-conclusive; guessing has no oracle and a plausible wrong name is worse than a visible garble | An off-the-shelf charset detector, which can override a *valid* UTF-8 string with a legacy guess |
+| Sniff unflagged names for UTF-8 validity; guess a legacy codepage only when the caller asks with `fallback_encoding="auto"` (davi, 2026-12-22) | Validation is near-conclusive; nothing confirms a guess, and a plausible wrong name is worse than a visible garble (DR-1), so the caller chooses that risk | Guessing by default; an off-the-shelf charset detector, which can override a *valid* UTF-8 string with a legacy guess |
 | Join `7z -v` byte slices; join Info-ZIP spanned sets and move each (disk, offset) pair into the join (the maintainer, 2026-11-18: "we should support it") | The first are slices of one finished archive and rejoin exactly — archivey already rejoins the identical split for `.7z.NNN`, so refusing here answered the same input two ways. The second needs each offset moved by its own part's start: a linear join with one constant lists correctly and then reads only the members that happen to sit on the last disk (§3). Joining keeps one byte space, so data cut across parts needs nothing new, and 7-Zip reads these sets the same way | Refusing both (the shape of the rule was the filename, not the structure); refusing spanned sets with "rejoin first" (the behaviour until 2026-11-18, which sent users to a tool for a set the format defines fully); concatenating spanned segments and hoping |
 | Extras named by capability, not by format | The codecs are shared, so `[7z]` told a ZIP reader to install support for a different format — the name lied, not the message | Per-format extras |
 | Refuse PKWARE Strong Encryption at member open, not implement it | Without these checks, a member marked only by extra `0x0017` (no bit 6) was decrypted as ZipCrypto: a wrong-password or corruption error, or with the right password bytes handed back as plaintext. Checking bit 6 too gives a bit-6 member a message archivey owns (it used to reach stdlib's own `NotImplementedError`) and refuses a symlink's target before its data is read. Implementing it is out: patent-encumbered and rare outside PKZIP. No real archive of this kind is in the corpora, so the tests use re-flagged ZipCrypto members | Leaving the misleading error; implementing SES |
@@ -1603,6 +1623,7 @@ move.
 | `max_members` refused at open from the declared count, charged by the walk when the count lies |
 | The parser against stdlib on every fixture, ZIP64, stubs, disk fields |
 | A member's input ends with its stream: LZMA without an end marker and PPMd with junk or a declared size short of their data, DEFLATE and bzip2 with junk or a second stream, accelerators off and on, are `CorruptionError`; one zero byte after marker-less LZMA reads; a Zstd member reads every frame |
+| Bytes after an Implode member's data are refused, except one more zero literal, wherever the input is split |
 | AE-1/AE-2, wrong password, tampered ciphertext |
 | Bytes after the codec's end inside a member (zero, zeros, junk) raise for DEFLATE, Deflate64, BZip2, PPMd (in process and in a child) and Zstd, also under the accelerators (for DEFLATE on a seek to the end too); `7z t` fails on the same members |
 | A Zstd member's second frame reads as content and a skippable frame as nothing, and a seekable-format table gives its seek points; the shared framed decoder refuses a second stream where the codec is one stream |

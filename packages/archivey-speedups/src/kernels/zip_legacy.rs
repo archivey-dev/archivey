@@ -423,9 +423,44 @@ fn read_symbol(inp: &mut Input, tree: &SfTree) -> Step<u32> {
     bad("Implode stream has a code its tree does not define")
 }
 
+/// At the declared size: take the input left if it is one more zero literal, which a
+/// ZIP writer of 1991 coded after a member's last byte, and stall while it may be.
+fn skip_extra_zero(inp: &mut Input, literals: Option<&SfTree>) -> Step<()> {
+    let end = inp.mark();
+    if inp.ended && inp.loaded == inp.data.len() {
+        return Ok(());
+    }
+    let zero = (|| {
+        if inp.read(1)? == 0 {
+            return Ok(false);
+        }
+        let byte = match literals {
+            None => inp.read(8)?,
+            Some(tree) => read_symbol(inp, tree)?,
+        };
+        Ok(byte == 0)
+    })();
+    let whole = inp.loaded == inp.data.len() && inp.loaded > end.loaded;
+    match zero {
+        Ok(true) if whole && inp.ended => Ok(()),
+        // The caller goes back to the member's end and asks again with more input.
+        Ok(true) if whole => Err(Halt::Stall),
+        Err(Halt::Stall) => Err(Halt::Stall),
+        _ => {
+            inp.back_to(end);
+            Ok(())
+        }
+    }
+}
+
 struct Implode {
     large_window: bool,
     literal_tree: bool,
+    /// The shortest match, which a stored length counts from.
+    min_match: u32,
+    /// Refuse a last match past the size, and leave an extra zero literal after the end
+    /// in `unused`.
+    exact: bool,
     trees: Option<(Option<SfTree>, SfTree, SfTree)>,
     history: Vec<u8>,
 }
@@ -444,10 +479,13 @@ impl Implode {
             return Ok(Unit::Quiet);
         };
         if out.produced >= size {
+            if !self.exact {
+                skip_extra_zero(inp, literals.as_ref())?;
+            }
             return Ok(Unit::Finished);
         }
         let low_bits = if self.large_window { 7 } else { 6 };
-        let min_match = if self.literal_tree { 3 } else { 2 };
+        let min_match = self.min_match;
         let window = 1usize << (low_bits + 6);
         if inp.read(1)? == 1 {
             let byte = match literals {
@@ -464,7 +502,11 @@ impl Implode {
             if length == 63 {
                 length += inp.read(8)?;
             }
-            let length = (u64::from(length + min_match)).min(size - out.produced) as usize;
+            let length = u64::from(length + min_match);
+            if self.exact && length > size - out.produced {
+                return bad("Implode match runs past the size");
+            }
+            let length = length.min(size - out.produced) as usize;
             copy_match(&mut self.history, distance, length);
             out.emit(&self.history[self.history.len() - length..]);
         }
@@ -737,6 +779,12 @@ impl Dcl {
 
 // ── The decompressor ────────────────────────────────────────────────────────────────
 
+/// Implode flag: the shortest match of PKZIP 1.01 and 1.02. In a bit ZIP leaves unused.
+const EARLY: u32 = 0x8000;
+/// Implode flag: refuse a last match past the size, and leave an extra zero literal
+/// after the end in `unused`.
+const EXACT: u32 = 0x4000;
+
 enum Method {
     Shrink(Box<Shrink>),
     Implode(Box<Implode>),
@@ -767,8 +815,8 @@ pub struct LegacyDecoder {
 
 impl LegacyDecoder {
     /// The decoder of ZIP `method` for `size` bytes (`None`: unknown); Implode reads
-    /// bits 1 (8 KiB window) and 2 (literal tree) of `flags`. The caller checks the
-    /// method (`is_method`) and that Reduce and Implode have a size.
+    /// bits 1 (8 KiB window) and 2 (literal tree) of `flags`, `EARLY` and `EXACT`. The
+    /// caller checks the method (`is_method`) and that Reduce and Implode have a size.
     pub fn new(method: u32, size: Option<u64>, flags: u32) -> Self {
         let (label, method) = match method {
             1 => ("Shrink", Method::Shrink(Box::new(Shrink::new()))),
@@ -777,6 +825,14 @@ impl LegacyDecoder {
                 Method::Implode(Box::new(Implode {
                     large_window: flags & 0x2 != 0,
                     literal_tree: flags & 0x4 != 0,
+                    // APPNOTE takes the shortest match from the literal-tree flag;
+                    // PKZIP 1.01 and 1.02 took it from the window flag (`EARLY`).
+                    min_match: if flags & (if flags & EARLY != 0 { 0x2 } else { 0x4 }) != 0 {
+                        3
+                    } else {
+                        2
+                    },
+                    exact: flags & EXACT != 0,
                     trees: None,
                     history: Vec::new(),
                 })),

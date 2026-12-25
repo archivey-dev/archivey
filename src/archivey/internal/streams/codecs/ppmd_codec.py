@@ -145,7 +145,9 @@ class PpmdCodec(StreamCodec):
         return kernels.ppmd(excluded, isolated=False) is not None
 
     @override
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
         # ``open`` records the one it chose.
         return ()
 
@@ -195,19 +197,13 @@ class PpmdCodec(StreamCodec):
         in this process and only a decoder child is missing. pyppmd would need a child
         too, so neither installing it nor ``NONE``, its own advice, is the way out."""
         from archivey.internal import kernels
-        from archivey.internal.kernels.child import no_child_reason
-        from archivey.internal.streams.codecs.decoder_child import isolation_error
+        from archivey.internal.kernels.child import no_child_error
 
         if (
             config.process_isolation is ProcessIsolation.NATIVE_DECODERS
             and kernels.ppmd(config.excluded_libraries, isolated=False) is not None
         ):
-            why = (
-                no_child_reason()
-                or ppmd_child_unavailable_reason()
-                or "it cannot be started"
-            )
-            raise isolation_error(f"No decoder process for PPMd: {why}")
+            raise no_child_error("PPMd")
 
     def _open_pyppmd(
         self,
