@@ -765,6 +765,9 @@ def _redecode_probe(done: int, hi: int, met: bool, behind: int) -> int:
 
 
 MakeDecoder = Callable[[SeekPoint, BinaryIO], Decoder]
+# The last seek point of a source at or before a decoded offset, found without decoding
+# (``DecompressorStream``'s ``find_point``).
+FindPoint = Callable[[BinaryIO, int], SeekPoint | None]
 
 
 # What ``_deferring_raises`` enters without a collector: nothing is ever held.
@@ -1126,7 +1129,13 @@ class DecompressorStream(ReadOnlyIOStream):
     ``seekable=False`` skips index/seek-point work (forward-only cheap path).
     ``file_index=False`` keeps the seek points a decode finds but never reads the file's
     own index (restart points without declared seek demand).
-    ``readable``/``writable``/``write``/``readinto`` come from :class:`ReadOnlyIOStream`.
+    ``find_point(source, target)`` finds the last seek point at or before a decoded
+    offset without decoding, for data whose own framing shows them and has no index (raw
+    LZMA2's chunk headers). It is asked before a seek the decoder does not already
+    reach, may move the source, and may return a point the table holds already. Its
+    points are as good as decoded ones: where the framing lies, a decode through it
+    raises. ``readable``/``writable``/``write``/``readinto`` come from
+    :class:`ReadOnlyIOStream`.
 
     A stream ``path`` is borrowed by default (``owns_inner=False``): the archive
     handle / ``SharedView`` stays with the caller. Pipeline stages that wrap a
@@ -1184,8 +1193,10 @@ class DecompressorStream(ReadOnlyIOStream):
         initial_index: PrebuiltIndex | None = None,
         file_index: bool = True,
         source_origin: int = 0,
+        find_point: FindPoint | None = None,
     ) -> None:
         super().__init__()
+        self._find_point = find_point
         self._owned_inner: BinaryIO | None = None
         # Where the source starts in the file (StreamConfig.source_origin): added to
         # each compressed offset a message names.
@@ -1826,7 +1837,24 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         if planning_seek():
             self._build_index_for_seek(target)
+        # Not an index: the seek would find the same point, for a few header reads.
+        self._find_point_for(target)
         return self._find_best_seek_point(target).decompressed_offset
+
+    def _find_point_for(self, target: int) -> None:
+        """Add the seek point ``find_point`` gives for ``target``, and no other: a stream
+        that seeks once must not pay for every point there is. The source is put back
+        where the decoder reads it."""
+        find = self._find_point
+        if find is None or not self._inner.seekable():
+            return
+        position = self._inner.tell()
+        try:
+            found = find(self._inner, target)
+        finally:
+            self._inner.seek(position)
+        if found is not None:
+            self.add_seek_points((found,))
 
     def _build_index_for_seek(self, target: int) -> None:
         """Build the index now when a forward seek to ``target`` would (see ``_seek_to``).
@@ -3028,6 +3056,9 @@ class DecompressorStream(ReadOnlyIOStream):
             and new_pos > self._seek_points[-1].decompressed_offset
         ):
             self._ensure_index_built()
+
+        if not self._pos <= new_pos <= self._pos + len(self._buffer):
+            self._find_point_for(new_pos)
 
         restarted = self._spent is not None or self._restart_due
         if restarted:
