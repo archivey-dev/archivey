@@ -971,7 +971,7 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
         return EXIT_USAGE
 
     salvage = bool(args.salvage)
-    if salvage:
+    if salvage and run is not _run_create:  # Its archive is the output.
         refuse_salvage_without_seek(args.archive)
     common = _Common(
         archive=args.archive,

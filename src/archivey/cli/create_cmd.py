@@ -30,6 +30,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     ResourceLimitError,
+    TruncatedError,
 )
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
@@ -335,7 +336,14 @@ def run_convert(
                     f"{text}. Pass --max-size to allow more.", code=EXIT_FAIL
                 ) from exc
             except CorruptionError as exc:
-                if options.stop_on_error or exc.member_name is None:
+                if (
+                    options.stop_on_error
+                    or exc.member_name is None
+                    # The damage is in what all members share, so --exclude would only
+                    # meet it later.
+                    or isinstance(exc, TruncatedError)
+                    or reader.info.is_solid
+                ):
                     raise
                 # Smaller members are left out. This one was already half written.
                 raise CliError(

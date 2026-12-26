@@ -133,6 +133,22 @@ def test_convert_names_the_damaged_member(
         assert tar.getnames() == ["good"]
 
 
+@pytest.mark.parametrize("ending", ["tar", "tar.gz", "tar.xz"])
+def test_convert_gives_no_advice_that_cannot_help(
+    ending: str, cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in "ab":
+        Path(name, "big").write_bytes(os.urandom(200_000))
+    assert main(["create", f"in.{ending}", "a", "b"]) == EXIT_OK
+    raw = Path(f"in.{ending}").read_bytes()
+    Path(f"in.{ending}").write_bytes(raw[:300_000])
+    assert main(["convert", f"in.{ending}", "out.zip"]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "truncated" in err
+    assert "--exclude" not in err
+    assert not Path("out.zip").exists()
+
+
 def test_convert_warns_of_an_unsafe_name(
     cwd: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -181,7 +197,8 @@ def test_create_refuses_to_replace(
         (["x", "a", "--format", "rar"], "tar.zst, zip, gz, bz2, xz, zst."),
         (["-", "a"], "needs --format"),
         (["x.gz", "a"], "holds one file"),
-        (["x.zip", "a", "--salvage"], "--salvage"),
+        (["x.zip", "a", "--salvage"], "--salvage is for reading"),
+        (["-", "a", "--format", "tar", "--salvage"], "--salvage is for reading"),
         (["x.zip", "a", "--probe-content"], "--probe-content"),
         (["x.zip", "a", "--password", "x"], "cannot encrypt"),
     ],
