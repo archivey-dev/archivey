@@ -568,14 +568,16 @@ list cleanly, because it holds the central directory — is `TruncatedError` say
 many parts the set has, and so is an explicit list with a different number of parts. An
 explicit list of every part out of order, where the archive starts inside the join or
 the end record is not in the last part, is `TruncatedError` saying the parts are out of
-order. The parser raises `SpannedPartsError` for it, which the reader turns into a plain
-`TruncatedError`, so that the local-header walk that lists members after a damaged end
-record does not list a part's members as the archive. A directory placed on a disk after
-the record's own, or an entry on a disk the set does not have, is damage
-(`CorruptionError`). Two parts swapped between the first and the last are not found: the
-end records cannot see the swap, and only the disk numbers of the local headers could.
-Such a list opens, and a member that crosses the swapped parts fails its CRC on read
-(§5).
+order. When the join has no end record at its end (more follows the `.zip` than the tail
+search reads), the reader looks for the end records of a spanned set at the end of each
+earlier part and refuses the same way. The parser raises `SpannedPartsError` for it,
+which the reader turns into a plain `TruncatedError`, so that the local-header walk that
+lists members after a damaged end record does not list a part's members as the archive.
+A directory placed on a disk after the record's own, or an entry on a disk the set does
+not have, is damage (`CorruptionError`). Two parts swapped between the first and the
+last are not found: the end records cannot see the swap, and only the disk numbers of
+the local headers could. Such a list opens, and a member that crosses the swapped parts
+fails its CRC on read (§5).
 
 Two things narrow the filename refusals. A joined set keeps part one's name, so they key
 off *whether the set was joined*, not off the name alone; otherwise they would fire on
