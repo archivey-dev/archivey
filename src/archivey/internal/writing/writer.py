@@ -47,7 +47,10 @@ def bytes_chunks(data: object, *, call: str) -> tuple[int, Iterator[bytes]]:
             raise _UsageTypeError(
                 f"{call} takes bytes, but got {describe_value(data)}."
             ) from None
-    view = memoryview(data).cast("B") if len(memoryview(data)) else memoryview(b"")
+    view = memoryview(data)
+    if not view.c_contiguous:
+        view = memoryview(view.tobytes())
+    view = view.cast("B") if view.nbytes else memoryview(b"")
     return len(view), (
         bytes(view[at : at + CHUNK]) for at in range(0, len(view), CHUNK)
     )

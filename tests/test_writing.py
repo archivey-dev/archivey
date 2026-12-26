@@ -1,7 +1,8 @@
 """``archivey.writing``: TAR archives and single compressed streams.
 
 Every kind of output is read back by archivey and by an independent reader: Python's
-``tarfile``, GNU tar where it is installed, and the standard library's decompressors.
+``tarfile``, GNU tar and 7-Zip where they are installed, and the standard library's
+decompressors.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import tarfile
 import threading
+import time
 import tracemalloc
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -36,6 +38,7 @@ from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.streams.codecs import deps
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, OverwritePolicy, TarExtra
 from archivey.writing import ArchiveWriter, create_archive, create_stream
+from tests.conftest import run_7z
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -331,6 +334,28 @@ def test_same_calls_same_bytes(fmt: str, tmp_path: Path) -> None:
     assert (tmp_path / "other-name").read_bytes() == first
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
+def test_only_a_time_without_a_zone_depends_on_the_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def build(when: datetime, **kwargs: Any) -> set[bytes]:
+        found = set()
+        for zone in ("UTC", "America/Sao_Paulo"):
+            with monkeypatch.context() as patched:
+                patched.setenv("TZ", zone)
+                time.tzset()
+                out = io.BytesIO()
+                with create_archive(out, "tar", **kwargs) as archive:
+                    archive.add_bytes("a", b"x", modified=when)
+                found.add(out.getvalue())
+        time.tzset()
+        return found
+
+    assert len(build(WHEN)) == 1
+    assert len(build(WHEN.replace(tzinfo=None))) == 2
+    assert len(build(WHEN.replace(tzinfo=None), reproducible=True)) == 1
+
+
 def test_reproducible(monkeypatch: pytest.MonkeyPatch) -> None:
     def fill(archive: ArchiveWriter) -> None:
         archive.add_member(
@@ -494,6 +519,64 @@ def test_wrong_size(extra: int, size: int) -> None:
         _stdlib(out.getvalue())
 
 
+def test_bytes_of_another_size_than_the_member_says() -> None:
+    member = ArchiveMember(type=MemberType.FILE, name="a", size=10)
+    out = io.BytesIO()
+    with create_archive(out, "tar") as archive:
+        with pytest.raises(ArchiveyUsageError, match="got 3 bytes"):
+            archive.add_member(member, b"abc")
+        archive.add_member(member, b"0123456789")
+        archive.add_member(member.replace(name="b", size=None), b"abc")
+    with archivey.open_archive(io.BytesIO(out.getvalue())) as reader:
+        assert [(m.name, m.size) for m in reader] == [("a", 10), ("b", 3)]
+
+
+def test_a_view_with_steps() -> None:
+    view = memoryview(b"abcdef")[::2]
+    out = io.BytesIO()
+    with create_archive(out, "tar") as archive:
+        archive.add_bytes("a", view)
+    with archivey.open_archive(io.BytesIO(out.getvalue())) as reader:
+        assert reader.read("a") == b"ace"
+    packed = io.BytesIO()
+    with create_stream(packed, "gz") as stream:
+        assert stream.write(view) == 3
+    assert gzip.decompress(packed.getvalue()) == b"ace"
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_a_replaced_file_is_safe_from_a_power_cut(
+    exists: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The data is on the disk before the rename, and only a replacement pays."""
+    path = tmp_path / "a.tar"
+    events = []
+    fsync, replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("sync"), fsync(fd)))
+    monkeypatch.setattr(
+        os, "replace", lambda a, b: (events.append("rename"), replace(a, b))
+    )
+    if exists:
+        path.write_bytes(b"old")
+    with create_archive(path, overwrite="replace" if exists else "error") as archive:
+        archive.add_bytes("a", b"x")
+    assert events == (["sync", "rename"] if exists else [])
+    with archivey.open_archive(path) as reader:
+        assert reader.read("a") == b"x"
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="needs 7z")
+def test_7_zip_reads_it(tmp_path: Path) -> None:
+    path = tmp_path / "a.tar"
+    names = ["a.txt", "d/" + "n" * 150, "日本.txt"]
+    with create_archive(path) as archive:
+        for name in names:
+            archive.add_bytes(name, name.encode())
+    run_7z(["x", "-y", "-oout", path.name], cwd=tmp_path, check=True)
+    for name in names:
+        assert (tmp_path / "out" / name).read_bytes() == name.encode()
+
+
 def test_errors_before_the_first_byte_leave_the_writer_usable() -> None:
     def fill(archive: ArchiveWriter) -> None:
         with pytest.raises(OSError, match="bad source"):
@@ -641,7 +724,8 @@ def test_format_choice(tmp_path: Path) -> None:
         create_archive(tmp_path / "out.bin")
     with pytest.raises(ArchiveyUsageError, match="create_stream"):
         create_archive(tmp_path / "out.gz", "gz")
-    with pytest.raises(UnsupportedFeatureError, match="cannot write"):
+    # The endings a caller types, not the names of the enum.
+    with pytest.raises(UnsupportedFeatureError, match=r"\.7z files yet.*\.tar\.gz"):
         create_archive(tmp_path / "out.7z", "7z")
     with pytest.raises(UnsupportedFeatureError, match="cannot write"):
         create_archive(tmp_path / "out", "tar.lz4")
@@ -651,7 +735,13 @@ def test_format_choice(tmp_path: Path) -> None:
         create_archive(tmp_path / "out.tgz", level=10)
     with pytest.raises(ArchiveyUsageError):
         create_archive(tmp_path / "out.tgz", level=True)
+    for ending in ("tgz", "tbz", "tbz2", "txz", "tzst", "tar"):
+        with pytest.raises(ArchiveyUsageError, match="names an archive"):
+            create_stream(tmp_path / f"out.{ending}")
     assert os.listdir(tmp_path) == []
+    # The caller may have a TAR to compress.
+    create_stream(tmp_path / "out.tgz", "gz").close()
+    create_stream(tmp_path / "out.tar.gz").close()
 
 
 # -- create_stream ----------------------------------------------------------------------

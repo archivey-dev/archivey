@@ -1,17 +1,17 @@
 # Writing archives
 
-**In one minute.** `archivey.writing` is an experimental public module. `create_archive()`
-returns an `ArchiveWriter` that writes a ZIP, or a TAR plain or with gzip, bzip2, xz or
-zstd; `create_stream()` writes one compressed file. The code is archivey's own and lives
-in `internal/writing/`: `writer.py` keeps the order of calls and the failure rules,
-`tar.py` and `zip.py` turn members into bytes, `encoders.py` compresses, and
-`destination.py` is the path or stream it all ends up in. Bytes only go forward, so a pipe
-gets the same archive as a file.
+**In one minute.** `archivey.writing` is an experimental public module.
+`create_archive()` returns an `ArchiveWriter` that writes a ZIP, or a TAR plain or with
+gzip, bzip2, xz or zstd; `create_stream()` writes one compressed file. The code is
+archivey's own and lives in `internal/writing/`: `writer.py` keeps the order of calls
+and the failure rules, `tar.py` and `zip.py` turn members into bytes, `encoders.py`
+compresses, and `destination.py` is the path or stream it all ends up in. Bytes only go
+forward, so a pipe gets the same archive as a file.
 
 ## Guarantees
 
-What callers may rely on, with why each rule is worth keeping. The rows are the contract.
-Everything else on this page describes how it works today and may change.
+What callers may rely on, with why each rule is worth keeping. The rows are the
+contract. Everything else on this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
@@ -19,16 +19,18 @@ Everything else on this page describes how it works today and may change.
 | An error before a member's first byte costs only that member. One after it ends the writer for good: every later call raises, `close()` included | Half a member can't be taken out of the output again, and a caller that catches the error must not be able to finish the archive |
 | The `with` block finishes the archive only when it ends without an exception. A writer that is never closed is given up, with a `ResourceWarning` | An exception means that something is missing |
 | A member whose data is longer or shorter than its declared size fails, before its last piece is written | A TAR stores the size first, so every later member would be misread |
-| The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored | Reproducible builds compare the bytes |
+| The same calls give the same bytes with the same version of the compression library, to a path or a stream. No time, name or process id of the machine gets in. A member with no `modified=` has no time stored. One exception: a time without a zone is read as this machine's local time, as extraction reads it, unless `reproducible=True` | Reproducible builds compare the bytes |
 | `reproducible=True` also gives every member one time, no owner and plain permissions | The same files on two machines differ in these |
-| Names that the caller gives follow one rule in every format: no absolute name, no `..`, no NUL, and none twice. | An archive nobody can unpack safely should not be made by accident |
-| What the format can't hold is reported with `MEMBER_METADATA_DROPPED` | A caller who needs everything sets the code to raise |
+| Names that the caller gives follow one rule in every format: no absolute name, no `..` part, no NUL, and none twice. Only `/` separates; a backslash is stored as a character. | An archive nobody can unpack safely should not be made by accident |
+| What the format can't hold is reported with `MEMBER_METADATA_DROPPED`. §3 names two exceptions in a ZIP | A caller who needs everything sets the code to raise |
 
 ## 1. How failure is made visible
 
 `PathDestination` writes to a hidden name beside the final path, with the permissions of
-the file it replaces, and renames it at the end. Without `overwrite="replace"` the rename
-is a hard link, which refuses a name that was taken meanwhile.
+the file it replaces, and renames it at the end. When it replaces a file, the data is
+forced to the disk first, so that a power cut leaves the old file or the new one.
+Without `overwrite="replace"` the rename is a hard link, which refuses a name that was
+taken meanwhile.
 
 For anything else (a caller's stream, a named pipe, `/dev/stdout`) nothing can be taken
 back:
@@ -36,9 +38,11 @@ back:
 - **TAR.** GNU tar and Python's `tarfile` read a TAR without its end marker as complete.
   Both refuse one whose last header promises data that isn't there, so
   `TarWriteBackend.poison` writes such a header, for a file of 1 byte.
-- **Compressed output.** The compressor is left without its end (`Encoder.abandon`). Some
-  tools take an empty file for an empty stream, so at least the magic is written.
-- **ZIP.** Nothing is needed. Readers look for the directory, which is written last.
+- **Compressed output.** The compressor is left without its end (`Encoder.abandon`).
+  Some tools take an empty file for an empty stream, so at least the magic is written.
+- **ZIP.** Most readers look for the directory, which is written last. Java's
+  `ZipInputStream` walks the members instead and takes the end of its input for the end
+  of the archive, so `ZipWriteBackend.poison` also leaves a header that promises 1 byte.
 
 `MemberWriter` always holds one piece of data back. A source that checks itself, such as
 a member of another archive with a checksum, reports damage only at its end. The piece
@@ -47,8 +51,9 @@ held back keeps the member incomplete until then.
 ## 2. TAR
 
 The output is pax: a plain ustar header, and an extended header only for a value that
-doesn't fit in it. That is a name that is long or not ASCII, a size past 8 GiB, a time with
-a fraction, a large id. An ordinary member is an ordinary header that any tool reads.
+doesn't fit in it. That is a name that is long or not ASCII, a size past 8 GiB, a time
+with a fraction, a large id. An ordinary member is an ordinary header that any tool
+reads.
 
 A name that isn't UTF-8 is kept byte for byte with `hdrcharset=BINARY`. GNU tar prints a
 warning for that record and reads the name right. Extended attributes and ACLs of a TAR
@@ -67,7 +72,11 @@ never sought.
 - Times are written as the DOS time, the Extended Timestamp, and an NTFS field for a
   fraction of a second, for another time than `modified`, or for a year past 2038. The
   reader takes the Extended Timestamp first, so archivey itself lists whole seconds.
-- Owner ids need 32 bits. Larger ones are left out and reported, since readers drop them.
+- Owner ids need 32 bits. Larger ones are left out and reported, since readers drop
+  them.
+- Two losses are not reported: the owner's names when the numbers are stored, and
+  `ctime`, which no tool can set on a file. Nearly every member from a TAR or a folder
+  has them, so they would hide the losses that matter.
 
 ## 4. Decisions
 
@@ -85,5 +94,5 @@ never sought.
 | `tests/test_writing.py` | TAR and `create_stream()`: names, sizes, failure to a path and to a stream for every compression |
 | `tests/test_writing_zip.py` | ZIP: methods, ZIP64, descriptors, times, what is dropped |
 
-They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip` and
-7-Zip where these are installed.
+They read the output back with archivey and with `tarfile`, `zipfile`, GNU tar, `unzip`
+and 7-Zip where these are installed.

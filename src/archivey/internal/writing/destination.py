@@ -131,6 +131,11 @@ class PathDestination(Destination):
     @override
     def commit(self) -> None:
         try:
+            if self._replace:
+                # Else a power cut just after could leave neither the old file nor all
+                # of the new one: a rename can reach the disk before the data does.
+                self._file.flush()
+                os.fsync(self._file.fileno())
             self._file.close()
             self._move()
         except BaseException:

@@ -45,7 +45,9 @@ A few things you can see aren't part of the API either, and can change in any re
   only for it, `FormatPolicy.replace`. Any release may change or
   remove them, with no deprecation warning first, until the interface is declared stable. See
   [Adding a format](adding-a-format.md).
-- The experimental writing module, `archivey.writing`. Any release may change or remove it.
+- The experimental writing module, `archivey.writing`, and the diagnostic codes that only it
+  reports, such as `MEMBER_METADATA_DROPPED`, with their contexts. Any release may change or remove
+  them.
 - The experimental verification level: `Verification`, `ArchiveMember.verified`,
   `ArchiveMember.verifiable`, `ArchiveStream.verified`, `ArchiveStream.verifiable`,
   `ArchiveStream.verify()` and `verify_all()` on readers. Any release may change or remove
