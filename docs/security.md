@@ -296,8 +296,9 @@ in the repository measures what each limit costs in time and memory on your mach
 
 - **`extraction_limits.max_extracted_bytes`**, default 2 GiB, caps the bytes one extraction writes.
   It costs disk space, plus 5-10 ms per MiB written, 10-20 s at the default.
-- **`extraction_limits.max_entries`**, default 262,144, caps the members one extraction writes. It
-  costs about 0.6 ms per file written, under 3 minutes at the default.
+- **`extraction_limits.max_entries`**, default 262,144, caps the files, folders and links one
+  extraction creates, the folders it makes for a file's path included. It costs about 0.6 ms per
+  file written, under 3 minutes at the default.
 - **`decoder_limits.max_ratio`**, default 800, caps how much a member, or the whole archive,
   expands. It's checked as data is written or read, and for a member whose size and compressed size
   the archive records, before any of it is written. Outputs under 5 MiB, or 256 MiB for a whole

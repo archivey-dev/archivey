@@ -63,7 +63,7 @@ this page describes how it works today and may change.
 | --- | --- |
 | Each member that was tried has one result, in order, and its `status` says what became of it: on disk, left out by a rule the caller chose, refused, or failed with its error. An `OSError` from the filesystem while a member is written is that member's failure too, under every `on_problem` but `"stop"`, which raises it. A member that `members=` or the filter left out has none | It is the only record of what is on disk. Nothing about a member's outcome is only in the diagnostics |
 | A result does not say `EXTRACTED` for content that a later member removed. It becomes `OVERWRITTEN` | The list has to match the disk when the call ends |
-| `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in | A caller that renames can still join each file to its member |
+| `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in, or when its path went through a symlink that the caller had in the destination and a later member replaced that link: the entry is still in the folder the link named, and `path` says so | A caller that renames can still join each file to its member |
 | **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` raises at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
 | A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays. A ZIP from a pipe that stops before its index was read leaves nothing ([below](#7-a-zip-from-a-pipe)) | None of these is about one member |
@@ -82,7 +82,7 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
+| The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. A folder that no member names, made for a member under it, counts once, by whatever path a later member reaches it, and is refused before it is made and, under `REPLACE`, before anything is removed to make room for it. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
 | A member over `DecoderLimits.max_ratio` fails alone, before any of it is written when the archive records its sizes. The ratio of the whole archive stops the run. The rules are [below](#6-what-the-ratio-is-measured-against) | One odd member should not cost the others. An archive that is a bomb as a whole should |
 
 **Dry run, progress, a ZIP from a pipe**
@@ -161,7 +161,10 @@ the start is no extension, and it counts up until the name is free on disk and i
 run.
 
 **`collided_with`** is set when a member of the same run holds the name, and only then:
-it tells "the archive has two of these" from "something was there before". Under
+it tells "the archive has two of these" from "something was there before". A member
+that an entry on disk kept out under `skip` or `error` holds its name too, without a
+file: a later member with the same key gets that entry as `collided_with`, and the
+holder is the result whose `requested_path` equals it, with `path` `None`. Under
 `TRUSTED` it stays `None`.
 
 **Folders that were there** are recognised however the path reaches them, through the
@@ -247,7 +250,9 @@ It differs from a file in shapes that only a crafted archive has:
   would give a good one.
 - Data that is held counts toward the limits while it is held, even if its member is
   then not placed. Members that `SKIP` or `ERROR` will keep out are not counted as
-  entries, up to `max_entries` of them.
+  entries, up to `max_entries` of them. A member whose name differs from such a
+  member's only in what the policy folds (`README` on disk, then `readme`) is one of
+  them, as placement keeps it out too.
 
 When the ZIP is cut short or its index is damaged, the complete members are placed
 before the error is raised, by what stood in front of their data. A symlink is then a
