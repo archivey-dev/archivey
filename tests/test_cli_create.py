@@ -174,6 +174,7 @@ def test_create_refuses_to_replace(
         (["x.zip", "a", "a"], "second time"),
         (["x.tar", "a", "--compression", "deflate"], "as a whole"),
         (["x.zip", "a", "--level", "11"], "from 0 to 9"),
+        (["x.tar", "a", "--level", "9"], "--level 9, but nothing is compressed"),
         (["-", "a"], "needs --format"),
         (["x.gz", "a"], "holds one file"),
         (["x.zip", "a", "--salvage"], "--salvage"),

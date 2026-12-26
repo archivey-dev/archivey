@@ -245,10 +245,11 @@ On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't expa
 With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
 `archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
 `a[1].txt`. A folder's name ends in `/` and brings its contents: `docs/` is the folder, and `docs`
-is only a file with that name. A TAR made with `tar -cf x.tar .` lists its root folder as `.`, and
-`./` brings what is in it. Use `--exact` in a script that passes on names, and take them from
-the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing escapes some
-characters.
+is only a file with that name. An excluded name is then the whole name too, so
+`--exact --exclude .git/` leaves out only the top `.git`. A TAR made with `tar -cf x.tar .` lists
+its root folder as `.`, and `./` brings what is in it. Use `--exact` in a script that passes on
+names, and take them from the `name` that [`list --json`](#json-for-scripts) prints, because the
+plain listing escapes some characters.
 
 Two kinds of name can't be selected this way. One that isn't valid text has `�` in its `name`, which
 selects a different file if one really has `�` there. And no command can be given a name that holds

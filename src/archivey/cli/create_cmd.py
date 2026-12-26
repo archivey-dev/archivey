@@ -102,7 +102,7 @@ def _in_cli_terms(message: str) -> str:
     """The library's words for a caller in Python, as the command line says them."""
     message = re.sub(r"^\w+\(\) ", "the command ", message)
     return re.sub(
-        r'\b(format|compression|level|overwrite)=(?:"([^"]*)")?',
+        r"""\b(format|compression|level|overwrite)=["']?(\w[^\s,"']*)?["']?""",
         lambda m: f"--{m[1]} {m[2]}" if m[2] else f"--{m[1]}",
         message,
     )

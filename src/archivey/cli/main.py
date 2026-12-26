@@ -379,7 +379,8 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
         metavar="PATTERN",
         help=(
             "leave out what matches, even what a pattern selected; without a / it "
-            "matches in every folder, and /docs only at the top (repeatable)"
+            "matches in every folder, and /docs only at the top; with --exact, it is "
+            "a whole name (repeatable)"
         ),
     )
     parser.add_argument(

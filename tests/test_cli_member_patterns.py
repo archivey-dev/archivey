@@ -130,8 +130,10 @@ def test_exclude_without_a_slash_matches_in_every_folder() -> None:
     assert left_out("\\docs", windows=True) == top
     assert left_out("docs/*.o") == left_out("/docs/*.o") == ["docs/b.o"]
     assert left_out("docs/c") == []
-    # The patterns that select are not changed.
+    # The patterns that select are not changed, and neither is --exact.
     assert _selected(members, ["*.o"]) == ["e.o"]
+    exact = MemberSelection([], ["docs/"], exact=True)
+    assert [m.name for m in members if not exact(m)] == ["docs/a.txt", "docs/b.o"]
 
 
 def test_a_backslash_is_a_separator_only_on_windows(tmp_path: Path) -> None:
