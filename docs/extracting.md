@@ -77,7 +77,7 @@ permissions gets written as it is:
 
 | `policy` | Names | Permissions |
 |---|---|---|
-| `"strict"` (default) | Rewritten to a portable spelling, or refused when that isn't possible or another system would read the name differently | Files keep their stored permissions without setuid, setgid, sticky or group and other write, so at most `rwxr-xr-x`; a file the owner can't execute is executable by nobody; folders always `rwxr-xr-x` |
+| `"strict"` (default) | Rewritten to a portable spelling, or refused when that isn't possible or another system would read the name differently | Files keep their stored permissions without setuid, setgid, sticky or group and other write, so at most `rwxr-xr-x`; a file the owner can't execute is executable by nobody. Folders keep theirs under the same limits, and are `rwxr-xr-x` when the archive stores none |
 | `"standard"` | As in `"strict"`, but trailing dots and spaces are kept, absolute paths are placed inside the destination, and a backslash, a control character or bytes that aren't UTF-8 are rewritten instead of refused | As stored, without setuid, setgid and sticky bits. Files are `rw-r--r--` and folders `rwxr-xr-x` when the archive stores no permissions |
 | `"trusted"` | As stored, but absolute paths are placed inside the destination. A link whose target starts at `/` is written as stored, wherever it points | As stored, and the owner too when running as root. When the archive stores no permissions, whatever your system gives a new file |
 
@@ -220,6 +220,10 @@ The rest depend on the policy:
   `overwrite="replace"` it takes that file's place, and the first result says `overwritten`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
+- **A folder with mode `rwx------`:** every policy writes it as is. A folder with mode
+  `rwxrwsrwx` is written as `rwxr-xr-x` under `"strict"`, as `rwxrwxrwx` under `"standard"`, and as
+  is under `"trusted"`. A folder that no member names, made because a member sits under it, gets
+  whatever your system gives a new folder.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and
   `"trusted"` write it as is.
 

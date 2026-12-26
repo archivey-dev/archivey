@@ -489,7 +489,7 @@ def test_strict_keeps_execute_and_strips_group_other_write() -> None:
     assert out.uid is None and out.gid is None
 
 
-def test_strict_dir_normalized_to_755() -> None:
+def test_strict_dir_loses_group_other_write() -> None:
     out = transform_strict(_member("d/", type=MemberType.DIRECTORY, mode=0o777))
     assert out.mode == 0o755
 
@@ -536,6 +536,33 @@ def test_strict_file_mode_is_masked_never_widened(stored: int, expected: int) ->
     ``0o644`` and gained other-read under the policy meant to distrust the archive.
     """
     out = transform_strict(_member("f", mode=stored))
+    assert out.mode == expected
+    assert out.mode is not None and out.mode & ~stored == 0
+
+
+@pytest.mark.parametrize(
+    "stored,expected",
+    [
+        (0o700, 0o700),  # a private folder stays private
+        (0o750, 0o750),
+        (0o711, 0o711),
+        (0o755, 0o755),
+        (0o775, 0o755),
+        (0o777, 0o755),
+        (0o2775, 0o755),  # setgid
+        (0o1777, 0o755),  # sticky
+        (0o4755, 0o755),
+        (0o555, 0o555),
+        (0o000, 0o000),
+    ],
+)
+def test_strict_dir_mode_is_masked_never_widened(stored: int, expected: int) -> None:
+    """STRICT clears bits a folder stored; it never sets one the folder did not have.
+
+    Every folder used to come out ``0o755``, so a folder stored ``0o700`` became
+    readable by everyone under the policy meant to distrust the archive.
+    """
+    out = transform_strict(_member("d/", type=MemberType.DIRECTORY, mode=stored))
     assert out.mode == expected
     assert out.mode is not None and out.mode & ~stored == 0
 
@@ -911,6 +938,66 @@ def test_filter_dropping_the_mode_still_gets_the_policy_default(
     assert (dest / "d").stat().st_mode & 0o7777 == 0o755
 
 
+@_posix_perms
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_strict_folder_modes_on_disk(tmp_path: Path, umask: int) -> None:
+    """Under STRICT a folder member keeps its stored mode, masked; a parent follows the umask.
+
+    A folder stored without owner write or search still receives its contents,
+    because its mode is applied once the run has written everything inside it. A
+    parent folder no member names is created like any new folder, so the umask
+    decides its mode.
+    """
+    buf = io.BytesIO()
+    stored = {
+        "p700": 0o700,
+        "p750": 0o750,
+        "p777": 0o777,
+        "psgid": 0o2775,
+        "p000": 0o000,
+    }
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, mode in stored.items():
+            info = tarfile.TarInfo(name + "/")
+            info.type = tarfile.DIRTYPE
+            info.mode = mode
+            tf.addfile(info)
+            member = tarfile.TarInfo(name + "/f")
+            member.size = 1
+            tf.addfile(member, io.BytesIO(b"x"))
+        member = tarfile.TarInfo("implied/sub/f")
+        member.size = 1
+        tf.addfile(member, io.BytesIO(b"x"))
+
+    dest = tmp_path / "out"
+    old = os.umask(umask)
+    try:
+        with open_archive(io.BytesIO(buf.getvalue())) as r:
+            r.extract_all(dest, policy=ExtractionPolicy.STRICT)
+    finally:
+        os.umask(old)
+
+    def mode_of(name: str) -> int:
+        return (dest / name).lstat().st_mode & 0o7777
+
+    try:
+        got = {name: mode_of(name) for name in stored}
+        assert got == {
+            "p700": 0o700,
+            "p750": 0o750,
+            "p777": 0o755,
+            "psgid": 0o755,
+            "p000": 0o000,
+        }
+        assert mode_of("implied") == 0o777 & ~umask
+        assert mode_of("implied/sub") == 0o777 & ~umask
+        (dest / "p000").chmod(0o700)
+        for name in stored:
+            assert (dest / name / "f").read_bytes() == b"x"
+    finally:
+        (dest / "p000").chmod(0o700)  # let pytest remove tmp_path
+
+
 def _tar_with_dir_modes(specs: list[tuple[str, int | None, int]]) -> bytes:
     """A tar from ``(name, mode, mtime)`` specs: a name ending in ``/`` is a
     directory, anything else a one-byte file; a ``mode`` of ``None`` is a symlink
@@ -956,7 +1043,7 @@ _SUB_MTIME = 1_400_000_000
         (ExtractionPolicy.STANDARD, 0o644, 0o644),
         (ExtractionPolicy.STANDARD, 0o555, 0o555),
         (ExtractionPolicy.TRUSTED, 0o000, 0o000),
-        (ExtractionPolicy.STRICT, 0o500, 0o755),
+        (ExtractionPolicy.STRICT, 0o500, 0o500),
     ],
 )
 def test_directory_metadata_is_applied_after_its_children(

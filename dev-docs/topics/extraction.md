@@ -74,8 +74,9 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| setuid, setgid and sticky are dropped and the owner is not set, except under `TRUSTED`. `STRICT` also drops write permission for group and others, and never adds a permission to a file that stores its own | An archive from a stranger must not install a program that runs as its owner |
+| setuid, setgid and sticky are dropped and the owner is not set, except under `TRUSTED`. `STRICT` also drops write permission for group and others, and never adds a permission to a file or a folder that stores its own, so a folder stored `0700` stays `0700`. A folder that stores none gets `0755` under `STRICT` and `STANDARD` | An archive from a stranger must not install a program that runs as its owner |
 | A folder gets its mode and its times once everything in it is written, also when the run stops early | A read-only folder can still be filled, and writing into it would change its time |
+| A folder that no member names, made for a member under it, gets the mode that the umask gives a new folder, under every policy | No member stored a mode for it, so it is made like any folder the caller makes |
 | Times are restored as far as the system can, and never fail a member | A date is not worth a file |
 
 **Limits**
