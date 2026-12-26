@@ -98,19 +98,25 @@ def _level(value: str | None) -> Any:
         return value
 
 
+def _in_cli_terms(message: str) -> str:
+    """The library's words for a caller in Python, as the command line says them."""
+    message = re.sub(r"^\w+\(\) ", "the command ", message)
+    return re.sub(
+        r'\b(format|compression|level|overwrite)=(?:"([^"]*)")?',
+        lambda m: f"--{m[1]} {m[2]}" if m[2] else f"--{m[1]}",
+        message,
+    )
+
+
 @contextlib.contextmanager
 def _usage_errors() -> Generator[None]:
     """The library's refusals of an argument, as usage errors of the command."""
     try:
         yield
     except ArchiveyUsageError as exc:
-        raise CliError(exc.raw_message, code=EXIT_USAGE) from exc
+        raise CliError(_in_cli_terms(exc.raw_message), code=EXIT_USAGE) from exc
     except FileExistsError as exc:
-        # The library's advice is an argument of its own.
-        text = str(exc).split(" Pass overwrite=")[0]
-        raise CliError(
-            f"{text} Pass --overwrite replace to replace it.", code=EXIT_FAIL
-        ) from exc
+        raise CliError(_in_cli_terms(str(exc)), code=EXIT_FAIL) from exc
 
 
 def _destination(output: str, options: OutputOptions, sink: BinaryIO | None) -> Any:

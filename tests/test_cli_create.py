@@ -167,7 +167,10 @@ def test_create_refuses_to_replace(
     ("argv", "message"),
     [
         (["x.zip"], "nothing to pack"),
-        (["x.bin", "a"], "cannot tell the format"),
+        (
+            ["x.bin", "a"],
+            "the command cannot tell the format from the name 'x.bin'. Pass --format,",
+        ),
         (["x.zip", "a", "a"], "second time"),
         (["x.tar", "a", "--compression", "deflate"], "as a whole"),
         (["x.zip", "a", "--level", "11"], "from 0 to 9"),
@@ -182,7 +185,11 @@ def test_create_usage_errors(
     argv: list[str], message: str, cwd: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["create", *argv]) == EXIT_USAGE
-    assert message in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert message in err
+    # The words of the command line, not of a Python call.
+    assert "()" not in err
+    assert "=" not in err
     assert sorted(os.listdir(cwd)) == ["a", "b"]
 
 
