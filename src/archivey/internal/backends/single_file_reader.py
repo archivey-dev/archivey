@@ -77,6 +77,7 @@ from archivey.internal.streams.codecs import (
     single_file_codecs,
     stream_codec_for_format,
 )
+from archivey.internal.streams.codecs.base import put_back
 from archivey.internal.streams.codecs.lzip_decoder import (
     last_member_is_the_whole_file,
     peek_index_summary,
@@ -545,7 +546,7 @@ class SingleFileReader(BaseArchiveReader):
         try:
             return fn(self._track_source_seeks(handle))
         finally:
-            src.seek(pos)
+            put_back(src, pos)
 
     def _try_on_seekable_source(self, fn: Callable[[BinaryIO], _T | None]) -> _T | None:
         """:meth:`_on_seekable_source` for a metadata probe that reads the source's tail.
@@ -557,17 +558,29 @@ class SingleFileReader(BaseArchiveReader):
         seek is a slice of its archive, is probed like a file. Those probes only fill
         metadata (``size``, the lzip CRC-32, ``gzip.isize``); the decoder still checks
         its own index and trailers on read.
+
+        A seek back that fails raises: the member's next read would start where the
+        probe left the source, and an intact file would read as a cut one.
         """
         src = self._source
         assert src is not None  # always set in __init__
         if not seeks_to_end_are_cheap(src):
             return None
+
+        def unknown_on_error(f: BinaryIO) -> _T | None:
+            try:
+                return fn(f)
+            except OSError as exc:
+                if from_source_callback(exc):
+                    raise
+                return None
+
         try:
-            return self._on_seekable_source(fn)
-        except OSError as exc:
-            if from_source_callback(exc):
-                raise
-            return None
+            return self._on_seekable_source(unknown_on_error)
+        except OSError:
+            if src.codec_path is not None:
+                return None  # the path cannot be opened
+            raise
 
     def _probe_compressed_size(self) -> int | None:
         """Byte length of the compressed source, when it is cheap to learn.

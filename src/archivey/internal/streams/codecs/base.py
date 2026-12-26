@@ -229,6 +229,24 @@ class CodecParams:
 _DEFAULT_PARAMS = CodecParams()
 
 
+def put_back(source: BinaryIO, position: int) -> None:
+    """Seek ``source`` back to ``position`` after a look elsewhere.
+
+    A seek that fails raises, since the next read would start where the look ended: at
+    the source's end, an intact file reads as a cut one. So call this outside any
+    handler that takes an error for "unknown". Where the look itself failed and
+    ``source`` still answers ``position``, a failure here is dropped: the source goes
+    back by itself before its next read (``ArchiveSource._resync``), and that read
+    raises what it meets.
+    """
+    moved = source.tell() != position
+    try:
+        source.seek(position)
+    except Exception as exc:
+        if moved or from_source_callback(exc):
+            raise
+
+
 @contextmanager
 def _restoring_position(source: CodecSource) -> Generator[None, None, None]:
     """Put a stream source back at its position on exit. A path has no position."""
@@ -261,7 +279,8 @@ def _source_tail(
 
     ``(length, None)`` when the source is shorter than ``min_length``, and
     ``(None, None)`` when it cannot be read: a stream without ``seek``, ``tell`` or
-    ``read``, one that says it cannot seek, or a read that fails.
+    ``read``, one that says it cannot seek, or a read that fails. A seek back that fails
+    raises: the next read would start at the end and take an intact file for a cut one.
     """
     try:
         if not isinstance(source, (str, os.PathLike)):
@@ -272,22 +291,34 @@ def _source_tail(
                 return None, None
             if seekable is not None and not seekable():
                 return None, None
-        with _peeking(source) as f:
-            length = f.seek(0, io.SEEK_END)
-            if length < min_length:
-                return length, None
-            f.seek(-size, io.SEEK_END)
-            return length, f.read(size)
-    except (
-        OSError,
-        io.UnsupportedOperation,
-        ValueError,
-        TypeError,
-        TruncatedError,
-    ) as exc:
+            start = source.tell()
+        else:
+            with open(os.fspath(source), "rb") as f:
+                return _read_tail(f, size=size, min_length=min_length)
+    except _TAIL_ERRORS as exc:
         if from_source_callback(exc):
             raise
         return None, None
+    try:
+        return _read_tail(source, size=size, min_length=min_length)
+    except _TAIL_ERRORS as exc:
+        if from_source_callback(exc):
+            raise
+        return None, None
+    finally:
+        put_back(source, start)  # outside the handlers above, which would swallow it
+
+
+# What ``_source_tail`` answers "unknown" to.
+_TAIL_ERRORS = (OSError, ValueError, TypeError, TruncatedError)
+
+
+def _read_tail(f: BinaryIO, *, size: int, min_length: int) -> tuple[int, bytes | None]:
+    length = f.seek(0, io.SEEK_END)
+    if length < min_length:
+        return length, None
+    f.seek(-size, io.SEEK_END)
+    return length, f.read(size)
 
 
 def _stream_prefix(source: CodecSource, size: int) -> bytes:

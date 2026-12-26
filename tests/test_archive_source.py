@@ -2167,3 +2167,42 @@ def test_an_error_of_the_source_is_no_verdict_on_the_data() -> None:
             cast("BinaryIO", _RaisesFrom(b"x", 1, error, pipe=False))
         ).read(1)
     assert not _may_recover(error)
+
+
+class _FailsOneSeek(_RaisesFrom):
+    """Raises ``error`` for seek number ``at`` only."""
+
+    def __init__(self, data: bytes, at: int, error: Exception) -> None:
+        super().__init__(data, 0, error, pipe=False)
+        self.at, self.seeks = at, 0
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self.seeks += 1
+        if self.seeks == self.at:
+            raise self._error
+        return super().seek(offset, whence)
+
+
+@pytest.mark.parametrize("compress", [gzip.compress, bz2.compress, lzma.compress])
+@pytest.mark.parametrize("error", [OSError("s"), ValueError("s")], ids=["os", "value"])
+def test_one_failed_seek_does_not_make_an_intact_file_read_as_cut_short(
+    compress: Callable[[bytes], bytes], error: Exception
+) -> None:
+    """The looks at the source's end swallow an error, that of the seek back included.
+    The next read then started at the end, and the stream was reported as truncated."""
+    payload = random.Random(0).randbytes(50_000)
+
+    def read(at: int) -> tuple[object, int]:
+        source = _FailsOneSeek(compress(payload), at, error)
+        try:
+            with open_stream(cast("BinaryIO", source)) as stream:
+                return stream.read(), source.seeks
+        except type(error) as raised:
+            return raised, source.seeks
+
+    result, seeks = read(0)
+    assert result == payload
+    assert seeks >= 2
+    for at in range(1, seeks + 1):
+        result, _ = read(at)
+        assert result is error or result == payload, f"seek {at} of {seeks}"
