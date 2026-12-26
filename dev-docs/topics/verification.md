@@ -65,8 +65,7 @@ read that fails one raises, whatever level the stream reports.
   `reader.verify_all()` does that for every member, does not stop at a failure, and
   returns the members that failed with their errors. There is no `reader.verify(member)`.
 - **Checks that span members raise all the members they cover** when they pass: a 7z
-  folder CRC, the checksum of a compressed TAR, CPIO or ar stream, and a ZIP streaming
-  pass that decodes a member to find the next header.
+  folder CRC, and the checksum of a compressed TAR, CPIO or ar stream.
 
 ## 1. Shape
 
@@ -82,7 +81,7 @@ members directly.
    │ asks layers below: VerificationProofs   │ spanning checks:
    │   key_in_doubt / ended / content /      │   7z folder CRC
    │   content_possible / per-frame flags    │   compressed TAR/CPIO/ar trailer
-   ▼                                         │   ZIP streaming pass
+   ▼                                         │
  verifier ─ codec ─ AES stage ─ watch        ▼
    │                                    raise_member_level(member, ...)
    └──────── raise_member_level(member, verified, verifiable) ──► ArchiveMember
@@ -288,10 +287,6 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
     can never run. The covered files keep their ceiling, and the reader hands them to
     `verify_all()` as failures (`_folder_crc_unreachable`,
     `_note_spanning_unreachable`).
-- **ZIP streaming passes.** A pass that decodes a member to find the next header (a
-  bit-3 member with a data descriptor) raises it as a read would: `CHECKSUM` when the CRC
-  or the AES code covered every byte, else `LENGTH`, and never past a ceiling that an
-  unproved key holds lower (`zip/forward_reader.py`).
 
 ### 2.6 What seeks do
 
@@ -531,7 +526,7 @@ Only the rulings that shape behavior. Naming and wording are not listed.
 ./scripts/test.sh tests/test_verification_contract.py tests/test_verification_scenarios.py \
     tests/test_verification_level.py tests/test_stream_verify.py tests/test_verify_all.py \
     tests/test_codec_frame_checks.py tests/test_sevenzip_verification_levels.py \
-    tests/test_tar_verification_levels.py tests/test_zip_forward_verification_levels.py \
+    tests/test_tar_verification_levels.py \
     tests/test_sequential_verification_levels.py
 ```
 
@@ -545,7 +540,6 @@ Only the rulings that shape behavior. Naming and wording are not listed.
   `internal/base_reader.py` (`verify_all`), `internal/backends/sevenzip/reader.py`
   (folder CRC and key proof), `internal/backends/tar/reader.py` and
   `internal/format_adapter.py` (compressed container checksums),
-  `internal/backends/zip/forward_reader.py` (streaming pass),
   `internal/password_confirm.py` (the password watch).
 - Archived OpenSpec changes: `openspec/changes/archive/2026-11-03-verification-level/`
   and `2026-11-03-verification-level-redesign/` (design Decision 6 holds the full

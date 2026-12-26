@@ -360,8 +360,7 @@ the right weight.
   "outside a member" weight, and the ZIP spec forbids the shape (APPNOTE 4.3.8).
   Applied by PR 731 for ZIP and RAR and by PR 763 for TAR (an old-style `d/` file
   entry with data). `stream_members()` yields a stream of the same bytes for such a
-  directory in every format, so a forward-only reader reaches them too (2026-10-17),
-  except a bit-3 ZIP directory read from a pipe, whose size comes after its data.
+  directory in every format, so a forward-only reader reaches them too (2026-10-17).
 - A TAR symlink or hard link header that declares data lists as a link, its declared
   blocks are skipped so the members after them stay listed, and
   `MEMBER_DATA_IGNORED` reports it (a warning; strict refuses), with the weight
@@ -616,11 +615,8 @@ fields that are often junk do not decide the type on their own.
    not a member by its type, and `stream_members()` yields a stream for exactly the
    directories `open()` reads. Where a forward-only reader cannot know in time, the
    exception is written here and in the format's page, and its message or docs say so.
-   Two stand today, both ZIP read from a pipe: a directory written with a data descriptor
-   (bit 3), whose size the pass meets after its data; and an entry that only its
-   attributes mark a directory, which the pass yields as the `FILE` its name says, with
-   its stream, and which becomes a `DIRECTORY` when the central directory is read after
-   the pass (extraction from a pipe still writes the directory).
+   None stands today: both were about a ZIP read from a pipe, which 0.8.0 refuses
+   (maintainer, 2026-12-26).
 
 Ruled 2026-10-10 as "type comes from structure; data decides when structure is silent".
 Applied by PR 730 (special-mode entries, every format), PR 731 (directory data in ZIP
@@ -710,13 +706,13 @@ read is expensive (a remote object) turns out to matter more than complete membe
 member that archivey will still update in place says so on the member itself, with a
 field (working name `member_state_final`), not on the cost receipt, which describes
 cost; it covers data-stored link targets not yet read, `is_current` in any forward-only
-pass, and a ZIP read from a pipe (davi, 2026-10-10). The field turns true only when the
-resolution it waits on completes; an event that only stops resolution (the reader
-closing, a pass left early or failed, a listing that ends on damage) leaves it false for
-good, since callers act on it as "this metadata is trustworthy" (davi, 2026-12-12,
-OpenSpec change `member-state-final-requires-resolution`). Reopen if callers need to
-know which fields are still provisional rather than only that some are, or if a format
-turns up where the field would be false for most members of an ordinary read.
+pass, and, until 0.8.0, a ZIP read from a pipe (davi, 2026-10-10). The field turns true
+only when the resolution it waits on completes; an event that only stops resolution (the
+reader closing, a pass left early or failed, a listing that ends on damage) leaves it
+false for good, since callers act on it as "this metadata is trustworthy" (davi,
+2026-12-12, OpenSpec change `member-state-final-requires-resolution`). Reopen if callers
+need to know which fields are still provisional rather than only that some are, or if a
+format turns up where the field would be false for most members of an ordinary read.
 
 **Do not** recommend "lazy by default, complete on request".
 
@@ -821,10 +817,6 @@ maintainer replaced it with a lazy or bounded variant each time.
   a bounded scan at open (2026-09-24, DR-15b).
 - With no byte cap set, a reader puts no counting layer on its reads, so a nest total
   costs nothing unless it is used (2026-11-14, PR 1541).
-- A piped ZIP skipping a bzip2 member decodes a window of about 16 KiB with plain bz2,
-  not the whole first block; the recommendation was to count the block against the
-  limits. Data ending in the window is CRC-checked, and data running past it is too
-  long to be a link target (2026-12-12, PR 2048).
 - `open_nested` reads the member in place and copies decoded bytes to a temporary file
   only when it cannot seek back cheaply ("copy as you go"), with decoding again only as
   the fallback when the spool has no room; the maintainer did not want either spooling

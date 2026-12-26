@@ -39,11 +39,10 @@ and `..` components stay in `name`, and extraction deals with them. The rules li
 
 **`member_state_final`.** False until archivey has finished resolving the member's
 metadata; stopping the resolution (closing the reader, leaving a pass, a failure) does
-not finish it, so a member can stay false for good. A ZIP read
-from a pipe yields members before it reaches the central directory at the end of the file,
-which can then change a member's type, permissions and link target. Code that acts on a
-member in a way it cannot take back should wait for this flag (see
-[page 7](07-pipes-and-files.md#zip-from-a-pipe)).
+not finish it, so a member can stay false for good. During
+a pass it is false because a later member with the same name can still make this one not
+current. Code that acts on a member in a way it cannot take back should wait for this
+flag.
 
 **`is_current`.** False when a later member has the same name, so extracting both would
 leave only the later one. Archives can contain the same name twice; TAR appends do this

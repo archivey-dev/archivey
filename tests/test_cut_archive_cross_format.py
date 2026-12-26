@@ -39,9 +39,8 @@ from tests.streams_util import NonSeekableBytesIO
 # the RAR5 signature. TAR and ISO carry no signature at offset 0.
 _SIGNATURE_LENGTH = {"zip": 4, "zip-aes": 4, "7z": 6, "rar": 8}
 # The formats that read from a source that cannot seek.
-_FORWARD_ONLY = {"zip", "zip-aes", "tar"}
+_FORWARD_ONLY = {"tar"}
 _RAR4_SIGNATURE = b"Rar!\x1a\x07\x00"
-_PIPE_FORMAT = {".zip": ArchiveFormat.ZIP, ".tar": ArchiveFormat.TAR}
 _RAR_FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
 _CASES = [
@@ -128,8 +127,7 @@ def _open_pipe(cut: Path, data: bytes, pw: list[str] | None) -> ArchiveReader:
     # A pipe has no name to detect from, and a TAR cut before its ``ustar`` magic at
     # byte 257 has no magic either, so the caller names the format.
     source = NonSeekableBytesIO(data)
-    fmt = _PIPE_FORMAT[cut.suffix]
-    return open_archive(source, password=pw, pipe=True, format=fmt)
+    return open_archive(source, password=pw, pipe=True, format=ArchiveFormat.TAR)
 
 
 def _mode_pipe(cut: Path, data: bytes, scratch: Path, pw: list[str] | None) -> bool:

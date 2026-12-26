@@ -431,13 +431,13 @@ class ListingLimitTracker:
         """
         self._add_bytes(str_retained_bytes(target), enforce=enforce)
 
-    def account_retained_bytes(self, nbytes: int, *, enforce: bool = True) -> None:
+    def account_retained_bytes(self, nbytes: int) -> None:
         """Add metadata a backend retains for a member outside its public fields.
 
         TAR keeps a sparse member's map on the ``TarInfo`` it reads the data through,
         where :func:`member_metadata_bytes` cannot see it.
         """
-        self._add_bytes(nbytes, enforce=enforce)
+        self._add_bytes(nbytes, enforce=True)
 
     def _add_bytes(self, nbytes: int, *, enforce: bool) -> None:
         """Add ``nbytes``; ``enforce=False`` records them without refusing, for a

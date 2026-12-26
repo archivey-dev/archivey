@@ -23,7 +23,6 @@ from archivey import open_archive
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.exceptions import ResourceLimitError
 from tests.conftest import requires_binary
-from tests.streams_util import NonSeekableBytesIO
 
 _DOS_TIME = (2020, 1, 2, 3, 4, 6)
 _ATIME = 1_600_000_000
@@ -102,10 +101,6 @@ def test_unix_field_times(
         (member,) = archive.members()
         assert (member.modified, member.accessed) == times
         assert member.diagnostics == ()
-    # A pipe pass reads the local header's copy, which is the same blob here.
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as archive:
-        ((streamed, _),) = list(archive.stream_members())
-        assert (streamed.modified, streamed.accessed) == times
 
 
 @requires_binary("unzip")
@@ -177,10 +172,6 @@ def test_unparsed_extra_fields(extra: bytes, unparsed: dict[int, bytes] | None) 
         assert member.extra.get("zip.extra_fields") == unparsed
         if unparsed is not None:
             assert member.extra["zip.extra_fields"] == unparsed
-    # A pipe pass gives the directory's fields once it reaches the directory.
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as archive:
-        ((streamed, _),) = list(archive.stream_members())
-    assert streamed.extra.get("zip.extra_fields") == unparsed
 
 
 def _unicode_path(name: bytes, stored: bytes) -> bytes:

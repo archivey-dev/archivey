@@ -49,7 +49,6 @@ from tests.salvage_util import with_salvage
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
 from tests.sevenzip_salvage_util import fix_start_crc, next_header_span, write_7z
 from tests.streams_util import (
-    NonSeekableBytesIO,
     make_multi_member_lzip,
     make_multi_stream_xz,
 )
@@ -347,9 +346,8 @@ def test_a_zisofs_block_decoder_gives_its_child_back(
 
 
 @pytest.mark.parametrize("size", [100, 300_000], ids=["small", "large"])
-@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
 def test_a_zip_member_of_any_size_decodes_in_a_child(
-    monkeypatch: pytest.MonkeyPatch, size: int, piped: bool
+    monkeypatch: pytest.MonkeyPatch, size: int
 ) -> None:
     """A small member has a shortcut past the codec layer, which must not decode in
     the caller's process."""
@@ -359,9 +357,9 @@ def test_a_zip_member_of_any_size_decodes_in_a_child(
         writer.writestr("a.bin", content)
         writer.writestr("b.bin", content)
     data = raw.getvalue()
-    source = NonSeekableBytesIO(data) if piped else io.BytesIO(data)
+    source = io.BytesIO(data)
     refuse_decoders_in_this_process(monkeypatch)
-    with open_archive(source, pipe=piped, config=ISOLATED_CONFIG) as archive:
+    with open_archive(source, config=ISOLATED_CONFIG) as archive:
         read = {m.name: s.read() for m, s in archive.stream_members() if s is not None}
     assert read == {"a.bin": content, "b.bin": content}
 

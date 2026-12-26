@@ -639,31 +639,23 @@ def open_pipe(
 
     The source is read once, front to back, from its current position to its end, and
     never seeks. Archivey does not copy the whole of it to disk or memory to make up for
-    that. Reading a compressed RAR member needs a writable temporary folder: ``unrar``
-    gets what arrives in temporary volumes, one on disk at a time. A source that could
-    seek (a path, an open file, a ``BytesIO``) is read the same way, so code can be
-    tested with a file and give the results it gives with a pipe. For a source that can
-    seek, :func:`~archivey.open_archive` reads more formats and knows each member in
-    full from the start; prefer it.
+    that. A source that could seek (a path, an open file, a ``BytesIO``) is read the
+    same way, so code can be tested with a file and give the results it gives with a
+    pipe. For a source that can seek, :func:`~archivey.open_archive` reads more formats
+    and knows each member in full from the start; prefer it.
 
     The reader makes one pass over the members, like ``open_archive(streaming=True)``:
     use ``stream_members()``, iteration or ``extract_all()``. Fewer formats can be read
-    this way (user docs, "Reading from a pipe").
-
-    **A ZIP member's type can change after it is yielded.** A ZIP keeps each member's
-    type, permissions and link target in its index at the end of the archive. Until a
-    pass reaches that index, a symlink, a special entry or a directory whose name has no
-    trailing ``/`` has ``is_file`` ``True`` and ``member_state_final`` ``False``; such a
-    directory's ``name`` gains its ``/`` at the index. Check ``member_state_final``
-    before you act on ``name``, ``is_file``, ``is_dir``, ``is_link`` or ``type``.
+    this way (user docs, "Reading from a pipe"): copy an archive of another format, such
+    as a ZIP or a RAR, to a file first and open that.
 
     The other arguments mean what they mean in :func:`~archivey.open_archive`.
 
     Raises what :func:`~archivey.open_archive` raises, except:
 
         StreamNotSeekableError: The format cannot be read as a pipe: one whose
-            ``format_availability(format).required_source`` is ``SEEKABLE``, such as 7z
-            or ISO.
+            ``format_availability(format).required_source`` is ``SEEKABLE``, such as ZIP,
+            RAR, 7z or ISO.
         ArchiveyUsageError: Also for a directory, for a volume set (one stream cannot
             carry several files), and for a config that turns salvage on.
     """
@@ -1379,8 +1371,8 @@ def _backend_for_source(
     registry = get_registry()
 
     # Access-mode contract: no mode implicitly buffers a pipe, and only open_pipe()
-    # reads one. Pipe mode still needs a format with a front-to-back walk (TAR, ZIP's
-    # local headers, raw codecs); ISO and 7z cannot.
+    # reads one. Pipe mode still needs a format that reads front to back (TAR, CPIO,
+    # raw codecs); ZIP, RAR, 7z and ISO do not.
     source_is_read_once = (
         not archive_source.is_directory and not archive_source.seekable()
     )

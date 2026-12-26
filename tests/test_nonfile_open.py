@@ -25,7 +25,7 @@ from archivey.exceptions import (
 )
 from archivey.types import MemberType
 from tests.conftest import requires, requires_binary
-from tests.streams_util import NonSeekableBytesIO, open_mode
+from tests.streams_util import NonSeekableBytesIO
 
 
 def _assert_dir_open_raises(archive_path: Path) -> None:
@@ -276,13 +276,6 @@ _SHAPES: dict[str, tuple[Callable[[Path, str], Path], dict[str, _Outcome]]] = {
     ),
 }
 
-# The one shape where a pass from a source that cannot seek differs: a bit-3 entry
-# declares its size in the data descriptor after its data, so the pass meets the
-# directory before it can know the directory declares data, and yields no stream.
-# The listing still reports MEMBER_DATA_IGNORED once the central directory
-# arrives (``zip.md``, "Pipe rules" 10).
-_PIPE_DIFFERS: dict[str, dict[str, _Outcome]] = {"zip-bit3": {"d/": None}}
-
 
 def _shape_params() -> list[Any]:
     marks = {"7z": requires("py7zr")}
@@ -305,40 +298,26 @@ def test_directory_data_is_the_same_in_a_pass_and_in_random_access(
     reads, with the same bytes and the same checks: a CRC that fails raises in both,
     data archivey cannot decode is refused in both, a directory with no data (or a
     TAR ``DIRTYPE`` size that cannot be told from the trailer) gets nothing in both.
-    The pass is checked on a random-access reader and on a forward-only one: of a
-    source that cannot seek for ZIP and TAR, ``streaming=True`` over the file for the
-    others. ``_PIPE_DIFFERS`` names the one exception and pins it."""
+    The pass is checked on a random-access reader, a streaming one and, for TAR, one
+    of a source that cannot seek."""
     builder, wanted = _SHAPES[shape]
     path = builder(tmp_path, shape)
     expected = _random_access_outcomes(path)
     assert {name: expected[name] for name in wanted} == wanted
     with open_archive(path) as reader:
         assert _pass_outcomes(reader) == expected
-    if shape.startswith(("zip", "tar")):
+    with open_archive(path, streaming=True) as reader:
+        assert _pass_outcomes(reader) == expected
+    if shape.startswith("tar"):
         with open_archive(NonSeekableBytesIO(path.read_bytes()), pipe=True) as reader:
-            assert _pass_outcomes(reader) == {
-                **expected,
-                **_PIPE_DIFFERS.get(shape, {}),
-            }
-        with open_archive(io.BytesIO(path.read_bytes()), streaming=True) as reader:
-            assert _pass_outcomes(reader) == expected
-    else:
-        with open_archive(path, streaming=True) as reader:
             assert _pass_outcomes(reader) == expected
 
 
-@pytest.mark.parametrize("streaming", [False, True], ids=["seekable", "pipe"])
-def test_zip_directory_data_digest_unverifiable_in_a_pass(
-    tmp_path: Path, streaming: bool
-) -> None:
+def test_zip_directory_data_digest_unverifiable_in_a_pass(tmp_path: Path) -> None:
     """A ZIP directory whose CRC-32 field is 0 over declared data reads unchecked, and
-    says so with ``DIGEST_UNVERIFIABLE``, from a pass as from ``open()``. A pipe
-    reports both codes once the central directory arrives, at the end of the pass."""
+    says so with ``DIGEST_UNVERIFIABLE``, from a pass as from ``open()``."""
     data = _zip_directory_data(tmp_path, "zip-zero-crc").read_bytes()
-    with open_archive(
-        NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
-        pipe=streaming,
-    ) as reader:
+    with open_archive(io.BytesIO(data)) as reader:
         read = {
             member.name: (member, stream.read() if stream is not None else None)
             for member, stream in reader.stream_members()
@@ -349,28 +328,3 @@ def test_zip_directory_data_digest_unverifiable_in_a_pass(
     codes = {d.code for d in directory.diagnostics}
     assert DiagnosticCode.MEMBER_DATA_IGNORED in codes
     assert DiagnosticCode.DIGEST_UNVERIFIABLE in codes
-
-
-def test_zip_bit3_directory_from_a_pipe_says_it_has_no_stream(tmp_path: Path) -> None:
-    """The pipe exception in ``_PIPE_DIFFERS`` is reported, not silent: the warning
-    for a bit-3 directory read from a source that cannot seek says the pass yielded
-    no stream, where every other read's warning says the pass delivers the bytes."""
-    data = _zip_bit3_directory_data(tmp_path, "zip-bit3").read_bytes()
-    messages = {}
-    for label, source in (
-        ("pipe", NonSeekableBytesIO(data)),
-        ("seekable", io.BytesIO(data)),
-    ):
-        with open_archive(source, **open_mode(source, streaming=True)) as reader:
-            list(reader.stream_members())
-            [diag] = [
-                d
-                for d in reader.diagnostics.retained
-                if d.code is DiagnosticCode.MEMBER_DATA_IGNORED
-            ]
-            messages[label] = diag.message
-    assert (
-        "stream_members() over a source that cannot seek yields no stream for it"
-        in (messages["pipe"])
-    )
-    assert "open() and stream_members() deliver them" in messages["seekable"]

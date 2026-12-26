@@ -39,8 +39,8 @@ If your code needs to know whether an archive is solid, `archive.cost` tells you
 anything. Its `access_cost` is `AccessCost.SOLID` when reaching a member means decompressing others
 first, and `AccessCost.DIRECT` when a member can be reached directly. Its `listing_cost` says what
 listing the members takes. It's `ListingCost.INDEXED` when the archive keeps a list of its members,
-as ZIP and 7z do when read from a file. It's `ListingCost.REQUIRES_SCANNING` when listing requires
-jumping from one member's header to the next, as in a plain `.tar`, a RAR, or a ZIP read from a pipe.
+as ZIP and 7z do. It's `ListingCost.REQUIRES_SCANNING` when listing requires
+jumping from one member's header to the next, as in a plain `.tar` or a RAR.
 It's `ListingCost.REQUIRES_DECOMPRESSION` when the headers are inside compressed data, as in a
 `.tar.gz`. Its `stream_capability` is `StreamCapability.SEEKABLE` when the source you opened can
 seek, and `StreamCapability.FORWARD_ONLY` when it can only be read forward, as a pipe.
@@ -51,9 +51,8 @@ costs, but it never allows or refuses one: the options below do that.
 
 !!! warning "A member from a pass may not be final yet"
     A `stream_members` loop gives you each member as soon as archivey reaches it, before it has
-    read the rest of the archive, and archivey updates that same object when it learns more. A ZIP
-    from a pipe keeps permissions and symlinks in an index at its end, so until the pass gets
-    there a symlink looks like a file. A member whose name a later member reuses can have
+    read the rest of the archive, and archivey updates that same object when it learns more. A
+    member whose name a later member reuses can have
     `is_current` set to `True` until the loop ends. Check `member.member_state_final` before you do
     something with a member that you can't take back, such as uploading it or recording it in a
     database. The end of the loop settles the listing, but a link target or size that nothing has
@@ -145,20 +144,12 @@ reason, the loop is over: calling `next()` on it again ends it without an error,
 after that point are missing.
 
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
-its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files can come
-from a pipe, and so can a RAR archive when RARLAB `unrar` 7.00 or later is installed
-([RAR](formats.md#rar)), in one volume. 7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and
-macOS installer packages need a file or another source that can seek. So does a set of volumes, such
-as a split ZIP or a RAR in several parts, because a pipe carries one stream: open the set with
-`open_archive`. `archivey.format_availability(format).required_source` says which a format
-needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes for each format.
-
-A ZIP keeps the full details of its members, such as permissions, symlinks and comments, in an
-index at its end. From a pipe, archivey finds each member by the short header in front of it, and
-gives you the member with what that header says: no permissions, and a symlink looks like a file.
-When the pass reaches the index, archivey fills in the rest on the members you already have.
-Until then `member.member_state_final` is `False`. From a pipe, the pass reaches a ZIP's index only
-when the sender closes the pipe, so the loop doesn't finish while the sender keeps it open.
+its own. TAR, cpio, ar, deb, RPM and makeself archives and single compressed files can come from a
+pipe. ZIP, RAR, 7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages
+need a file or another source that can seek. So does a set of volumes, such as a TAR split into
+several parts, because a pipe carries one stream: open the set with `open_archive`.
+`archivey.format_availability(format).required_source` says which a format needs. [Reading from a
+pipe](formats.md#reading-from-a-pipe) lists what changes for each format.
 
 A compressed file or a compressed tar from a pipe that the sender keeps open is decompressed from
 what has arrived. A short one can still wait at open, and a read past its last byte waits for the
@@ -177,8 +168,10 @@ from a pipe can make the open fail with no members listed, where the same bytes 
 members before the damage first.
 
 ??? note "Why can't the others come from a pipe?"
-    7z keeps its index at the end of the file, and reading an ISO means jumping between places in
-    it. RAR stores a header before each member, as ZIP does, so archivey reads it as it arrives.
+    ZIP and 7z keep their index at the end of the file, and reading an ISO means jumping between
+    places in it. A ZIP also has a short header before each member, but it can leave out the size
+    and never says whether the member is a symlink or what its permissions are. RAR has a full
+    header before each member. Archivey reads them all first, and then goes back for the data.
 
 If you have one of those archives in a pipe, copying it to a file or to an `io.BytesIO` first lets
 archivey read it.
@@ -357,7 +350,7 @@ format, and the mistake shows up during development.
 |---|---|---|
 | Read a few members by name, or list and then read | nothing | Out-of-order reads can be slow on [solid archives](#solid-archives) |
 | Read everything once | `streaming=True` | [One pass only](#reading-once); no reads by name |
-| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, ZIP, cpio, ar, deb, RPM, makeself, single compressed files, and RAR with `unrar` 7.00 or later](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
+| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
 | Seek inside a member | `seekable_members=True` | [A backward seek may decompress again](#seeking-inside-a-member), and a seek that [jumps over data](errors-and-diagnostics.md#checks-after-a-seek) stops the checksum check |
 | Read members from several threads | `concurrent_operations=True` | [Slow on sources where each jump is costly](#several-members-at-once) |
 | Get the same result as other tools, on every machine | `use_rapidgzip` set to `OFF` in `ArchiveyConfig` | [Large gzip and bzip2 reads are slower](#the-same-result-everywhere) |

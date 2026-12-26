@@ -634,9 +634,8 @@ on damage (a truncated archive, salvage mode) leave it `False`, after the reader
 too; a later `members()` on a random-access reader settles the same objects. Until then
 a later copy of the name can still make the member `is_current=False`, and
 `link_target_member` is set then. A pass after `members()` yields members that already
-read `True`. A TAR link target is in the header, so nothing else is late: unlike a ZIP
-read from a pipe ([`zip.md`](zip.md) §2.2.2), no TAR member changes type, name or mode
-after it is yielded.
+read `True`. A TAR link target is in the header, so nothing else is late: no TAR
+member changes type, name or mode after it is yielded.
 
 **How names are decoded** ([Name rules](#name-rules)). Names keep their bytes until
 `_to_member` decodes them, once, knowing where each came from. UTF-8 comes first for an

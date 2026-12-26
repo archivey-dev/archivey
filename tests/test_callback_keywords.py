@@ -6,6 +6,7 @@ import gzip
 import io
 import lzma
 import os
+import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any, cast
@@ -102,18 +103,20 @@ def test_a_nested_reader_takes_its_parents_step_unless_it_passes_one(
     import zipfile
 
     inner = io.BytesIO()
-    with zipfile.ZipFile(inner, "w", compression=zipfile.ZIP_STORED) as zf:
+    with tarfile.open(fileobj=inner, mode="w") as tar:
         for i in range(4):
-            zf.writestr(f"m{i}.bin", os.urandom(1 << 16))
+            info = tarfile.TarInfo(f"m{i}.bin")
+            info.size = 1 << 16
+            tar.addfile(info, io.BytesIO(os.urandom(1 << 16)))
     path = tmp_path / "outer.zip"
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("inner.zip", inner.getvalue())
+        zf.writestr("inner.tar", inner.getvalue())
 
     def nested_reports(**step: int) -> int:
         seen: list[SourceProgress] = []
         with (
             open_archive(path, on_source_read=seen.append, source_read_step=0) as outer,
-            outer.open("inner.zip") as member,
+            outer.open("inner.tar") as member,
             open_archive(member, parent=outer, pipe=True, **step) as nested,
             nested.stream_members() as members,
         ):
@@ -139,7 +142,15 @@ def test_detect_format_calls_its_on_diagnostic(tmp_path: Path) -> None:
 def test_a_parent_child_without_callbacks_inherits_the_parents(
     tmp_path: Path, own_config: bool
 ) -> None:
-    path = _zip_in_zip(tmp_path, payload=2 * LOCAL_REPORT_STEP)
+    size = 2 * LOCAL_REPORT_STEP
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w") as tar:
+        info = tarfile.TarInfo("x.bin")
+        info.size = size
+        tar.addfile(info, io.BytesIO(os.urandom(size)))
+    path = tmp_path / "outer.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("inner.tar", inner.getvalue())
     diagnostics: list[Diagnostic] = []
     reads: list[SourceProgress] = []
     child_config = {"config": ArchiveyConfig()} if own_config else {}
@@ -147,7 +158,7 @@ def test_a_parent_child_without_callbacks_inherits_the_parents(
         open_archive(
             path, on_diagnostic=diagnostics.append, on_source_read=reads.append
         ) as outer,
-        outer.open("inner.zip") as member,
+        outer.open("inner.tar") as member,
         open_archive(member, parent=outer, pipe=True, **child_config) as nested,
         nested.stream_members() as members,
     ):

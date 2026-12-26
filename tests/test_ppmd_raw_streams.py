@@ -27,7 +27,9 @@ from pathlib import Path
 import pytest
 
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
+from archivey.internal.streams.codecs.ppmd_codec import PpmdCodec
 from archivey.internal.streams.codecs.ppmd_decoder import (
     _PPMD_FLUSH_DRAIN_CHUNK,
     PpmdDecoder,
@@ -1324,3 +1326,29 @@ def test_a_stream_cut_in_its_first_bytes_is_truncated(variant: int) -> None:
         open_codec_stream(Codec.PPMD, io.BytesIO(packed[:3]), params=params) as stream,
     ):
         stream.read()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"variant": 7, "unpack_size": 10, "pack_size": 5},
+        {"variant": 8, "unpack_size": 10},
+        {"variant": 8, "refuse_input_after_end": False},
+    ],
+    ids=["ppmd7", "sized", "not-refusing"],
+)
+def test_input_runs_on_is_for_ppmd8_without_a_size(kwargs: dict) -> None:
+    kwargs = {"refuse_input_after_end": True, **kwargs}
+    with pytest.raises(ValueError, match="input_runs_on is for PPMd8"):
+        PpmdDecoder(order=6, mem_size=1 << 20, input_runs_on=True, **kwargs)
+
+
+def test_the_ppmd_codec_refuses_input_runs_on_for_7z_properties() -> None:
+    params = CodecParams(
+        properties=struct.pack("<BI", 6, 1 << 20),
+        unpack_size=10,
+        pack_size=5,
+        input_runs_on=True,
+    )
+    with pytest.raises(ValueError, match="input_runs_on needs PPMd8"):
+        PpmdCodec().open(io.BytesIO(b"x" * 5), params, StreamConfig())

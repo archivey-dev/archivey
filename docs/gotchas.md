@@ -51,11 +51,10 @@ the archive, and `open()`, `read()` and a new pass raise `ArchiveyUsageError`. `
 as members:` does the same for a loop over members. [Reading once](reading.md#reading-once)
 
 **Check `member.member_state_final` before acting on a streamed member.** A `stream_members` loop
-gives you each member before archivey has read the rest of the archive. For a ZIP from a pipe, a
-symlink is listed as a file and permissions are missing until the loop reaches the ZIP's index at
-the end. When names repeat, `is_current` can stay `True` on an old copy until the loop ends. Wait
-for the flag before you do something you can't take back with a member, such as uploading it or
-saving it to a database. `extract_all` already waits.
+gives you each member before archivey has read the rest of the archive. When names repeat,
+`is_current` can stay `True` on an old copy until the loop ends. Wait for the flag before you do
+something you can't take back with a member, such as uploading it or saving it to a database.
+`extract_all` already waits.
 
 After a loop that runs to its end, every member is final, with two exceptions. A symlink's target
 stays unread under `ArchiveyConfig(read_link_targets=False)`. Without `streaming=True`, a member
@@ -83,8 +82,8 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 once](reading.md#reading-once)
 
 **Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
-`StreamNotSeekableError` for a source that can't seek, because a pipe gives different results from
-a file for some formats: a ZIP's symlinks and permissions, for example, arrive only at its end.
+`StreamNotSeekableError` for a source that can't seek. `open_pipe` can't read every format: a ZIP or
+a RAR, for example, has to be saved to a file first.
 [Reading from a pipe](formats.md#reading-from-a-pipe)
 
 **Pass an `ArchiveMember` to pick one copy of a repeated name.** An archive can hold several

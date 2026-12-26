@@ -12,12 +12,7 @@ outside `out/`, and an archive that expands far beyond its size is stopped. [Wha
 with unusual members](#what-each-policy-does-with-unusual-members) has the details.
 
 To extract from a pipe, open it with `open_pipe`. Extraction reads each member once, in order,
-so it needs no other option. A ZIP keeps its index at the end, so from a pipe archivey first
-writes each member's data into one `.archivey-tmp-` folder inside the destination, and puts the
-members in place only once it has read the index, the same way it does from a file. If the run
-stops before then, nothing of it is left in the destination. When `members` is a function it's
-called twice for each member, and sees `member.member_state_final` as `False` the first time. A
-`filter` is called once, on the member as the index describes it.
+so it needs no other option.
 
 Its `members` argument picks what to extract. It takes names,
 [`ArchiveMember`][archivey.ArchiveMember] objects from a listing, or a mix of both:
@@ -146,10 +141,7 @@ strings ignore case, and `-` works in place of `_`.
 
 `on_progress` gets a snapshot after each member and every so often during a large one: the member,
 the bytes and members done so far, and the expected totals when the archive records them. It's
-meant for progress bars. A ZIP read from a pipe reports each member as its data is read, before its
-index says whether the extraction keeps it, so the count of members done can include one that isn't
-extracted in the end. Its counts of members extracted and blocked stay at 0 until the members are
-in place, and one last snapshot gives them.
+meant for progress bars.
 
 `dry_run=True` runs the same extraction into a temporary folder, which is deleted before the call
 returns. Every member is decompressed and checked, but the files it creates stay empty, and nothing
@@ -253,9 +245,7 @@ policy.
     `NameRewrite.PORTABLE_NAME` in `result.rewrites` say which ones those are.
 
 A `filter` sees each member before these checks run, so it can rename one they would refuse, such as
-`../evil.txt`, and that member is then written under its new name. A ZIP read from a pipe is the
-exception: there the checks also run on each member's name as it arrives, before its data is kept,
-so a member they refuse fails even if the filter renames it. Device files are refused whatever
+`../evil.txt`, and that member is then written under its new name. Device files are refused whatever
 the filter does, and a link pointing outside is refused unless the filter also changes its target.
 `sanitize_names`, from `archivey.paths`, is a ready-made filter for this, passed as `filter=`
 to `extract_all`. It drops a leading `/` or drive letter, resolves or drops `..`, removes those

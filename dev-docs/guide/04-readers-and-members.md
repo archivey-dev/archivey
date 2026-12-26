@@ -40,10 +40,8 @@ And a few class flags, each answering one question about the format:
 
 | Flag | Question |
 | --- | --- |
-| `_MEMBER_LIST_UPFRONT` | Is there an index that gives the full list without scanning? (ZIP, 7z, RAR: yes. TAR, a ZIP read from a pipe, a directory: no.) Drives `members_report_if_available()` |
+| `_MEMBER_LIST_UPFRONT` | Is there an index that gives the full list without scanning? (ZIP, 7z, RAR: yes. TAR, a directory: no.) Drives `members_report_if_available()` |
 | `_LINK_TARGETS_IN_DATA` | Can a symlink's target be stored as the member's data, so it must be read? (ZIP, 7z, RAR 4) |
-| `_NAMES_FINAL_AT_REGISTRATION` | Is a member's name final when the walk yields it? (Not for a ZIP from a pipe, where the central directory at the end can rename members) |
-| `_REVISES_YIELDED_MEMBERS` | Can members already handed out change when the walk ends? (A ZIP from a pipe again; extraction then stages data and places members only at the end) |
 
 `_iter_with_data()` is the generator behind `stream_members()`. The default serves both
 access modes: a streaming reader's one forward pass, and in random access either a walk
@@ -110,9 +108,8 @@ propagates.
 Members are live objects, not snapshots (ADR
 [0007](../decisions/0007-mutable-archive-member.md)). A ZIP symlink's target is in its
 data, so the member is listed with no target and the target is filled in when it is read.
-A ZIP from a pipe gets its permissions from the central directory at the end. Because
-every method returns the *same* object, the caller's member is updated too. This is also
-why `member_state_final` exists: it says whether more updates can come.
+Because every method returns the *same* object, the caller's member is updated too. This
+is also why `member_state_final` exists: it says whether more updates can come.
 
 ## Walks and passes
 

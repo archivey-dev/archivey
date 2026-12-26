@@ -2,11 +2,11 @@
 member's metadata.
 
 It is false while a resolution the member waits on has not completed: the listing that
-holds it (a later member with the same name can still make it ``is_current=False``, a
-ZIP read from a pipe still has its directory to read), a symlink target stored as member
-data, or a size only a full read can count. It turns true only when that resolution
-completes. Closing the reader, leaving a pass early, a pass that fails, and a read that
-fails all stop the resolution without completing it, so they leave the member false.
+holds it (a later member with the same name can still make it ``is_current=False``), a
+symlink target stored as member data, or a size only a full read can count. It turns
+true only when that resolution completes. Closing the reader, leaving a pass early, a
+pass that fails, and a read that fails all stop the resolution without completing it, so
+they leave the member false.
 """
 
 from __future__ import annotations
@@ -432,50 +432,6 @@ def test_a_tar_pass_after_a_listing_yields_settled_members(tmp_path: Path) -> No
             True,
             True,
         ]
-
-
-def _pipe_zip(tmp_path: Path) -> bytes:
-    path = tmp_path / "pipe.zip"
-    _zip(path, [("a.txt", b"x" * 100)], symlink=("link", "a.txt"))
-    return path.read_bytes()
-
-
-def test_a_pipe_zip_member_read_in_full_waits_for_the_directory(
-    tmp_path: Path,
-) -> None:
-    """Reading a member's data to the end does not settle what the directory, read
-    last, decides: the link is still typed from its local header."""
-    data = _pipe_zip(tmp_path)
-    seen: list[ArchiveMember] = []
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
-        for member, stream in reader.stream_members():
-            assert stream is not None
-            stream.read()
-            assert not member.member_state_final
-            seen.append(member)
-    assert [m.member_state_final for m in seen] == [True, True]
-    assert seen[1].type is MemberType.SYMLINK
-
-
-@pytest.mark.parametrize("how", ["pass_closed", "reader_closed"])
-def test_a_pipe_zip_pass_left_before_the_directory_stays_provisional(
-    tmp_path: Path, how: str
-) -> None:
-    data = _pipe_zip(tmp_path)
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
-        pairs = reader.stream_members()
-        _first, _ = next(pairs)
-        link, stream = next(pairs)
-        assert stream is not None
-        assert stream.read() == b"a.txt"
-        assert link.type is MemberType.FILE
-        if how == "pass_closed":
-            pairs.close()
-            assert not link.member_state_final
-    pairs.close()
-    # The directory would have made it a symlink; nothing read it.
-    assert link.type is MemberType.FILE
-    assert not link.member_state_final
 
 
 def _gz(tmp_path: Path) -> Path:

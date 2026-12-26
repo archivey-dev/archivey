@@ -9,10 +9,10 @@ Layout this parser assumes::
     [ ZIP64 end record · ZIP64 locator ]?                 # PK\\x06\\x06, PK\\x06\\x07
     [ end of central directory record · comment ]         # PK\\x05\\x06
 
-Call graph: :func:`find_end_record` (from the tail, or past the directory after the
-members) → :class:`CentralDirectoryWalk`
-(forward over the directory, one :class:`CentralEntry` at a time) →
-:func:`read_local_header` (per member, when its data is wanted).
+Call graph: :func:`locate_end_record` (from the tail, or past the directory after the
+members) → :func:`read_end_record` → :class:`CentralDirectoryWalk` (forward over the
+directory, one :class:`CentralEntry` at a time) → :func:`read_local_header` (per member,
+when its data is wanted).
 
 Every read goes through a ``read_at(offset, n)`` callable, so the caller owns the
 handle, its position and its lock. The parser returns stored bytes and integers; it
@@ -250,53 +250,20 @@ def spanned_parts_missing(exc: SpannedPartsError) -> TruncatedError:
     return error
 
 
-def find_end_record(
-    read_at: ReadAt,
-    file_size: int,
-    *,
-    members_end: Callable[[], int | None] | None = None,
-) -> EndRecord:
-    """Locate and read the end record, and the ZIP64 records when there are some.
-
-    The search is :func:`locate_classic_record`'s, over the final 65 558 bytes.
-
-    When the search finds none (more trailing bytes than the window holds),
-    ``members_end`` is called for where the members end, which the caller knows from a
-    walk over the local headers (``None`` when the walk found no end), and the record
-    is found by stepping over the directory from there
-    (:func:`step_over_directory`).
-
-    Raises ``TruncatedError`` for a record that names another disk (the last part of
-    a spanned set, read alone) and ``UnsupportedFeatureError`` for an encrypted
-    central directory (PKWARE Strong Encryption), and
-    ``CorruptionError`` when no record is found or the records contradict each other.
-    A damaged ZIP64 record or locator is a ``CorruptionError`` only when the classic
-    record cannot stand in for it (a saturated field, or no place for the directory's
-    end); otherwise the classic values are returned, with the reason in
-    ``EndRecord.zip64_damage``. The two halves are :func:`locate_end_record` and
-    :func:`read_end_record`.
-    """
-    found, _stopped = locate_end_record(read_at, file_size, members_end=members_end)
-    if found is None:
-        raise CorruptionError(NO_END_RECORD_MSG)
-    try:
-        return read_end_record(read_at, file_size, found)
-    except SpannedPartsError as exc:
-        # Callers here read one source, never a joined set, and the subclass is the
-        # reader's alone (``read_end_record``): it must not reach the caller.
-        raise spanned_parts_missing(exc) from None
-
-
 def locate_end_record(
     read_at: ReadAt,
     file_size: int,
     *,
     members_end: Callable[[], int | None] | None = None,
 ) -> tuple[ClassicRecord | None, int | None]:
-    """``(offset, record, comment)`` of the end record :func:`find_end_record`
-    reads, or ``None`` when neither the search nor the step finds one; and where the
-    step over the directory stopped (:func:`step_over_directory`), ``None`` when no
-    step ran."""
+    """``(offset, record, comment)`` of the end record, or ``None`` when there is none;
+    and where the step over the directory stopped, ``None`` when no step ran.
+
+    The search is :func:`locate_classic_record`'s, over the final 65 558 bytes. When it
+    finds none (more trailing bytes than the window holds), ``members_end`` is called
+    for where the members end, which the caller knows from a walk over the local headers
+    (``None`` when the walk found no end), and the record is found by stepping over the
+    directory from there (:func:`step_over_directory`)."""
     found = locate_classic_record(read_at, file_size)
     if found is None and members_end is not None:
         directory_at = members_end()
@@ -313,6 +280,13 @@ def read_end_record(
     disk_starts: Sequence[int] = (),
 ) -> EndRecord:
     """The end record :func:`locate_end_record` found, with the ZIP64 records.
+
+    Raises ``UnsupportedFeatureError`` for an encrypted central directory (PKWARE Strong
+    Encryption), and ``CorruptionError`` when the records contradict each other. A
+    damaged ZIP64 record or locator is a ``CorruptionError`` only when the classic
+    record cannot stand in for it (a saturated field, or no place for the directory's
+    end); otherwise the classic values are returned, with the reason in
+    ``EndRecord.zip64_damage``.
 
     ``disk_starts`` is where each part of a joined volume set starts, in order; empty
     for a single source. A record that names more than one disk is read as a spanned
@@ -871,26 +845,6 @@ def _read_locator(read_at: ReadAt, eocd_offset: int) -> _Zip64Locator | None:
     return _Zip64Locator(locator_offset, disk_with_record, record_offset, disks)
 
 
-def read_zip64_locator(
-    read_at: ReadAt, eocd_offset: int, disk_starts: Sequence[int] = ()
-) -> tuple[int, int] | None:
-    """``(locator_offset, record_offset)`` of the ZIP64 locator right before the
-    classic record at ``eocd_offset``, or ``None`` when there is none.
-
-    A locator that counts more than one disk names a spanned set: with one part per
-    disk in ``disk_starts`` (:func:`read_end_record`), ``record_offset`` is moved into
-    the join; otherwise it raises :class:`SpannedPartsError`. A locator naming a disk
-    past its own count is corruption, raised before any record is read, and so is one
-    naming a record past the place right before it, unless :func:`_counts_a_cut_stub`
-    explains that offset.
-    """
-    locator = _read_locator(read_at, eocd_offset)
-    if locator is None:
-        return None
-    record_offset = _locate_zip64_record(read_at, locator, eocd_offset, disk_starts)
-    return locator.offset, record_offset
-
-
 def _counts_a_cut_stub(read_at: ReadAt, locator: _Zip64Locator) -> bool:
     """Whether the locator's record offset is past the record because it counts a stub
     that is not in front of the archive any more.
@@ -909,8 +863,15 @@ def _locate_zip64_record(
     eocd_offset: int,
     disk_starts: Sequence[int],
 ) -> int:
-    """Where ``locator`` places the ZIP64 record, in the join for a spanned set; the
-    checks :func:`read_zip64_locator` names."""
+    """Where ``locator`` places the ZIP64 record, in the join for a spanned set.
+
+    A locator that counts more than one disk names a spanned set: with one part per
+    disk in ``disk_starts`` (:func:`read_end_record`), the offset is moved into the
+    join; otherwise it raises :class:`SpannedPartsError`. A locator naming a disk past
+    its own count is corruption, raised before any record is read, and so is one naming
+    a record past the place right before it, unless :func:`_counts_a_cut_stub` explains
+    that offset.
+    """
     disks = locator.disks
     disk_with_record = locator.disk_with_record
     record_offset = locator.record_offset
@@ -1288,7 +1249,7 @@ class CentralDirectoryWalk:
     nothing past it. A signature the walk can no longer follow, once a budget is
     spent, is damage too: it cannot rule out a swallow, and it does not list a name
     that may hold other entries' bytes. The directory always ends where the end
-    records start (``find_end_record`` derives its start from that), so a file cut
+    records start (``read_end_record`` derives its start from that), so a file cut
     inside it has lost its end record and never gets here.
 
     Each ``iter()`` walks again from the start. :attr:`findings` is complete once an
@@ -2169,7 +2130,7 @@ def read_local_header(
 
 def truncated_local_header() -> TruncatedError:
     """The error for data that ends inside a local header, in its fixed 30 bytes or
-    its name and extra field: the file read and the pipe walk word it alike."""
+    its name and extra field."""
     return TruncatedError("Truncated local file header")
 
 
@@ -2193,7 +2154,8 @@ def local_header_from(
 
     Both walks read the bytes their own way and call this. The sizes are the stored
     32-bit fields unless ``zip64_sizes``, which applies a ZIP64 extra field's sizes
-    (:func:`_local_sizes`): the forward walk has no central entry to take them from.
+    (:func:`_local_sizes`): the walk over local headers has no central entry to take
+    them from.
     """
     (
         _sig,

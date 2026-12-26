@@ -1129,8 +1129,7 @@ class CreateSystem(Enum):
 
     - ZIP: any of these values except ``MVS``, and ``UNKNOWN`` for a number not listed
       here. Info-ZIP on Windows writes MVS's number, 11, for NTFS, so it is reported as
-      ``WINDOWS_NTFS``. A pass over a pipe leaves it ``None`` until it reaches the
-      central directory.
+      ``WINDOWS_NTFS``.
     - RAR 1.5 to 4: ``FAT`` (MS-DOS), ``OS2_HPFS``, ``WINDOWS_NTFS``, ``UNIX``,
       ``MACINTOSH`` or ``BEOS``; ``UNKNOWN`` for any other host byte.
     - RAR5: ``WINDOWS_NTFS`` or ``UNIX``.
@@ -1449,8 +1448,7 @@ class MemberExtra(_ExtraBag):
       fields archivey took nothing from, by tag (the first of several with one tag),
       such as a vendor's own field or one archivey knows but found malformed. Absent
       when there are none, which is the usual case. When a later version learns to
-      read a field, it leaves this dict. A pass over a pipe sets it once it reaches
-      the central directory, at the end.
+      read a field, it leaves this dict.
     * ``tar.type`` (``bytes``)
     * ``tar.pax_headers`` (``Mapping[str, str]``) — the member's PAX records, the
       global ones in force included. Read-only: a change raises ``TypeError``, and
@@ -1516,13 +1514,7 @@ class ArchiveMember:
     """
 
     type: MemberType
-    """What kind of entry this is (file, directory, symlink, …).
-
-    A ZIP member read with ``open_pipe()`` gets its type from the index at the end of
-    the archive. Until a pass reaches that index, a symlink, a special entry or a
-    directory whose name has no trailing ``/`` is a ``FILE``. Check
-    :attr:`~archivey.ArchiveMember.member_state_final` before you act on this field.
-    """
+    """What kind of entry this is (file, directory, symlink, …)."""
 
     name: str
     """Normalized member path, ``/``-separated, decoded for display and lookup."""
@@ -1730,14 +1722,13 @@ class ArchiveMember:
     codec, subject to the diagnostic policy and
     ``ArchiveyConfig.max_retained_diagnostic_references`` like every report: the field
     is set whether or not the report is kept on the member. A ZIP member listed from its
-    local header alone (no central directory, damage before it, or a pipe cut before
-    it) carries the field without the report. A RAR5 name that is not valid UTF-8 is
-    ``"surrogateescape"`` too, but ``fallback_encoding`` does not apply to it and it
-    gets no fallback report: RAR5 declares UTF-8, so it gets
-    ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except for the forms RAR's own
-    ``WideToUtf`` writes (a lone surrogate in three bytes, WinRAR's form for an NTFS
-    name; a value above U+10FFFF in four bytes, which RAR for Linux keeps), which get
-    no report."""
+    local header alone (no central directory, or damage before it) carries the field
+    without the report. A RAR5 name that is not valid UTF-8 is ``"surrogateescape"``
+    too, but ``fallback_encoding`` does not apply to it and it gets no fallback report:
+    RAR5 declares UTF-8, so it gets ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except
+    for the forms RAR's own ``WideToUtf`` writes (a lone surrogate in three bytes,
+    WinRAR's form for an NTFS name; a value above U+10FFFF in four bytes, which RAR for
+    Linux keeps), which get no report."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
@@ -1766,11 +1757,11 @@ class ArchiveMember:
     A forward pass hands each member to the caller before it has seen the rest of the
     archive, so a later member can still change it (``is_current`` is stamped when the
     walk ends). Cleared only when that listing completes: its links are resolved and its
-    walk reached the archive's end without damage, or the archive's index showed the
-    member is not in it (``_drop_listed``). Not when the walk ends, since a peek ends it
-    before any link is resolved; not when a walk is left early, fails, or the reader
-    closes, which stop the listing without completing it. A :meth:`replace` copy keeps
-    it. Read it through the public :attr:`~archivey.ArchiveMember.member_state_final`.
+    walk reached the archive's end without damage. Not when the walk ends, since a peek
+    ends it before any link is resolved; not when a walk is left early, fails, or the
+    reader closes, which stop the listing without completing it. A :meth:`replace` copy
+    keeps it. Read it through the public
+    :attr:`~archivey.ArchiveMember.member_state_final`.
     Not part of the public contract."""
     _link_target_unread: bool = field(default=False, repr=False, compare=False)
     """Set while this symlink's target is stored as member data nobody has read yet.
@@ -1914,50 +1905,22 @@ class ArchiveMember:
 
     @property
     def is_file(self) -> bool:
-        """``type`` is ``MemberType.FILE``.
-
-        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
-        of the archive. Until a pass reaches that index, a symlink, a special entry or a
-        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
-        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
-        """
+        """``type`` is ``MemberType.FILE``."""
         return self.type == MemberType.FILE
 
     @property
     def is_dir(self) -> bool:
-        """``type`` is ``MemberType.DIRECTORY``.
-
-        ``False`` for a ZIP directory whose name has no trailing ``/``, read under
-        ``open_pipe()``, until a pass reaches the index; its ``name`` gains the ``/``
-        then.
-
-        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
-        of the archive. Until a pass reaches that index, a symlink, a special entry or a
-        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
-        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
-        """
+        """``type`` is ``MemberType.DIRECTORY``."""
         return self.type == MemberType.DIRECTORY
 
     @property
     def is_link(self) -> bool:
-        """``type`` is ``MemberType.SYMLINK`` or ``MemberType.HARDLINK``.
-
-        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
-        of the archive. Until a pass reaches that index, a symlink, a special entry or a
-        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
-        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
-        """
+        """``type`` is ``MemberType.SYMLINK`` or ``MemberType.HARDLINK``."""
         return self.type in (MemberType.SYMLINK, MemberType.HARDLINK)
 
     @property
     def is_other(self) -> bool:
-        """``type`` is ``MemberType.OTHER`` (a device, FIFO or socket).
-
-        A ZIP member read with ``open_pipe()`` gets its type from the index at the end
-        of the archive. Until a pass reaches that index, a symlink, a special entry or a
-        directory whose name has no trailing ``/`` has ``type`` ``FILE``. Check
-        :attr:`~archivey.ArchiveMember.member_state_final` before you act on this.
-        """
+        """``type`` is ``MemberType.OTHER`` (a device, FIFO or socket)."""
         return self.type == MemberType.OTHER
 
     @property
@@ -2075,10 +2038,9 @@ class ArchiveMember:
 
         Check this flag before you act on a member's fields in a way you cannot take
         back, such as an upload or a database row. While it is ``False``, archivey may
-        still change the member in place: with ``open_pipe()`` a ZIP symlink can have
-        ``is_file`` ``True``, and an old copy of a repeated name can have
-        ``is_current`` ``True``. The user docs ("Reading once") say when each
-        field settles.
+        still change the member in place: an old copy of a repeated name can have
+        ``is_current`` ``True`` until a pass meets the later copy. The user docs
+        ("Reading once") say when each field settles.
 
         ``False`` while a resolution the member waits on has not completed, which
         happens in three cases:
@@ -2088,17 +2050,14 @@ class ArchiveMember:
           that reached the archive's end: ``members()``, ``members_report()`` or
           ``get()``, or the end of a ``stream_members()`` pass or of iterating the
           reader. Until then a later member with the same name can still make this
-          one ``is_current=False``, and links get ``link_target_member``. A ZIP read
-          with ``open_pipe()`` also gets each member's type, permissions and link
-          target, and the ``/`` of a directory name, from its index, which the pass
-          reaches at its end. A ``streaming=True`` pass yields every member before
-          that point, in every format. A
-          ``members_report_if_available()`` peek resolves no links, so its members
-          read ``False`` until a later call or pass does. A random-access pass with
-          no listing call first yields from a complete listing in some formats and
+          one ``is_current=False``, and links get ``link_target_member``. A
+          ``streaming=True`` pass yields every member before that point, in every
+          format. A ``members_report_if_available()`` peek resolves no links, so its
+          members read ``False`` until a later call or pass does. A random-access pass
+          with no listing call first yields from a complete listing in some formats and
           walks as it goes in others, so read the flag rather than assume. A listing
-          that ends on damage (its report carries an ``error``; salvage mode
-          included) never completes: what it lost could have changed its members.
+          that ends on damage (its report carries an ``error``; salvage mode included)
+          never completes: what it lost could have changed its members.
         - A symlink whose target is stored as member data (ZIP, 7z, a RAR 4 symlink)
           that no read has resolved yet, which is the case under
           ``ArchiveyConfig.read_link_targets=False``. Reading it sets
@@ -2131,8 +2090,7 @@ class ArchiveMember:
         unread link target through the copy fills the copy in place. A read fills a
         late ``size`` into the reader's own member, never into a copy, so a copy of a
         member waiting on its size stays ``False``. The copy ``extract_all`` hands a
-        ``filter`` reads like the member it came from; while the walk can still
-        change that member, the filter may be called again for it.
+        ``filter`` reads like the member it came from.
 
         It says nothing about the member's data: it does not wait for
         :attr:`~archivey.ArchiveMember.verified`, for the data to be read, or for the
@@ -2255,9 +2213,7 @@ MemberSelectorArg = (
 )
 # ``MemberFilter`` — a per-member sanitize/rename hook run after the policy transform and
 # before the safety checks, so it sees unsafe members too and can rename them; the
-# safety checks run on what it returns. From a ZIP read from a pipe the checks also run
-# on each member's local-header name before its data is staged, so a member they refuse
-# there fails whatever name the filter gives it. Returns a ``.replace()``d copy, or
+# safety checks run on what it returns.  Returns a ``.replace()``d copy, or
 # ``None`` to skip the member. ``archivey.paths.sanitize_names`` is a ready-made one.
 MemberFilter = Callable[[ArchiveMember], "ArchiveMember | None"]
 

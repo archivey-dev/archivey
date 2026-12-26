@@ -22,8 +22,7 @@ class ListingCost(Enum):
     not count the work of finding the index: a ZIP whose end record sits behind a long
     tail is walked to find its central directory and is still ``INDEXED``. Nor does it
     say when the work is paid: a backend may do it inside ``open_archive`` and serve
-    ``members()`` from memory (RAR). One format can need different work on different
-    sources: a ZIP read from a pipe is ``REQUIRES_SCANNING``. The value is set per
+    ``members()`` from memory (RAR). The value is set per
     backend and source, so a damaged archive listed by a fallback walk (a ZIP whose
     directory is gone) keeps its backend's value.
     """

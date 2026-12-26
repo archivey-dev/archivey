@@ -196,13 +196,12 @@ class CodecParams:
       RFC 8878 defines Zstd data as one or more frames and the LZ4 frame format lets
       frames be appended. Raw LZMA1/LZMA2 needs no flag: it is container-only and always
       ends at its first end marker, refusing any input after it.
-    - ``input_runs_on`` — the source does not end where the coder's data does: a ZIP
-      member read from a stream that cannot seek, its sizes in a data descriptor after
-      its data, is followed by the rest of the archive. A codec must then not wait for
-      the source's end before decoding. PPMd8 reads it (it otherwise holds its input
-      until the whole pack is in), and so does Shrink, whose data has no end marker; the
-      other codecs ZIP uses decode as input arrives, and a ``refuse_input_after_end``
-      stream stops at their end.
+    - ``input_runs_on`` — the source does not end where the coder's data does. No reader
+      sets it now: a ZIP member read from a pipe did, until 0.8.0. A codec must then not
+      wait for the source's end before decoding. PPMd8 reads it (it otherwise holds its
+      input until the whole pack is in), and so does Shrink, whose data has no end
+      marker; the other codecs ZIP uses decode as input arrives, and a
+      ``refuse_input_after_end`` stream stops at their end.
     - ``restart`` — the block a codec with ``restart_points`` starts this decompressor
       at, inside its stream (:class:`BlockStart`); ``None`` at a stream's start. Set
       only by :class:`FramedDecoder`, for a seek.
@@ -729,10 +728,9 @@ class StreamCodec:
         blocks, and one without must not, or its blocks would never be seek points:
         either raises ``PluginError``, after releasing ``decompressor``. A
         detection probe is exempt, since it keeps no seek points (bzip2 probes with
-        the standard library's decompressor), and so is a bounded read that takes
-        bytes before their check (``StreamConfig.bounded_unchecked_read``).
+        the standard library's decompressor).
         """
-        if config.probe_read_bound is None and not config.bounded_unchecked_read:
+        if config.probe_read_bound is None:
             reports = callable(getattr(decompressor, "block_starts", None))
             if reports != self.restart_points:
                 release_decoder(decompressor)

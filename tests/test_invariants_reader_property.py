@@ -286,15 +286,15 @@ def _modes(built: Built, path: Path) -> dict[str, list[Event]]:
     # may rightly change the outcome for a damaged archive.
     path.write_bytes(built.data)
     fmt = built.fmt
-    return {
+    modes = {
         "path, stream_members": _by_pass(path, fmt),
         "path, random access": _by_random_access(path, fmt),
         "path, streaming=True": _by_pass(path, fmt, streaming=True),
         "BytesIO, random access": _by_random_access(io.BytesIO(built.data), fmt),
-        "pipe": _by_pass(
-            NonSeekableBytesIO(built.data), fmt, streaming=True, pipe=True
-        ),
     }
+    if fmt != "zip":  # a ZIP cannot be read from a pipe
+        modes["pipe"] = _by_pass(NonSeekableBytesIO(built.data), fmt, pipe=True)
+    return modes
 
 
 @_DEEP

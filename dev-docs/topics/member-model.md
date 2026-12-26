@@ -88,7 +88,7 @@ investigation](../investigations/name-encoding-guess.md).
 2. It is made for each archive from the bytes of its own member names and link targets,
    in the order they are stored, and from nothing else. So a limit, a second listing or
    the members that were asked for do not change a name. A pipe gives the names that a
-   file gives, except in a ZIP whose two headers disagree about a name.
+   file gives.
 3. Until there are enough names to settle an encoding, and for a name that the settled
    one cannot decode, the name is what the format gives without `fallback_encoding`.
    Earlier names are not changed afterwards. A character that is cut at the end of a
@@ -115,8 +115,7 @@ The format's own type field decides, and bytes are never lost:
 
 `open()` reads a directory that declares data where the bytes can be decoded, checked
 like a file's. A directory with no size, an `OTHER` and an `ANTI` are usage errors.
-`stream_members()` gives a stream for the same members, except for a ZIP directory with
-a data descriptor on a pipe.
+`stream_members()` gives a stream for the same members.
 
 Several of these shapes are written by no tool we have, so their tests build them: a
 junction with its data in a ZIP, RAR5 Windows links, a TAR device, and a 7z delete
@@ -127,9 +126,7 @@ marker where the installed `7z` cannot write one. The tests say so.
 A member waits for one of three things:
 
 - **The end of the listing.** Until then a later entry can have the same name, and links
-  have no target member. On a ZIP from a pipe the index comes last, so the type, the
-  name (a DOS host makes `\` a separator), the mode, the host, the owner, the comment
-  and the times can change too. `members()`, `members_report()`, `get()` and a pass that
+  have no target member. `members()`, `members_report()`, `get()` and a pass that
   reached the end settle it. `members_report_if_available()` does not, since it resolves
   no links.
 - **A link target stored as data** (ZIP, 7z, RAR 4). The default reads it while listing.
@@ -172,5 +169,5 @@ entry of the same name. The public description is in
 
 `test_data_model.py`, `test_naming.py`, `test_open_names.py`,
 `test_duplicates_is_current.py`, `test_member_state_final.py`,
-`test_single_file_size_fill.py`, `test_windows_reparse.py`, `test_zip_pipe_reparse.py`,
+`test_single_file_size_fill.py`, `test_windows_reparse.py`,
 `test_extra_key_inventory.py` and `test_corpus_sweep.py`.
