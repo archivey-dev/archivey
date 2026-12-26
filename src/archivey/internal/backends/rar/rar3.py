@@ -134,6 +134,9 @@ _RAR3_UNCHECKED_BLOCKS = frozenset({0x76, 0x79})
 #: ``unrar`` does not check that one either. The sub type follows the common header
 #: and the 4-byte data size.
 _RAR3_OLD_SERVICE = 0x77
+#: The old blocks whose data size ``unrar`` reads without looking at ``LONG_BLOCK``:
+#: the sub block and the recovery record (0x78) of RAR 2.x.
+_RAR3_OLD_DATA_BLOCKS = frozenset({_RAR3_OLD_SERVICE, 0x78})
 _RAR3_OLD_UNIX_OWNER = 0x101
 _RAR3_OLD_SERVICE_SUBTYPE = slice(11, 13)
 
@@ -639,7 +642,8 @@ class _Rar3Block(NamedTuple):
     """The whole header, its CRC field included."""
     data_offset: int
     add_size: int
-    """The data-area size the common header declares (``LONG_BLOCK``), else 0."""
+    """The data-area size the common header declares (``LONG_BLOCK``), else 0. An old
+    sub block or recovery block declares one with the flag clear too."""
     pos: int
     """Where the type-specific fields start in ``hdata``."""
 
@@ -716,6 +720,10 @@ def _read_rar3_block(
                 "size its flags declare"
             )
         add_size, pos = _load_le32(hdata, pos)
+    elif block_type in _RAR3_OLD_DATA_BLOCKS and header_size >= pos + 4:
+        # ``unrar`` reads the data size of these two old blocks whatever the flag
+        # says (``ReadHeader15``), so the walk steps over the same bytes.
+        add_size, _ = _load_le32(hdata, pos)
     else:
         add_size = 0
     return _Rar3Block(
