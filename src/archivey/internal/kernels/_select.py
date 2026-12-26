@@ -45,8 +45,9 @@ from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.kept_errors import unraised
 from archivey.types import OptionalLibrary
 
-# faster_with looks for lzo1x, snappy and crc32c without reading their revisions:
-# test_faster_with.py::test_the_kernels_faster_with_names_need_revision_1.
+# A format listing looks for lzo1x, snappy, crc32c, ppmd and brotli without reading
+# their revisions (``codecs/speedups.py``):
+# test_faster_with.py::test_the_kernels_a_listing_looks_for_need_revision_1.
 MIN_REVISIONS: dict[str, int] = {
     "adc": 1,
     "arm64": 1,

@@ -69,6 +69,50 @@ def test_import_and_format_listing_do_not_import_a_decoder(package: str) -> None
     assert "imported=\n" in proc.stdout, proc.stdout
 
 
+def test_a_listing_does_not_import_the_package_that_stands_in_for_pyppmd_and_brotli() -> (
+    None
+):
+    """archivey-speedups alone decodes PPMd and Brotli, as ``[recommended]`` installs it,
+    so a listing asks for it. It finds the package without importing it."""
+    importorskip("archivey_speedups")
+    probe = textwrap.dedent(
+        """
+        import sys
+        from archivey import format_availability
+        from archivey.internal.streams.codecs import Codec, deps, is_codec_available
+        from archivey.types import ArchiveFormat, OptionalLibrary
+
+        for hook in ("pyppmd", "brotli"):
+            setattr(deps, hook, deps.LazyOptional(hook, present=False))
+        format_availability(ArchiveFormat.SEVEN_Z)
+        off = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+        for codec in CODECS:
+            codec = Codec[codec]
+            print(is_codec_available(codec), is_codec_available(codec, off))
+        print("archivey_speedups" in sys.modules)
+        """
+    )
+    codecs_to_ask = ["PPMD"]
+    if has_package("archivey_compressors"):
+        codecs_to_ask.append("BROTLI")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "ignore",
+            "-c",
+            probe.replace("CODECS", repr(codecs_to_ask)),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    expected = ["True False"] * len(codecs_to_ask) + ["False"]
+    assert proc.stdout.splitlines() == expected
+
+
 def test_import_and_format_listing_do_not_import_gil_reenabling_packages() -> None:
     # ``find_spec``, not ``has_package``: the claim is that archivey never imports
     # these, which holds for an installed package it does not use (under PyPy) too.

@@ -80,10 +80,15 @@ def crc32c_speedup() -> MissingComponent:
     )
 
 
-def _speedups_has(module: str) -> bool:
-    """Whether the installed archivey-speedups has ``module``: 0.1.0 has ``lzo1x`` and
-    not ``snappy``. Looks for its file, since listing formats must not import the
-    package."""
+def speedups_can_decode(module: str, excluded: LibrariesOff) -> bool:
+    """Whether archivey-speedups is installed with ``module`` and ``excluded`` leaves it
+    on: 0.1.0 has ``lzo1x`` and not ``snappy``. Looks for the module's file, since
+    listing formats must not import the package. So it does not see a kernel's
+    revision, which only an import tells; that is enough while the kernels asked about
+    here need revision 1 (``MIN_REVISIONS``)."""
+    installed = deps.archivey_speedups
+    if installed.name in excluded or not installed.available():
+        return False
     package = find_spec(str(OptionalLibrary.ARCHIVEY_SPEEDUPS))
     return package is not None and (
         PathFinder.find_spec(
@@ -97,13 +102,10 @@ def _speedups_option(
     module: str, used_for: str, excluded: LibrariesOff
 ) -> tuple[tuple[MissingComponent, deps.LazyOptional], ...]:
     """archivey-speedups as the first way to speed up what its ``module`` decodes. A
-    version without the module counts as absent, since the advice upgrades it; that is
-    enough while the kernels it stands for need revision 1 (``MIN_REVISIONS``). Not
+    version without the module counts as absent, since the advice upgrades it. Not
     offered where it cannot be installed."""
     package = deps.archivey_speedups
-    if package.name not in excluded and not (
-        package.available() and _speedups_has(module)
-    ):
+    if package.name not in excluded and not speedups_can_decode(module, excluded):
         if not _speedups_install():
             return ()
         package = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=False)

@@ -173,13 +173,13 @@ def test_speedups_too_old_for_snappy_are_reported(
     assert _names(moved_formats.SNAPPY) == ["archivey_speedups"]
 
 
-def test_the_kernels_faster_with_names_need_revision_1() -> None:
-    """``_speedups_option`` finds a too old archivey-speedups by its missing module, not
+def test_the_kernels_a_listing_looks_for_need_revision_1() -> None:
+    """``speedups_can_decode`` finds a too old archivey-speedups by its missing module, not
     by the kernel's revision, which only an import tells."""
-    for kernel in ("lzo1x", "snappy", "crc32c"):
+    for kernel in ("lzo1x", "snappy", "crc32c", "ppmd", "brotli"):
         assert MIN_REVISIONS[kernel] == 1, (
-            f"an archivey-speedups with an older {kernel} is now skipped, and "
-            "faster_with does not say to upgrade it: teach _speedups_option"
+            f"an archivey-speedups with an older {kernel} is now skipped, and a "
+            "listing does not say so: teach speedups_can_decode"
         )
 
 
