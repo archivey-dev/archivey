@@ -62,6 +62,10 @@ first", and never with advice that only a Python program can follow. `info` dete
 once, inside the open. After a failed open it detects again for what it can still say,
 but not on a pipe, where a second open could wait forever.
 
+Every command opens its archives with `decode_threads="auto"`, where the library's
+default is 1 ([decoding ahead](decode-ahead.md)). The command has its process to itself,
+and nobody would find a flag for it. The maintainer chose this on 2026-12-26.
+
 `-` works for `cat` and `hash` only. The other commands name `/dev/stdin` instead.
 
 ## 2. Where `extract` puts the files

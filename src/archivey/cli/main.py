@@ -384,7 +384,7 @@ class _Common(TypedDict):
     track_io: bool
     verbose: bool
     hide_progress: bool
-    config: ArchiveyConfig | None
+    config: ArchiveyConfig
     out: TextIO
     err: TextIO
 
@@ -834,13 +834,13 @@ def _dispatch(args: argparse.Namespace, *, out: TextIO, err: TextIO) -> int:
     return cast(_Runner, run)(args, common)
 
 
-def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:
-    """The config the global flags ask for, or ``None`` for the library's default."""
-    if not (probe_content or salvage):
-        return None
+def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig:
+    """The config every command opens its archives with."""
     return ArchiveyConfig(
         always_probe_content=probe_content,
         salvage=SalvageLimits() if salvage else None,
+        # The command has the process to itself, so it takes the cores there are.
+        decode_threads="auto",
     )
 
 

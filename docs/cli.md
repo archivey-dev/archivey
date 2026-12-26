@@ -22,6 +22,11 @@ archivey hash photos.zip            # print the SHA-256 of each file
 `list`, `test`, `extract` and `info` also answer to `l`, `t`, `x` and `i`, and `info` to `detect`.
 `archivey <command> --help` lists every option.
 
+`test`, `extract`, `cat` and `hash` decompress large ZIP files and 7z archives on all the CPU cores
+they may use, which can take a few hundred MiB of memory. In a container with a CPU limit they still
+start one thread for each core of the machine. A program using the library [turns this on
+itself](reading.md#decoding-on-several-threads).
+
 ## Listing and inspecting
 
 `archivey list` prints one line per member: its type, permissions, size, modification time and

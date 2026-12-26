@@ -12,7 +12,7 @@ import tarfile
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from typing import NoReturn
 
@@ -34,7 +34,9 @@ from archivey.cli.main import _inject_default_list, _parse_cli_args, build_parse
 from archivey.cli.progress import ProgressCallback
 from archivey.diagnostics import DiagnosticSummary
 from archivey.exceptions import ArchiveyError, TruncatedError
+from archivey.internal import base_reader
 from archivey.internal.member_pass import MemberPassImpl
+from archivey.internal.streams.decode_ahead import AheadUnit, DecodeAhead
 from archivey.reader import MemberPass
 from archivey.types import (
     ArchiveMember,
@@ -5335,6 +5337,34 @@ def test_test_verb_skips_every_readable_symlink_alike(
         assert f"skip {name}" in lines
         assert f"OK   {name}" not in lines
     assert f"{len(files)} OK, 0 failed" in lines
+
+
+# --- decoding ahead -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("extra", [[], ["b*"], ["--salvage"]])
+@pytest.mark.parametrize("verb", ["test", "extract", "cat", "hash"])
+def test_commands_that_read_everything_decode_on_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str, extra: list[str]
+) -> None:
+    monkeypatch.setattr(base_reader, "usable_cpus", lambda: 2)
+    counts: list[int] = []
+    init = DecodeAhead.__init__
+
+    def spy(self: DecodeAhead, units: Iterable[AheadUnit], threads: int) -> None:
+        counts.append(threads)
+        init(self, units, threads)
+
+    monkeypatch.setattr(DecodeAhead, "__init__", spy)
+    src = tmp_path / "a.zip"
+    with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in ("a1", "b1", "b2"):
+            z.writestr(name, name.encode() * 600_000)
+    flags = [arg for arg in extra if arg.startswith("--")]
+    patterns = [arg for arg in extra if not arg.startswith("--")]
+    where = ["-d", str(tmp_path / "out")] if verb == "extract" else []
+    assert main([*flags, verb, str(src), *patterns, *where]) == EXIT_OK
+    assert counts == [2]
 
 
 # --- --probe-content ------------------------------------------------------------------
