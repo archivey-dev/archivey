@@ -26,7 +26,9 @@ class _ExactName:
 
     The one folder listed without a ``/`` is ``.``, the root that ``tar cf x.tar .``
     stores, and a file can have that name too. So ``.`` is that entry alone, and ``./``
-    brings everything that is not above the root or absolute.
+    brings every name that is not ``..`` and does not start with ``../`` or ``/``. Both
+    look only at how a name starts, so ``sub/`` brings ``sub/../../x`` too, and
+    extraction refuses that one.
     """
 
     def __init__(self, text: str) -> None:
