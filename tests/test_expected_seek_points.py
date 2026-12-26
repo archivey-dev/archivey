@@ -217,18 +217,19 @@ def _mixed_sizes() -> list[int]:
     [
         *(
             [size] * (6_000_000 // size)
-            for size in (3_000, 8_000, 100_000, 150_000, 300_000)
+            for size in (3_000, 7_680, 8_000, 100_000, 150_000, 300_000)
         ),
         # One read of the walk covers several of these, so most headers are named
         # after the decode passed them.
         [1_000] * 6_000,
         _mixed_sizes(),
     ],
-    ids=["3000", "8000", "100000", "150000", "300000", "1000", "mixed"],
+    ids=["3000", "7680", "8000", "100000", "150000", "300000", "1000", "mixed"],
 )
 def test_tar_snapshots_sit_at_member_headers(sizes: list[int]) -> None:
     """A snapshot inside a member does not help opening it. Sizes that are not a
-    multiple of the walk's reads, so no feed starts at a header by chance."""
+    multiple of the walk's reads, so no feed starts at a header by chance, and 7,680
+    bytes, where each read of the walk ends exactly at the header it names next."""
     data, members = _tar_gz(sizes)
     headers = {header for header, _, _ in members}
     # Where the last member's data ends, the walk expects one more header.

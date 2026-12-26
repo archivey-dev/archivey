@@ -1392,7 +1392,8 @@ class DecompressorStream(ReadOnlyIOStream):
         (``dev-docs/topics/seeking.md``).
         """
         placing = _placing(self._decoder) if self._index_enabled else None
-        if placing is None or offset <= self._decoder_pos:
+        # At the decoder's position the next feed still starts at ``offset``.
+        if placing is None or offset < self._decoder_pos:
             return
         expected = self._expected
         if expected is None:
