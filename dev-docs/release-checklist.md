@@ -32,9 +32,9 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
       reserves no name), and each has a trusted publisher (the top of `publish.yml`
       lists the fields). The upload of archivey waits for it.
       Once the placeholder is up, no pending publisher for it is left at
-      <https://pypi.org/manage/account/publishing/>: PyPI looks at those first, and
-      refuses one upload when it finds one for a project that exists (0.7.0's first
-      run). Re-running the failed job then works.
+      <https://pypi.org/manage/account/publishing/>. PyPI looks at those first. When it
+      finds one for a project that exists, it refuses the upload and deletes the entry
+      (0.7.0's first run), so re-running the failed job works.
 
 ---
 
