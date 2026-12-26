@@ -624,6 +624,37 @@ def test_a_symlink_with_no_target_is_left_out_as_extraction_leaves_it(
                 fs.ls(name)
 
 
+def test_a_symlink_whose_target_was_not_read_is_not_called_refused(
+    tmp_path: Path,
+) -> None:
+    """With ``read_link_targets=False`` a ZIP symlink's target stays unread in the
+    listing. Extraction reads it and writes the link, so the tree, which leaves the
+    link out, must not say that extraction would not write it."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("d/f.txt", b"hello")
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        archive.writestr(link, b"d/f.txt")
+    data = buffer.getvalue()
+    config = ArchiveyConfig(read_link_targets=False)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        reader.extract_all(dest)
+    assert os.readlink(dest / "link") == "d/f.txt"
+    with ArchiveyFileSystem(io.BytesIO(data), config=config) as fs:
+        assert not fs.exists("link")
+        assert fs.cat("d/f.txt") == b"hello"
+        [report] = [
+            d
+            for d in fs.reader.diagnostics.retained
+            if d.code is DiagnosticCode.MEMBER_PATH_REFUSED
+        ]
+    assert "read_link_targets" in report.message
+    assert "would not write" not in report.message
+
+
 @pytest.mark.parametrize("policy", list(ExtractionPolicy))
 def test_tree_matches_extraction_on_links_and_collisions(
     memfs: Any, tmp_path: Path, policy: ExtractionPolicy

@@ -224,6 +224,14 @@ class _Tree:
             # (``LINK_TARGET_UNAVAILABLE``, or a failure when the target was recorded
             # and could not be read). An empty target text would resolve to the
             # link's own directory.
+            if view._link_target_unread:
+                # Stored as member data that the listing did not read. Extraction
+                # reads it and writes the link, so this is no refusal of its.
+                return _Refusal(
+                    "its target was not read "
+                    "(ArchiveyConfig.read_link_targets is False)",
+                    unmodelled=True,
+                )
             return _Refusal(
                 "the archive records no target for it"
                 if view.link_target_unrecorded
@@ -593,13 +601,15 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     keeps because it collapses ``..`` before following links), where a symlink whose
     target starts at ``/`` leads (the tree has no destination path, so it follows no
     such link and leaves out a symlink whose target runs through one, even when
-    extraction would follow it back into the destination), a link that a later member
-    makes lead out, the earlier copy of a duplicate name (extraction writes it until the
-    later copy replaces it, and a member between the two copies can meet it on disk; the
-    tree places that member as if the earlier copy were not there, so it can list that
-    member where extraction refuses it, and leave out the later copy), and ``filter=``.
-    A hard link to a symlink is that symlink, with its target read from the hard link's
-    own directory, as extraction (and GNU tar) write it.
+    extraction would follow it back into the destination), a symlink whose target the
+    listing did not read (``ArchiveyConfig.read_link_targets`` is ``False``; extraction
+    reads it and writes the link, the tree leaves the link out), a link that a later
+    member makes lead out, the earlier copy of a duplicate name (extraction writes it
+    until the later copy replaces it, and a member between the two copies can meet it on
+    disk; the tree places that member as if the earlier copy were not there, so it can
+    list that member where extraction refuses it, and leave out the later copy), and
+    ``filter=``. A hard link to a symlink is that symlink, with its target read from the
+    hard link's own directory, as extraction (and GNU tar) write it.
 
     A symlink's target text is resolved among the written paths, as the destination
     resolves it once every member is written: the symlink is listed as what it

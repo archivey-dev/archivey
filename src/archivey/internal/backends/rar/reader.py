@@ -2503,6 +2503,10 @@ class RarReader(BaseArchiveReader):
         an encrypted one needs that member's password. An encrypted member without a
         usable check (RAR3/4) is judged by decoding it
         (:meth:`_unchecked_data_password`).
+
+        Raises :class:`EncryptionError` when the member's data is encrypted, or is
+        packed data behind encrypted data in its solid group, and no password is
+        available, before any program is started.
         """
         raw = member._raw
         assert isinstance(raw, RarMemberInfo)
@@ -2518,12 +2522,15 @@ class RarReader(BaseArchiveReader):
         else:
             password = self._unrar_data_password()
         if password is None and (
-            raw.is_encrypted or id(raw) in self._behind_encryption
+            raw.is_encrypted
+            or (id(raw) in self._behind_encryption and has_packed_data(raw))
         ):
             # ``unrar -p-`` decodes a RAR 1.5-4 member's ciphertext as if it were
             # plain and can write bytes before it fails. The header says the data is
             # encrypted, so with no password the read is refused before it starts,
-            # as a stored member's is (``_stored_data_password``).
+            # as a stored member's is (``_stored_data_password``). A plain member
+            # behind an encrypted one with nothing packed needs no decode, and the
+            # caller serves it with no program.
             raise EncryptionError(
                 "Password required to read this encrypted member",
                 archive_name=self._archive_name,
