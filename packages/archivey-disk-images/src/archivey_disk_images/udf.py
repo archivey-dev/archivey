@@ -90,6 +90,11 @@ _MAX_VDS_DESCRIPTORS = 256
 # are followed for one entry before it is refused as a loop. Writers use strategy 4
 # (no indirect entries) and a few continuation blocks for a very fragmented file.
 _MAX_INDIRECT = 64
+
+# ICB strategy types (ECMA-167 4/14.6.2): 4 is one direct entry, 4096 a chain of
+# entries, each superseding the one before (write-once media).
+_STRATEGY_DIRECT = 4
+_STRATEGY_INDIRECT = 4096
 # How many partition maps a Logical Volume Descriptor may hold. Writers record one or
 # two (a physical partition, and a metadata partition over it).
 _MAX_PARTITION_MAPS = 64
@@ -770,11 +775,51 @@ class UdfVolume:
                     continue
                 if ident == _TAG_TE:
                     raise self._corrupt("a file identifier names a terminal entry")
+                strategy = struct.unpack_from("<H", data, 16 + 4)[0]
+                if strategy == _STRATEGY_INDIRECT:
+                    newer = self._newer_icb(partition, block)
+                    if newer is not None:
+                        chain.append(key)
+                        partition, block = newer
+                        continue
+                elif strategy != _STRATEGY_DIRECT:
+                    # Linux refuses it too. ECMA-167 defines 1 to 3 (4/14.6.2) and no
+                    # UDF writer may use them (UDF 2.01 2.3.5.1).
+                    raise UnsupportedFeatureError(
+                        f"UDF file entry uses ICB strategy {strategy}; archivey reads "
+                        "strategies 4 and 4096",
+                        source_format=ISO,
+                    )
                 entry = self._parse_entry(data, offset, partition=partition)
             for index, link in enumerate((*chain, key)):
                 self._entries[link] = (entry, len(chain) - index + hops)
             return entry
         raise self._corrupt("its indirect entries form a chain too long")
+
+    def _newer_icb(self, partition: int, block: int) -> tuple[int, int] | None:
+        """The ICB (partition, block) that supersedes the strategy-4096 File Entry at
+        ``block``, or ``None`` when that entry is the newest.
+
+        ECMA-167 4/A.5 and UDF 6.6: the ICB of such a file is a File Entry and, in
+        the next block, an Indirect Entry naming the ICB written when the file
+        changed. Linux (``udf_read_inode``) reads the next block and follows an
+        Indirect Entry with a length there; any other block ends the chain. An
+        Indirect Entry whose tag does not hold is damage here, where Linux reads
+        the older version."""
+        following = block + 1
+        if following >= self._partitions[partition].length:
+            return None
+        offset = self._block_offset(partition, following, "an indirect entry")
+        data = self._read(offset, self.block_size, "indirect entry")
+        if len(data) < 2 or struct.unpack_from("<H", data, 0)[0] != _TAG_IE:
+            return None
+        self._tagged(data, (_TAG_IE,), following, "an indirect entry")
+        if self._budget is not None:
+            self._budget.add_udf_bytes(16 + _crc_length(data))
+        length, newer_block, newer_partition = struct.unpack_from("<IIH", data, 36)
+        if not length:
+            return None
+        return newer_partition, newer_block
 
     def _parse_entry(
         self,

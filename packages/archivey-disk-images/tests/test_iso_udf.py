@@ -558,6 +558,71 @@ def test_file_identifiers_naming_one_indirect_chain_read_it_once() -> None:
         assert [member.size for member in reader.members()] == [10] * 200
 
 
+def _superseded(
+    strategy: int = 4096, *, indirect: bool = True
+) -> tuple[bytearray, int]:
+    """An image whose file ``f`` has ``strategy`` in its File Entry, with an Indirect
+    Entry in the block after it that names a newer File Entry (the layout of ICB
+    strategy 4096, ECMA-167 4/A.5), and where that File Entry sits."""
+    old = b"old version of the file\n"
+    # ``h`` is written as Indirect Entry, then File Entry: its Indirect Entry is the
+    # block after ``f``'s File Entry, and names the File Entry that holds "NEW".
+    root = directory("", Node("f", old), Node("h", b"NEW", indirect=indirect))
+    image = bytearray(build_udf(root))
+    (at,) = [
+        offset
+        for offset in range(0, len(image), BLOCK)
+        if struct.unpack_from("<H", image, offset)[0] in (261, 266)
+        and image[offset + 27] == 5
+        and struct.unpack_from("<Q", image, offset + 56)[0] == len(old)
+    ]
+    assert struct.unpack_from("<H", image, at + BLOCK)[0] == (259 if indirect else 261)
+    entry = bytearray(image[at : at + BLOCK])
+    struct.pack_into("<H", entry, 20, strategy)  # the ICB tag's strategy type
+    image[at : at + BLOCK] = retag(entry).ljust(BLOCK, b"\0")
+    return image, at
+
+
+def test_a_strategy_4096_entry_reads_the_newer_file_entry_after_it() -> None:
+    """As Linux does (``udf_read_inode``): the Indirect Entry in the next block names
+    the ICB of the file's newer version."""
+    image, _at = _superseded()
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert reader.read(members["f"]) == b"NEW"
+        assert reader.read(members["h"]) == b"NEW"
+
+
+def test_a_strategy_4096_entry_with_no_indirect_entry_after_it_is_the_file() -> None:
+    # The block after it is the next file's File Entry.
+    image, _at = _superseded(indirect=False)
+    with open_archive(io.BytesIO(bytes(image))) as reader:
+        assert reader.read("f") == b"old version of the file\n"
+        assert reader.read("h") == b"NEW"
+
+
+def test_a_damaged_indirect_entry_after_a_strategy_4096_entry_is_refused() -> None:
+    image, at = _superseded()
+    image[at + BLOCK + 40] ^= 0xFF  # inside what the Indirect Entry's CRC covers
+    with pytest.raises(CorruptionError, match="indirect entry"):
+        _volume(bytes(image))
+
+
+def test_a_strategy_4096_entry_whose_indirect_entry_names_it_is_refused() -> None:
+    image, at = _superseded()
+    back = bytearray(image[at + BLOCK : at + 2 * BLOCK])
+    struct.pack_into("<I", back, 36 + 4, struct.unpack_from("<I", image, at + 12)[0])
+    image[at + BLOCK : at + 2 * BLOCK] = retag(back).ljust(BLOCK, b"\0")
+    with pytest.raises(CorruptionError, match="chain too long"):
+        _volume(bytes(image))
+
+
+def test_an_icb_strategy_other_than_4_and_4096_is_refused() -> None:
+    image, _at = _superseded(strategy=1)
+    with pytest.raises(UnsupportedFeatureError, match="ICB strategy 1"):
+        _volume(bytes(image))
+
+
 def _weight(image: bytes) -> int:
     weigh = _Weigh()
     UdfVolume(

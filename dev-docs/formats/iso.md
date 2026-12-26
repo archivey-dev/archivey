@@ -773,8 +773,12 @@ following Volume Descriptor Pointers, keeping the descriptor with the highest se
 number: Primary (the volume name), Partition, and Logical Volume (block size, partition
 maps, where the File Set Descriptor is). Type 1 partition maps and the type 2 metadata
 partition, whose blocks are the data of the metadata file (an Extended File Entry in the
-physical partition). File Entries and Extended File Entries, through strategy-4096
-indirect entries; short and long allocation descriptors; continued allocation
+physical partition). File Entries and Extended File Entries, of ICB strategy 4 and 4096.
+After a strategy-4096 entry the reader looks at the next block, as Linux does: an
+Indirect Entry there names the ICB of the file's newer version, which is the one read;
+any other block makes this entry the newest. An Indirect Entry at the ICB address itself
+is followed too (Linux refuses that layout). At most 64 entries are followed for one
+file. Short and long allocation descriptors; continued allocation
 extents; data inside the File Entry; and extents allocated but not recorded, which read
 as zeros. Every descriptor's tag checksum, identifier, recorded location (but a File
 Identifier's) and CRC must hold, or the image is `CorruptionError`.
@@ -782,7 +786,8 @@ Identifier's) and CRC must hold, or the image is `CorruptionError`.
 **Refused.** Sparable and virtual partitions (rewritable and incrementally written
 discs; `mkudffs --media-type=bdr` writes a virtual one), and extended allocation
 descriptors (UDF 2.01 2.3.10 allows only short and long ones, and Linux refuses them),
-raise `UnsupportedFeatureError`. On a bridge image the reader then lists the ISO 9660
+and a File Entry of an ICB strategy other than 4 and 4096 (Linux refuses it too), raise
+`UnsupportedFeatureError`. On a bridge image the reader then lists the ISO 9660
 trees instead; on a UDF-only image there is nothing else. A damaged UDF tree is
 `CorruptionError` even when Rock Ridge is the listed tree:
 a loop, a File Identifier and File Entry that disagree on whether it is a directory,
