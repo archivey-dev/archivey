@@ -231,9 +231,7 @@ def test_keep_partial_dry_run_reports_the_kept_file_and_writes_nothing(
             assert not dest.exists()
         reports.append(_summary(report, dest))
     assert reports[0] == reports[1]
-    assert ("bad.bin", "FAILED", "bad.bin", "CorruptionError") in [
-        (name, status, path, "CorruptionError") for name, status, path, _ in reports[0]
-    ]
+    assert ("bad.bin", "FAILED", "bad.bin", "CorruptionError") in reports[0]
 
 
 def test_keep_partial_dry_run_holds_the_kept_files_name(tmp_path: Path) -> None:

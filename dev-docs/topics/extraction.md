@@ -82,7 +82,7 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. A folder that no member names, made for a member under it, counts once, and is refused before it is made. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
+| The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. A folder that no member names, made for a member under it, counts once, by whatever path a later member reaches it, and is refused before it is made and, under `REPLACE`, before anything is removed to make room for it. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
 | A member over `DecoderLimits.max_ratio` fails alone, before any of it is written when the archive records its sizes. The ratio of the whole archive stops the run. The rules are [below](#6-what-the-ratio-is-measured-against) | One odd member should not cost the others. An archive that is a bomb as a whole should |
 
 **Dry run, progress, a ZIP from a pipe**
@@ -250,7 +250,9 @@ It differs from a file in shapes that only a crafted archive has:
   would give a good one.
 - Data that is held counts toward the limits while it is held, even if its member is
   then not placed. Members that `SKIP` or `ERROR` will keep out are not counted as
-  entries, up to `max_entries` of them.
+  entries, up to `max_entries` of them. A member whose name differs from such a
+  member's only in what the policy folds (`README` on disk, then `readme`) is one of
+  them, as placement keeps it out too.
 
 When the ZIP is cut short or its index is damaged, the complete members are placed
 before the error is raised, by what stood in front of their data. A symlink is then a

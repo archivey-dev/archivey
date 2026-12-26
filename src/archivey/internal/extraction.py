@@ -889,7 +889,13 @@ class _RunState:
     replaced_callers_links: list[Path] = field(default_factory=list)
     # The folders among them that counted toward ``max_entries`` as a parent of some
     # member (``_makedirs``): a directory member that names one is not counted again.
+    # Each is held as spelled and by where it is (``_physical_path``), so one named
+    # through the caller's link, or made through it, is the same folder.
     parent_entries: set[Path] = field(default_factory=set)
+    # The collision keys of the names a staging pass found taken under SKIP or ERROR
+    # (``_looks_kept_out``): a later member with one of them is expected to be kept
+    # out too, as placement will keep it (``kept_out``).
+    staged_kept_out: set[str] = field(default_factory=set)
     # Every directory this run wrote or created, by ``_physical_key`` -> where each one
     # physically is (``_physical_path``), so a member that names one under another
     # spelling is not taken for the caller's (``_is_run_directory``).
@@ -1982,7 +1988,9 @@ class ExtractionCoordinator:
         folder counts only the files it is missing, as one from a file does. Only
         ``max_entries`` waits on the answer, for a file staged and then removed, so the
         name the directory gives may differ: placement decides and counts for good. One
-        of the names the directory can still give it is enough."""
+        of the names the directory can still give it is enough. A name that differs
+        from an earlier such member's only by what the policy folds (case, Unicode
+        form) is expected to be kept out with it."""
         if self._overwrite not in (OverwritePolicy.SKIP, OverwritePolicy.ERROR):
             return False
         for candidate in self._names_it_can_get(original):
@@ -1992,7 +2000,14 @@ class ExtractionCoordinator:
                 )
             except ExtractionError:
                 continue
-            if self._name_is_taken(self._state.dest / named.name):
+            path = self._state.dest / named.name
+            key = self._collision_key(path)
+            if self._name_is_taken(path):
+                self._state.staged_kept_out.add(key)
+                return True
+            if key in self._state.staged_kept_out:
+                # A twin of a member that an entry keeps out (``README`` there, then
+                # ``readme``): placement keeps it out as well (``_note_kept_out``).
                 return True
         return False
 
@@ -2911,12 +2926,19 @@ class ExtractionCoordinator:
         existed = self._occupied(dest_path)
         callers = self._is_callers_directory(dest_path)
         parent_entries = self._state.parent_entries
-        if parent_entries and dest_path in parent_entries:
+        if parent_entries and (
+            dest_path in parent_entries
+            # By where it is, too: the caller's link can give one folder two paths.
+            or (existed and self._physical_path(dest_path) in parent_entries)
+        ):
             # The run made this folder for a member under it, and counted it then.
             # Every directory member that names it merges into it: an appended tar
             # names one folder twice.
             self._current.entry_due = False
-        self._check_entry_room()
+        parent = self._parent(dest_path)
+        self._check_entry_room(
+            dest_path, None if _is_real_directory(parent) else parent
+        )
         if not self._make_room_for_parents(
             transformed, dest_path
         ) or not self._prepare_destination(transformed, dest_path):
@@ -2975,9 +2997,9 @@ class ExtractionCoordinator:
         both. The parents are still created when ``_prepare_destination`` removed an
         entry, because the parent can be reached through it (by a caller's link
         ``s -> a/..``)."""
-        self._check_entry_room()
         parent = self._parent(dest_path)
         has_parent = _is_real_directory(parent)
+        self._check_entry_room(dest_path, None if has_parent else parent)
         declined = self._declined(
             original,
             transformed,
@@ -3022,12 +3044,45 @@ class ExtractionCoordinator:
             )
         return None
 
-    def _check_entry_room(self) -> None:
+    def _check_entry_room(self, dest_path: Path, parent: Path | None) -> None:
         """Under REPLACE, refuse the member past ``max_entries`` before it removes what
-        is at its destination. The other policies remove nothing, and may still keep
-        the member out, so for them the limit waits for ``_count_entry``."""
-        if self._current.entry_due and self._overwrite is OverwritePolicy.REPLACE:
-            self._state.tracker.check_entry_room()
+        is at its destination ``dest_path``, or what stands where a folder of its path
+        goes: the member, and the folders that ``parent`` (``None`` when it is known to
+        be a real directory) still needs made. The other policies remove nothing, and
+        may still keep the member out, so for them the limit waits for ``_count_entry``
+        and ``_makedirs``."""
+        if self._overwrite is not OverwritePolicy.REPLACE:
+            return
+        tracker = self._state.tracker
+        due = 1 if self._current.entry_due else 0
+        folders = 0
+        if parent is not None and tracker.counts_entries:
+            folders = self._folders_to_make(dest_path, parent)
+        if due or folders:
+            tracker.check_entry_room(due, folders)
+
+    def _folders_to_make(self, dest_path: Path, path: Path) -> int:
+        """How many folders ``_makedirs(path)`` would count for the member at
+        ``dest_path`` once REPLACE has cleared the way: ``path`` and its ancestors that
+        are not there, and the caller's entry that is no directory where the nearest of
+        them goes (``_make_room_for_parents`` removes it). None under any other entry in
+        the
+        way: nothing can be made there, and the member fails by itself."""
+        dest = self._state.dest
+        folders = 0
+        probe = path
+        while probe != dest:
+            spelled = long_path(probe)
+            if os.path.isdir(spelled):
+                return folders
+            if os.path.lexists(spelled):
+                return folders + 1 if self._callers_parent(dest_path) == probe else 0
+            folders += 1
+            parent = probe.parent
+            if parent == probe:
+                break
+            probe = parent
+        return folders
 
     def _count_entry(self) -> None:
         """Count the member toward ``max_entries``, now that the overwrite policy has
@@ -5426,7 +5481,12 @@ class ExtractionCoordinator:
                     ) from exc
             raise
         self._state.created_dirs.update(made)
-        self._state.parent_entries.update(made[:-1] if own else made)
+        parents = made[:-1] if own else made
+        if parents:
+            parent_entries = self._state.parent_entries
+            for component in parents:
+                parent_entries.add(component)
+                parent_entries.add(self._physical_path(component))
         # Nearest the root first, so each resolution extends its parent's
         # (``_extend_resolved_parent``).
         for component in made:

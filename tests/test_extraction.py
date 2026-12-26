@@ -2220,6 +2220,96 @@ def test_the_entry_limit_trips_before_replace_removes_anything(tmp_path: Path) -
         assert (dest / "e").is_dir()
 
 
+@pytest.mark.parametrize(
+    ("spec", "needed"),
+    [(("file", "block/child/f", b"2"), 3), (("dir", "block/child", None), 2)],
+    ids=["file", "directory"],
+)
+def test_the_entry_limit_counts_parents_before_replace_removes_anything(
+    tmp_path: Path, spec: tuple[str, str, bytes | None], needed: int
+) -> None:
+    """The member fits, but the folders its path needs do not: the caller's file that
+    one of them would replace is still there after the refusal."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "block").write_bytes(b"kept")
+    with pytest.raises(ResourceLimitError, match=f"max_entries={needed - 1}"):
+        open_and_extract(
+            io.BytesIO(_tar_bytes([spec])),
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            limits=ExtractionLimits(max_entries=needed - 1),
+        )
+    assert (dest / "block").read_bytes() == b"kept"
+    # With room for every entry the file is replaced.
+    open_and_extract(
+        io.BytesIO(_tar_bytes([spec])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        limits=ExtractionLimits(max_entries=needed),
+    )
+    assert (dest / "block/child").is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink in the folder")
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "names",
+    [("alias/sub/x", "real/sub"), ("real/sub/x", "alias/sub")],
+    ids=["made-through-link", "named-through-link"],
+)
+def test_a_folder_made_as_a_parent_is_counted_once_by_any_path(
+    tmp_path: Path, dry_run: bool, names: tuple[str, str]
+) -> None:
+    """The caller's ``alias -> real``: the folder ``real/sub`` that a file made as its
+    parent and a directory member then names by the other path is one entry, so
+    ``sub``, the file and ``tail`` fit in three."""
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    (dest / "alias").symlink_to("real")
+    specs = [("file", names[0], b"1"), ("dir", names[1], None), ("file", "tail", b"2")]
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        limits=ExtractionLimits(max_entries=3),
+        dry_run=dry_run,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert (dest / "tail").exists() is not dry_run
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("overwrite", ["skip", "error"])
+def test_a_rerun_from_a_pipe_counts_a_case_twin_as_a_file_does(
+    tmp_path: Path, pipe: bool, overwrite: str
+) -> None:
+    """``README`` is there from an earlier run, so it and its case twin are kept out
+    and only the two other files are entries: the staging pass over a pipe must not
+    charge the twin before placement keeps it out. It leaves at most ``max_entries``
+    staged members uncounted, which the two here stay within."""
+    from tests.streams_util import NonSeekableBytesIO
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for name in ("README", "readme", "more", "tail"):
+            zf.writestr(name, name.encode())
+    raw = buffer.getvalue()
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "README").write_bytes(b"old")
+    report = open_and_extract(
+        NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw),
+        dest,
+        overwrite=overwrite,
+        on_problem="continue",
+        limits=ExtractionLimits(max_entries=2),
+    )
+    assert (dest / "README").read_bytes() == b"old"
+    assert (dest / "tail").read_bytes() == b"tail"
+    assert not (dest / "readme").exists() or (dest / "readme").samefile(dest / "README")
+    assert report.results[-1].status is ExtractionStatus.EXTRACTED
+
+
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
 @pytest.mark.parametrize(
     "group",
