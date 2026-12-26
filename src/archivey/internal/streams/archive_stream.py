@@ -2324,11 +2324,15 @@ class ArchiveStreamImpl(ArchiveStream):
         # The push is inside the ``try``: an interrupt (Ctrl-C) between the two would
         # leave the scope on the thread's stack for good, and ``close()`` would then
         # take every later call for one made from a callback.
+        depth = len(stack)
         try:
             stack.append(scope)
             return fn(*args)
         finally:
-            leave_scope(stack, scope)
+            # Only what this call pushed: an interrupt before the push must not take
+            # an outer call's entry for the same scope.
+            if len(stack) > depth:
+                leave_scope(stack, scope)
 
     def _close_scoped(self) -> None:
         # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
@@ -2337,11 +2341,13 @@ class ArchiveStreamImpl(ArchiveStream):
             self._close()
             return
         stack = scope._collector.scope_stack()
+        depth = len(stack)
         try:
             stack.append(scope)
             self._close()
         finally:
-            leave_scope(stack, scope)
+            if len(stack) > depth:
+                leave_scope(stack, scope)
 
     def _close(self) -> None:
         try:

@@ -1938,3 +1938,81 @@ def test_an_exact_read_keeping_refuses_an_over_long_read() -> None:
     source.read = lambda n=-1, /: b"abcdef"  # type: ignore[method-assign]
     with pytest.raises(OverReadError):
         read_exact_keeping(KeptBytes(), source, 4)
+
+
+@pytest.mark.parametrize("chunks", [[b"ab", b"cd"], [b"a", b"b"], [b"a", b"a"]])
+def test_an_interrupt_on_the_append_keeps_a_chunk_equal_to_the_last(
+    chunks: list[bytes],
+) -> None:
+    """A chunk a whole read took is kept when Ctrl-C lands before it is appended,
+    also when it equals the chunk before it: CPython shares one object between equal
+    one-byte ``bytes``, so identity cannot tell whether the chunk is in the list."""
+    import inspect
+    import sys
+
+    from archivey.internal.streams.streamtools.kept import read_keeping
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    source, first = inspect.getsourcelines(read_keeping)
+    # The append of the read-to-the-end loop: the one after its ``break``.
+    after_break = next(i for i, text in enumerate(source) if text.strip() == "break")
+    assert "parts.append(part)" in source[after_break + 1]
+    line = first + after_break + 1
+    pending = list(chunks)
+    reads = 0
+
+    def read(_n: int) -> bytes:
+        nonlocal reads
+        reads += 1
+        return pending.pop(0) if pending else b""
+
+    def trace(frame, event, _arg):
+        if frame.f_code is not read_keeping.__code__:
+            return None
+        if event == "line" and frame.f_lineno == line and reads == len(chunks):
+            raise KeyboardInterrupt
+        return trace
+
+    kept = KeptBytes()
+    sys.settrace(trace)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            read_keeping(kept, -1, read, 8)
+    finally:
+        sys.settrace(None)
+    assert kept.data == b"".join(chunks)
+
+
+def test_an_interrupted_leave_takes_one_entry_of_a_scope_entered_twice() -> None:
+    """Ctrl-C after ``leave_scope`` removed its entry does not make the retry remove
+    a second one: a scope a callback entered again has an outer call's entry too."""
+    import inspect
+    import sys
+
+    from archivey.internal import diagnostics_collector as module
+
+    if sys.implementation.name != "cpython":
+        pytest.skip("the line trace needs CPython")
+    source, first = inspect.getsourcelines(module._leave_scope)
+    popped = next(i for i, text in enumerate(source) if text.strip() == "stack.pop()")
+    assert source[popped + 1].strip() == "return"
+    line = first + popped + 1
+    scope = object()
+    other = object()
+    stack = [other, scope, scope]
+
+    def trace(frame, event, _arg):
+        if frame.f_code is not module._leave_scope.__code__:
+            return None
+        if event == "line" and frame.f_lineno == line:
+            raise KeyboardInterrupt
+        return trace
+
+    sys.settrace(trace)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            module.leave_scope(stack, scope)  # type: ignore[arg-type]
+    finally:
+        sys.settrace(None)
+    assert stack == [other, scope]

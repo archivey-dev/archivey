@@ -81,7 +81,10 @@ def read_keeping(
         want = n
     # The chunk a read below returned, until it is in ``parts``: an interrupt (Ctrl-C)
     # between the two must not drop it, because the layer below counted it as given.
+    # Whether it is there is told by the list's length, not by identity: CPython
+    # shares one object between equal one-byte chunks.
     part = b""
+    count = len(parts)
     try:
         if want >= 0:
             try:
@@ -98,6 +101,7 @@ def read_keeping(
                 return parts.pop()
         else:
             while True:
+                count = len(parts)
                 part = read(step)
                 if not part:
                     break
@@ -106,7 +110,7 @@ def read_keeping(
         # Inside the guard: an interrupt after the last read keeps what was taken.
         return parts[0] if len(parts) == 1 else b"".join(parts)
     except BaseException:
-        if part and not (parts and parts[-1] is part):
+        if part and len(parts) == count:
             parts.append(part)
         kept.data = b"".join(parts)
         # The frame's own list goes first: the raise's traceback keeps the frame.

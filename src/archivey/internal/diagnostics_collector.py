@@ -186,12 +186,15 @@ class _ScopeBlock:
     def __enter__(self) -> DiagnosticScope:
         scope = self._scope
         self._stack = stack = scope._collector.scope_stack()
+        depth = len(stack)
         try:
             stack.append(scope)
             return scope
         except BaseException:
-            # An interrupt before ``with`` took over: ``__exit__`` will not run.
-            leave_scope(stack, scope)
+            # An interrupt before ``with`` took over: ``__exit__`` will not run. Only
+            # what this call pushed goes: the scope may be on the stack already.
+            if len(stack) > depth:
+                leave_scope(stack, scope)
             raise
 
     def __exit__(self, *exc_info: object) -> None:
@@ -203,11 +206,15 @@ def leave_scope(stack: list[DiagnosticScope], scope: DiagnosticScope) -> None:
 
     An interrupt (Ctrl-C) that lands in here is answered by one more try: a scope
     left on the stack makes every later ``close()`` of its stream look like one made
-    from a callback."""
+    from a callback. The retry runs only when the first try removed nothing (the
+    removal is one C call, so the length tells): a scope can be on the stack twice,
+    and the second entry is an outer call's."""
+    depth = len(stack)
     try:
         _leave_scope(stack, scope)
     except BaseException:
-        _leave_scope(stack, scope)
+        if len(stack) == depth:
+            _leave_scope(stack, scope)
         raise
 
 
