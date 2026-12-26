@@ -815,11 +815,14 @@ def transform_strict(member: ArchiveMember) -> ArchiveMember:
     A hardlink's mode is treated as a file's: a link materialized as a copy (the source
     was not selected, or it sits on another device) is written with it.
 
-    A directory's stored mode is masked with ``0o755`` too, and never raised to it: a
-    private ``0o700`` directory stays private. Its execute bits are search permission,
-    so they are kept whatever the owner's is. A mode without owner write or search
-    still extracts, because the extractor applies a directory's mode once everything
-    inside it is written. Only a directory that stores no mode gets ``0o755``.
+    A directory keeps its stored group and other bits, masked with ``0o055`` and never
+    raised: a private ``0o700`` directory stays private. Its execute bits are search
+    permission, so they are kept whatever the owner's is. The owner's three bits are
+    always set, the one place this policy adds a permission. They open the directory
+    to nobody but the user who extracts, and without them a directory stored
+    ``0o644`` (what a hand-made ``tarfile.TarInfo`` carries) would shut that user out
+    of the files in it, and one stored ``0o555`` could not be extracted into a second
+    time or deleted. A directory that stores no mode gets ``0o755``.
     """
     new: dict[str, object] = {
         "uid": None,
@@ -828,7 +831,7 @@ def transform_strict(member: ArchiveMember) -> ArchiveMember:
         "gname": None,
     }
     if member.is_dir:
-        new["mode"] = 0o755 if member.mode is None else member.mode & 0o755
+        new["mode"] = 0o755 if member.mode is None else (member.mode & 0o055) | 0o700
     elif _carries_file_mode(member):
         mode = member.mode
         if mode is None:

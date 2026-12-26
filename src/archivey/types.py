@@ -2289,8 +2289,9 @@ class ExtractionPolicy(Enum):
     Files keep their permissions
     without the setuid, setgid and sticky bits and without write access for group and
     others, and a file its owner cannot execute is executable by nobody. Directories
-    keep their permissions under the same limits, ``rwxr-xr-x`` when the archive
-    stores none, and owners are not applied."""
+    keep their group and other permissions under the same limits and always give
+    their owner ``rwx``; they are ``rwxr-xr-x`` when the archive stores none. Owners
+    are not applied."""
     STANDARD = "standard"
     """For archives you mostly trust, such as your own. As ``STRICT``, but trailing dots
     and spaces are kept (a folder named only dots or spaces, such as ``...``, is still

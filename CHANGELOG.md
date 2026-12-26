@@ -189,10 +189,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   or later, which fixes crashes on damaged data. With an older pyppmd, every PPMd member
   of a 7z fails with `TruncatedError`.
 - On Windows, extraction treats a junction in the destination as a symlink.
-- Under the default `"strict"` policy, an extracted folder keeps the permissions the
-  archive stores, without setuid, setgid, sticky or write access for group and others.
-  It was always written `rwxr-xr-x`, which opened a private `rwx------` folder to
-  everyone.
+- Under the default `"strict"` policy, an extracted folder keeps the group and other
+  permissions the archive stores, without write access, and without setuid, setgid or
+  sticky. The owner always gets `rwx`. It was always written `rwxr-xr-x`, which opened
+  a private `rwx------` folder to everyone.
 - A wrong password on an old RAR (1.5 to 4) member raises `EncryptionError`, where it
   could raise `CorruptionError` or `TruncatedError`.
 - A RAR5 archive with one damaged encryption record is listed; only that member fails.
