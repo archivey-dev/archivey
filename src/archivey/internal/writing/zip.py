@@ -422,11 +422,6 @@ class ZipWriteBackend(WriteBackend):
             )
         )
 
-    @property
-    @override
-    def member_unseen(self) -> bool:
-        return self._held is not None
-
     @override
     def poison(self) -> None:
         # Most readers look for the directory first. One that walks the members instead

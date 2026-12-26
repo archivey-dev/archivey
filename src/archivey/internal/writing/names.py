@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-from archivey.exceptions import _UsageTypeError, _UsageValueError
+from archivey.exceptions import (
+    UnsupportedFeatureError,
+    _UsageTypeError,
+    _UsageValueError,
+)
 from archivey.internal.arg_checks import describe_value
 from archivey.terminal import quoted
 
@@ -44,7 +48,8 @@ def encode_name(text: str, *, what: str) -> bytes:
     try:
         return text.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:
-        raise _UsageValueError(
+        # Not a usage error: the text can come from another archive.
+        raise UnsupportedFeatureError(
             f"The {what} {quoted(text)} holds half of a UTF-16 pair, which UTF-8 "
             f"cannot store."
         ) from None
