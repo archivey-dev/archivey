@@ -196,14 +196,88 @@ def test_keep_partial_under_replace_replaces_an_existing_file(tmp_path: Path) ->
     assert (dest / "bad.bin").read_bytes()[:100] == _PAYLOAD[:100]
 
 
-def test_keep_partial_dry_run_writes_nothing(tmp_path: Path) -> None:
+def _summary(report: object, dest: Path) -> list[tuple[str, str, str | None, str]]:
+    return [
+        (
+            r.member.name,
+            r.status.name,
+            None if r.path is None else os.path.relpath(r.path, dest),
+            type(r.error).__name__,
+        )
+        for r in report.results  # type: ignore[attr-defined]
+    ]
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_keep_partial_dry_run_reports_the_kept_file_and_writes_nothing(
+    tmp_path: Path, mode: str
+) -> None:
+    """extraction.md Guarantees: a dry run gives the report that the real run would
+    give, paths included. So the partial file the real run keeps is in its report, at
+    the same path, and nothing is written."""
     src = _zip_with_damaged_data(tmp_path / "a.zip")
-    dest = tmp_path / "out"
-    report = open_and_extract(src, dest, on_problem="keep_partial", dry_run=True)
-    bad = next(r for r in report.results if r.member.name == "bad.bin")
-    assert bad.status is ExtractionStatus.FAILED
-    assert bad.path is None
-    assert not dest.exists() or not (dest / "bad.bin").exists()
+    reports = []
+    for dry_run in (True, False):
+        dest = tmp_path / ("dry" if dry_run else "real")
+        source, streaming = _source(src, mode)
+        report = open_and_extract(
+            source,
+            dest,
+            streaming=streaming,
+            on_problem="keep_partial",
+            dry_run=dry_run,
+        )
+        if dry_run:
+            assert not dest.exists()
+        reports.append(_summary(report, dest))
+    assert reports[0] == reports[1]
+    assert ("bad.bin", "FAILED", "bad.bin", "CorruptionError") in [
+        (name, status, path, "CorruptionError") for name, status, path, _ in reports[0]
+    ]
+
+
+def test_keep_partial_dry_run_holds_the_kept_files_name(tmp_path: Path) -> None:
+    """The kept partial file takes its name in the dry run as in the real one: a case
+    twin after it meets it."""
+    src = tmp_path / "a.zip"
+    with zipfile.ZipFile(src, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("bad.bin", _PAYLOAD)
+        zf.writestr("BAD.BIN", b"good")
+    raw = bytearray(src.read_bytes())
+    raw[raw.index(_PAYLOAD[:4096]) + 100] ^= 0xFF
+    src.write_bytes(bytes(raw))
+
+    def run(dest: Path, *, dry_run: bool) -> list[tuple[str, str, str | None, str]]:
+        report = open_and_extract(
+            src, dest, on_problem="keep_partial", overwrite="skip", dry_run=dry_run
+        )
+        return _summary(report, dest)
+
+    real = run(tmp_path / "real", dry_run=False)
+    assert [row[1] for row in real] == ["FAILED", "NOT_OVERWRITTEN"]
+    assert run(tmp_path / "dry", dry_run=True) == real
+
+
+def test_keep_partial_dry_run_keeps_nothing_when_no_byte_was_read(
+    tmp_path: Path,
+) -> None:
+    """A member that fails before its first byte keeps no file in the real run, so
+    the dry run reports none."""
+    src = tmp_path / "a.zip"
+    with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("bad.bin", b"text " * 2000)
+        zf.writestr("good.txt", b"good")
+    raw = bytearray(src.read_bytes())
+    data_at = 30 + len("bad.bin")
+    raw[data_at] = 0x07  # a final block of the reserved type: no byte decodes
+    src.write_bytes(bytes(raw))
+    summaries = []
+    for dry_run in (True, False):
+        dest = tmp_path / ("dry" if dry_run else "real")
+        report = open_and_extract(src, dest, on_problem="keep_partial", dry_run=dry_run)
+        summaries.append(_summary(report, dest))
+    assert summaries[0] == summaries[1]
+    assert summaries[0][0][:3] == ("bad.bin", "FAILED", None)
 
 
 def test_keep_partial_keeps_nothing_for_a_limit(tmp_path: Path) -> None:

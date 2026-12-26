@@ -484,6 +484,20 @@ class _NameTakenSince(Exception):
     """
 
 
+class _CountingSink:
+    """Where a dry run's copy writes: the bytes go to ``sink`` (nowhere), and
+    ``wrote`` says whether there were any, as the size of the real run's file does."""
+
+    def __init__(self, sink: BinaryIO) -> None:
+        self._sink = sink
+        self.wrote = False
+
+    def write(self, data: bytes) -> int:
+        if data:
+            self.wrote = True
+        return self._sink.write(data)
+
+
 class _PassedData(io.RawIOBase):
     """Stands in for a member's data that a forward pass has already passed: reading
     it raises ``error``. The write runs up to its first read, so the overwrite policy
@@ -2032,19 +2046,23 @@ class ExtractionCoordinator:
         path = state.staging / name
         fd = _open_new_file(path, 0o666)
         self._return_failed_chunks(stream)
+        sink = None if self._dry is None else _CountingSink(self._dry.sink)
         try:
             with os.fdopen(fd, "wb") as dst:
                 self._copy_to_fileobj(
                     stream,
-                    dst if self._dry is None else self._dry.sink,
+                    dst if sink is None else sink,
                     state.tracker,
                     emit_progress=emit_progress,
                 )
         except BaseException as exc:
             keep = False
             if self._keeps_partial(exc):
-                with contextlib.suppress(OSError):
-                    keep = os.stat(long_path(path)).st_size > 0
+                if sink is not None:
+                    keep = sink.wrote
+                else:
+                    with contextlib.suppress(OSError):
+                        keep = os.stat(long_path(path)).st_size > 0
             if not keep:
                 with contextlib.suppress(OSError):
                     os.unlink(long_path(path))
@@ -3367,11 +3385,11 @@ class ExtractionCoordinator:
         Only a member's own failure, which the run goes on past: damaged data, a check
         that fails at the end of the data, a write error. Never a refusal, a limit
         (a limit refuses the content, it does not find it damaged), a diagnostic that
-        stops the run, the caller's own exception, an interrupt, or a dry run, which
-        writes no bytes."""
+        stops the run, the caller's own exception, or an interrupt. A dry run keeps
+        the file too, empty as all its files are, so its report and its later members
+        meet what the real run's do."""
         return (
             self._on_problem is OnProblem.KEEP_PARTIAL
-            and self._dry is None
             and isinstance(exc, (ArchiveyError, OSError))
             and not isinstance(
                 exc, (FilterRejectionError, ResourceLimitError, DiagnosticRaisedError)
@@ -5657,6 +5675,7 @@ class ExtractionCoordinator:
             fd, tmp = self._new_temp_file(self._parent(dest_path))
         if keep_partial:
             self._return_failed_chunks(stream)
+        sink = None if self._dry is None else _CountingSink(self._dry.sink)
         try:
             try:
                 # The buffer size is given so that ``open`` does not ask whether the new
@@ -5668,13 +5687,25 @@ class ExtractionCoordinator:
                     # bytes go nowhere, and the file is left empty.
                     self._copy_to_fileobj(
                         stream,
-                        dst if self._dry is None else self._dry.sink,
+                        dst if sink is None else sink,
                         None if precounted else self._state.tracker,
                         emit_progress=self._current.emit_progress,
                     )
             except (ArchiveyError, OSError) as exc:
                 if keep_partial and self._keeps_partial(exc):
-                    self._land_partial(tmp, dest_path, member, exc)
+                    # A partial file kept at staging held bytes then, and a dry run's
+                    # staged file is empty as all its files are.
+                    self._land_partial(
+                        tmp,
+                        dest_path,
+                        member,
+                        exc,
+                        wrote=(
+                            None
+                            if sink is None
+                            else sink.wrote or isinstance(stream, _PartialThenError)
+                        ),
+                    )
                 raise
             self._apply_metadata(tmp, member)
             return self._swap_into_place(tmp, dest_path, member, fresh=True)
@@ -5704,7 +5735,7 @@ class ExtractionCoordinator:
         bytes and the next read raises, so a member whose only damage is a failed check
         keeps every byte. A stream of no member handle (a staged copy) has no
         verifier to set."""
-        if self._on_problem is not OnProblem.KEEP_PARTIAL or self._dry is not None:
+        if self._on_problem is not OnProblem.KEEP_PARTIAL:
             return
         set_level = getattr(stream, "return_failed_chunks", None)
         if set_level is not None:
@@ -5716,13 +5747,18 @@ class ExtractionCoordinator:
         dest_path: Path,
         member: ArchiveMember,
         exc: ArchiveyError | OSError,
+        *,
+        wrote: bool | None = None,
     ) -> None:
         """Land the partial file ``tmp`` of a copy that failed with ``exc`` on
         ``dest_path`` and raise ``_PartialKept``, for ``_write_file_atomic``. Returns,
         landing nothing, when ``tmp`` is empty or the landing fails: the caller then
-        removes ``tmp`` and raises ``exc``."""
+        removes ``tmp`` and raises ``exc``. ``wrote``: in a dry run, whose files stay
+        empty, whether the copy gave any byte."""
         try:
-            if os.stat(long_path(tmp)).st_size == 0:
+            if wrote is None:
+                wrote = os.stat(long_path(tmp)).st_size > 0
+            if not wrote:
                 return
             landed = self._swap_into_place(tmp, dest_path, member, fresh=True)
         except (ArchiveyError, OSError, _NameTakenSince) as landing_exc:
@@ -5769,7 +5805,7 @@ class ExtractionCoordinator:
     @staticmethod
     def _copy_to_fileobj(
         stream: BinaryIO | None,
-        dst: BinaryIO,
+        dst: BinaryIO | _CountingSink,
         tracker: BombTracker | None,
         emit_progress: Callable[[], None] | None = None,
     ) -> None:
