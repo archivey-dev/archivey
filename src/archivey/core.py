@@ -497,7 +497,7 @@ def open_archive(
     that can seek, and give the same members, metadata and errors. A source that cannot
     seek (a pipe, a socket, an HTTP response) raises ``StreamNotSeekableError``: open it
     with :func:`~archivey.open_pipe`. ``pipe=True`` does what ``open_pipe()`` does. It
-    is deprecated since 0.7.0, warns, and goes in 0.8.0.
+    is deprecated since 0.8.0, warns, and goes in 0.9.0.
 
     **Opt-ins.** By default a member stream is forward-only, one may be open at a time,
     and reader calls do not overlap.
