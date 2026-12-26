@@ -215,6 +215,7 @@ def open_for_cli(
     format: ArchiveFormat | None = None,
     progress: ProgressCallback | None = None,
     on_diagnostic: OnDiagnostic | None = None,
+    reopens: bool = False,
 ) -> Generator[ForwardArchiveReader, None, None]:
     """Open an archive, optionally wrapping the call in measurement for ``--track-io``.
 
@@ -226,12 +227,16 @@ def open_for_cli(
     detection, as ``open_archive(format=)`` does. ``progress`` shows how far the
     archive's file is read (``open_archive(on_source_read=)``); it is closed when the
     block ends. ``on_diagnostic`` is ``open_archive(on_diagnostic=)``.
+    ``reopens`` opens a ``stdin`` that can seek for random access, as a path is, for a
+    verb that opens members outside its pass.
     """
     source: Any
     if archive == "-" and stdin is not None:
         # A redirect from a file (``archivey cat - < backup.7z``) can seek, and opens
-        # as the file it is, in streaming mode; only a real pipe opens in pipe mode.
-        source, pipe, streaming = stdin, not _stdin_can_seek(stdin), True
+        # as the file it is, in streaming mode unless the verb reopens members; only a
+        # real pipe opens in pipe mode.
+        source, pipe = stdin, not stdin_can_seek(stdin)
+        streaming = pipe or not reopens
     else:
         reject_stdin_token(str(archive))
         # A URL resolves to an fsspec OpenFile, which is never read-once: the library
@@ -313,7 +318,7 @@ def _open(
         raise CliError(message) from exc
 
 
-def _stdin_can_seek(stdin: BinaryIO) -> bool:
+def stdin_can_seek(stdin: BinaryIO) -> bool:
     """Whether ``stdin`` is a file that can seek, such as a redirect from a file.
 
     Asks the descriptor's file type first, by the rule :func:`is_read_once` applies to a

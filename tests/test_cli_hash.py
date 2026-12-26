@@ -16,7 +16,7 @@ import weakref
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -35,7 +35,10 @@ class _Run:
     """One ``main()`` call with a stdout that has a byte layer, as a file or pipe has."""
 
     def __init__(
-        self, *argv: str | Path, stdin: bytes | None = None, tty: bool = False
+        self,
+        *argv: str | Path,
+        stdin: bytes | BinaryIO | None = None,
+        tty: bool = False,
     ) -> None:
         raw = io.BytesIO()
         out = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
@@ -43,8 +46,10 @@ class _Run:
             out.isatty = lambda: True  # type: ignore[method-assign]
         err = io.StringIO()
         saved = sys.stdin
-        if stdin is not None:
+        if isinstance(stdin, bytes):
             sys.stdin = io.TextIOWrapper(io.BufferedReader(_Pipe(stdin)))
+        elif stdin is not None:
+            sys.stdin = io.TextIOWrapper(stdin)
         try:
             self.code = main(["hash", *map(str, argv)], out=out, err=err)
         finally:
@@ -147,6 +152,7 @@ def test_sha256sum_checks_the_extracted_files(
             ("dir/é (x) = y", b"5"),
             ("a.txt", b"new"),
             ("hard", "=a.txt"),
+            ("-", b"6"),
         ],
     )
     dest = tmp_path / "out"
@@ -160,7 +166,7 @@ def test_sha256sum_checks_the_extracted_files(
             target.write_bytes(data.read())
     run = _Run(path, *options)
     assert run.code == EXIT_OK, run.err
-    assert run.out.count(b"\n") == 5 + len(escaped)
+    assert run.out.count(b"\n") == 6 + len(escaped)
     check = subprocess.run(
         ["sha256sum", "--strict", "-c"],
         cwd=dest,
@@ -169,6 +175,15 @@ def test_sha256sum_checks_the_extracted_files(
         check=False,
     )
     assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_a_file_called_dash(tmp_path: Path) -> None:
+    """``sha256sum -c`` reads its standard input for ``-``."""
+    path = _tar(tmp_path / "t.tar", [("-", b"x")])
+    digest = _sha256(b"x")
+    assert _Run(path).out == f"{digest}  ./-\n".encode()
+    assert _Run(path, "--tag").out == f"SHA256 (./-) = {digest}\n".encode()
+    assert _Run(path, "--json").records[0]["name"] == "-"
 
 
 def test_a_terminal_gets_no_control_codes(tmp_path: Path) -> None:
@@ -224,6 +239,45 @@ def test_a_hard_link_has_the_checksum_of_its_file(tmp_path: Path) -> None:
     assert piped.err.startswith(
         "FAIL c: the file this hard link points to was not read"
     )
+
+
+def test_a_hard_link_to_a_symlink_is_a_symlink(tmp_path: Path) -> None:
+    """Extraction makes it one, which reads what is at its target at the end."""
+    path = _tar(
+        tmp_path / "t.tar",
+        [("a", b"old"), ("s", "@a"), ("h", "=s"), ("h2", "=h"), ("file", "=a")]
+        + [("a", b"new"), ("s", b"s"), ("h3", "=s")],
+    )
+    expected = _lines(("file", b"old"), ("a", b"new"), ("s", b"s"), ("h3", b"s"))
+    for run in (_Run(path, "-v"), _Run("-", "-v", stdin=path.read_bytes())):
+        assert (run.code, run.out) == (EXIT_OK, expected)
+        skipped = [line for line in run.err.splitlines() if line.startswith("skip")]
+        assert skipped == ["skip s", "skip h", "skip h2"]
+    # Also when the patterns leave the symlink out.
+    run = _Run(path, "h")
+    assert (run.code, run.out) == (EXIT_OK, b"")
+
+
+def test_a_redirect_from_a_file_reads_again_for_a_hard_link(tmp_path: Path) -> None:
+    path = _tar(tmp_path / "t.tar", [("a", b"data"), ("b", "=a")])
+    with open(path, "rb") as stdin:
+        run = _Run("-", "b", stdin=stdin)
+    assert (run.code, run.out) == (EXIT_OK, _lines(("b", b"data")))
+
+
+@pytest.mark.parametrize("patterns", [["hidden"], ["--exclude", "listed"]])
+def test_patterns_are_judged_on_what_the_zip_lists(
+    patterns: list[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "t.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("hidden", b"1")
+        zf.writestr("listed", b"2")
+        del zf.filelist[0]
+    warning = "matched no members" if patterns[0] == "hidden" else "no members selected"
+    for run in (_Run(path, *patterns), _Run("-", *patterns, stdin=path.read_bytes())):
+        assert (run.code, run.out) == (EXIT_FAIL, b"")
+        assert warning in run.err
 
 
 def test_a_hard_link_to_no_file_fails_alike_from_a_pipe(tmp_path: Path) -> None:

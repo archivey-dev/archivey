@@ -26,6 +26,7 @@ from archivey.cli.common import (
     is_read_once,
     open_for_cli,
     salvage_finds,
+    stdin_can_seek,
     write_whole,
 )
 from archivey.cli.errors import CliError
@@ -141,6 +142,8 @@ class _Printer:
         stand for a backslash, a line feed and a carriage return. On a terminal the
         other control characters are escaped too, so that a name cannot send it codes.
         """
+        if name == "-":
+            name = "./-"  # sha256sum -c would read its standard input
         escaped = name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
         mark = "" if escaped == name else "\\"
         if self.sink is None:
@@ -217,6 +220,7 @@ def run_hash(
         err=err,
         progress=on_progress,
         on_diagnostic=note_found,
+        reopens=True,
     ) as reader:
         indexed = reader.members_report_if_available()
         progress = PassProgress(members_total=None, total_bytes=None)
@@ -241,9 +245,22 @@ def run_hash(
         finally:
             if on_progress is not None:
                 on_progress.close()
-        run.read_links(can_reopen=archive != "-" and not is_read_once(archive))
+        if archive == "-":
+            assert stdin is not None
+            can_reopen = stdin_can_seek(stdin)
+        else:
+            can_reopen = not is_read_once(archive)
+        run.read_links(can_reopen=can_reopen)
         if not run.ended_early and not selection.settled:
-            run.failed |= selection.report(err=err)
+            listed = reader.members_report_if_available()
+            if listed is not None and listed.error is None:
+                # Judged again on what the archive lists: a ZIP read from a pipe can
+                # hold a file that its directory, at the end, leaves out.
+                selection = MemberSelection(patterns, exclude, exact=exact)
+                selection.settle_from(listed, err=err)
+                run.failed |= selection.selects_nothing
+            else:
+                run.failed |= selection.report(err=err)
         for row in run.waiting():
             printer.write_row(row)
     return EXIT_FAIL if run.failed else EXIT_OK
@@ -289,6 +306,26 @@ class _HashRun:
     # What reading each file gave, by member id, for the hard links to it. A file is
     # read once however many links it has, also when that read failed.
     _results: dict[int, _Row] = field(default_factory=dict)
+    # The names that are a symlink at this point of the archive, and the ids of the
+    # hard links to one: extraction makes those symlinks too.
+    _symlinks: set[str] = field(default_factory=set)
+    _links_to_symlinks: set[int] = field(default_factory=set)
+
+    def _offer(self, selection: MemberSelection, member: ArchiveMember) -> bool:
+        """``selection`` as the pass's predicate. It is offered every member in archive
+        order, so it is also where the symlinks are noted, selected or not.
+
+        ``link_target_member`` can't tell: it is the file at the end of the links, which
+        a later member can replace while the symlink stays.
+        """
+        if member.type is MemberType.HARDLINK and member.link_target in self._symlinks:
+            self._links_to_symlinks.add(member.member_id)
+            self._symlinks.add(member.name)
+        elif member.type is MemberType.SYMLINK:
+            self._symlinks.add(member.name)
+        else:
+            self._symlinks.discard(member.name)
+        return selection(member)
 
     def read(self, selection: MemberSelection) -> None:
         """Hash the selected files in one pass.
@@ -297,7 +334,9 @@ class _HashRun:
         on, while damage to the archive's structure ends the pass.
         """
         member_error: BaseException | None = None
-        with self.reader.stream_members(selection.predicate) as members:
+        with self.reader.stream_members(
+            lambda member: self._offer(selection, member)
+        ) as members:
             while True:
                 try:
                     member, stream = next(members)
@@ -314,7 +353,8 @@ class _HashRun:
                     print("hash stopped; later members were not read", file=self.err)
                     return
                 member_error = None
-                if member.type is MemberType.HARDLINK:
+                is_link = member.type is MemberType.HARDLINK
+                if is_link and member.member_id not in self._links_to_symlinks:
                     self._add_link(member)
                 elif stream is None or not member.is_file:
                     if self.verbose:

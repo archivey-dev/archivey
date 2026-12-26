@@ -153,12 +153,14 @@ then name the algorithm, as `SHA256 (beach.jpg) = 2a21fe…`, and `--tag` asks f
 - A file whose data is damaged gets no line. Its error goes to stderr, the other files are still
   read, and `hash` exits with `1`.
 - Folders, symlinks and special files have no line; `-v` names them. A hard link has the checksum of
-  the file it points to.
+  the file it points to, and one to a symlink counts as a symlink. From a pipe, a hard link needs
+  the patterns to select its file too, because the file can't be read a second time.
 - When an archive holds several copies of a path, only the one that extracting leaves gets a line.
   In a TAR, or an archive read from a pipe, that's known only at the end, so the lines come all at
   once there.
 - A backslash or a line break in a name is written as `\\` or `\n` with a `\` at the start of the
-  line, as `sha256sum` does. On a terminal other control characters are escaped too, but in a file
+  line, as `sha256sum` does. A file called `-` is written as `./-`, because `sha256sum -c` takes
+  `-` for its standard input. On a terminal other control characters are escaped too, but in a file
   or a pipe they're exact.
 
 `extract` can rename or refuse a file for safety, and `sha256sum -c` then reports that file as
