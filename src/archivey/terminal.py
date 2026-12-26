@@ -93,8 +93,8 @@ def display_path(path: str | os.PathLike[str]) -> str:
     is exactly what should be escaped.
 
     This is the message-side counterpart of the rule the CLI's print sites already
-    follow (`cli` spec: member-derived paths are rendered relative and ``/``-separated
-    before escaping).
+    follow (``dev-docs/topics/cli.md`` §3: member-derived paths are rendered relative
+    and ``/``-separated before escaping).
     """
     return PurePath(os.fspath(path)).as_posix()
 

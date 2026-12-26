@@ -828,6 +828,28 @@ def test_a_retry_after_a_failed_inner_read_reads_from_the_view_position(
         assert view.read(3) == b"abc"
 
 
+class _StallsOnce(io.BytesIO):
+    """Non-blocking: its first read has nothing ready."""
+
+    stalled = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if not self.stalled:
+            self.stalled = True
+            return None  # type: ignore[return-value]  # a non-blocking stream's answer
+        return super().read(n)
+
+
+@pytest.mark.parametrize("n", [3, -1])
+@pytest.mark.parametrize("length", [None, 3])
+def test_a_stall_of_the_inner_is_a_blocking_error(n: int, length: int | None) -> None:
+    view = SlicingStream(_StallsOnce(b"..abc"), 2, length)
+    with pytest.raises(BlockingIOError):
+        view.read(n)
+    assert view.tell() == 0
+    assert view.read(n) == b"abc"
+
+
 class _ForwardAdvancesThenFails(_AdvancesThenFails):
     def seekable(self) -> bool:
         return False

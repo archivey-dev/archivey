@@ -98,6 +98,8 @@ _ZIP_EXTRA_STRONG_ENCRYPTION = 0x0017
 # Info-ZIP Unicode Path extra field: the name as UTF-8, tied to the header's name bytes
 # by their CRC-32 (`_unicode_path_name`).
 _ZIP_EXTRA_UNICODE_PATH = 0x7075
+#: That tag as an extra blob stores it: a blob without these bytes has no such field.
+_UNICODE_PATH_TAG = b"up"
 # Info-ZIP Unicode Comment extra field: a member comment as UTF-8, tied to the
 # header's comment bytes by their CRC-32 (`_unicode_comment_text`).
 _ZIP_EXTRA_UNICODE_COMMENT = 0x6375
@@ -107,6 +109,9 @@ _ZIP_EXTRA_ZIP64 = 0x0001
 _ZIP_EXTRA_NTFS = 0x000A
 # Info-ZIP Extended Timestamp: Unix times, flagged present (`_zip_timestamps`).
 _ZIP_EXTRA_EXTENDED_TIMESTAMP = 0x5455
+# The DOS date word of 2038-01-18, the day from which unzip 6.00 reads a 32-bit Unix
+# time with its top bit set as a time after 2038 (`_zip_timestamps`).
+_DOS_DATE_2038_01_18 = (2038 - 1980) << 9 | 1 << 5 | 18
 # WinZip AES: the encryption strength and the real compression method.
 _ZIP_EXTRA_WINZIP_AES = 0x9901
 
@@ -185,6 +190,10 @@ def _zip_timestamps(
        signaling which of modification/access/"creation" follow (in that order), each a
        signed 32-bit Unix time interpreted as UTC. The central directory typically
        carries only the modification time even when the flags advertise more.
+
+    A Unix time of 3 or 4 with its top bit set is a time after 2038-01-19 when the
+    entry's DOS date is 2038-01-18 or later, as unzip 6.00 reads it, and a time
+    before 1970 otherwise.
 
     The two "creation" times come back raw, apart from each other: ``ntfs_ctime``
     from the NTFS field and ``ut_ctime`` from the Extended Timestamp's third time.
@@ -277,11 +286,24 @@ def _zip_timestamps(
                 break
             cursor += attr_size
 
+    # A 32-bit Unix time with its top bit set is before 1970 or after 2038-01-19, and
+    # the field does not say which. unzip 6.00 takes the entry's DOS date for it
+    # (measured, dev-docs/formats/zip.md §6 Decisions): from 2038-01-18 on, a day
+    # early since the DOS stamp is local time, the value is read unsigned.
+    after_2038 = entry.dos_date >= _DOS_DATE_2038_01_18
+
+    def unix_time(seconds: int) -> datetime:
+        """``seconds``, a signed 32-bit field's value, as the time it stands for."""
+        if seconds < 0 and after_2038:
+            seconds += 1 << 32
+        # Every value the field can hold, read either way, is a valid datetime on
+        # every platform, and a pre-1970 date is legitimate.
+        return unix32_to_datetime(seconds)
+
     if unix_field is not None and ut_field is None:
-        # Signed, as the Extended Timestamp's times are read below.
         atime, mtime = struct.unpack_from("<ii", unix_field.data)
-        accessed = unix32_to_datetime(atime)
-        modified = unix32_to_datetime(mtime)
+        accessed = unix_time(atime)
+        modified = unix_time(mtime)
         accessed_from = modified_from = unix_field.tag
 
     if ut_field is not None:
@@ -293,9 +315,7 @@ def _zip_timestamps(
                     ut_field[cursor : cursor + 4], "little", signed=True
                 )
                 cursor += 4
-                # A signed 32-bit field: a pre-1970 date is legitimate, and every
-                # value it can hold is a valid datetime on every platform.
-                when = unix32_to_datetime(ts)
+                when = unix_time(ts)
                 if bit == 0x01:
                     modified, modified_from = when, _ZIP_EXTRA_EXTENDED_TIMESTAMP
                 elif bit == 0x02:
@@ -544,6 +564,62 @@ def _unicode_path_name(
     return _info_zip_unicode_field(
         fields, _ZIP_EXTRA_UNICODE_PATH, stored_name, what="name"
     )
+
+
+def _local_field_renames(stored: bytes, local: bytes, central: bytes) -> bool:
+    """Whether a local header's Unicode Path field gives another name than the
+    directory: both headers hold the ``stored`` bytes, the field makes the local one
+    ``local``, and the directory's name is ``central``.
+
+    A field in the local header alone that gives a non-ASCII name says nothing against
+    the directory: it is what the field is for.
+    """
+    if local in (stored, central):
+        return False
+    return central != stored or local.isascii()
+
+
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _rival_unicode_path(
+    fields: Sequence[ExtraField], stored_name: bytes, used: bytes
+) -> bytes | None:
+    """The name another reader takes, when a Unicode Path extra field (0x7075) about
+    ``stored_name`` lets readers name the entry differently; ``None`` when all agree
+    or the field is there for its purpose. ``used`` is the name archivey takes.
+
+    Writers store one version 1 field, with no UTF-8 flag, for a name that is not
+    ASCII; an ASCII stored name is then a stand-in for it (``#U00e9``, ``?``). Two
+    shapes have no such reason:
+
+    - a field about these bytes gives another name than ``used``: an unknown version,
+      a second field, or a field beside a UTF-8 flag, each of which some reader takes;
+    - the field gives an ASCII name, other than the stored one, which needs no field;
+      a reader without the field does not see it.
+
+    A field whose CRC does not match is stale, not a rival: readers that know the
+    field check it. One that is not UTF-8 names nothing, and is reported as malformed
+    where it is consulted.
+    """
+    for field in fields:
+        if (
+            field.tag == _ZIP_EXTRA_UNICODE_PATH
+            and field.complete
+            and len(field.data) > 5
+            and field.data[5:] != used
+            and struct.unpack_from("<I", field.data, 1)[0] == zlib.crc32(stored_name)
+            and _is_utf8(field.data[5:])
+        ):
+            return field.data[5:]
+    if used != stored_name and used.isascii():
+        return stored_name
+    return None
 
 
 def _unicode_comment_text(

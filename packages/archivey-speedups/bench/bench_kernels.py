@@ -16,11 +16,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
 import archivey_speedups
+from archivey_compressors.lzo_decoder import lzo1x_decompress_python
+from archivey_dmg.lzfse_decoder import lzfse_decompress
+from archivey_package_formats import lzx_decoder as lzx
 
-from archivey.internal.kernels.python import filters, lzfse, lzo1x, lzx, zipcrypto
+from archivey.internal.kernels.python import filters, zipcrypto
 
 PYTHON = types.SimpleNamespace(
-    filters=filters, lzfse=lzfse, lzo1x=lzo1x, lzx=lzx, zipcrypto=zipcrypto
+    filters=filters,
+    # These two in the call shape of the Rust kernels.
+    lzfse=types.SimpleNamespace(
+        decompress=lambda data, *, out_size: lzfse_decompress(data, out_size)
+    ),
+    lzo1x=types.SimpleNamespace(
+        decompress=lambda data, *, out_size: lzo1x_decompress_python(data, out_size)
+    ),
+    lzx=lzx,
+    zipcrypto=zipcrypto,
 )
 RUST = archivey_speedups
 
@@ -116,6 +128,65 @@ def main() -> None:
     data = text[: 8 << 20]
     py, rs = both(lambda c: c.zipcrypto.Decryptor(b"secret").decrypt(data))
     row("ZipCrypto decrypt", len(data), py, rs)
+
+    # Snappy's Python side lives with its codec.
+    import compress_utils
+    from archivey_speedups import crc32c, snappy
+
+    from archivey.internal.streams.codecs import snappy_framed
+
+    blocks = [data[i : i + 65536] for i in range(0, len(data), 65536)]
+    stored_blocks = [compress_utils.compress(b, "snappy", 1) for b in blocks]
+    native = compress_utils.Algorithm.snappy
+    py = best(
+        lambda: [snappy_framed.decode_raw_python(b, 65536) for b in stored_blocks]
+    )
+    rs = best(lambda: [snappy.decompress(b, max_size=65536) for b in stored_blocks])
+    c = best(
+        lambda: [
+            compress_utils.decompress(b, native, expected_size=65536)
+            for b in stored_blocks
+        ]
+    )
+    note = f"(compress-utils {len(data) / 1e6 / c:.0f} MB/s)"
+    row("Snappy blocks", len(data), py, rs, note)
+    py = best(lambda: [snappy_framed.crc32c_python(b) for b in blocks])
+    rs = best(lambda: [crc32c(b) for b in blocks])
+    row("CRC-32C", len(data), py, rs)
+
+    # PPMd has no Python twin: pyppmd is the other side.
+    import pyppmd
+    from archivey_speedups import ppmd
+
+    ppmd7 = pyppmd.Ppmd7Encoder(6, 16 << 20)
+    stored = ppmd7.encode(data) + ppmd7.flush()
+    c = best(lambda: pyppmd.Ppmd7Decoder(6, 16 << 20).decode(stored, len(data)))
+
+    def rust_ppmd7():
+        decoder = ppmd.Decompressor(7, 6, 16 << 20, size=len(data))
+        out = decoder.decompress(stored)
+        decoder.end_input()
+        assert out + decoder.decompress(b"") == data
+
+    rs = best(rust_ppmd7)
+    mb = len(data) / 1e6
+    print(
+        f"{'PPMd7 (order 6, 16 MiB)':34} {mb:7.1f} MB  pyppmd {mb / c:.1f} MB/s"
+        f"  rust {mb / rs:8.1f} MB/s  x{c / rs:6.1f}"
+    )
+
+    # Brotli has none either: the brotli package is the other side.
+    import brotli as brotli_package
+    from archivey_speedups import brotli
+
+    stored = brotli_package.compress(text, quality=5)
+    c = best(lambda: brotli_package.decompress(stored))
+    rs = best(lambda: brotli.Decompressor().decompress(stored))
+    mb = len(text) / 1e6
+    print(
+        f"{'Brotli (quality 5)':34} {mb:7.1f} MB  brotli {mb / c:.1f} MB/s"
+        f"  rust {mb / rs:8.1f} MB/s  x{c / rs:6.1f}"
+    )
 
     # Branch filters on an executable and on text (few candidates).
     elf = Path(sys.executable).resolve().read_bytes()

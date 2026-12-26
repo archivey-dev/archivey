@@ -22,8 +22,27 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archivey_compressors.lzo_decoder import LzoError, lzo1x_decompress_python
+from archivey_compressors.snappy_framed import (
+    SnappyFormatError,
+    crc32c_python,
+    decode_raw_chunk,
+    decode_raw_python,
+)
+from archivey_dmg.adc_decoder import adc_decompress
+from archivey_dmg.lzfse_decoder import lzfse_decompress, lzvn_decompress
+from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+from archivey_legacy_formats.lha import crc16_arc as crc16_arc_twin
+from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
+from archivey_legacy_formats.zip_methods_decoder import (
+    decompressor as zip_legacy_decompressor,
+)
+from archivey_package_formats import lzx_decoder as lzx_twin
+from archivey_package_formats.lzx_decoder import LzxDecoder
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+_REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_REPO / "tests"))
+sys.path.append(str(_REPO / "packages" / "archivey-dmg" / "tests"))
 
 if os.environ.get("SPEEDUPS_REQUIRED") == "1":
     import archivey_speedups  # CI: a missing build must fail, not skip
@@ -36,40 +55,67 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.lha_reader import crc16_arc as crc16_arc_twin
 from archivey.internal.kernels.python import (
-    adc as adc_twin,
     bcj2 as bcj2_twin,
     filters as filters_twin,
-    lzfse as lzfse_twin,
-    lzh as lzh_twin,
-    lzo1x as lzo1x_twin,
-    lzvn as lzvn_twin,
-    lzx as lzx_twin,
-    zip_legacy as zip_legacy_twin,
     zipcrypto as zipcrypto_twin,
 )
-from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
-from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
+from archivey.internal.kernels.python._buffers import raw_bytes, sizes
 
 SEEDS = int(os.environ.get("SPEEDUPS_PARITY_CASES", "300"))
 # The DMG plan's A0 fuzz run had 200,000 cases; the default replays its first ones.
 LZFSE_FUZZ_CASES = int(os.environ.get("SPEEDUPS_LZFSE_FUZZ_CASES", str(SEEDS * 20)))
+
+
+def _lzo1x(block: bytes, limit: int) -> bytes:
+    try:
+        return lzo1x_decompress_python(block, limit)
+    except LzoError as exc:
+        raise CorruptionError(str(exc)) from None
+
+
+def _one_shot(
+    decode: Callable[[bytes, int], bytes], *, noun: str = "data"
+) -> types.SimpleNamespace:
+    """A decoder of a format package, which takes ``(data, max_length)``, in the API of
+    the package's one-shot kernels. ``noun`` is what the kernel's wrong-``out_size``
+    message calls its input."""
+
+    def decompress(
+        data: bytes | bytearray | memoryview,
+        /,
+        *,
+        out_size: int | None = None,
+        max_size: int | None = None,
+    ) -> bytes:
+        out_size, max_size = sizes(out_size, max_size)
+        limit = out_size if out_size is not None else max_size
+        if limit is None or (out_size is not None and max_size is not None):
+            raise TypeError("exactly one of out_size= and max_size=")
+        out = decode(raw_bytes(data), limit)
+        if out_size is not None and len(out) != out_size:
+            raise CorruptionError(
+                f"the {noun} decodes to {len(out)} bytes, not {out_size}"
+            )
+        return out
+
+    return types.SimpleNamespace(decompress=decompress)
+
 
 # The two sides, each with the ``archivey_speedups`` API.
 PYTHON = types.SimpleNamespace(
     crc16_arc=crc16_arc_twin,
     zipcrypto=zipcrypto_twin,
     filters=filters_twin,
-    lzo1x=lzo1x_twin,
+    lzo1x=_one_shot(_lzo1x, noun="block"),
     lzw=lzw_twin,
     lzx=lzx_twin,
     bcj2=bcj2_twin,
-    lzfse=lzfse_twin,
-    lzvn=lzvn_twin,
-    adc=adc_twin,
-    lzh=lzh_twin,
-    zip_legacy=zip_legacy_twin,
+    lzfse=_one_shot(lzfse_decompress),
+    lzvn=_one_shot(lzvn_decompress),
+    adc=_one_shot(adc_decompress),
+    lzh=types.SimpleNamespace(Decompressor=lzh_decompressor),
+    zip_legacy=types.SimpleNamespace(Decompressor=zip_legacy_decompressor),
 )
 RUST = archivey_speedups
 BOTH = pytest.mark.parametrize("codecs", [PYTHON, RUST], ids=["python", "rust"])
@@ -160,11 +206,28 @@ def test_lzo_parity() -> None:
         for size in ("out_size", "max_size"):
             got = lzo(PYTHON, block, size, limit)
             assert got == lzo(RUST, block, size, limit), (case, size)
+
+
+def test_lzo_parity_without_a_compressor() -> None:
+    """Blocks that need no LZO1X compressor, so this part runs wherever the package is
+    tested: random bytes, and one literal run with its end marker, sound and damaged."""
+    rng = random.Random(1)
     for case in range(SEEDS):
         block = rng.randbytes(rng.randint(0, 64))
         for size in ("out_size", "max_size"):
             got = lzo(PYTHON, block, size, 4096)
             assert got == lzo(RUST, block, size, 4096), (case, size)
+    for case in range(SEEDS):
+        literals = rng.randbytes(rng.randint(1, 238))
+        block = bytes([17 + len(literals)]) + literals + b"\x11\0\0"
+        if case % 3 == 0:
+            block = damage(rng, block)
+        limit = len(literals) + rng.choice((-1, 0, 0, 1, 4096))
+        for size in ("out_size", "max_size"):
+            got = lzo(PYTHON, block, size, limit)
+            assert got == lzo(RUST, block, size, limit), (case, size)
+        if case % 3:
+            assert lzo(RUST, block, "out_size", len(literals)) == ("ok", literals)
 
 
 def lzo(codecs: object, block: bytes, size: str, limit: int) -> tuple[str, object]:
@@ -178,6 +241,86 @@ def test_lzo_takes_one_size(codecs: object) -> None:
     for sizes in ({}, {"out_size": 1, "max_size": 1}):
         with pytest.raises(TypeError):
             codecs.lzo1x.decompress(b"\x11\0\0", **sizes)
+
+
+# ── Snappy ─────────────────────────────────────────────────────────────────────────
+
+# archivey's Python decoder says which side refused the block, for its other backends.
+_SNAPPY_PYTHON = "the Python decoder refused the raw block: "
+
+
+def snappy_block(rng: random.Random) -> bytes:
+    """A raw block of random elements: literals with every length width and copies of
+    every kind. About half are valid; an offset or the declared size may be wrong."""
+    first = rng.randbytes(rng.randint(1, 60))
+    block = bytearray([(len(first) - 1) << 2]) + first
+    size = len(first)
+    for _ in range(rng.randint(0, 20)):
+        kind = rng.randrange(4)
+        offset = rng.randint(1, min(size, 2047)) if rng.random() < 0.97 else 2047
+        if kind == 0:
+            n = rng.randint(1, 100)
+            width = rng.randint(0 if n <= 60 else 1, 4)
+            if width:
+                block += bytes([(59 + width) << 2]) + (n - 1).to_bytes(width, "little")
+            else:
+                block.append((n - 1) << 2)
+            block += rng.randbytes(n)
+        elif kind == 1:
+            n = rng.randint(4, 11)
+            block += bytes([offset >> 8 << 5 | (n - 4) << 2 | 1, offset & 0xFF])
+        else:
+            n = rng.randint(1, 64)
+            block.append((n - 1) << 2 | kind)
+            block += offset.to_bytes(2 if kind == 2 else 4, "little")
+        size += n
+    size += rng.choice((0,) * 8 + (1, -1))
+    varint = bytearray()
+    while size >= 0x80:
+        varint.append(size & 0x7F | 0x80)
+        size >>= 7
+    return bytes(varint) + bytes([size]) + bytes(block)
+
+
+def test_snappy_parity() -> None:
+    """The kernel gives archivey's Python decoder's bytes, or its message."""
+
+    def python(block: bytes) -> tuple[str, object]:
+        try:
+            return "ok", decode_raw_chunk(decode_raw_python, block)
+        except SnappyFormatError as exc:
+            message = str(exc).removeprefix(_SNAPPY_PYTHON)
+            return "corrupt", message.replace("compressed chunk", "raw block")
+
+    def rust(block: bytes) -> tuple[str, object]:
+        try:
+            return "ok", RUST.snappy.decompress(block, max_size=65536)
+        except RUST.CorruptDataError as exc:
+            # Of the limit, only the words differ.
+            words = ("more than 65536", "more than the 65536 a chunk holds")
+            return "corrupt", str(exc).replace(*words)
+
+    rng = random.Random(11)
+    kinds = set()
+    for case in range(SEEDS * 20):
+        block = snappy_block(rng)
+        if case % 3 == 0:
+            block = damage(rng, block)
+        got = rust(block)
+        assert got == python(block), (case, block.hex())
+        kinds.add(got[0])
+    assert kinds == {"ok", "corrupt"}
+
+
+def test_crc32c_parity() -> None:
+    rng = random.Random(12)
+    for _ in range(SEEDS):
+        data = rng.randbytes(rng.randint(0, 5000))
+        assert RUST.crc32c(data) == crc32c_python(data)
+        running = 0
+        for chunk in filter_chunks(data, rng):
+            running = RUST.crc32c(chunk, running)
+        assert running == crc32c_python(data)
 
 
 # ── Branch filters ─────────────────────────────────────────────────────────────────
@@ -1573,13 +1716,26 @@ def zip_legacy_streams(rng: random.Random, data: bytes) -> list[tuple[int, int, 
     """``(method, flags, stored)`` for each legacy method, from the test encoders."""
     from tests.zip_legacy_build import dcl_implode, implode, reduce, shrink
 
-    large, literal = rng.random() < 0.5, rng.random() < 0.5
-    flags = (2 if large else 0) | (4 if literal else 0)
+    large, literal, early = (rng.random() < 0.5 for _ in range(3))
+    flags = (2 if large else 0) | (4 if literal else 0) | (0x8000 if early else 0)
     factor = rng.randint(1, 4)
     return [
         (1, 0, shrink(data, clear=rng.random() < 0.8)[0]),
         (1 + factor, 0, reduce(data, factor=factor)[0]),
-        (6, flags, implode(data, large_window=large, literal_tree=literal)[0]),
+        *(
+            (
+                6,
+                flags | exact,
+                implode(
+                    data,
+                    large_window=large,
+                    literal_tree=literal,
+                    early=early,
+                    after=after,
+                )[0],
+            )
+            for exact, after in ((0, ()), (0, (0,)), (0x4000, ()))
+        ),
         (
             10,
             0,
@@ -1633,7 +1789,7 @@ def test_zip_legacy_parity_random_bytes(method: int) -> None:
         size: int | None = rng.choice((0, 1, 100, 70_000))
         if method in (1, 10) and rng.random() < 0.3:
             size = None
-        flags = rng.choice((0, 2, 4, 6))
+        flags = rng.choice((0, 2, 4, 6)) | rng.choice((0, 0x4000, 0x8000, 0xC000))
         assert zip_legacy_run(PYTHON, method, size, flags, stored, case) == (
             zip_legacy_run(RUST, method, size, flags, stored, case)
         ), (case, stored.hex() if len(stored) < 40 else len(stored), size, flags)

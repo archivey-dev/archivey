@@ -8,7 +8,8 @@ Deliberately coarse, so it does not rot: directory shape, the call path through 
 and a task→files index. If you find yourself wanting to add a per-file row here, add the
 detail to that file's docstring instead.
 
-Normative behavior lives in `openspec/specs/`; this describes the tree, not the contract.
+The contract is the handbook pages and the tests; this describes the tree, not the
+contract.
 
 ---
 
@@ -31,12 +32,19 @@ src/archivey/
     ├── extraction.py    extraction coordinator
     ├── placements.py    which result owns each file a run wrote, by key and by file
     │                    identity (the coordinator's collision claims)
+    ├── spellings.py     which names the disk makes one entry, and the one spelling a run
+    │                    uses for each
     ├── bomb_tracker.py  decompression-bomb tracker: byte, ratio and entry-count limits
     ├── dry_run.py       the dry run's scratch tree, what it copies in from dest, and
     │                    its path translation
     ├── filters.py       path-safety checks and policy permission transforms
     ├── detection.py     detect_format() and FormatInfo
     ├── registry.py      ArchiveFormat → backend; format_availability()
+    ├── manifest.py      a plugin package's archivey-manifest.toml, as format and codec
+    │                    entries
+    ├── discovery.py     finds plugin packages without running them; loads their code
+    │                    only from their own files
+    ├── autoload.py      puts the installed packages' formats in the registry
     ├── reader_state.py  operation ownership, live-stream gate, lifecycle leases
     ├── backends/        one reader module per format (core's table: format_table.py)
     ├── external/        format-agnostic external decompressor programs (unar)
@@ -111,7 +119,9 @@ Three things about this path are worth knowing before you debug it:
   a caller-misuse fault cannot be produced by a translator that can only return archive
   errors. A wrong argument raises one of its two private subclasses, `_UsageTypeError`
   or `_UsageValueError`, which are also `TypeError` / `ValueError` (DR-15); mode misuse
-  and closed readers raise it plain.
+  and closed readers raise it plain. A plugin that breaks the plugin interface raises
+  `PluginError`, outside both; the check raises it unnamed, and the first translator
+  that knows the plugin names it (`internal/plugin_errors.py`).
 
 ---
 
@@ -119,34 +129,37 @@ Three things about this path are worth knowing before you debug it:
 
 | If you are changing… | Start here |
 |---|---|
-| A format's parsing or metadata | `internal/backends/<fmt>_{reader,parser}.py`; spec `openspec/specs/format-<fmt>/` |
+| A format's parsing or metadata | `internal/backends/<fmt>_{reader,parser}.py`; handbook `dev-docs/formats/<fmt>.md` |
 | ZIP internals | `zip/parser.py` (native end record, central directory walk, local headers) · `zip/local_walk.py` (forward walk over local headers for a source read once; the reader uses it in stage 3b of `native-zip-reader`) · `zip/reader.py` (lists through `zip/parser.py`, reads member data) · `zip/detect.py` (scan-hit validator) · `zip/zipcrypto.py` · `zip/aes.py` · `zip/local_headers.py` (overlap guard bounds, local-header checks against the directory, members listed from their local headers; shared by both readers) · `zip/extras.py` (extra-field walk, times, owner, Unicode fields; imports nothing else from `zip/` at run time) · `zip/methods.py` (method ids, codec tables, general-purpose flag bits) · `zip/passwords.py` (encryption predicates, password-confirm plans and verdicts; both readers); handbook [`formats/zip.md`](formats/zip.md) |
 | 7z internals | `sevenzip/parser.py` (headers) · `sevenzip/pipeline.py` (coder graph) · `sevenzip/reader.py` · `sevenzip/methods.py` · `sevenzip/aes.py` (KDF, AES properties, key cache) · `sevenzip/detect.py` (scan-hit validator); handbook [`formats/7z.md`](formats/7z.md) |
 | RAR internals | `rar/parser.py` (drives the RAR3/RAR5 header walks in `rar/rar3.py` and `rar/rar5.py`; shared records in `rar/headers.py`) · `rar/crypto.py` (key derivation, header decryption) · `rar/diagnostics.py` (the reader's diagnostic emitters) · `rar/reader.py` · `rar/passwords.py` (the candidates and what trying them settled) · `rar/spool.py` (the volume set, the files `unrar` and `unar` read, and the spool budget) · `rar/synthetic_files.py` (the synthetic archives a reader keeps for `unrar`) · `rar/unrar.py` (the external binary, data only) · `rar/unar.py` + `internal/external/unar.py` (the opt-in `unar` data path) · `rar/copy_sources.py` (a solid pass keeps file-copy sources) · `rar/detect.py` (scan-hit validator); handbook [`formats/rar.md`](formats/rar.md) |
-| TAR internals | `tar/parser.py` (header parser and `TarWalker`, over the source or archivey's own decompressor; sparse maps and their checks) · `tar/reader.py` (members, member streams, the end-of-archive checks) · `streams/streamtools/sparse.py` (`SparseStream`, a sparse member's logical bytes) · `detection.py` `_probe_inner_tar` (a tar inside a compressor); handbook [`formats/tar.md`](formats/tar.md) |
-| ISO internals | `iso_reader.py` (namespace, record walk, raw-sector refusal); `iso9660.py` (ISO 9660, Joliet and Rock Ridge parser); `udf.py` (UDF parser); `cd_sectors.py` (raw `.bin` sectors stripped to user data), `cue_sheet.py` (`.cue` discs: tracks, sessions, absolute addresses); handbook [`formats/iso.md`](formats/iso.md) |
+| TAR internals | `tar/parser.py` (header parser and `TarWalker`, over the source or archivey's own decompressor; sparse maps and their checks) · `tar/reader.py` (members, member streams, the end-of-archive checks) · `streams/streamtools/sparse.py` (`SparseStream`, a sparse member's logical bytes) · `detection.py` `_probe_inner_container` (a tar inside a compressor); handbook [`formats/tar.md`](formats/tar.md) |
+| ISO internals | in `packages/archivey-disk-images/src/archivey_disk_images/`: `iso.py` (namespace, record walk, raw-sector refusal); `iso9660.py` (ISO 9660, Joliet and Rock Ridge parser); `udf.py` (UDF parser); `cd_sectors.py` (raw `.bin` sectors stripped to user data), `cue_sheet.py` (`.cue` discs: tracks, sessions, absolute addresses); handbook [`formats/iso.md`](formats/iso.md) |
 | Directory pseudo-archive | `directory_reader.py` (the `scandir` walk, scan-race diagnostics, hardlink grouping, open-by-path); handbook [`formats/directory.md`](formats/directory.md) |
+| A format in a package of its own (RPM, Debian packages, ar, CPIO, XAR and macOS packages, CAB, makeself; ISO and SquashFS; DMG; LHA and ARJ) | `packages/archivey-package-formats/`, `packages/archivey-disk-images/`, `packages/archivey-dmg/`, `packages/archivey-legacy-formats/` (the reader, `archivey-manifest.toml`, its tests) · `internal/format_table.py` `HINTED_FORMATS` (what core keeps of it) · `internal/hint_checks.py` (a check of the bytes core keeps too, and the checks behind a self-extracting stub) · `tests/test_format_packages.py` (versions, metadata, the hint) · `scripts/ci/check_format_packages.py` (installed from wheels) |
+| A codec in a package of its own (LZ4, mozlz4, Brotli, lzop, raw LZO1X, bzip3, Snappy; `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode) | `packages/archivey-compressors/`, `packages/archivey-legacy-formats/` (the handlers and decoders, `archivey-manifest.toml`, its tests) · `internal/format_table.py` `CORE_CODECS`, the rows with a `package` (what core keeps of it) · `internal/streams/codecs/codec_hints.py` (what core knows in code of a codec of its own packages: its library, the faster ones, its checks) · `internal/codec_adapter.py` `PackagedCodec` (the stand-in, and the package's codec in its place) |
 | A codec, or adding one | `streams/codecs/`: one `<name>_codec.py` per codec (`registry.py` lists them), its engine beside it (`<name>_decoder.py`, framing and resume helpers, the PPMd and rapidgzip child processes and workers), and the rapidgzip modules for the accelerator; which decoders run in a child and why: handbook [`topics/process-isolation.md`](topics/process-isolation.md); handbook [`formats/single-file.md`](formats/single-file.md) and the codec's own page |
 | archivey-speedups (Rust kernels) and their Python twins | `internal/kernels/` (the switch, `python/` twins, `rust.py` wrappers, `child.py` for `NATIVE_DECODERS`) · `packages/archivey-speedups/`; handbook [`topics/codec-kernels.md`](topics/codec-kernels.md) |
-| Seeking inside a compressed stream | `streams/decompressor_stream.py`; spec `seekable-decompressor-streams` |
+| Seeking inside a compressed stream | `streams/decompressor_stream.py`; [`topics/seeking.md`](topics/seeking.md) |
 | Stream wrapping / slicing / locking | `streams/streamtools/`; handbook [`topics/stream-ownership.md`](topics/stream-ownership.md); archived review `review/archive/2026-07-19-stream-layering/` |
-| Extraction safety, path traversal, symlinks | `internal/filters.py` + `internal/extraction.py`; a later member changing where an earlier link resolves: `internal/link_watch.py`; Windows paths past `MAX_PATH`: `internal/long_paths.py`; `dev-docs/threat-model.md` |
+| Extraction safety, path traversal, symlinks | `internal/filters.py` + `internal/extraction.py`; a later member changing where an earlier link resolves: `internal/link_watch.py`; Windows paths past `MAX_PATH`: `internal/long_paths.py`; handbook [`topics/extraction.md`](topics/extraction.md); `dev-docs/threat-model.md` |
 | Verification levels, `verify()`, `verify_all()` | `internal/streams/verification.py` (proofs, level lock) · `streams/archive_stream.py` (level and ceiling) · `reader.py` (`ArchiveStream.verify`) · `base_reader.py` (`verify_all`); handbook [`topics/verification.md`](topics/verification.md) |
-| Decompression-bomb limits | `internal/bomb_tracker.py`; listing-side caps in `internal/listing_limits.py` |
+| Decompression-bomb limits | `internal/bomb_tracker.py`; listing-side caps in `internal/listing_limits.py`; handbook [`topics/limits.md`](topics/limits.md) |
 | Member names, encoding, bidi, cross-platform safety | `internal/naming.py`; ADRs 0013, 0017 |
-| The error hierarchy or a translation | `exceptions.py` + the backend's translator; spec `error-handling` |
-| Warnings-as-data | `diagnostics.py` (public types) + `internal/diagnostics_collector.py` (emission) |
+| The error hierarchy or a translation | `exceptions.py` + the backend's translator; [`topics/errors.md`](topics/errors.md) |
+| Warnings-as-data | `diagnostics.py` (public types) + `internal/diagnostics_collector.py` (emission); handbook [`topics/diagnostics.md`](topics/diagnostics.md) |
 | Cost or IO accounting | `cost.py` · `internal/measurement.py` (not public: harness, tests, CLI `--track-io`) · `streams/counting.py` |
-| Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; spec `reader-concurrency` |
-| Format detection or a magic number | `internal/detection.py`, handbook [`topics/detection.md`](topics/detection.md); UDIF `koly` trailer: declared in `internal/format_table.py`, parsed in `backends/udif.py`, handbook [`formats/dmg.md`](formats/dmg.md); prefixed/SFX payloads: `internal/sfx.py` + `<fmt>_detect.py` validators, handbook [`topics/prefixed-archives.md`](topics/prefixed-archives.md) |
-| Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py` |
-| The CLI | `cli/main.py` dispatches; one module per subcommand |
+| Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; handbook [`topics/concurrency.md`](topics/concurrency.md) |
+| Format detection or a magic number | `internal/detection.py`, handbook [`topics/detection.md`](topics/detection.md); UDIF `koly` trailer: declared in `internal/format_table.py`, parsed in `archivey_dmg/udif.py`, handbook [`formats/dmg.md`](formats/dmg.md); prefixed/SFX payloads: `internal/sfx.py` + `<fmt>_detect.py` validators, handbook [`topics/prefixed-archives.md`](topics/prefixed-archives.md) |
+| Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py`; one written on `archivey.formats`: handbook [`topics/plugin-interface.md`](topics/plugin-interface.md) |
+| The CLI | `cli/main.py` dispatches; one module per subcommand; `extract` also has `smart_dest.py` (where to write), `hoist.py` (lifting a sole root out of the wrapper) and `extract_report.py` (its output) |
 | Terminal-safe output of hostile text | `terminal.py`; threat-model O9 |
 | Hypothesis inputs that break name handling (Unicode digits, lookalikes, bidi, case folds, surrogates, risky components) | `tests/risky_text.py`; used by `tests/test_property_safety.py` |
 | Test-suite leak oracle (live children, owning streams; pipe fds as context) | `tests/leak_oracle.py` (autouse plugin); `tests/test_leak_oracle.py` |
 | Whether cramjam or unpackio fits the codec or format layer | [Investigation](investigations/codec-libraries-cramjam-unpackio.md); `scripts/investigations/codec_libraries/` (parity, throughput, memory, packaging and saved repros) |
 | Should archivey use a Snappy package or compress-utils? | [`investigations/codec-libraries-snappy-compress-utils.md`](investigations/codec-libraries-snappy-compress-utils.md); `scripts/investigations/snappy_compress_utils/`: codec inventory, upstream test cross-reads, parity repros, bounded C API prototype, performance and packaging |
-| Snappy framed (`.sz`) reading; which raw backend (compress-utils, cramjam or pure Python) and CRC-32C is used | `src/archivey/internal/streams/codecs/snappy_framed.py` (framing, Python CRC and decoder, re-check of native refusals), `src/archivey/internal/streams/codecs/snappy_worker.py` (native packages and their selection, through `call.native(optional=True)`), `src/archivey/internal/streams/codecs/snappy_codec.py` (public-only handler); [`investigations/snappy-framing-backends.md`](investigations/snappy-framing-backends.md); `scripts/investigations/snappy_framing/` (differential fuzzing, comparison) |
+| Snappy framed (`.sz`) reading; which raw backend (compress-utils, archivey-speedups or pure Python) and CRC-32C is used | `packages/archivey-compressors/src/archivey_compressors/snappy_framed.py` (framing, Python CRC and decoder, re-check of native refusals), `snappy_worker.py` beside it (native packages and their selection, through `call.native(optional=True)`), `snappy_codec.py` (the handler); [`investigations/snappy-framing-backends.md`](investigations/snappy-framing-backends.md); `scripts/investigations/snappy_framing/` (differential fuzzing, comparison) |
+| How `fallback_encoding="auto"` guesses a code page, how often it is right, and why it is opt-in | `src/archivey/internal/name_encoding.py`; [`investigations/name-encoding-guess.md`](investigations/name-encoding-guess.md); `scripts/investigations/name_encoding/` (corpus builder, detectors, evaluation) |
 | Why compress-utils and not python-lzo for LZO1X, and why other end-marker lengths are refused | [`investigations/lzo-compress-utils-vs-python-lzo.md`](investigations/lzo-compress-utils-vs-python-lzo.md); `scripts/investigations/lzo_compress_utils/compare.py`: differential fuzz and speed |
 | Whether rapidgzip still crashes in-process, so whether its child process is still needed | `scripts/investigations/accelerator_crash_search.py` (in-process decodes of damaged input in a watched process, crashes by signature, known ones listed); `.github/workflows/accelerator-crash-search.yml` (monthly and after a merge that changes the lockfile, not required) |
 | Why an xdist worker died silently in a rapidgzip cut-stream test; stress the child-process path | `scripts/investigations/rapidgzip_resume_stress.py` (named scenarios, per-test stall stacks of the worker and its children); `.github/workflows/rapidgzip-resume-stress.yml` (not required); [`investigations/rapidgzip-worker-deaths.md`](investigations/rapidgzip-worker-deaths.md) |
@@ -168,10 +181,11 @@ often they turn out to be the right place:
 | Why is a review round running, or not running, on this PR? | `dev-docs/review-loop.md` |
 | Did a change to the review skill, prompt or model make reviews better or worse? | [`review-eval/README.md`](review-eval/README.md): rerun the bugs the loop missed |
 | What is true *here* for a format / topic? | `dev-docs/formats/<format>.md` / `dev-docs/topics/<topic>.md` when present; else code-map + threat model + ADRs/investigations — create the handbook page in the PR that needs it ([`formats/README.md`](formats/README.md)) |
-| What is the authoritative agent/CI contract? | `openspec/specs/<capability>/spec.md` — capability map in `openspec/project.md` (not the primary human reading surface) |
+| What does archivey promise? | The Guarantees of the format and topic pages ([`formats/README.md`](formats/README.md) lists them), the user docs in `docs/`, and the tests |
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
 | Something went red or broke (a scheduled job, a dependency, a new CPython), or a security report or issue arrived: what is the smallest next step? | `dev-docs/maintenance.md` |
 | How does the TAR reader do on crafted archives, next to GNU tar and tar-codec? | [`tar-minefield-results.md`](tar-minefield-results.md): 81 cases, per policy, with a reason per difference |
+| How does the ZIP reader do on crafted, ambiguous archives, next to other tools? | [`2026-12-zipdiff.md`](investigations/2026-12-zipdiff.md): the first run on ZipDiff's 5,927 ZIPs, with a reason per difference; `tests/test_zipdiff_corpus.py` pins the current results |
 | Is this a known defect / upstream bug? | `dev-docs/known-issues.md`, `dev-docs/investigations/` |
 | Where does listing time go, and how do I measure it? | [`investigations/listing-speed.md`](investigations/listing-speed.md), [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md) (end-to-end workloads); `benchmarks/zip_listing_baseline.py`, `benchmarks/tar_listing_baseline.py`, `benchmarks/archive_workloads.py` |
 | What went wrong for apps built on the public API (archive-inventory apps, #2066/#2069), and where each finding went | [`investigations/archive-inventory-apps-2026-12.md`](investigations/archive-inventory-apps-2026-12.md) |

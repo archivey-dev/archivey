@@ -14,6 +14,7 @@ from archivey.cli.common import (
     refuse_outer_selection,
     reject_stdin_token,
     source_read,
+    write_whole,
 )
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
@@ -59,6 +60,7 @@ def run_cat(
     archive: str,
     patterns: list[str],
     exclude: list[str],
+    exact: bool = False,
     outer: bool,
     verbose: bool,
     password: str | None,
@@ -102,6 +104,7 @@ def run_cat(
         archive,
         patterns=patterns,
         exclude=exclude,
+        exact=exact,
         verbose=verbose,
         password=password,
         track_io=track_io,
@@ -170,6 +173,7 @@ def _cat_members(
     *,
     patterns: list[str],
     exclude: list[str],
+    exact: bool,
     verbose: bool,
     password: str | None,
     track_io: bool,
@@ -180,7 +184,7 @@ def _cat_members(
     progress: ProgressCallback | None,
 ) -> int:
     pwd: PasswordInput = resolve_password(password)
-    selection = MemberSelection(patterns, exclude)
+    selection = MemberSelection(patterns, exclude, exact=exact)
     with open_for_cli(
         archive,
         password=pwd,
@@ -242,7 +246,7 @@ def _copy(stream: BinaryIO, sink: BinaryIO) -> None:
     # Not shutil.copyfileobj: a failed write must be told apart from a failed read.
     while chunk := stream.read(_CHUNK):
         try:
-            sink.write(chunk)
+            write_whole(sink, chunk)
         except OSError as exc:
             raise _SinkWriteError(exc) from exc
     try:

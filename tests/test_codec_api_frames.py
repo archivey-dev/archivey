@@ -24,14 +24,10 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import PluginStream, Verification
+from archivey.types import StreamFormat, Verification
 
 _FRAME = b"FRM"
 _SKIP = b"SKP"
-
-
-class FramesStream(PluginStream):
-    FRM = "frm"
 
 
 def frame(data: bytes, *, checked: bool = True) -> bytes:
@@ -87,7 +83,7 @@ def _judge(head: bytes) -> bool | None:
 
 
 class FramesHandler(CodecHandler):
-    stream_format = FramesStream.FRM
+    stream_format = StreamFormat("frm")
     magic = (Magic(0, _FRAME),)
     further_stream_magic = (_FRAME, _SKIP)
     frame_check = FrameCheck(head=4, judge=_judge)

@@ -38,15 +38,21 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 
     ??? note "Why every PPMd member?"
         pyppmd, the PPMd decoder, had a known issue that could crash it on damaged or crafted data.
-        pyppmd 1.3.2 fixes it, and `archivey[recommended]` requires 1.3.3. Until the fix has been
-        tested against archivey's crash cases, archivey still decodes every PPMd member in a child
-        process, where a crash becomes a `CorruptionError` for that member. Archivey reuses the
-        processes, so each PPMd member costs about 1.4 to 2 ms more than decoding in your process. A
-        solid PPMd folder is decoded as one, so it pays that once, plus about 0.1 to 0.35 ms for
-        each 4 KiB member read from it.
+        pyppmd 1.3.2 fixes it, and `archivey[recommended]` requires 1.3.3 where it installs it.
+        Until the fix has been tested against archivey's crash cases, archivey still decodes every
+        PPMd member in a child process, where a crash becomes a `CorruptionError` for that member.
+        Archivey reuses the processes, so each PPMd member costs about 1.4 to 2 ms more than
+        decoding in your process. A solid PPMd folder is decoded as one, so it pays that once, plus
+        about 0.1 to 0.35 ms for each 4 KiB member read from it.
+
+        With [archivey-speedups](install.md#faster-decoders-archivey-speedups) installed, archivey
+        decodes PPMd with its own Rust decoder instead, in your process and without that cost. Every
+        access to the decoder's memory is checked, so damaged data ends in an error, not a crash.
 
 - **Running out of memory raises `MemoryError`, not an `ArchiveyError`,** so it's never mistaken for
-  a damaged archive. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by
+  a damaged archive. PPMd is the exception: an archive declares how much memory each PPMd member's
+  model takes, and when the system can't allocate it, the read raises `ResourceUnavailableError`,
+  which says so. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by
   default. Everything else needs memory on top of that: the rest of your program, archivey itself,
   other archives open at the same time, and other members read at once, each with its own decoder.
   If memory is tight, such as in a container or on a server that opens many archives, a lower limit
@@ -79,27 +85,25 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 - **Reading a member has no byte cap.** `read()` returns the whole decompressed member as bytes in
   memory. A stream from `open()` decodes only as much as you ask for, so `stream.read(n)` holds
   about `n` bytes however large the member is, but a `stream.read()` with no size returns the rest
-  of the member. `DecoderLimits` is the main limit that applies to a read. It caps the decoder's own
-  memory, so the data you read takes additional memory on top. The byte and entry caps in
-  `ExtractionLimits` cover only what `extract_all` writes to disk, but `decoder_limits.max_ratio` holds
-  every read too: a member that decodes to more than 800 times its compressed size raises
-  `ResourceLimitError` from the read that crosses the limit, and so do the reads of one reader
-  together past 800 times the archive's size. When archivey doesn't know the archive's size (a
-  pipe, or a seekable stream that doesn't report one), that second check divides by the bytes
-  read from it so far. A `read()` stops there rather than first holding the
-  whole member in memory. A container inside a compression stream (a `.tar.gz`, a format handler's
+  of the member. When the archive records a member's size in `member.size`, archivey never decodes
+  more than that, and a member holding more raises `CorruptionError`.
+
+  The byte and entry caps in `ExtractionLimits` cover only what `extract_all` writes to disk. A read
+  is held by `DecoderLimits`, which caps the decoder's own memory, so the data you read takes
+  additional memory on top. `decoder_limits.max_ratio` holds every read too: a member that decodes
+  to more than 800 times its compressed size raises `ResourceLimitError` from the read that crosses
+  the limit, and so do the reads of one reader together past 800 times the archive's size. When
+  archivey doesn't know the archive's size (a pipe, or a seekable stream that doesn't report one),
+  that second check divides by the bytes read from it so far. A `read()` stops there rather than
+  first holding the whole member in memory.
+
+  A container inside a compression stream (a `.tar.gz`, a format handler's
   `.cpio.xz`) is held to it whenever it's decoded, listing included, since listing one decodes all
   of it. So is what a format handler's walk decodes by itself: a compressed payload it opens
-  part-way through the archive, and a member's decoded data. When `unrar` reads a member of a RAR
-  archive, archivey copies that member's packed bytes to a temporary file, or for a solid archive
-  its solid stream up to that member, once per stream; a pass copies members in batches, or whole
-  solid streams a few at a time, or the whole archive when that would be one run, a member has an
-  unknown compression version, a volume is missing, or a RAR 1.5-4 member passes 4 GiB. A RAR
-  archive opened from a file object rather than a path is copied whole for `unar`.
-  `spool_limits.max_bytes` caps those copies, along with the few other
-  temporary files archivey makes for RAR archives, listed in the table below. When the archive
-  records a member's size in `member.size`, archivey never decodes more than that, and a member
-  holding more raises `CorruptionError`.
+  part-way through the archive, and a member's decoded data.
+
+  Reading a RAR member through `unrar` or `unar` can also copy packed bytes to a temporary file.
+  `spool_limits.max_bytes` caps those copies ([Hardening](#hardening) says what is copied when).
 - **A self-extracting archive's program is not checked.** A self-extracting archive, such as a 7z
   or RAR `.exe` or a makeself `.run` installer, is a program with an archive inside. Archivey reads
   the archive and never runs the program, so it lists what the archive holds, not what running the
@@ -124,10 +128,11 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   index at the end says which members the extraction keeps. The extraction limits count what's
   staged while it's there, so a member that's then not extracted, one your `filter` drops
   included, can still stop the extraction under `max_entries` or `max_extracted_bytes`, where the
-  same archive read from a file completes. The name checks and `on_problem="stop"` run on each
-  member's name as the pass meets it, so a hostile archive is refused before the rest of it is
-  decoded, and the extraction can stop for a member the index would have left out. A run that stops
-  before the index leaves nothing of its own in the destination.
+  same archive read from a file completes. Files that "skip" or "error" keeps out because they
+  already exist don't use up `max_entries`, up to that many of them. The name checks and
+  `on_problem="stop"` run on each member's name as the pass meets it, so a hostile archive is
+  refused before the rest of it is decoded, and the extraction can stop for a member the index would
+  have left out. A run that stops before the index leaves nothing of its own in the destination.
 - **An archive you open on its own has its own limits.** A small archive can hold archives that each
   expand up to the limit, and those can hold more, so the total grows with every level you open.
   Open an archive found inside another with `outer.open_nested(member)`, or with `parent=` set to
@@ -200,9 +205,12 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   same file gives you members that other tools and archivey's default reading don't list. A header
   of an archive stored inside a member passes too, and a crafted file can put one anywhere.
   Extraction checks every found member as it checks any other, so the guarantees at the top of this
-  page still hold. TAR (compressed or not), CPIO, ar (a `.deb` package's outer layer among them),
-  RAR and 7z have salvage support; every other format reads as it does without salvage and records
-  `SALVAGE_UNAVAILABLE`.
+  page still hold. In an undamaged ZIP, salvage also lists what the archive's index leaves out. TAR
+  (compressed or not), ZIP, CPIO, ar (a `.deb` package's outer layer among them), RAR, 7z, and
+  single `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` files have salvage support; every other
+  format reads as it does without salvage and records `SALVAGE_UNAVAILABLE`. A search has no cap by
+  default and can cover the whole file, and everything it decompresses to. If a file you salvage may
+  be hostile, cap it with `SalvageLimits(max_search_bytes=...)`.
 
 ## Decoders in a child process
 
@@ -210,15 +218,17 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 costs only the member being read:
 
 - **`ProcessIsolation.KNOWN_CRASHES`**, the default, isolates the decoders that have crashed on
-  some input: rapidgzip and pyppmd, and libbzip3 (`.bz3`), which fixed several memory-safety
-  bugs in 2023. The decoders it leaves in your process cost nothing extra;
-  each PPMd member, or each solid PPMd folder, costs about 1.4 to 2 ms more, and each 4 KiB
-  member read from a solid PPMd folder about 0.1 to 0.35 ms, with the copying of larger members
-  on top ([why every PPMd member](#where-the-guarantees-stop)). Where no child process can start, such as in a frozen
-  application, a PPMd member raises `ResourceUnavailableError`, and rapidgzip gives way to the standard
-  library's decoder with one warning; a `.bz3` file raises `ResourceUnavailableError` too.
+  some input: rapidgzip and pyppmd (not used when
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups) decodes PPMd), and libbzip3
+  (`.bz3`), which fixed several memory-safety bugs in 2023. The decoders it leaves in your process
+  cost nothing extra; each PPMd member, or each solid PPMd folder, costs about 1.4 to 2 ms more, and
+  each 4 KiB member read from a solid PPMd folder about 0.1 to 0.35 ms, with the copying of larger
+  members on top ([why every PPMd member](#where-the-guarantees-stop)). Where no child process can
+  start, such as in a frozen application, a PPMd member raises `ResourceUnavailableError`, and
+  rapidgzip gives way to the standard library's decoder with one warning; a `.bz3` file raises
+  `ResourceUnavailableError` too.
 - **`ProcessIsolation.NATIVE_DECODERS`** also isolates zlib, bz2, lzma, zstd, lz4, brotli,
-  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's cramjam, google-crc32c and
+  inflate64 (Deflate64), compress-utils (LZO and Snappy), and Snappy's google-crc32c and
   crc32c, detection's trial decodes included. Without these packages, archivey decodes LZO and
   Snappy in Python, in your process. Reads take longer. Measured on one Linux machine, a single
   stream took about 1.05 to 1.5 times as long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times
@@ -232,8 +242,8 @@ costs only the member being read:
   [`scripts/investigations/bench_process_isolation.py`](https://github.com/archivey-dev/archivey/blob/main/scripts/investigations/bench_process_isolation.py)
   in the repository measures these costs on your machine.
 - **`ProcessIsolation.NONE`** decodes everything in your process. It's for trusted files, tests,
-  and places that can't start processes. A damaged or crafted PPMd member can crash your process,
-  and so can a crafted `.bz3` file; rapidgzip isn't used.
+  and places that can't start processes. A damaged or crafted PPMd member can crash your process
+  when pyppmd decodes it, and so can a crafted `.bz3` file; rapidgzip isn't used.
 
 AES decryption and checksums always run in your process. A child that crashes raises
 `CorruptionError`, and one killed from outside raises `ResourceUnavailableError` (SIGKILL, most
@@ -286,8 +296,9 @@ in the repository measures what each limit costs in time and memory on your mach
 
 - **`extraction_limits.max_extracted_bytes`**, default 2 GiB, caps the bytes one extraction writes.
   It costs disk space, plus 5-10 ms per MiB written, 10-20 s at the default.
-- **`extraction_limits.max_entries`**, default 262,144, caps the members one extraction writes. It
-  costs about 0.6 ms per file written, under 3 minutes at the default.
+- **`extraction_limits.max_entries`**, default 262,144, caps the files, folders and links one
+  extraction creates, the folders it makes for a file's path included. It costs about 0.6 ms per
+  file written, under 3 minutes at the default.
 - **`decoder_limits.max_ratio`**, default 800, caps how much a member, or the whole archive,
   expands. It's checked as data is written or read, and for a member whose size and compressed size
   the archive records, before any of it is written. Outputs under 5 MiB, or 256 MiB for a whole
@@ -328,7 +339,8 @@ in the repository measures what each limit costs in time and memory on your mach
 - **`decoder_limits.max_ppmd_held_input`**, default 16 MiB, caps the largest PPMd member
   that's held and handed to the decoder whole. A larger one is fed in pieces, which
   `process_isolation` keeps in a child process. It costs up to twice the limit in memory
-  while a PPMd member decodes, 32 MiB at the default.
+  while a PPMd member decodes, 32 MiB at the default. With archivey-speedups installed nothing is
+  held, so the limit isn't used.
 - **`spool_limits.max_bytes`**, default 1 GiB, caps the temporary disk space for RAR archives.
   `unrar` and `unar` need the archive as a file. Each `unrar` read of a member of an archive that
   is not solid copies that member's packed bytes into a small RAR file (mode 0600, removed when
@@ -390,10 +402,12 @@ totals from the outermost reader's config:
 - `DecoderLimits.max_nest_decoded_bytes`, if you set it: a fixed amount of decoding work for the
   whole upload, whatever its size. It counts every byte decoded, again each time it is decoded
   again, including bytes decoded only to get past a member, and it never refills. It is off by
-  default. The read that goes over it can pass it by the bytes the outer archives decode to
-  fill that read. On one thread, a nest decodes at most about twice the cap, however deep it
-  goes. A cap set on an inner reader stops that reader's reads, but the outer readers decode
-  for it up to their own cap.
+  default. On one thread, reads pass it by at most 64 KiB, however deep the nest goes. A forward
+  seek, the start of a solid RAR, or a 7z header stored compressed decodes in one go: it is refused
+  when it doesn't fit, but what the outer archives decode for it can bring the total to about twice
+  the cap. In a member whose size is not known yet, a seek reads the gap in 64 KiB steps instead, so
+  one that doesn't fit uses up the cap, as a read does. A cap set on an inner reader stops that
+  reader's reads, but the outer readers decode for it up to their own cap.
 
 Going over a total raises `ResourceLimitError`, and an extraction stops there. The parent can
 already be closed, so you can extract an upload first and open what you find afterwards. With no
@@ -410,8 +424,8 @@ For files you didn't make, `ArchiveyConfig(formats=FormatPolicy.COMMON)` opens o
 people send today (ZIP, TAR, RAR, 7z, and gzip, bzip2, xz and zstd) and refuses ZIP members in the
 methods only PKZIP 1.x and earlier wrote, so the readers and pure-Python decoders for everything
 else never run on them ([Configuration](opening.md#configuration)). It narrows which code runs,
-not how long it runs: a 7z member's BCJ2 filter and ZipCrypto still decode in Python, so a time
-bound still needs a worker you can stop.
+not how long it runs: without archivey-speedups, a 7z member's BCJ2 filter and
+ZipCrypto still decode in Python. With or without it, a time bound needs a worker you can stop.
 
 `ArchiveyConfig.UNTRUSTED` starts from that policy and adds the rest of the settings for
 uploads: `DiagnosticPolicy.STRICT`, every native decoder in a child process, lower listing,
@@ -422,18 +436,28 @@ setting does.
 If you know which formats you accept, a [`FormatPolicy`](opening.md#configuration) with an
 `only=` list refuses the rest before any reader runs on them, including formats a later archivey
 release adds and plugin formats that another library registers. An `exclude=` list refuses only
-what it names, so a format added later opens. The policy decides which reader runs, not what
-detection reads: detection still looks for every built-in format, within `detection_budget`.
+what it names, so a format added later opens. Both lists decide which reader runs, not
+what detection reads: detection still looks for every format, within `detection_budget`, and that
+can run the detection code of each plugin, registered or installed. To keep plugin code from running
+at all, add `providers={"archivey"}`, which `FormatPolicy.COMMON` already has.
+
+A [plugin package](adding-a-format.md#a-package-archivey-finds-by-itself) is found because it's
+installed, with no call in your program. Its code is trusted like any other dependency's: archivey
+can't confine it. Three settings decide whether it runs. `providers=` decides for one call.
+`ARCHIVEY_PLUGIN_AUTOLOAD=0` turns the finding off for the whole process. And archivey runs only the
+files that belong to the package, so another package can't pass for it by using the same import
+name.
 
 An optional package that's installed is used whenever a file needs it, even one installed system-wide
 that your program doesn't depend on. If you'd rather a package didn't parse your input, for
 example because of a bug reported against it, list it in the policy's
-[`exclude_libraries=`](opening.md#configuration). archivey then decodes nothing with it in calls
-made with that config. To allow only the packages you chose, and none that a later archivey release
-adds, list them in `only_libraries=` instead. It doesn't import `brotli`, `pyppmd`, `inflate64`,
-`rapidgzip`, `compress_utils`, `bz3` or `cryptography` for them; `lz4` and `zstd` are imported when
-archivey loads, but not used. The standard library's `zlib`, `bz2` and `lzma` can't be
-excluded; refuse the formats that carry them with `only=` or `exclude=` instead.
+[`exclude_libraries=`](opening.md#configuration). Calls made with that config then neither decode
+with the package nor import it, and `import archivey` alone doesn't import it either. To allow only
+the packages you chose, and none that a later archivey release adds, list them in `only_libraries=`
+instead. The package can still end up loaded in your program: by a call whose config allows it, by
+your own code, or by a plugin that imports it without declaring it. Python itself may import
+`compression.zstd`. The standard library's `zlib`, `bz2` and `lzma` can't be excluded; refuse the
+formats that carry them with `only=` or `exclude=` instead.
 
 Opening one part of a multi-volume set by path, such as `x.part1.rar` or `x.7z.001`, also reads
 the other parts in the same folder. A part found that way that is a symbolic link is refused with

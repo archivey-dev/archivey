@@ -31,9 +31,9 @@ needs no entry, because removing that ancestor removes the link.
 The index is :class:`~archivey.internal.dependency_index.DependencyIndex`, shared with
 the Debian reader's data tree, which drops the nodes a recheck leaves behind. This
 module keys paths by component as the collision map does under ``STANDARD``
-(``collision_key``): normalized to NFC, case-folded, and without a trailing dot or
-space, which Win32 trims. On a filesystem that keeps such names apart a change can then
-reach a link that did not depend on it; the recheck finds nothing, and costs one
+(``collision_key``): case and Unicode normalization folded, and without a trailing dot
+or space, which Win32 trims. On a filesystem that keeps such names apart a change can
+then reach a link that did not depend on it; the recheck finds nothing, and costs one
 resolution. The opposite mistake would miss an escape on one that folds them. That
 argument covers the index only: the map from a path to the link recorded there is keyed
 on the exact path, because there a false match forgets a link instead of rechecking one.
@@ -52,6 +52,7 @@ from typing import Any, TypeVar
 from archivey.internal.dependency_index import DependencyIndex, IndexNode
 from archivey.internal.filters import collision_key, resolve_or_raise_on_loop
 from archivey.internal.long_paths import long_path, plain
+from archivey.internal.windows_reparse import is_link
 from archivey.types import ExtractionPolicy
 
 # More symlink follows than any supported kernel allows in one resolution (Linux 40,
@@ -70,8 +71,8 @@ L = TypeVar("L")
 
 def _key(name: str) -> str:
     """One path component as the dependency index keys it: as the collision map keys
-    a name under ``STANDARD`` (``collision_key``), so NFC, case-folded, and without
-    Win32's trailing dot and space (see the module docstring)."""
+    a name under ``STANDARD`` (``collision_key``), so without its case, its
+    normalization and Win32's trailing dot and space (see the module docstring)."""
     return collision_key(name, ExtractionPolicy.STANDARD)
 
 
@@ -124,6 +125,10 @@ class LinkWatch:
         # entries on a filesystem that keeps them apart, and forgetting one when the
         # other is recorded would leave it unwatched.
         self._by_path: dict[Path, WatchedLink] = {}
+        # The same links by identity, where the filesystem has inode numbers. A new link
+        # with the number of a recorded one took it over, so that one is gone, whatever
+        # name it had: on a case-insensitive filesystem ``L`` replaces ``l``.
+        self._by_identity: dict[tuple[int, int], WatchedLink] = {}
         self._changed: dict[Path, None] = {}
         # The paths the walks of ``caller_link_reaches`` looked up when they met no
         # run link, each walk under its own key (``caller_walk_moved``).
@@ -145,21 +150,41 @@ class LinkWatch:
             st = os.lstat(long_path(path))
         except OSError:
             return
-        previous = self._by_path.pop(path, None)
-        if previous is not None:
-            self._unregister(previous)
-        link = WatchedLink(
-            path, target, dest_path, result_index, (st.st_dev, st.st_ino)
-        )
+        identity = (st.st_dev, st.st_ino)
+        self._forget_replaced(path, identity)
+        link = WatchedLink(path, target, dest_path, result_index, identity)
         self._register(link)
         self._by_path[path] = link
+        if identity[1]:
+            self._by_identity[identity] = link
         self._changed[path] = None
 
+    def note_untracked(self, dest_path: Path) -> None:
+        """Report a symlink just created at ``dest_path`` that is not to be rechecked (a
+        target kept as stored under ``TRUSTED``). A link recorded there is forgotten:
+        the new one can have its inode number, and would be taken for it and removed
+        when the old target escapes."""
+        path = self._physical(dest_path)
+        try:
+            st = os.lstat(long_path(path))
+        except OSError:
+            pass
+        else:
+            self._forget_replaced(path, (st.st_dev, st.st_ino))
+        self._changed[path] = None
+
+    def _forget_replaced(self, path: Path, identity: tuple[int, int]) -> None:
+        """Forget the links that a symlink just created at ``path`` with ``identity``
+        shows are gone: the one recorded at ``path``, and the one that had that inode
+        number."""
+        for replaced in (self._by_path.get(path), self._by_identity.get(identity)):
+            if replaced is not None:
+                self._forget(replaced)
+
     def note_change(self, dest_path: Path) -> None:
-        """Report that a symlink appeared at ``dest_path`` without being tracked (a
-        target kept as stored under ``TRUSTED``), or that the entry there was, or is
-        about to be, replaced or removed. The caller reports only symlinks and
-        directories (see the module docstring)."""
+        """Report that the entry at ``dest_path`` was, or is about to be, replaced or
+        removed. The caller reports only symlinks and directories (see the module
+        docstring)."""
         self._changed[self._physical(dest_path)] = None
 
     @property
@@ -274,9 +299,9 @@ class LinkWatch:
         """Whether the link recorded here is still the entry at its path.
 
         By identity where the filesystem has inode numbers, and by target on the FUSE
-        and network mounts that report 0 for every file. A link this run creates at
-        the same path later replaces the record in ``track``, so this only has to
-        tell a link apart from whatever else a later member put there.
+        and network mounts that report 0 for every file. A symlink this run creates
+        there later drops the record (``track``, ``note_untracked``), so this only has
+        to tell a link apart from whatever else a later member put there.
         """
         try:
             st = os.lstat(long_path(link.path))
@@ -284,8 +309,11 @@ class LinkWatch:
                 return False
             if link.identity[1]:
                 return (st.st_dev, st.st_ino) == link.identity
-            # Plain: Windows returns an absolute target with the extended prefix.
-            return plain(os.readlink(long_path(link.path))) == link.target
+            # Plain: Windows returns an absolute target with the extended prefix. As
+            # bytes: a target with surrogates can read back spelled another way
+            # (U+DCC3 U+DCA9 is the UTF-8 of one letter on disk).
+            found = plain(os.readlink(long_path(link.path)))
+            return os.fsencode(found) == os.fsencode(link.target)
         except OSError:
             return False
 
@@ -293,6 +321,8 @@ class LinkWatch:
         self._unregister(link)
         if self._by_path.get(link.path) is link:
             del self._by_path[link.path]
+        if self._by_identity.get(link.identity) is link:
+            del self._by_identity[link.identity]
 
     def _register(self, link: WatchedLink) -> None:
         visited, starts, _ = self._walk(link.path, link.target)
@@ -379,7 +409,7 @@ class LinkWatch:
             path = os.path.join(*cur)
             try:
                 st = os.lstat(long_path(path))
-                if not stat.S_ISLNK(st.st_mode):
+                if not is_link(path, st):
                     continue
                 # Only inside the destination: every symlink ``hit`` looks for is
                 # one this run created there.

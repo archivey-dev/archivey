@@ -16,17 +16,11 @@ from pathlib import Path
 import pytest
 
 from archivey import ExtractionPolicy, open_archive
-from archivey.exceptions import FilterRejectionError, NameRewrittenError
+from archivey.exceptions import FilterRejectionError
 from archivey.internal.filters import reroot_absolute, strip_absolute_root
 from archivey.internal.naming import resolve_link_target_name
 from archivey.paths import sanitize_names
-from archivey.types import AbortOn, ArchiveMember, ExtractionStatus, MemberType
-
-# abort_on= is deprecated (0.6.0); its name events, which on_problem= has no value
-# for, keep working until 0.7.0. These tests pin them until then.
-_ABORT_ON_DEPRECATED = (
-    r"ignore:extract_all\((on_error|on_blocked|abort_on)=:DeprecationWarning"
-)
+from archivey.types import ArchiveMember, ExtractionStatus, MemberType
 
 
 def _tar(path: Path, specs: list[tuple[str, str, object]]) -> Path:
@@ -201,18 +195,6 @@ def test_strict_refuses_a_hardlink_to_an_absolute_member(tmp_path: Path) -> None
         "c": ExtractionStatus.BLOCKED,
         "d": ExtractionStatus.FAILED,
     }
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_reroot_is_a_rewrite_for_abort_on_name_sanitized(tmp_path: Path) -> None:
-    src = _tar(tmp_path / "a.tar", [("file", "/etc/x", b"x")])
-    with open_archive(src) as r, pytest.raises(NameRewrittenError):
-        r.extract_all(
-            tmp_path / "out",
-            policy=ExtractionPolicy.STANDARD,
-            abort_on={AbortOn.NAME_SANITIZED},
-            on_blocked="skip",
-        )
 
 
 @pytest.mark.parametrize(
@@ -407,24 +389,6 @@ def test_drive_relative_name_is_not_rerooted_onto_a_real_member(
         "b": ExtractionStatus.EXTRACTED,
     }
     assert (dest / "b").read_bytes() == b"two"
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "keep", [lambda m: None, lambda m: m.replace(name="mine/x")], ids=["drop", "rename"]
-)
-def test_reroot_abort_ignores_a_member_the_filter_dropped_or_renamed(
-    tmp_path: Path, keep
-) -> None:
-    src = _tar(tmp_path / "a.tar", [("file", "/etc/x", b"x")])
-    with open_archive(src) as r:
-        r.extract_all(
-            tmp_path / "out",
-            policy=ExtractionPolicy.STANDARD,
-            abort_on={AbortOn.NAME_SANITIZED},
-            filter=keep,
-            on_blocked="skip",
-        )
 
 
 def test_reroot_is_recorded_in_presented_name(tmp_path: Path) -> None:

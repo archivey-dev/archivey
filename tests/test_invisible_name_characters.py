@@ -239,9 +239,11 @@ def test_a_refused_name_retried_reports_its_other_codes_once(tmp_path: Path) -> 
     policy = DiagnosticPolicy(raise_on=frozenset({"member_name_zero_width_character"}))
     seen: list[DiagnosticCode] = []
     config = ArchiveyConfig(
-        diagnostic_policy=policy, on_diagnostic=lambda d: seen.append(d.code)
+        diagnostic_policy=policy,
     )
-    with archivey.open_archive(archive, config=config) as reader:
+    with archivey.open_archive(
+        archive, config=config, on_diagnostic=lambda d: seen.append(d.code)
+    ) as reader:
         for _ in range(2):
             with pytest.raises(DiagnosticRaisedError) as excinfo:
                 reader.members()

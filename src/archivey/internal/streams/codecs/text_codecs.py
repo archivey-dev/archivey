@@ -5,8 +5,7 @@ Usenet posts and pasted archives arrive in them, so archivey peels them like one
 ``.tar.gz.uu`` lists the tar.
 
 **uuencode** (``.uu``, ``.uue``). A ``begin MODE NAME`` line, then lines that each
-start with a length character, then a line holding only a length of zero and an
-``end`` line::
+start with a length character, then a line with a length of zero and an ``end`` line::
 
     begin 644 notes.tar.gz
     M'XL(`````````^W/,0J`,`Q%T;O\T@...
@@ -45,6 +44,10 @@ uuencode), and the decoders hold at most one line or one 4-character group of in
 beyond what they return, so neither needs a memory check. A uuencode line is capped
 at :data:`_MAX_LINE` bytes: the decoder refuses a longer one, and detection does not
 look past it for a ``begin`` line.
+
+**Seeking.** A decode can start at any line of a uuencoded file, and at any group of four
+characters of a base64 one. Each decoder reports such a place about every
+:data:`_BLOCK_SIZE` decoded bytes as a block start (``restart_points``).
 """
 
 from __future__ import annotations
@@ -67,7 +70,13 @@ from archivey.internal.streams.codecs.base import (
     ProbeReadAt,
     StreamCodec,
 )
-from archivey.types import ArchiveFormat, ArchiveMember, StreamFormat
+from archivey.types import (
+    ArchiveFormat,
+    ArchiveMember,
+    BlockStart,
+    StreamFormat,
+    UuExtra,
+)
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
@@ -145,6 +154,17 @@ def _uu_line_valid(line: bytes) -> bool:
     return len(line) - 1 >= -(-n * 4 // 3) - 2
 
 
+def _uu_line_is_zero_length(line: bytes) -> bool:
+    """Whether ``line`` (no newline) is the zero-length line before ``end``, or a blank
+    one: the length character for 0, a backtick or a space, and at most one more
+    character, the checksum some old encoders add to every line. A longer line is a data
+    line whose length character is damaged."""
+    text = line.rstrip(b" ")
+    if not text:
+        return True
+    return len(text) <= 2 and text[0] in b"` " and 32 <= text[-1] <= 96
+
+
 def _uu_body_starts(data: bytes, header: _UuHeader) -> bool:
     """Whether the line after ``header`` is a valid first line of its body."""
     nl = data.find(b"\n", header.end)
@@ -166,7 +186,7 @@ def _uu_body_starts(data: bytes, header: _UuHeader) -> bool:
             return True
         nl2 = data.find(b"\n", nl + 1)
         return nl2 >= 0 and data[nl + 1 : nl2].rstrip(b"\r") == b"===="
-    if line in (b"`", b" ", b"end"):
+    if line == b"end" or (line and _uu_line_is_zero_length(line)):
         return True  # an empty file
     return _uu_line_valid(line)
 
@@ -232,6 +252,16 @@ def _decoded_has_magic(decoded: bytes) -> bool:
 
 # --- decoders --------------------------------------------------------------------------
 
+# How much a decoder decodes from one block it reports to the next: a multiple of 3, so
+# that a base64 block starts at a group.
+_BLOCK_SIZE = 192 * 1024
+_BLOCK_CHARS = _BLOCK_SIZE // 3 * 4
+
+
+def _count_chars(data: bytes, end: int) -> int:
+    """How many of the first ``end`` bytes of base64 text are not line breaks."""
+    return end - sum(data.count(c, 0, end) for c in _LINE_ENDS)
+
 
 class _Output:
     """Decoded bytes waiting for a ``max_length`` to let them out."""
@@ -256,12 +286,21 @@ class _Output:
 
 
 class UuDecompressor:
-    """One uuencoded or ``begin-base64`` file, line by line."""
+    """One uuencoded or ``begin-base64`` file, line by line.
 
-    def __init__(self) -> None:
+    ``restart`` is a line this decoder starts at: its ``state`` says whether the lines
+    are base64."""
+
+    def __init__(self, restart: BlockStart | None = None) -> None:
         self._input = bytearray()
         self._skipped = 0  # leading text passed over so far
         self._header: _UuHeader | None = None
+        # Whether the body's lines are base64; None before the ``begin`` line.
+        self._base64: bool | None = None if restart is None else bool(restart.state)
+        self._line_at = 0  # input offset of the next line
+        self._decoded = 0
+        self._report_at = _BLOCK_SIZE  # the next block is the first line from here on
+        self._starts: list[BlockStart] = []
         self._done = False
         self._ended = False  # the input ended (end_input)
         self._out = _Output()
@@ -284,17 +323,23 @@ class UuDecompressor:
                 return
             line = bytes(self._input[:nl]).rstrip(b"\r")
             del self._input[: nl + 1]
+            if self._decoded >= self._report_at:
+                self._starts.append(
+                    BlockStart(self._line_at, self._decoded, self._base64)
+                )
+                self._report_at = self._decoded + _BLOCK_SIZE
+            self._line_at += nl + 1
             self._line(line, nl + 1)
         rest = bytes(self._input)
         self._input = bytearray()
         self._after_end(rest)
 
     def _line(self, line: bytes, length: int) -> None:
-        header = self._header
-        if header is None:
+        if self._base64 is None:
             match = _header_match(line)
             if match is not None:
                 self._header = _UuHeader(match, 0)
+                self._base64 = self._header.base64
                 return
             self._skipped += length
             if self._skipped > MAX_LEADING_TEXT:
@@ -302,29 +347,37 @@ class UuDecompressor:
                     f"no uuencode 'begin' line in the first {MAX_LEADING_TEXT} bytes"
                 )
             return
-        if header.base64:
+        if self._base64:
             if line == b"====":
                 self._done = True
                 return
             try:
-                self._out.add(binascii.a2b_base64(line.strip(), strict_mode=True))
+                self._add(binascii.a2b_base64(line.strip(), strict_mode=True))
             except binascii.Error as exc:
                 raise CorruptionError(f"bad begin-base64 line: {exc}") from None
             return
         if line == b"end":
             self._done = True
             return
-        if line in (b"", b"`", b" "):
-            return  # the zero-length line before 'end'
+        if _uu_line_is_zero_length(line):
+            return
         if not _uu_line_valid(line):
             raise CorruptionError(f"bad uuencoded line {line[:64]!r}")
         # Only the groups the length character declares: some old encoders write a
         # checksum character after them, which a2b_uu would refuse.
         n = (line[0] - 32) & 63
         try:
-            self._out.add(binascii.a2b_uu(line[: 1 + 4 * -(-n // 3)]))
+            self._add(binascii.a2b_uu(line[: 1 + 4 * -(-n // 3)]))
         except binascii.Error as exc:
             raise CorruptionError(f"bad uuencoded line: {exc}") from None
+
+    def _add(self, data: bytes) -> None:
+        self._decoded += len(data)
+        self._out.add(data)
+
+    def block_starts(self) -> list[BlockStart]:
+        starts, self._starts = self._starts, []
+        return starts
 
     def _after_end(self, data: bytes) -> None:
         """Input after the end line: whitespace is the file's own line ends, anything
@@ -353,18 +406,22 @@ class UuDecompressor:
             line = bytes(self._input).rstrip(b"\r")
             self._input = bytearray()
             self._line(line, len(line))
-        if self._header is None:
+        if self._base64 is None:
             raise CorruptionError("not a uuencoded file: no 'begin' line")
         if not self._done:
-            closing = "'===='" if self._header.base64 else "'end'"
+            closing = "'===='" if self._base64 else "'end'"
             raise EOFError(f"uuencoded file ends before its {closing} line")
 
 
 class Base64Decompressor:
     """Bare base64 text: groups of four characters, line breaks skipped,
-    ending at ``=`` padding or at the end of the input."""
+    ending at ``=`` padding or at the end of the input. Started at the first character
+    of a group inside the text, it needs nothing from the text before."""
 
     def __init__(self) -> None:
+        self._read = 0  # input characters taken in, line breaks included
+        self._chars = 0  # and without them
+        self._starts: list[BlockStart] = []
         self._pending = b""  # fewer than 4 characters, no whitespace, no '='
         self._done = False
         self._ended = False
@@ -380,6 +437,7 @@ class Base64Decompressor:
 
     def _feed(self, data: bytes) -> None:
         pad = data.find(b"=")
+        self._note_blocks(data if pad < 0 else data[:pad])
         if pad < 0:
             chars = self._pending + data.translate(None, _LINE_ENDS)
             whole = len(chars) - len(chars) % 4
@@ -411,6 +469,31 @@ class Base64Decompressor:
         self._pending = b""
         self._done = True
         self._after_end(data[pos:])
+
+    def _note_blocks(self, data: bytes) -> None:
+        """Note the blocks that start in ``data``, the next input before any padding:
+        one at the first character of each ``_BLOCK_CHARS``."""
+        before = self._chars
+        self._chars = after = before + _count_chars(data, len(data))
+        # The first boundary at or past ``before``: one the last call ended on is this
+        # call's to note. Character 0 is where the decoder starts, not a block.
+        at = before - before % -_BLOCK_CHARS or _BLOCK_CHARS
+        while at < after:
+            # The shortest start of ``data`` that holds character ``at``.
+            low, high = 1, len(data)
+            while low < high:
+                middle = (low + high) // 2
+                if before + _count_chars(data, middle) > at:
+                    high = middle
+                else:
+                    low = middle + 1
+            self._starts.append(BlockStart(self._read + low - 1, at // 4 * 3))
+            at += _BLOCK_CHARS
+        self._read += len(data)
+
+    def block_starts(self) -> list[BlockStart]:
+        starts, self._starts = self._starts, []
+        return starts
 
     def _decode(self, chars: bytes) -> None:
         if not chars:
@@ -464,14 +547,15 @@ class UuCodec(StreamCodec):
     stream_format = StreamFormat.UU
     extension_aliases = (".uue",)
     codec_name = "uuencode"
+    restart_points = True
     # One file per begin/end pair: a second pair after it is trailing data, not more
     # of the output.
     concatenated = False
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        del params, config
-        return UuDecompressor()
+        del config
+        return UuDecompressor(params.restart)
 
     @override
     def header_check(self, prefix: bytes) -> bool:
@@ -504,7 +588,7 @@ class UuCodec(StreamCodec):
         if header is None:
             return
         member.raw_name = header.name
-        member.extra["uu.original_filename"] = header.name.decode(
+        member.extra[UuExtra.ORIGINAL_FILENAME] = header.name.decode(
             "utf-8", "surrogateescape"
         )
         if header.mode:
@@ -518,6 +602,7 @@ class Base64Codec(StreamCodec):
     stream_format = StreamFormat.BASE64
     extension_aliases = (".base64",)
     codec_name = "base64"
+    restart_points = True
     concatenated = False
 
     @override

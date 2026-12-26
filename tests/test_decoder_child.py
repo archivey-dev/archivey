@@ -6,6 +6,10 @@ codecs added to its ``LOADERS``, so the real frame and serve loop answer.
 
 from __future__ import annotations
 
+import bz2
+import gzip
+import io
+import lzma
 import os
 import signal
 import sys
@@ -16,15 +20,23 @@ from pathlib import Path
 
 import pytest
 
+from archivey import ArchiveyConfig, open_stream
+from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     ReadError,
     ResourceUnavailableError,
 )
-from archivey.internal.streams.codecs import decoder_child, decoder_worker
+from archivey.internal.streams.codecs import decoder_child, decoder_worker, deps
 from archivey.internal.streams.codecs.decoder_child import POOL, DecoderChild
-from archivey.internal.streams.codecs.isolated import ISOLATED
+from archivey.internal.streams.codecs.isolated import (
+    ISOLATED,
+    ChildDecompressor,
+    Natives,
+    natives_for_trials,
+)
+from tests.conftest import requires
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the stand-in workers signal themselves"
@@ -341,6 +353,167 @@ def test_a_child_is_ended_after_its_decoder_quota(
         child.call("decompress", zlib.compress(b"a"))
         child.close()
     assert pids[0] == pids[1] != pids[2] == pids[3]
+
+
+def test_one_streams_decoders_count_as_one_toward_the_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream cut into many units keeps its child, another stream's decoder in
+    between included; each further stream counts."""
+    monkeypatch.setattr(decoder_child, "MAX_DECODERS_PER_CHILD", 2)
+
+    def pid(stream: object | None) -> int:
+        child = DecoderChild("zlib", stream=stream)
+        process = child._lease.process
+        assert process is not None
+        child.call("decompress", zlib.compress(b"a"))
+        child.close()
+        return process.proc.pid
+
+    one, other = object(), object()
+    first = pid(one)
+    assert {pid(one) for _ in range(5)} == {first}
+    assert pid(other) == first  # the second stream, which uses the quota up
+    assert pid(other) != first
+
+
+_NOT_LZMA2 = {"filters": [{"id": lzma.FILTER_LZMA2, "dict_size": 4096}]}
+
+
+def _fail_a_trial(natives: Natives) -> int:
+    """A trial decode that fails, and the process that gave the verdict."""
+    decoder = natives.lzma_decompressor(lzma.FORMAT_RAW, **_NOT_LZMA2)
+    assert isinstance(decoder, ChildDecompressor)
+    with pytest.raises(lzma.LZMAError):
+        decoder.decompress(b"\xff" * 8)
+    process = decoder._child._lease.process
+    assert process is not None
+    decoder.close()
+    return process.proc.pid
+
+
+def test_failed_trials_of_one_search_share_one_child() -> None:
+    """The library's error is a trial's expected answer, so it does not cost the
+    child."""
+    natives = natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+    pids = {_fail_a_trial(natives) for _ in range(decoder_child.MAX_DECODERS_PER_CHILD)}
+    assert len(pids) == 1
+    assert POOL.idle_count() == 1
+
+
+def test_a_child_whose_trial_failed_serves_no_other_stream() -> None:
+    """Neither while the search goes on, when another thread can take an idle child,
+    nor after it."""
+    natives = natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+    pid = _fail_a_trial(natives)
+    for stream in (None, object()):
+        child = DecoderChild("zlib", stream=stream)
+        assert child._lease.process is not None
+        assert child._lease.process.proc.pid != pid
+        child.close()
+    assert _fail_a_trial(natives) == pid
+    natives.end_trials()
+    assert all(not process.bound for process in POOL._idle)
+    assert POOL.idle_count() == 1
+
+
+def test_searches_open_at_once_keep_a_child_each() -> None:
+    """Such a child waits for its own search only, so it takes no place from the idle
+    children any stream may use, nor they from it."""
+    other = DecoderChild("zlib")
+    searches = [
+        natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+        for _ in range(decoder_child.MAX_IDLE + 1)
+    ]
+    pids = [{_fail_a_trial(natives) for natives in searches} for _ in range(3)]
+    assert len(pids[0]) == len(searches)
+    assert pids[0] == pids[1] == pids[2]
+    assert other._lease.process is not None
+    pid = other._lease.process.proc.pid
+    other.close()
+    assert pid in {process.proc.pid for process in POOL._idle}
+    for natives in searches:
+        natives.end_trials()
+    assert [process.proc.pid for process in POOL._idle] == [pid]
+
+
+def test_a_search_keeps_one_child() -> None:
+    """Also when it had two decoders at once."""
+    natives = natives_for_trials(ProcessIsolation.NATIVE_DECODERS)
+    decoders = [
+        natives.lzma_decompressor(lzma.FORMAT_RAW, **_NOT_LZMA2) for _ in range(2)
+    ]
+    for decoder in decoders:
+        with pytest.raises(lzma.LZMAError):
+            decoder.decompress(b"\xff" * 8)
+    for decoder in decoders:
+        assert isinstance(decoder, ChildDecompressor)
+        decoder.close()
+    assert POOL.idle_count() == 1
+
+
+def test_a_trial_in_a_child_others_used_is_judged_by_a_fresh_one() -> None:
+    """A child that served another stream may carry damage from it, so the first
+    failure there is run again in a fresh child, which the search then keeps. Another
+    search does the same with that child."""
+    _zlib_round_trip(b"another stream")
+    (used,) = POOL._idle
+    searches = [natives_for_trials(ProcessIsolation.NATIVE_DECODERS) for _ in range(2)]
+    first, second = ({_fail_a_trial(natives) for _ in range(5)} for natives in searches)
+    assert len(first) == len(second) == 1
+    assert len({used.proc.pid} | first | second) == 3
+
+
+def test_streams_read_in_turn_take_their_own_child_back() -> None:
+    one, other = object(), object()
+    a = DecoderChild("zlib", stream=one)
+    b = DecoderChild("zlib", stream=other)
+    first, second = a._lease.process, b._lease.process
+    a.close()
+    b.close()
+    for _ in range(3):
+        a = DecoderChild("zlib", stream=one)
+        assert a._lease.process is first
+        a.close()
+        b = DecoderChild("zlib", stream=other)
+        assert b._lease.process is second
+        b.close()
+    assert first is not None and first.served == 1
+
+
+@pytest.mark.parametrize(
+    "fmt", ["gz", "bz2", "xz", "zst", pytest.param("lz4", marks=requires("lz4"))]
+)
+def test_a_file_of_many_units_starts_one_child(
+    fmt: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if fmt == "gz":
+        unit = gzip.compress(b"x")
+    elif fmt == "bz2":
+        unit = bz2.compress(b"x")
+    elif fmt == "xz":
+        unit = lzma.compress(b"x")
+    elif fmt == "zst":
+        zstd = deps.zstd.load()
+        if zstd is None:
+            pytest.skip("needs zstd")
+        unit = zstd.compress(b"x")
+    else:
+        unit = pytest.importorskip("lz4.frame").compress(b"x")
+    monkeypatch.setattr(decoder_child, "MAX_DECODERS_PER_CHILD", 4)
+    started = []
+    start = decoder_child._Process.__init__
+
+    def counted(self: decoder_child._Process) -> None:
+        started.append(self)
+        start(self)
+
+    monkeypatch.setattr(decoder_child._Process, "__init__", counted)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with open_stream(io.BytesIO(unit * 40), config=config) as stream:
+        assert stream.read() == b"x" * 40
+    # Detection's probe may use up one child's quota; the read itself needs one.
+    assert len(started) <= 2
 
 
 def test_a_long_decoder_moves_to_a_fresh_child(

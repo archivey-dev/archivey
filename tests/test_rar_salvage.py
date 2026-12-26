@@ -1,5 +1,5 @@
 """RAR in salvage mode (``ArchiveyConfig(salvage=...)``,
-``openspec/changes/salvage-rar-search``).
+``openspec/changes/archive/2026-12-22-salvage-rar-search``).
 
 Where the default walk stops on damage, the walk searches forward for the next
 header that passes its CRC: a RAR5 header by its CRC-32, a RAR 1.5-4 header by its
@@ -36,6 +36,7 @@ from archivey import (
 from archivey.config import (
     ListingLimits,
     RarDecompressor,
+    RarOptions,
     SalvageLimits,
     SpoolLimits,
 )
@@ -63,6 +64,7 @@ from archivey.internal.backends.rar.search import (
     crc32_from_prefixes,
     is_rar5_qo_copy,
 )
+from archivey.types import ContainerFormat
 from tests.conftest import (
     requires,
     requires_binary,
@@ -536,7 +538,7 @@ def _recovered(key: str, tmp: str) -> tuple[int, int]:
 
 # Members read back byte-exact over the 15 damaged copies (design §1, "search ∪
 # default"): pinned, so a change in what the search finds shows here.
-_RECOVERED = {"rar5": (2607, 3356), "solid": (10442, 14484), "rar29": (2217, 3342)}
+_RECOVERED = {"rar5": (2607, 3356), "solid": (10442, 14484), "rar29": (2445, 3342)}
 
 
 @pytest.mark.parametrize("key", list(_RECOVERED))
@@ -761,7 +763,9 @@ def test_a_found_solid_stream_that_starts_after_the_damage_reads(
 @requires_binary("unar")
 def test_unar_refuses_a_found_member_that_needs_a_program(tmp_path: Path) -> None:
     path = _solid_groups(tmp_path, 100, 110)
-    config = ArchiveyConfig(rar_decompressor=RarDecompressor.UNAR)
+    config = ArchiveyConfig(
+        format_options=[RarOptions(decompressor=RarDecompressor.UNAR)]
+    )
     with open_archive(path, config=with_salvage(config)) as reader:
         found = [m for m in reader.members_report().members if m.name == "c.txt"]
         with pytest.raises(UnsupportedFeatureError, match="salvage mode found"):
@@ -950,6 +954,7 @@ def test_encrypted_headers_record_salvage_unavailable(name: str) -> None:
     assert "encrypted" in record.message
 
 
+@requires("cryptography")
 @requires_binary("rar")
 def test_a_set_salvaged_in_its_plain_volume_says_so_for_its_encrypted_one(
     tmp_path: Path,
@@ -1057,10 +1062,6 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
         register_format,
     )
     from archivey.internal.format_adapter import registration_scope
-    from archivey.types import PluginContainer
-
-    class Box(PluginContainer):
-        RARBOX = "rarbox"
 
     class BoxReader(SequentialReader):
         def __init__(self, context: ReaderContext) -> None:
@@ -1071,7 +1072,7 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
             yield from self._context.open_nested(stream, ArchiveFormat.RAR)
 
     class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(Box.RARBOX, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
         magic = (Magic(0, b"RARBOX"),)
 
         def open_sequential(self, context: ReaderContext) -> BoxReader:
@@ -1079,10 +1080,13 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
 
     data = b"RARBOX" + (_RAR / "basic_nonsolid__.rar").read_bytes()
     seen: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=seen.append)
     with registration_scope():
         register_format(BoxHandler)
-        with open_archive(io.BytesIO(data), config=with_salvage(config)) as reader:
+        with open_archive(
+            io.BytesIO(data),
+            config=with_salvage(ArchiveyConfig()),
+            on_diagnostic=seen.append,
+        ) as reader:
             members = reader.members()
             [member] = [m for m in members if m.name == "file1.txt"]
             assert reader.read(member)
@@ -1477,6 +1481,25 @@ def test_a_lost_boundary_on_a_directory_still_refuses() -> None:
         c.found = RarFound("header_search", 0, confirmed=True, searched=True)  # type: ignore[union-attr]
         c.is_directory = True  # type: ignore[union-attr]
         d.found = RarFound("header_search", 0, confirmed=True, searched=False)  # type: ignore[union-attr]
+        error = reader._lost_chain_error(members[3], d)  # type: ignore[attr-defined]
+        assert error is not None and "the lost bytes" in str(error)
+
+
+def test_a_lost_boundary_on_a_stored_member_still_refuses() -> None:
+    """As for a directory: a stored member with a clear solid flag does not restart
+    the decoder. Its own data is copied, so the lost bytes do not matter to it."""
+    from archivey.internal.backends.rar.headers import RarFound
+
+    with open_archive(_RAR / "solid_groups__.rar", config=SALVAGE) as reader:
+        members = reader.members_report().members
+        raws = [m._raw for m in members]
+        c, d = raws[2], raws[3]
+        c.after_lost = "the lost bytes"  # type: ignore[union-attr]
+        c.found = RarFound("header_search", 0, confirmed=True, searched=True)  # type: ignore[union-attr]
+        c.compress_type = 0x30  # type: ignore[union-attr]
+        assert c.is_stored  # type: ignore[union-attr]
+        d.found = RarFound("header_search", 0, confirmed=True, searched=False)  # type: ignore[union-attr]
+        assert reader._lost_chain_error(members[2], c) is None  # type: ignore[attr-defined]
         error = reader._lost_chain_error(members[3], d)  # type: ignore[attr-defined]
         assert error is not None and "the lost bytes" in str(error)
 
@@ -1989,7 +2012,7 @@ def _pass_outcomes(reader: object, access: str, dest: Path) -> list[object]:
         return out
     try:
         reader.extract_all(  # type: ignore[attr-defined]
-            dest, on_error="continue", overwrite="rename"
+            dest, on_problem="continue", overwrite="rename"
         )
     except ArchiveyError:
         pass  # the listing's own error ends the call
@@ -2183,7 +2206,7 @@ def test_the_walk_refuses_a_header_size_vint_longer_than_3_bytes(
 ) -> None:
     """The RAR5 note: the header size "must not be longer than 3 bytes in current
     implementation, resulting in 2 MB maximum header size". The default walk
-    refuses a longer one, and the finder finds none, so no member is listed by
+    stops at a longer one, and the finder finds none, so no member is listed by
     one and not the other."""
     body = bytes([2, 0, 0, 0, 0, 0, 0, 1]) + b"x"
     data = (
@@ -2200,13 +2223,11 @@ def test_the_walk_refuses_a_header_size_vint_longer_than_3_bytes(
         assert listing.names == salvage.names == ["a", "x"]
         assert listing.error is salvage.error is None
         return
-    # An invalid declared size raises at open by default, as a header too large
-    # does; salvage lists what comes before it, then raises the same error.
-    assert listing.names == []
-    assert type(listing.error) is CorruptionError
-    assert "header size" in str(listing.error)
-    assert salvage.names == ["a"]
-    assert type(salvage.error) is CorruptionError
+    # A size that cannot be one is a damaged header: both list what comes before it.
+    for listed in (listing, salvage):
+        assert listed.names == ["a"]
+        assert type(listed.error) is CorruptionError
+        assert "header size" in str(listed.error)
 
 
 def _rar5_vint(value: int) -> bytes:
@@ -2245,7 +2266,8 @@ def test_a_found_rar5_header_that_fails_after_its_crc_is_damage(
     """Past damage, a header the search found and whose CRC-32 passed can still
     fail when the walk acts on it. That is more damage, not the end of the open:
     it is not listed, the search goes on, and the pass ends in the default's
-    error."""
+    error. A member whose encryption record alone is cut short is listed, as in the
+    default."""
     data = (
         _RAR5_SIGNATURE
         + _RAR5_MAIN
@@ -2258,7 +2280,8 @@ def test_a_found_rar5_header_that_fails_after_its_crc_is_damage(
     listing = _list(_write(tmp_path, data), salvage=True)
     assert listing.names[0] == "a"
     assert listing.names[-1] == "e"
-    assert "h" not in listing.names and "x" not in listing.names
+    assert "h" not in listing.names
+    assert ("x" in listing.names) == (shape == "encryption_record_cut")
     assert type(listing.error) is CorruptionError
     assert "CRC mismatch at offset 30" in str(listing.error)
 

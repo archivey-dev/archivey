@@ -5,7 +5,7 @@ The review loop's findings, measured over 38 pull requests (2026-09-23/24), are 
 by three shapes that a script can find faster than a reviewer:
 
 - a symbol or an exception type changed in `src/` and is still described the old way in a
-  spec or a handbook page (``sweep``; the CHANGELOG is left out, since the release does
+  handbook page or a user doc (``sweep``; the CHANGELOG is left out, since the release does
   its final pass);
 - an added Markdown prose line over 100 columns (``width``, the same rule CI runs in
   ``scripts/checks/check_line_width.py``; Python lines are ruff's E501);
@@ -54,7 +54,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Where a claim about `src/` behaviour is written down, apart from `src/` itself.
 DOC_ROOTS = (
-    "openspec/specs",
     "openspec/changes",
     "docs",
     "dev-docs",
@@ -64,6 +63,8 @@ DOC_ROOTS = (
     "VISION.md",
     ".claude/skills",
 )
+# The handbook pages and the user docs: what archivey promises.
+CONTRACT_ROOTS = ("docs/", "dev-docs/formats/", "dev-docs/topics/")
 DOC_SUFFIXES = {".md", ".yml", ".yaml"}
 # An archived change records what was true when it landed; it is not stale when code moves.
 DOC_EXCLUDE = ("openspec/changes/archive/", "dev-docs/history/")
@@ -219,7 +220,8 @@ def doc_files() -> list[Path]:
             paths.extend(
                 q for q in p.rglob("*") if q.suffix in DOC_SUFFIXES and q.is_file()
             )
-    # The contract first: a stale spec or published doc matters more than a stale plan.
+    # The contract first: a stale handbook page or published doc matters more than a
+    # stale plan.
     return [
         p
         for p in sorted(paths, key=lambda q: (not _authoritative(q), q))
@@ -228,7 +230,7 @@ def doc_files() -> list[Path]:
 
 
 def _authoritative(p: Path) -> bool:
-    return p.relative_to(ROOT).as_posix().startswith(("openspec/specs/", "docs/"))
+    return p.relative_to(ROOT).as_posix().startswith(CONTRACT_ROOTS)
 
 
 def sweep(moved: list[Moved], docs: list[Path]) -> list[str]:
@@ -321,7 +323,7 @@ SCRIPT_TESTS = "scripts/tests/"
 # - Neither are the user docs (`docs/`, the README, the CHANGELOG, SECURITY.md): Opus
 #   reviews them (design-rules.md DR-22b), and only the standard and deep tiers get the
 #   Opus round (`review_loop_gate.OPUS_PASS_TIERS`).
-# `openspec/` is not light either, because a spec is a contract.
+# `openspec/` is not light either, because a change is the plan that code follows.
 LIGHT_PREFIXES = (
     "dev-docs/",
     "tests/",
@@ -465,9 +467,12 @@ PROCESS_FILES = (
 # the merge gate's own files, the prose that states this rule and new architecture
 # decisions included, is an agent's to merge (maintainer, 2026-12-16: "let's change it
 # so you can merge everything unless it's something I actually care about"; before that
-# the gate stayed with them, 2026-10-29). The reviewer adds what a script cannot see,
-# such as a user-visible behaviour change, in its maintainer decisions block. The tier
-# and the merge line always come from the base branch's copy of this script
+# the gate stayed with them, 2026-10-29). A public name or a config default that the
+# maintainer already approved is an agent's merge too (maintainer, 2026-12-22). This
+# script cannot see an approval, so it still names the decision, and the merging agent
+# checks for one (address-review-findings §7). The reviewer adds what a script cannot
+# see, such as a user-visible behaviour change, in its maintainer decisions block. The
+# tier and the merge line always come from the base branch's copy of this script
 # (risk-label.yml, address-review-findings §7), so a pull request cannot take itself off
 # the list.
 MAINTAINER_FILES = {

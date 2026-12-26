@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Container
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
 from archivey.internal import kernels
+from archivey.internal.excluded_libraries import LibrariesOff
+from archivey.internal.overrides import override
 from archivey.types import OptionalLibrary
 
-_OFF = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+
+@dataclass(frozen=True)
+class _SpeedupsOffToo(Container[str]):
+    """The packages ``excluded`` turns off, and archivey-speedups."""
+
+    excluded: LibrariesOff
+
+    @override
+    def __contains__(self, module: object) -> bool:
+        if not isinstance(module, str):
+            return False
+        return module == OptionalLibrary.ARCHIVEY_SPEEDUPS or module in self.excluded
 
 
 def use_python_twin(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
@@ -17,19 +32,24 @@ def use_python_twin(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     turned off for every call: in the switch ``kernels.<name>`` that core's call sites
     ask, and in the lookup a plugin's ``speedup(name)`` asks
     (``kernels.decoding_kernels``, through ``kernels.for_plugin``)."""
-    real = getattr(kernels, name)
 
-    def twin(excluded: frozenset[OptionalLibrary], *args: Any, **kwargs: Any) -> Any:
-        return real(excluded | _OFF, *args, **kwargs)
+    # ``lzx`` has no switch: only the CAB reader, a plugin's, asks for it.
+    if (real := getattr(kernels, name, None)) is not None:
 
-    monkeypatch.setattr(kernels, name, twin)
+        def twin(excluded: LibrariesOff, *args: Any, **kwargs: Any) -> Any:
+            return real(_SpeedupsOffToo(excluded), *args, **kwargs)
+
+        monkeypatch.setattr(kernels, name, twin)
     lookup = kernels.decoding_kernels
 
     def no_package(
-        kernel: str, excluded: frozenset[OptionalLibrary], *args: Any, **kwargs: Any
+        kernel: str, excluded: LibrariesOff, *args: Any, **kwargs: Any
     ) -> Any:
         return lookup(
-            kernel, excluded | _OFF if kernel == name else excluded, *args, **kwargs
+            kernel,
+            _SpeedupsOffToo(excluded) if kernel == name else excluded,
+            *args,
+            **kwargs,
         )
 
     monkeypatch.setattr(kernels, "decoding_kernels", no_package)

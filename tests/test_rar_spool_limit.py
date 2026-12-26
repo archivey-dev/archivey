@@ -659,7 +659,7 @@ def _prefixed_copy(tmp_path: Path) -> Path:
     return prefixed
 
 
-_UNAR = {"rar_decompressor": "unar"}
+_UNAR = {"format_options": [RarOptions(decompressor="unar")]}
 
 
 @requires_binary("unar")
@@ -708,7 +708,7 @@ def test_refusal_is_remembered_so_a_retry_writes_nothing(
 
     With no size to check up front, each refused attempt writes up to the limit before
     it trips. A caller that catches the error and reads again, or ``extract_all`` with
-    ``OnError.CONTINUE`` moving to the next member, must not start the copy over.
+    ``OnProblem.CONTINUE`` moving to the next member, must not start the copy over.
     """
     blob = _SOLID.read_bytes()
     with open_archive(_UnsizedStream(blob), config=_config(len(blob) // 2)) as archive:

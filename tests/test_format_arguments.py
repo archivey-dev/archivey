@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -47,7 +48,9 @@ from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
 )
+from archivey.internal.open_names import _MovedConstant, core_names
 from archivey.types import _FORMAT_NAMES, ContainerFormat, FormatSupport
+from tests import moved_formats
 
 CONTENT = b"the quick brown fox jumps over the lazy dog\n"
 
@@ -296,6 +299,35 @@ def test_every_format_is_reachable_by_its_name_and_its_extension() -> None:
             )
 
 
+def test_a_moved_constants_name_is_still_a_spelling() -> None:
+    """A string that named a constant whose format left core works for as long as the
+    constant does, with its warning at the caller's line."""
+    archive = [
+        (name, attribute.value)
+        for name, attribute in vars(ArchiveFormat).items()
+        if isinstance(attribute, _MovedConstant)
+    ]
+    assert ("BROTLI", moved_formats.BROTLI) in archive
+    for name, fmt in archive:
+        with warnings.catch_warnings():
+            # Many names are also the package's own spelling ("CAB"): no warning.
+            warnings.simplefilter("ignore", DeprecationWarning)
+            assert coerce_archive_format(name, call="t()") == fmt, name
+    with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI") as caught:
+        format_availability("brotli")
+    assert [w.filename for w in caught] == [__file__]
+    with pytest.warns(DeprecationWarning, match=r"StreamFormat\.UNIX_COMPRESS"):
+        found = coerce_stream_or_archive_format("unix-compress", call="t()")
+    assert found == StreamFormat("Z")
+
+
+@pytest.mark.parametrize("spelling", ["tar.lz4", "TAR_LZ4"])
+def test_tar_lz4_keeps_its_spellings(spelling: str) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert coerce_archive_format(spelling, call="t()") == moved_formats.TAR_LZ4
+
+
 def test_open_archive_accepts_the_format_spelled_as_a_string(zip_path: Path) -> None:
     with open_archive(zip_path, format="zip") as reader:
         assert reader.format is ArchiveFormat.ZIP
@@ -355,7 +387,7 @@ def test_an_unknown_spelling_names_the_ones_that_work(  # type: ignore[no-untype
 
 @pytest.mark.parametrize(
     "container",
-    list(ContainerFormat),
+    core_names(ContainerFormat),
     ids=lambda c: c.name,
 )
 def test_a_container_format_object_is_refused_rather_than_completed(

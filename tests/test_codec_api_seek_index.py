@@ -17,13 +17,12 @@ import pytest
 
 from archivey import (
     ArchiveyConfig,
-    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
     open_stream,
 )
-from archivey.exceptions import DiagnosticRaisedError
+from archivey.exceptions import DiagnosticRaisedError, PluginError
 from archivey.formats import BlockStart, CodecCall, register_codec
 from archivey.internal.codec_adapter import handler_seek_points
 from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -155,6 +154,28 @@ def test_a_damaged_index_gives_no_points(
     assert all(call.restart is None for call in _reads())
 
 
+def test_an_error_of_the_source_is_not_a_damaged_index(indexed: None) -> None:
+    """The source raises, once, a type that the handler maps for its own headers."""
+
+    class FailsOnce(io.BytesIO):
+        error: KeyError | None = None
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            error, self.error = self.error, None
+            if error is not None:
+                raise error
+            return super().read(size)
+
+    source = FailsOnce(blk_compress(*_BLOCKS))
+    with open_stream(source, seekable=True) as stream:
+        source.error = error = KeyError("the source")
+        with pytest.raises(KeyError) as info:
+            stream.seek(_OUT[5])
+            stream.read()
+        assert info.value is error
+        assert DiagnosticCode.SEEK_INDEX_DEGRADED not in stream.diagnostics.counts
+
+
 def test_an_unmapped_error_from_the_index_propagates(indexed: None) -> None:
     _IndexedHandler.index = LookupError("a bug in the hook")
     with (
@@ -189,7 +210,7 @@ def test_an_unmapped_error_from_the_index_propagates(indexed: None) -> None:
 def test_a_bad_index_is_a_usage_error(indexed: None, index: object, match: str) -> None:
     _IndexedHandler.index = index
     with (
-        pytest.raises(ArchiveyUsageError, match=match),
+        pytest.raises(PluginError, match=match),
         open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
     ):
         stream.seek(_OUT[5])
@@ -210,7 +231,7 @@ def test_a_none_from_the_index_is_a_usage_error(
     """``None`` is not how a hook says its index is damaged: that is an error."""
     monkeypatch.setattr(_IndexedHandler, "seek_index", hook)
     with (
-        pytest.raises(ArchiveyUsageError, match=match),
+        pytest.raises(PluginError, match=match),
         open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
     ):
         stream.seek(_OUT[5])
@@ -422,3 +443,32 @@ def test_the_walk_keeps_block_states_within_their_cap(
     (report,) = collector.snapshot().retained
     assert report.code == DiagnosticCode.SEEK_TABLE_THINNED
     assert "bytes of block states" in report.message
+
+
+def test_a_seek_in_place_after_a_disagreement_decodes_again() -> None:
+    """The disagreement is kept like a decoder's own error: a read after it raises it
+    again, and a seek, also to the position, restarts the decoder."""
+    blocks = [bytes((i * 7 + j) % 251 for j in range(200)) for i in range(1500)]
+    data = b"".join(blocks)
+    raw = blk_compress(*blocks)
+    lying = list(_walk(io.BytesIO(raw)))
+    block = lying[600]
+    lying[600] = BlockStart(block.input_offset, block.output_offset, 99)
+    with registration_scope():
+        register_codec(_IndexedHandler)
+        _IndexedHandler.index = _index(lying, len(data))
+        with open_stream(io.BytesIO(raw), seekable=True) as stream:
+            at = stream.seek(1000)
+            with pytest.raises(CorruptionError, match="do not agree"):
+                while chunk := stream.read(5000):
+                    assert chunk == data[at : at + len(chunk)]
+                    at += len(chunk)
+            with pytest.raises(CorruptionError, match="do not agree"):
+                stream.read(3000)
+            assert stream.tell() == at
+            assert stream.seek(at) == at
+            # The seek point before the block that disagrees gives the bytes up to it.
+            with pytest.raises(CorruptionError, match="do not agree"):
+                while chunk := stream.read(3000):
+                    assert chunk == data[at : at + len(chunk)]
+                    at += len(chunk)

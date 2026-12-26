@@ -14,11 +14,12 @@ A kernel is used when all of these hold:
   one may differ from this archivey's Python twin, so it is skipped, logged once at
   DEBUG);
 - under ``ProcessIsolation.NATIVE_DECODERS``, which promises that no native decoder
-  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, ZIP
-  legacy, ADC, LZFSE, LZVN) runs in the decoder child
+  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, PPMd,
+  Brotli, ZIP legacy, ADC, LZFSE, LZVN, Snappy) runs in the decoder child
   (:mod:`archivey.internal.kernels.child`), and the Python twin decodes when no child
-  can run it. BCJ2 is not run there yet, so its Python twin decodes it. CRC-16/ARC and
-  ZipCrypto run in this process under every setting, as checksums and AES do.
+  can run it. BCJ2 is not run there yet, so its Python twin decodes it. CRC-16/ARC,
+  CRC-32C and ZipCrypto run in this process under every setting, as checksums and AES
+  do.
 
 A missed check in a kernel panics, and PyO3 raises ``pyo3_runtime.PanicException``, a
 ``BaseException`` that passes ``except Exception``. :func:`panic_to_corruption` turns it
@@ -37,25 +38,34 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import logs
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import child
 from archivey.internal.kernels.child import ChildCodecs, ChildPanic
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.kept_errors import unraised
 from archivey.types import OptionalLibrary
 
+# A format listing looks for the lzo1x, snappy, ppmd and brotli modules without reading
+# their revisions (``codecs/speedups.py``). snappy also stands for crc32c, which has no
+# module of its own:
+# test_faster_with.py::test_the_kernels_a_listing_looks_for_need_revision_1.
 MIN_REVISIONS: dict[str, int] = {
     "adc": 1,
     "arm64": 1,
     "bcj2": 1,
+    "brotli": 1,
     "crc16_arc": 1,
+    "crc32c": 1,
     "lzfse": 1,
     "lzh": 2,
-    "zip_legacy": 1,
+    "zip_legacy": 2,
     "lzo1x": 1,
     "lzvn": 1,
     "lzw": 1,
     "lzx": 2,
+    "ppmd": 1,
     "riscv": 1,
+    "snappy": 1,
     "zipcrypto": 1,
 }
 """The oldest revision of each kernel this archivey uses: the one whose output and
@@ -70,7 +80,7 @@ Kernels = ModuleType | ChildCodecs
 child."""
 
 
-def kernels(name: str, excluded: frozenset[OptionalLibrary]) -> ModuleType | None:
+def kernels(name: str, excluded: LibrariesOff) -> ModuleType | None:
     """The ``archivey_speedups`` module when its ``name`` kernel is to be used in this
     process for a call whose policy turns off ``excluded``, else ``None``."""
     if OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded:
@@ -82,7 +92,7 @@ def kernels(name: str, excluded: frozenset[OptionalLibrary]) -> ModuleType | Non
 
 
 def decoding_kernels(
-    name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+    name: str, excluded: LibrariesOff, *, isolated: bool
 ) -> Kernels | None:
     """:func:`kernels` for a decoding kernel. ``isolated``: the call's
     ``process_isolation`` is ``NATIVE_DECODERS``, and the module's stand-in that runs

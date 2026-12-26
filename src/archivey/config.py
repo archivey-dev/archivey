@@ -19,7 +19,6 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
-import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
@@ -42,7 +41,6 @@ from archivey.internal.arg_checks import (
     check_limit,
     check_limit_fields,
 )
-from archivey.internal.config_copy import CallbackFromCall, copying_config
 from archivey.internal.enum_args import coerce_enum
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember, OptionalLibrary
@@ -111,12 +109,11 @@ class AcceleratorMode(Enum):
 
 
 # The string spellings of ``AcceleratorMode``, which ``ArchiveyConfig`` takes for
-# ``use_rapidgzip`` (and the deprecated ``use_indexed_bzip2``), so a type checker flags
-# a bad one at the call. Deliberately narrower than what ``internal.enum_args``
-# accepts: coercion also takes the member *name* and ignores case, and a literal can
-# express neither. Keep it beside the enum: ``tests/test_enum_arguments.py`` fails if
-# the two drift. The same holds for ``ProcessIsolationStr`` and ``RarDecompressorStr``
-# below.
+# ``use_rapidgzip``, so a type checker flags a bad one at the call. Deliberately
+# narrower than what ``internal.enum_args`` accepts: coercion also takes the member
+# *name* and ignores case, and a literal can express neither. Keep it
+# beside the enum: ``tests/test_enum_arguments.py`` fails if the two drift. The same
+# holds for ``ProcessIsolationStr`` and ``RarDecompressorStr`` below.
 AcceleratorModeStr = Literal["auto", "on", "off"]
 
 
@@ -135,17 +132,19 @@ class ProcessIsolation(Enum):
     KNOWN_CRASHES = "known_crashes"
     """The default: only the decoders seen to crash on some input run in a child
     process: rapidgzip (``use_rapidgzip``), pyppmd (every PPMd
-    member) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
+    member, unless archivey-speedups is installed and decodes it, in the caller's
+    process) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
     in its 2023 releases). Every other decoder runs in the caller's process. Processes
     are reused for later decoders. Measured on one Linux machine
-    (``scripts/investigations/bench_process_isolation.py``), each PPMd decoder costs
+    (``scripts/investigations/bench_process_isolation.py``), each pyppmd decoder costs
     about 1.4 to 2 ms more than in-process: a non-solid 7z of 1024 PPMd members of 4 KiB
     took about twice as long. A ZIP member or a non-solid 7z member has a decoder of its
     own. A solid PPMd folder is one decoder for all its members: it pays that once, and
     about 0.1 to 0.35 ms for each 4 KiB member read from it; the decoded bytes cross
     between processes on top of that, at the copying cost ``NATIVE_DECODERS`` gives for
-    single streams. Where no child process can be started, a PPMd member or a ``.bz3``
-    file raises :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
+    single streams. Where no child process can be started, a PPMd member pyppmd would
+    decode or a ``.bz3`` file raises
+    :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
@@ -237,7 +236,7 @@ class RarDecompressor(Enum):
     ``check_programs=False`` to avoid that."""
 
 
-# The string spellings of ``RarDecompressor``, for ``rar_decompressor``.
+# The string spellings of ``RarDecompressor``, for ``RarOptions(decompressor=)``.
 RarDecompressorStr = Literal["unrar", "unar", "auto", "none"]
 
 
@@ -352,6 +351,7 @@ class ExtractionLimits:
     max_entries: int | None = 262_144
     """Most entries one extraction may create: files, directories and links.
 
+    A directory that no member names, created for a member under it, counts too.
     Crossing it stops the whole extraction, even under ``on_problem="continue"``.
 
     It also bounds, separately, how many times one extraction rechecks a symlink
@@ -379,7 +379,7 @@ class ListingLimits:
     """Caps on the member listing a reader builds and keeps.
 
     Applied from the reader's open :attr:`ArchiveyConfig.listing_limits` for its lifetime.
-    ``None`` on a field disables that guard. :attr:`UNLIMITED` disables both.
+    ``None`` on a field disables that guard. :attr:`UNLIMITED` disables all three.
     Every call that lists members enforces them, in both access modes: ``members()``,
     ``members_report()``, ``stream_members()``, ``for member in reader`` and
     ``extract_all``. Each raises :class:`~archivey.exceptions.ResourceLimitError` at
@@ -503,7 +503,8 @@ class ListingLimits:
     keeps its listing, so listing again decodes nothing. The bytes a caller reads from
     a member do not count, only those the reader decodes on its own: the header read
     at open, the data a walk passes over to reach the next header, the link targets it
-    reads. A 7z header stored compressed counts too, at open.
+    reads. A 7z header stored compressed counts too, at open, and so does what a format
+    plugin's reader says it decoded there.
 
     :attr:`DecoderLimits.max_ratio` already holds a listing's decode to a multiple of
     the archive's size; this is the absolute cap, for a large archive that compresses
@@ -540,10 +541,12 @@ class DecoderLimits:
     block, ``.lzma`` and each lzip member — the window each zstd frame declares,
     on ``.zst``, ZIP method 93 and 7z, and twice the decoded size a mozlz4 header
     declares (the decode buffer and its copy), and the block size a ``.bz3`` header
-    declares, at what libbzip3 allocates for it (about 10 times the block size). RAR's
-    dictionary is checked too, before ``unrar`` or ``unar`` is started, at what that
-    program allocates for it. ``unar`` writes to the whole declared dictionary, so the
-    declared size counts. ``unrar`` writes to it only as output is produced, so the
+    declares, at what libbzip3 allocates for it (about 10 times the block size). A ZIP
+    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to a
+    quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
+    RAR's dictionary is checked too, before ``unrar`` or ``unar`` is started, at what
+    that program allocates for it. ``unar`` writes to the whole declared dictionary, so
+    the declared size counts. ``unrar`` writes to it only as output is produced, so the
     declared size counts only up to the unpacked bytes the read decodes: the member's
     own size, or in a solid archive the members up to and including it. The two decoders
     that allocate what the header says, pyppmd and liblzma, differ. A refused allocation
@@ -717,9 +720,10 @@ class DecoderLimits:
     """Largest PPMd member, in compressed bytes, held and handed to the decoder whole.
     16 MiB.
 
-    The decoder is pyppmd, in a child process unless ``process_isolation`` is
-    ``ProcessIsolation.NONE``. Fed whole, it is asked little after a corrupt member
-    ends early, the state in which it can crash. Fed in pieces, it cannot tell a
+    It applies where pyppmd is the decoder, in a child process unless
+    ``process_isolation`` is ``ProcessIsolation.NONE``. archivey-speedups' decoder is
+    fed in pieces and holds nothing. Fed whole, it is asked little after a corrupt
+    member ends early, the state in which it can crash. Fed in pieces, it cannot tell a
     corrupt stream that ended from a valid one waiting for input. Holding costs memory
     in this process: the held input, and about as much again while it is copied. A
     larger member, and a ZIP member read from a stream that cannot seek with its sizes
@@ -803,12 +807,15 @@ class DecoderLimits:
     header stored compressed). A byte decoded again counts again. The read that crosses
     it raises :exc:`~archivey.exceptions.ResourceLimitError`, which stops an
     extraction. In an archive opened alone, that read decodes one byte past the cap.
-    In a nested archive it can go further: to fill an inner reader's read, the outer
-    reader decodes bytes that count too, after the inner read has sized itself
-    against what is left. Each read is sized against what is left when it starts, so
-    on one thread a nest decodes at most about twice the cap, at any depth. A child
-    whose cap is stricter than its outer readers' stops its own reads at its cap,
-    but the bytes the outer readers decode for it are held only by their cap.
+    In a nested archive it can go further, because to fill an inner reader's read the
+    outer reader decodes bytes that count too: by at most 64 KiB on one thread, at any
+    depth. A step that cannot stop part way (a forward seek, the start of a solid RAR, a
+    7z header stored compressed) is refused when it does not fit, but the outer reader's
+    bytes for it can bring the total to at most about twice the cap. (In a member whose
+    size is not known yet, a seek reads the gap in 64 KiB steps instead, so one that
+    does not fit uses up the cap, as a read does.) A child whose cap
+    is stricter than its outer readers' stops its own reads at its cap, but the bytes
+    the outer readers decode for it are held only by their cap.
 
     The count never refills while the nest lives, so on a reader kept open for long
     (an :class:`~archivey.fsspec.ArchiveyFileSystem`, a reader a server shares) this
@@ -841,17 +848,20 @@ class SpoolLimits:
 
     Some reads need the archive as a file on disk even when the caller passed a stream.
     Today that is RAR: ``unrar`` and ``unar``, the programs that decode member data, take
-    a filesystem path, so a RAR opened from a ``BytesIO`` or another file object is
-    copied to a temporary file (a volume set, to a temporary directory) the first time a
-    member has to go through one of them. The copy is of the whole archive, and it is
-    removed when the reader closes.
+    a filesystem path. For ``unrar``, a member of a RAR opened from a ``BytesIO`` or
+    another file object has its packed bytes copied to a temporary file when it is read,
+    or, in a solid archive, the packed bytes of its solid stream up to it. ``unar`` gets
+    a copy of the whole archive (a volume set, in a temporary directory). A pass
+    (``stream_members()``, ``extract_all()``) copies several members or solid streams at
+    a time, and the whole archive only in the cases ``CostReceipt.notes`` names. Each
+    copy is removed when the reader closes, or sooner.
 
     A source opened from a path is read in place and not copied, with two exceptions
     that are bounded here too. A RAR with a prefix before it (an SFX stub, say) read
-    with ``rar_decompressor='unar'`` is copied from where the RAR starts. And files
-    that must be linked into a temporary directory, which ``unar`` always reads from
-    and ``unrar`` needs for an explicit list of volumes it would not find by name, are
-    copied there when the system can make neither a symlink nor a hard link.
+    with ``RarOptions(decompressor="unar")`` is copied from where the RAR starts. And
+    files that must be linked into a temporary directory, which ``unar`` always reads
+    from and ``unrar`` needs for an explicit list of volumes it would not find by name,
+    are copied there when the system can make neither a symlink nor a hard link.
 
     Applied from the reader's open :attr:`ArchiveyConfig.spool_limits` for its lifetime.
     ``None`` on a field disables that guard. :attr:`UNLIMITED` disables it.
@@ -860,14 +870,19 @@ class SpoolLimits:
     max_bytes: int | None = 2**30
     """Most bytes one reader may write to temporary storage. 1 GiB.
 
-    That is the copy of its source, and the sources a solid RAR pass keeps for file
-    copies. A volume set counts as one copy: the limit applies to the total across its
-    volumes. When the size is known before the copy starts, an
-    archive over the limit raises :class:`~archivey.exceptions.ResourceLimitError`
-    before anything is written. Otherwise the copy stops before it passes the limit.
-    Either way the partial copy is removed, and the error names this field. The limit
-    holds for the reader, not per attempt: once a copy is refused, later reads that
-    need it are refused without copying again.
+    That is what it copies from its source, and the sources a solid RAR pass keeps for
+    file copies. With ``unrar`` 7.00 or later, a copy from a stream source that does not
+    fit is written as RAR volumes instead, one on disk and charged at a time, so the
+    member still reads. Any other copy that does not fit raises
+    :class:`~archivey.exceptions.ResourceLimitError`, which names this field: before
+    anything is written when the size is known, and otherwise before the copy passes the
+    limit. What was written is then removed.
+
+    The copy of a member, a solid stream or a batch counts while it is on disk, and one
+    that is refused leaves later copies that fit to go ahead. A copy of the whole
+    archive counts until the reader closes, and a volume set is one such copy. Once a
+    whole copy is refused, later reads that need a copy are refused without copying
+    again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes
@@ -880,10 +895,8 @@ class SpoolLimits:
     a copy does not decode the solid stream again. That file counts only from the
     source's first decoded byte, after any copy of the archive the pass needs, until
     the pass is past the last copy of every source in the file, or ends, and deletes
-    it. Unlike a copy's bytes, which keep counting after the
-    copy is removed, the kept file's bytes then stop counting. A source the limit has
-    no room for is not kept, and its copies decode it again from the archive; that is
-    never refused.
+    it. A source the limit has no room for is not kept, and its copies decode it again
+    from the archive; that is never refused.
     """
 
     max_seek_bytes: int | None = 2**30
@@ -943,7 +956,12 @@ class SalvageLimits:
     archive's own bytes and a decoded stream inside it). ``None``, the default, does
     not cap the search: it searches each byte at most once per layer in a walk. A
     TAR walk's second pass also checks, and counts here, the bytes of a found
-    member's data it passes to reach the block after it, once each.
+    member's data it passes to reach the block after it, once each. After damage in a
+    compressed stream, a walk may look ahead to check where the archive's sizes put
+    the next header: what it decodes for that counts too, and a look that would take
+    more than is left is not made. When the header is not there, or another comes
+    before it, the search then examines those bytes again and counts them again, so a
+    look that fails can use up to half of what is left.
 
     When the cap is reached, the search stops there, records one
     ``ARCHIVE_REGION_SKIPPED`` with ``reason="search_limit"`` and lists nothing after
@@ -1029,14 +1047,6 @@ class RarOptions:
             )
 
 
-# The deprecated ``ArchiveyConfig`` fields, each with the options class and field that
-# replace it.
-_MOVED_TO_OPTIONS: dict[str, tuple[type, str]] = {
-    "rar_decompressor": (RarOptions, "decompressor"),
-    "unrar_path": (RarOptions, "unrar_path"),
-    "unar_path": (RarOptions, "unar_path"),
-}
-
 # Archivey's own options classes: the only ``archivey`` classes ``format_options`` takes,
 # and none of them may be subclassed there, since a reader looks its class up exactly.
 _OPTIONS_CLASSES: tuple[type, ...] = (RarOptions,)
@@ -1068,6 +1078,9 @@ class ArchiveyConfig:
 
     UNTRUSTED: ClassVar[ArchiveyConfig]
 
+    # Every field is keyword-only, so adding or removing one never gives a caller's
+    # positional argument another meaning.
+    _: KW_ONLY
     use_rapidgzip: AcceleratorMode = AcceleratorMode.AUTO
     """Whether to use the ``rapidgzip`` accelerator for gzip, zlib, raw deflate and
     bzip2.
@@ -1097,30 +1110,12 @@ class ArchiveyConfig:
     ``OFF`` never starts a child.
     """
 
-    use_indexed_bzip2: AcceleratorMode | None = None
-    """Deprecated since 0.6.0: :attr:`use_rapidgzip` decides bzip2 too. Setting it warns,
-    and archivey 0.7.0 removes it.
-
-    While it is set, it decides bzip2 alone, as in 0.5. ``None``, the default, means
-    bzip2 follows :attr:`use_rapidgzip`.
-    """
-
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
     """Which native decoders run in a child process. See :class:`ProcessIsolation`.
 
     Accepts the member or its name (``"known_crashes"``, ``"native_decoders"``,
     ``"none"``).
     """
-
-    zip_unflagged_fallback_encoding: str | None = None
-    """Deprecated since 0.6.0: pass :attr:`fallback_encoding`, which applies to every
-    format. Setting it warns and moves the value into :attr:`fallback_encoding`, so the
-    field always reads back as ``None``; archivey 0.7.0 removes it."""
-
-    rar_decompressor: RarDecompressor | None = None
-    """Deprecated since 0.6.0: pass ``format_options=[RarOptions(decompressor=...)]``.
-    Setting it warns and moves the value into :attr:`format_options`, so the field
-    always reads back as ``None``; archivey 0.7.0 removes it."""
 
     read_link_targets: bool = True
     """Whether the reader reads a symlink's target when the format stores it as member
@@ -1185,7 +1180,8 @@ class ArchiveyConfig:
     swapping a part for a link after that is not caught. Set this to ``False`` to read
     a path as the one file it names: no other file is opened, and a numbered part is not
     reported as a set with parts missing. ``x.7z.001`` is read alone, so the 7z reader
-    refuses what it finds; ``x.zip.001`` is refused by its name as a ZIP split segment.
+    refuses what it finds; ``x.zip.001`` is read as the start of a cut ZIP, and a later
+    slice (``x.zip.002``) is refused by its name.
     To read a set then, pass its volumes as a list. That suits a directory other users
     can write to, where a planted part (a hard link to a file the caller can read and
     they cannot, which looks like any file) would end up inside an extracted member.
@@ -1211,12 +1207,6 @@ class ArchiveyConfig:
     full diagnostics only for the member being typed. That record takes no slot.
     """
 
-    on_diagnostic: OnDiagnostic | None = None
-    """Deprecated since 0.6.0: pass ``on_diagnostic=`` to :func:`~archivey.open_archive`,
-    :func:`~archivey.open_stream`, :func:`~archivey.detect_format` or
-    :class:`~archivey.fsspec.ArchiveyFileSystem`. Setting it warns; the call's keyword
-    wins over it. archivey 0.7.0 removes it."""
-
     formats: FormatPolicy = field(default_factory=FormatPolicy)
     """Which formats this call may open. See :class:`~archivey.FormatPolicy`.
 
@@ -1235,16 +1225,6 @@ class ArchiveyConfig:
     the break-even of one request against its bytes on a typical object store (about
     30 ms at 50 MB/s). ``0`` fetches only the bytes a read needs.
     """
-
-    unrar_path: str | os.PathLike[str] | None = None
-    """Deprecated since 0.6.0: pass ``format_options=[RarOptions(unrar_path=...)]``.
-    Setting it warns and moves the value into :attr:`format_options`, so the field
-    always reads back as ``None``; archivey 0.7.0 removes it."""
-
-    unar_path: str | os.PathLike[str] | None = None
-    """Deprecated since 0.6.0: pass ``format_options=[RarOptions(unar_path=...)]``.
-    Setting it warns and moves the value into :attr:`format_options`, so the field
-    always reads back as ``None``; archivey 0.7.0 removes it."""
 
     recover_partial_data: PartialDataRecovery = PartialDataRecovery.BEFORE_DAMAGE
     """Which bytes a read that meets damage hands back before it raises: a
@@ -1268,11 +1248,14 @@ class ArchiveyConfig:
     """Salvage mode: ``None``, the default, leaves it off. A :class:`SalvageLimits`
     turns it on, under those caps: where damage ends the default listing, the reader
     searches forward for the next header that passes the format's checks and adds the
-    members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
-    default lists. Content found with no usable header, such as a 7z packed stream, is
-    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``. The listing
-    still ends in the default's error. Nothing proves a found member belongs to the
-    archive, so never use salvage to decide what an archive holds or whether it is safe.
+    members found there, flagged ``MEMBER_FOUND_BY_SCAN``. In an undamaged ZIP it adds
+    the members the archive's index leaves out, flagged ``MEMBER_HIDDEN``. Every member
+    the default lists stays. Content found with no usable header, such as a 7z packed
+    stream, is listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is
+    each part of a damaged ``.gz``, ``.lz``, ``.zst``, ``.lz4``, ``.bz2`` or ``.xz``
+    file that decodes after the damage, as ``data.txt.segment-0002``. The listing still
+    ends in the default's error. Nothing proves a found member belongs to the archive,
+    so never use salvage to decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True``, and so does ``open_pipe()``, also when it comes from the config
@@ -1303,14 +1286,31 @@ class ArchiveyConfig:
     ZIP, as the ZIP specification says, the host's code page for RAR 1.5-4, and
     surrogate escapes for the others, which keep every stored byte as a lone surrogate.
     Set a code page (``"cp1252"``, ``"cp866"``, ``"shift_jis"``) for archives known to
-    come from one. A byte the codec does not define survives as a lone surrogate, and
+    come from one, or ``"auto"`` for archives of unknown origin (below). A byte the
+    codec does not define survives as a lone surrogate, and
     ``member.raw_name`` keeps the stored bytes. Each name decoded by a fallback is
     reported as ``MEMBER_NAME_FALLBACK_ENCODING``, naming the codec it used, since a
     different setting could change it. A RAR5 name that is not UTF-8 gets no such
     report: it keeps its bytes as surrogate escapes, and one in a form no RAR writer
     makes is reported as ``MEMBER_NAME_ENCODING_MISMATCH`` instead. 7z, directory and
     single-file sources decode names another way and do not read it.
+
+    ``"auto"`` guesses the code page of each archive from the names in it that are not
+    valid UTF-8. ``member.name_encoding`` says what it guessed. It works best on scripts
+    other than Latin: a few Japanese, Chinese, Korean or Russian names usually settle
+    it, while ``café.txt`` alone reads the same in too many code pages. A name is
+    guessed from the names listed up to it, so a pipe and a file give the same names,
+    unless a ZIP's two headers for a member disagree on its name or UTF-8 flag. Until
+    those names settle the code page, a name keeps the format's own fallback; the first
+    folder's name often does. A guess can be wrong. Comments and user names are never
+    guessed.
     """
+
+    _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
+    # The callback of the call this config was copied for
+    # (``internal.config_copy.config_with_callbacks``). It is a constructor argument so
+    # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it, and by
+    # keyword only so that it takes no place among the public ones.
 
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and
@@ -1325,11 +1325,9 @@ class ArchiveyConfig:
         # differ in anything but the widened annotations.
         def __init__(
             self,
+            *,
             use_rapidgzip: AcceleratorMode | AcceleratorModeStr = ...,
-            use_indexed_bzip2: AcceleratorMode | None | AcceleratorModeStr = ...,
             process_isolation: ProcessIsolation | ProcessIsolationStr = ...,
-            zip_unflagged_fallback_encoding: str | None = ...,
-            rar_decompressor: RarDecompressor | None | RarDecompressorStr = ...,
             read_link_targets: bool = ...,
             extraction_limits: ExtractionLimits = ...,
             listing_limits: ListingLimits = ...,
@@ -1342,11 +1340,8 @@ class ArchiveyConfig:
             discover_volumes: bool = ...,
             diagnostic_policy: DiagnosticPolicy = ...,
             max_retained_diagnostic_references: int = ...,
-            on_diagnostic: OnDiagnostic | None = ...,
             formats: FormatPolicy = ...,
             max_read_through: int = ...,
-            unrar_path: str | os.PathLike[str] | None = ...,
-            unar_path: str | os.PathLike[str] | None = ...,
             recover_partial_data: PartialDataRecovery | PartialDataRecoveryStr = ...,
             salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
@@ -1371,46 +1366,10 @@ class ArchiveyConfig:
         _check_policy_fields(self)
         _convert_detection_budget(self)
         _check_guard_switches(self)
-        # Archivey's own copies of a caller's config (``copy_config_quietly``) pass
-        # the field on as if it were set again; only the caller's construction warns.
-        # The warning stays in this method so that ``stacklevel=3`` names the caller's
-        # line: one level is this method, the next is the dataclass ``__init__``.
-        if self.use_indexed_bzip2 is not None and not copying_config():
-            warnings.warn(
-                "ArchiveyConfig.use_indexed_bzip2 is deprecated: use_rapidgzip decides "
-                "bzip2 too. archivey 0.7.0 removes it.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        # A callback a call passed as a keyword travels in archivey's copies of the
-        # config wrapped, so a later copy of those does not warn either.
-        if (
-            self.on_diagnostic is not None
-            and not isinstance(self.on_diagnostic, CallbackFromCall)
-            and not copying_config()
-        ):
-            warnings.warn(
-                "ArchiveyConfig(on_diagnostic=) is deprecated: pass the callback to "
-                "open_archive(), open_stream() or detect_format(), which a nested "
-                "open_archive(parent=) inherits. archivey 0.7.0 removes the field.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        _fold_zip_fallback_encoding(self)
-        moved = [name for name in _MOVED_TO_OPTIONS if getattr(self, name) is not None]
-        if moved and not copying_config():
-            spelled = ", ".join(
-                f"{name}= -> {_MOVED_TO_OPTIONS[name][0].__name__}"
-                f"({_MOVED_TO_OPTIONS[name][1]}=)"
-                for name in moved
-            )
-            warnings.warn(
-                f"ArchiveyConfig({spelled}) is deprecated: pass the options object in "
-                "format_options=[...]. archivey 0.7.0 removes the old fields.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        _convert_format_options(self, moved)
+        check_encoding(
+            self.fallback_encoding, call="ArchiveyConfig(fallback_encoding=…)"
+        )
+        _convert_format_options(self)
         _check_scalar_fields(self)
         _convert_enum_fields(self)
         _refuse_unusable_forced_accelerator(self)
@@ -1485,8 +1444,7 @@ def _check_guard_switches(config: ArchiveyConfig) -> None:
 
 
 def _check_scalar_fields(config: ArchiveyConfig) -> None:
-    """Check the callback, the ZIP fallback encoding and the two integer limits."""
-    check_callable(config.on_diagnostic, call="ArchiveyConfig(on_diagnostic=…)")
+    """Check the two integer limits and the call's callback."""
     check_limit(
         config.max_read_through,
         cls="ArchiveyConfig",
@@ -1499,6 +1457,7 @@ def _check_scalar_fields(config: ArchiveyConfig) -> None:
         field_name="max_retained_diagnostic_references",
         allow_none=False,
     )
+    check_callable(config._on_diagnostic, call="ArchiveyConfig(_on_diagnostic=…)")
 
 
 def _convert_enum_fields(config: ArchiveyConfig) -> None:
@@ -1522,19 +1481,16 @@ def _convert_enum_fields(config: ArchiveyConfig) -> None:
     """
     # Each call names its enum class directly: ``tests/test_enum_arguments.py`` reads
     # the coerced classes from the second argument of every ``coerce_enum`` call.
-    for field_name in ("use_rapidgzip", "use_indexed_bzip2"):
-        if getattr(config, field_name) is None and field_name == "use_indexed_bzip2":
-            continue
-        object.__setattr__(
-            config,
-            field_name,
-            coerce_enum(
-                getattr(config, field_name),
-                AcceleratorMode,
-                call="ArchiveyConfig()",
-                param=f"{field_name}=",
-            ),
-        )
+    object.__setattr__(
+        config,
+        "use_rapidgzip",
+        coerce_enum(
+            config.use_rapidgzip,
+            AcceleratorMode,
+            call="ArchiveyConfig()",
+            param="use_rapidgzip=",
+        ),
+    )
     object.__setattr__(
         config,
         "process_isolation",
@@ -1574,39 +1530,25 @@ def _refuse_unusable_forced_accelerator(config: ArchiveyConfig) -> None:
     asks for the accelerator by name, so the conflict is refused when the config is
     built rather than when a stream opens.
     """
-    forced = next(
-        (
-            field_name
-            for field_name in ("use_rapidgzip", "use_indexed_bzip2")
-            if getattr(config, field_name) is AcceleratorMode.ON
-        ),
-        None,
-    )
-    if forced is None:
+    if config.use_rapidgzip is not AcceleratorMode.ON:
         return
     if config.process_isolation is ProcessIsolation.NONE:
         raise _UsageValueError(
-            f"ArchiveyConfig({forced}=ON) cannot be combined with "
+            "ArchiveyConfig(use_rapidgzip=ON) cannot be combined with "
             "process_isolation=NONE: rapidgzip runs only in a child "
             "process. Use AUTO or OFF, or another process_isolation."
         )
     if OptionalLibrary.RAPIDGZIP in config.formats._libraries_off:
         raise _UsageValueError(
-            f"ArchiveyConfig({forced}=ON) cannot be combined with "
+            "ArchiveyConfig(use_rapidgzip=ON) cannot be combined with "
             "a formats=FormatPolicy that turns rapidgzip off "
             "(exclude_libraries= or only_libraries=), which turns that "
             "accelerator off. Use AUTO or OFF, or let rapidgzip run."
         )
 
 
-def _convert_format_options(config: ArchiveyConfig, moved: list[str]) -> None:
-    """Store ``format_options`` as a tuple of options objects, at most one per class,
-    with the deprecated fields named in ``moved`` folded in as their options objects.
-
-    The folded fields are cleared, so they always read back as ``None`` and a
-    ``dataclasses.replace`` copy never passes them again: only the construction that
-    names them decides with them. Beside them, an equal object is the same setting and
-    a different one is refused."""
+def _convert_format_options(config: ArchiveyConfig) -> None:
+    """Store ``format_options`` as a tuple of options objects, at most one per class."""
     value = config.format_options
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise _UsageTypeError(
@@ -1640,38 +1582,12 @@ def _convert_format_options(config: ArchiveyConfig, moved: list[str]) -> None:
             )
         _check_plain_fields(item)
         by_class[type(item)] = item
-    folded: dict[type, dict[str, object]] = {}
-    for name in moved:
-        cls, field_name = _MOVED_TO_OPTIONS[name]
-        value = getattr(config, name)
-        try:
-            cls(**{field_name: value})
-        except (_UsageTypeError, _UsageValueError) as exc:
-            # Name the field the caller wrote, not only the options class it moved to.
-            raise type(exc)(
-                f"ArchiveyConfig({name}=) (now {cls.__name__}({field_name}=)): {exc}"
-            ) from exc
-        folded.setdefault(cls, {})[field_name] = value
-    for cls, fields in folded.items():
-        made = cls(**fields)
-        given = by_class.get(cls)
-        if given is None:
-            by_class[cls] = made
-        elif any(getattr(given, f) != getattr(made, f) for f in fields):
-            # Only the fields the caller wrote: the object's others are its own.
-            old = ", ".join(n for n in moved if _MOVED_TO_OPTIONS[n][0] is cls)
-            raise _UsageValueError(
-                f"ArchiveyConfig() got {old}= beside a {cls.__name__} in "
-                f"format_options=; pass the {cls.__name__} alone."
-            )
-    for name in moved:
-        object.__setattr__(config, name, None)
     object.__setattr__(config, "format_options", tuple(by_class.values()))
 
 
-# What an options field may hold (archive-reading spec): text, a number, a boolean, a
-# named choice or a path, or nothing. Each is immutable, so a config stays hashable
-# and no caller can change one after it is built.
+# What an options field may hold (`dev-docs/topics/limits.md`): text, a number, a
+# boolean, a named choice or a path, or nothing. Each is immutable, so a config stays
+# hashable and no caller can change one after it is built.
 _PLAIN_VALUE_TYPES: tuple[type, ...] = (str, int, float, Enum, pathlib.PurePath)
 
 
@@ -1687,34 +1603,6 @@ def _check_plain_fields(item: object) -> None:
                 f"{f.name} is a {type(value).__name__}; an options field holds text, "
                 "a number, a boolean, a named choice or a path."
             )
-
-
-def _fold_zip_fallback_encoding(config: ArchiveyConfig) -> None:
-    """Check ``fallback_encoding``, and move a deprecated
-    ``zip_unflagged_fallback_encoding`` into it, warning at the caller's line."""
-    old = config.zip_unflagged_fallback_encoding
-    if old is not None:
-        if not copying_config():
-            warnings.warn(
-                "ArchiveyConfig(zip_unflagged_fallback_encoding=) is deprecated: pass "
-                "fallback_encoding=, which applies to every format. archivey 0.7.0 "
-                "removes it.",
-                DeprecationWarning,
-                stacklevel=4,
-            )
-        check_encoding(
-            old,
-            call="ArchiveyConfig(zip_unflagged_fallback_encoding=…)",
-            allow_none=False,
-        )
-        if config.fallback_encoding is not None and config.fallback_encoding != old:
-            raise _UsageValueError(
-                "ArchiveyConfig() got zip_unflagged_fallback_encoding= beside a "
-                "different fallback_encoding=; pass fallback_encoding= alone."
-            )
-        object.__setattr__(config, "fallback_encoding", old)
-        object.__setattr__(config, "zip_unflagged_fallback_encoding", None)
-    check_encoding(config.fallback_encoding, call="ArchiveyConfig(fallback_encoding=…)")
 
 
 def _frozen_dataclass(item: object) -> bool:

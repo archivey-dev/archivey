@@ -11,6 +11,7 @@ import lzma
 import random
 import sys
 import tarfile
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -33,14 +34,19 @@ from archivey.exceptions import (
     ResourceLimitError,
     ResourceUnavailableError,
 )
+from archivey.formats import CodecCall, CodecHandler, register_codec
 from archivey.internal.detection import _extension_corroborates
-from archivey.internal.streams.codecs.brotli_framing import BrotliBlock, parse_metablock
+from archivey.internal.format_adapter import registration_scope
 from archivey.types import ContainerFormat, StreamFormat
-from tests.conftest import requires
+from tests import moved_formats
+from tests.conftest import has_package, requires
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.streams_util import truncated_brotli
 
-TAR_BROTLI = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BROTLI)
+if has_package("archivey_compressors"):
+    from archivey_compressors.brotli_framing import BrotliBlock, parse_metablock
+
+TAR_BROTLI = ArchiveFormat(ContainerFormat.TAR, StreamFormat("br"))
 
 # Most sources below are unnamed or carry a name of another format, and detection runs
 # a content probe on such a source only when the config asks for all of them.
@@ -59,10 +65,8 @@ def _open_and_read(
     there is no reader left to ask for ``diagnostics``; ``on_diagnostic`` sees them
     wherever the failure lands.
     """
-    config = config or ArchiveyConfig()
-    if diagnostics is not None:
-        config = replace(config, on_diagnostic=diagnostics.append)
-    with open_archive(source, config=config) as reader:
+    on_diagnostic = None if diagnostics is None else diagnostics.append
+    with open_archive(source, config=config, on_diagnostic=on_diagnostic) as reader:
         reader.open(next(iter(reader))).read()
 
 
@@ -112,7 +116,7 @@ def _chain_surviving_guess_residual() -> bytes:
 def test_compressed_first_probable_failure_sets_format_unconfirmed() -> None:
     blob = _probable_brotli_probe_only_residual()
     info = detect_format(io.BytesIO(blob), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
     assert info.corroborated is False
@@ -208,7 +212,7 @@ def test_br_extension_failure_does_not_stamp(tmp_path: Path) -> None:
     path = tmp_path / "x.br"
     path.write_bytes(_probable_brotli_probe_only_residual())
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is True
     diagnostics: list[Diagnostic] = []
@@ -228,7 +232,7 @@ def test_deferred_tar_br_extension_corroborates(tmp_path: Path) -> None:
     path = tmp_path / "x.tar.br"
     path.write_bytes(_probable_brotli_probe_only_residual())
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is True
 
@@ -251,7 +255,7 @@ def test_disagreeing_extension_does_not_corroborate(tmp_path: Path, name: str) -
     path.write_bytes(_probable_brotli_probe_only_residual())
     # The name points away from Brotli, so only probing everything reaches the probe.
     info = detect_format(path, config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is False
 
@@ -269,14 +273,15 @@ def test_extension_corroborates_rejects_cross_container_stream_match() -> None:
         _extension_corroborates((ArchiveFormat.TAR, "tar"), ArchiveFormat.ZIP) is False
     )
     assert (
-        _extension_corroborates((ArchiveFormat.RAR, "rar"), ArchiveFormat.ISO) is False
+        _extension_corroborates((ArchiveFormat.RAR, "rar"), ArchiveFormat("iso"))
+        is False
     )
     # Still true for what it is for.
     assert (
-        _extension_corroborates((ArchiveFormat.BROTLI, "br"), ArchiveFormat.BROTLI)
+        _extension_corroborates((moved_formats.BROTLI, "br"), moved_formats.BROTLI)
         is True
     )
-    assert _extension_corroborates((TAR_BROTLI, "tar.br"), ArchiveFormat.BROTLI) is True
+    assert _extension_corroborates((TAR_BROTLI, "tar.br"), moved_formats.BROTLI) is True
 
 
 @requires("brotli")
@@ -338,7 +343,7 @@ def test_probe_only_clean_read_stays_success() -> None:
 
     data = brotli.compress(b"payload " * 40)
     info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is False
     with open_archive(io.BytesIO(data), config=PROBE_ALL) as reader:
@@ -477,6 +482,53 @@ def test_strict_extension_only_failure_keeps_typed_error(tmp_path: Path) -> None
     assert caught.value.format_unconfirmed is True
 
 
+class _CodeError(CorruptionError):
+    """A plugin's own error, built from its library's error code."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"library error {code}")
+        self.code = code
+
+
+class _FailingDecompressor:
+    eof = False
+    needs_input = True
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        raise _CodeError(7)
+
+
+class _CodedFailureHandler(CodecHandler):
+    stream_format = StreamFormat("codedfailure")
+
+    def decompressor(self, call: CodecCall) -> _FailingDecompressor:
+        return _FailingDecompressor()
+
+
+@pytest.mark.parametrize(
+    "policy", ["DEFAULT", "STRICT", "PEDANTIC"], ids=["default", "strict", "pedantic"]
+)
+def test_a_plugin_s_own_error_arrives_with_the_mark(
+    policy: str, tmp_path: Path
+) -> None:
+    config = ArchiveyConfig()
+    if policy != "DEFAULT":
+        config = ArchiveyConfig(diagnostic_policy=getattr(DiagnosticPolicy, policy))
+    path = tmp_path / "data.codedfailure"
+    path.write_bytes(b"not a known format " * 20)
+    with registration_scope():
+        register_codec(_CodedFailureHandler)
+        with (
+            pytest.raises(_CodeError) as caught,
+            open_archive(path, config=config) as reader,
+        ):
+            reader.read(reader.members()[0])
+    assert caught.value.code == 7
+    assert caught.value.format_unconfirmed is True
+    assert "library error 7" in str(caught.value)
+
+
 def test_magic_confirmed_failure_is_not_stamped_as_extension_only(
     tmp_path: Path,
 ) -> None:
@@ -491,3 +543,61 @@ def test_magic_confirmed_failure_is_not_stamped_as_extension_only(
     assert DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED not in {
         d.code for d in diagnostics
     }
+
+
+def _zip_behind_junk_with_a_damaged_directory(path: Path) -> None:
+    """Four members, the third one's directory header damaged, and bytes in front, so
+    only the ``.zip`` name gives the format."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for i in range(4):
+            zf.writestr(f"m{i}", b"x" * 10 * i)
+    data = bytearray(out.getvalue())
+    third = -1
+    for _ in range(3):
+        third = data.index(b"PK\x01\x02", third + 1)
+    data[third : third + 4] = b"XXXX"
+    path.write_bytes(b"not an archive at all " * 5 + data)
+
+
+@pytest.mark.parametrize("stop", ["policy", "callback"])
+def test_a_refused_damaged_listing_does_not_come_back_empty(
+    tmp_path: Path, stop: str
+) -> None:
+    """The refusal comes as the listing ends. A later call lists what was recovered,
+    or, after a callback's own exception, raises that again."""
+    path = tmp_path / "junk.zip"
+    _zip_behind_junk_with_a_damaged_directory(path)
+    with open_archive(path) as reader:
+        plain = reader.members_report()
+    recovered = [m.name for m in plain.members]
+    assert recovered and plain.error is not None
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED:
+            raise KeyError("the caller's own")
+
+    code = DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+    if stop == "policy":
+        reader = open_archive(
+            path,
+            config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(raise_on={code})),
+        )
+        with reader:
+            with pytest.raises(CorruptionError):
+                reader.members_report()
+            report = reader.members_report()
+            assert [m.name for m in report.members] == recovered
+            assert type(report.error) is type(plain.error)
+            assert str(report.error) == str(plain.error)
+            assert reader.diagnostics.counts[code] == 1
+        return
+    with open_archive(path, on_diagnostic=refuse) as reader:
+        for ask in (
+            reader.members_report,
+            reader.members,
+            reader.members_report_if_available,
+            reader.members_report,
+        ):
+            with pytest.raises(KeyError, match="the caller's own"):
+                ask()

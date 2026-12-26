@@ -50,7 +50,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import IO, BinaryIO
 
-from archivey.exceptions import CorruptionError, EncryptionError
+from archivey.exceptions import (
+    CorruptionError,
+    EncryptionError,
+    ResourceUnavailableError,
+)
 from archivey.internal.external import cli
 from archivey.internal.external.cli import (
     Banner,
@@ -127,6 +131,7 @@ def unar_rar5_probe_failure(unar: str) -> str | None:
     writes the wrong bytes is a failure. ``OSError`` comes from the two file-system
     steps before the run, creating the private directory and writing the archive into
     it; a program that cannot start is a failure, not an ``OSError``.
+    ``ResourceUnavailableError`` when no thread can start to time the run.
 
     The archive is written as ``archive.rar`` in a directory of its own, because
     ``unar`` picks a volume set by file name (``RarReader._unar_archive_path``).
@@ -169,8 +174,16 @@ def _run_rar5_probe(unar: str, archive: Path) -> str | None:
 
     timer = threading.Timer(timeout, _kill)
     timer.daemon = True
-    timer.start()
     try:
+        try:
+            timer.start()
+        except RuntimeError as exc:
+            # The system ran short; that says nothing about the program, so it is
+            # raised, not returned: a returned reason is remembered for the binary.
+            raise ResourceUnavailableError(
+                "The system could not start a thread to time archivey's check of "
+                f"unar ({exc})"
+            ) from exc
         # One byte past the member is enough to fail it; nothing more is held.
         out = _read_at_most(proc.stdout, want + 1)
         if len(out) <= want:

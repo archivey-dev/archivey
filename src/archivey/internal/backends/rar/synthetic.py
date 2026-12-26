@@ -22,6 +22,7 @@ bytes and files; which reads use it is the reader's choice.
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import tempfile
@@ -32,48 +33,54 @@ from pathlib import Path
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.backends.rar.crypto import RarKdfCache
+from archivey.internal.backends.rar.crypto import RarKdfCache, aes_cbc_decrypt
 from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR_ID,
     RarArchive,
     RarMemberInfo,
 )
-from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
-from archivey.internal.backends.rar.rar5 import load_vint
-from archivey.internal.excluded_libraries import OptionalLibrary
-from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
+from archivey.internal.backends.rar.rar3 import (
+    _RAR3_ENDARC,
+    _RAR3_FILE,
+    _RAR3_FILE_COMMENT,
+    _RAR3_FILE_EXTTIME,
+    _RAR3_FILE_LARGE,
+    _RAR3_FILE_SALT,
+    _RAR3_FILE_SPLIT_AFTER,
+    _RAR3_FILE_SPLIT_BEFORE,
+    _RAR3_FILE_UNICODE,
+    _RAR3_LONG_BLOCK,
+    _RAR3_MAIN,
+    _RAR3_MAIN_SOLID,
+    _RAR3_SUB,
+    _parse_rar3_ext_time,
+)
+from archivey.internal.backends.rar.rar5 import (
+    _RAR5_ENDARC,
+    _RAR5_FILE,
+    _RAR5_FILE_HAS_CRC32,
+    _RAR5_FILE_HAS_MTIME,
+    _RAR5_FLAG_DATA,
+    _RAR5_FLAG_EXTRA,
+    _RAR5_FLAG_SPLIT_AFTER,
+    _RAR5_FLAG_SPLIT_BEFORE,
+    _RAR5_MAIN,
+    _RAR5_MAIN_SOLID,
+    _RAR5_SERVICE,
+    load_vint,
+)
+from archivey.internal.backends.rar.unar import restarts_decoder, uses_no_dictionary
+from archivey.internal.excluded_libraries import LibrariesOff
 
-# RAR 1.5-4 block types and flags (``arcread.cpp`` / ``headers.hpp``).
-_RAR3_MAIN = 0x73
-_RAR3_FILE = 0x74
-_RAR3_SUB = 0x7A
-_RAR3_ENDARC = 0x7B
-_RAR3_MAIN_SOLID = 0x0008
-_RAR3_FILE_SPLIT = 0x0003
-_RAR3_FILE_COMMENT = 0x0008
-_RAR3_FILE_SALT = 0x0400
-_RAR3_FILE_EXTTIME = 0x1000
-_RAR3_FILE_LARGE = 0x0100
-_RAR3_FILE_UNICODE = 0x0200
-_RAR3_LONG_BLOCK = 0x8000
+_RAR3_FILE_SPLIT = _RAR3_FILE_SPLIT_BEFORE | _RAR3_FILE_SPLIT_AFTER
 _RAR3_ENDARC_FLAGS = 0x4000  # EARC_NEXT_VOLUME clear; ``rar`` always sets 0x4000
 # HEAD_CRC, HEAD_TYPE, HEAD_FLAGS, HEAD_SIZE, PACK_SIZE, UNP_SIZE, HOST_OS, FILE_CRC,
 # FTIME, UNP_VER, METHOD, NAME_SIZE, ATTR: the name starts after these.
 _RAR3_FIXED = struct.Struct("<HBHHLLBLLBBHL")
 _RAR3_HIGH = struct.Struct("<LL")
 
-# RAR5 block types and flags.
-_RAR5_MAIN = 1
-_RAR5_FILE = 2
-_RAR5_SERVICE = 3
-_RAR5_ENDARC = 5
-_RAR5_FLAG_EXTRA = 0x01
-_RAR5_FLAG_DATA = 0x02
-_RAR5_FLAG_SPLIT = 0x18
-_RAR5_MAIN_SOLID = 0x04
-_RAR5_FILE_HAS_MTIME = 0x02
-_RAR5_FILE_HAS_CRC32 = 0x04
+_RAR5_FLAG_SPLIT = _RAR5_FLAG_SPLIT_BEFORE | _RAR5_FLAG_SPLIT_AFTER
 
 _AES_BLOCK = 16
 _COPY_CHUNK = 1 << 20
@@ -161,14 +168,6 @@ class StoredHeader:
     split: bool
 
 
-def _decrypt(
-    ciphertext: bytes, key: bytes, iv: bytes, excluded: frozenset[OptionalLibrary]
-) -> bytes:
-    return open_aes_decrypt_stage(AesParams(key=key, iv=iv), excluded=excluded).update(
-        ciphertext
-    )
-
-
 def _read_exact(read_at: Callable[[int, int], bytes], offset: int, size: int) -> bytes:
     data = read_at(offset, size)
     if len(data) != size:
@@ -203,7 +202,7 @@ def read_stored_header(
     offset: int,
     size: int,
     header_keys: HeaderKeys | None = None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     damaged: bool = False,
 ) -> StoredHeader:
     """Read the header at ``offset`` (``size`` bytes, the walk's ``header_size``) again
@@ -234,7 +233,8 @@ def read_stored_header(
         else:
             salt = _read_exact(read_at, offset - 8, 8)
             key, iv = header_keys.rar3(salt)
-        raw = _decrypt(_read_exact(read_at, offset, padded), key, iv, excluded)[:size]
+        ciphertext = _read_exact(read_at, offset, padded)
+        raw = aes_cbc_decrypt(ciphertext, key, iv, excluded)[:size]
     else:
         raw = _read_exact(read_at, offset, size)
     return parse_stored_header(archive.version, raw, offset=offset, damaged=damaged)
@@ -460,6 +460,12 @@ def _patch_rar3(raw: bytes, name: bytes | None, data_size: int, join: bool) -> b
 # ------------------------------------------------------------------------------ file
 
 
+#: Most bytes :func:`patch_header` adds to a header besides the name: a RAR5 header may
+#: gain a data size of up to 10 bytes and a longer header size (at most 3). RAR 1.5-4
+#: fields keep their size.
+_HEADER_GROWTH = 13
+
+
 @dataclass(frozen=True, slots=True)
 class SyntheticMember:
     """One member to append: its patched header and the packed bytes after it.
@@ -476,6 +482,26 @@ class SyntheticMember:
     @property
     def size(self) -> int:
         return len(self.header) + self.data_size
+
+
+def marker_member(position: int, data: bytes) -> SyntheticMember:
+    """A stored RAR5 member of ``data``, for ``unrar`` to print after the member before
+    it. Its clear solid flag does not restart the decoder: it is stored."""
+    name = placeholder_name(position).encode("ascii")
+    header = _rar5_block(
+        _vint(_RAR5_FILE)
+        + _vint(_RAR5_FLAG_DATA)
+        + _vint(len(data))
+        + _vint(_RAR5_FILE_HAS_CRC32)
+        + _vint(len(data))  # unpacked size
+        + _vint(0o100644)
+        + struct.pack("<L", zlib.crc32(data))
+        + _vint(0)  # stored, no solid flag
+        + _vint(1)  # Unix
+        + _vint(len(name))
+        + name
+    )
+    return SyntheticMember(header, lambda: [(io.BytesIO(data), len(data))], len(data))
 
 
 class SyntheticArchive:
@@ -616,6 +642,20 @@ def member_headers(
     )
 
 
+def member_size_bound(member: RarMemberInfo, position: int) -> int:
+    """At least as many bytes as ``member`` takes as the ``position``-th member of a
+    synthetic archive (:attr:`SyntheticMember.size`), known without reading its header
+    again: the stored header, a placeholder name in place of the stored one, and the
+    packed data. A copy can be charged with it before its headers are read again."""
+    (_, _, header_size), _, _ = member_headers(member)
+    return (
+        header_size
+        + len(placeholder_name(position))
+        + _HEADER_GROWTH
+        + member.compress_size
+    )
+
+
 def placeholder_mask(position: int, info: RarMemberInfo, version: int) -> str:
     """The ``-n`` mask that selects the ``position``-th member of a synthetic archive.
 
@@ -641,11 +681,31 @@ def has_packed_data(info: RarMemberInfo) -> bool:
 def solid_chain(members: list[RarMemberInfo], target: int) -> range:
     """Indices of ``members`` a solid read of ``members[target]`` must decode.
 
-    From the last member at or before the target whose own solid flag is clear (the
-    start of its solid stream), to the target. ``unrar`` starts there when it is
-    given the name as an argument, and so does ``unar``.
+    From the last member at or before the target that restarts the decoder
+    (:func:`~archivey.internal.backends.rar.unar.restarts_decoder`), to the target. A
+    stored target with a clear solid flag needs none before it. ``unar`` starts
+    there too.
     """
     start = target
-    while start > 0 and members[start].file_solid:
+    if uses_no_dictionary(members[target]) and not members[target].file_solid:
+        return range(target, target + 1)
+    while start > 0 and not restarts_decoder(members[start]):
         start -= 1
     return range(start, target + 1)
+
+
+def solid_run_starts(members: Iterable[RarMemberInfo]) -> set[int]:
+    """``id``s of the entries a run of whole solid streams may start at: a clear solid
+    flag, and no later member that continues a stream from before the entry.
+
+    So a stored member between two compressed ones of a stream starts no run, and one
+    after the last of them does, which keeps a run of large stored members apart.
+    """
+    starts: set[int] = set()
+    continued = False
+    for info in reversed(list(members)):
+        if not uses_no_dictionary(info):
+            continued = info.file_solid
+        if not continued and not info.file_solid:
+            starts.add(id(info))
+    return starts

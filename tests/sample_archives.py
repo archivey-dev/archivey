@@ -4,8 +4,8 @@ Each :class:`CorpusEntry` describes an archive's contents *independently of any
 format*: the members with their expected properties, plus which formats the entry is
 built in. The conformance sweep (``test_corpus_sweep.py``) parametrizes over
 (entry × format) and asserts the open/list/extract contract for every implemented
-backend — the cross-format regression net (see ``testing-contract``: corpus
-conformance sweep).
+backend — the cross-format regression net (see ``topics/testing.md``: Corpus
+sweep).
 
 The shapes are ported from the DEV declarative corpus (``archivey-dev``
 ``tests/archivey/sample_archives.py`` @ 730275b7a755f8b5b8d08d3d4d9b267b5bdadb0d),
@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from archivey.types import ArchiveFormat, ContainerFormat, MemberType, StreamFormat
+from tests import moved_formats
 from tests.conftest import ARCHIVEY_TEST_CACHE
 
 # Bump when any builder's output changes, so cached archives regenerate.
@@ -158,26 +159,26 @@ FORMAT_KEYS: dict[str, ArchiveFormat] = {
     "tar.bz2": ArchiveFormat.TAR_BZ2,
     "tar.xz": ArchiveFormat.TAR_XZ,
     "tar.zst": ArchiveFormat.TAR_ZST,
-    "tar.lz4": ArchiveFormat.TAR_LZ4,
+    "tar.lz4": moved_formats.TAR_LZ4,
     "tar.lz": ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZIP),
     "tar.zz": ArchiveFormat(ContainerFormat.TAR, StreamFormat.ZLIB),
-    "tar.br": ArchiveFormat(ContainerFormat.TAR, StreamFormat.BROTLI),
-    "tar.lzo": ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZOP),
+    "tar.br": ArchiveFormat(ContainerFormat.TAR, StreamFormat("br")),
+    "tar.lzo": ArchiveFormat(ContainerFormat.TAR, StreamFormat("lzo")),
     "dir": ArchiveFormat.DIRECTORY,
-    "iso": ArchiveFormat.ISO,
+    "iso": ArchiveFormat("iso"),
     # Same format, second builder variant (as gz-meta is to gz): Joliet names with no
     # Rock Ridge, so the reader's Joliet fallback branch is exercised.
-    "iso-joliet": ArchiveFormat.ISO,
+    "iso-joliet": ArchiveFormat("iso"),
     "gz": ArchiveFormat.GZ,
     "gz-meta": ArchiveFormat.GZ,
     "bz2": ArchiveFormat.BZ2,
     "xz": ArchiveFormat.XZ,
     "zst": ArchiveFormat.ZST,
-    "lz4": ArchiveFormat.LZ4,
+    "lz4": moved_formats.LZ4,
     "lz": ArchiveFormat.LZIP,
     "zz": ArchiveFormat.ZLIB,
-    "br": ArchiveFormat.BROTLI,
-    "lzo": ArchiveFormat.LZOP,
+    "br": moved_formats.BROTLI,
+    "lzo": moved_formats.LZOP,
     "7z": ArchiveFormat.SEVEN_Z,
     # Phase 6 native RAR reader is registered; corpus builders still need the ``rar`` CLI.
     "rar": ArchiveFormat.RAR,
@@ -255,7 +256,7 @@ _HARDLINKS_DUP = (
     F("file1.txt", b"Newer contents!!"),
 )
 
-# Forward/chained links. A TAR hardlink refers to an earlier member only (format-tar,
+# Forward/chained links. A TAR hardlink refers to an earlier member only (tar.md,
 # as stdlib tarfile and tar(1) read it), so the forward hardlink `b` has no target in
 # either mode and reading it raises; the forward symlink `c` is a path and resolves
 # through `d` to `a_file`.
@@ -431,7 +432,8 @@ CORPUS: tuple[CorpusEntry, ...] = (
     # so unlike the encrypted-ZIP rows this one needs no external binary.
     CorpusEntry("encrypted-header", _ENC_SINGLE, ("7z",), encrypt_header=True),
     # Single-file compressors: exactly one member whose name is inferred from the
-    # archive filename (see format-single-file-compressors); gz-meta stores FNAME+mtime.
+    # archive filename (see dev-docs/formats/single-file.md); gz-meta stores
+    # FNAME+mtime.
     CorpusEntry("single-file", (F("payload.txt", _SINGLE_CONTENT),), _SINGLE_FILE),
     CorpusEntry(
         "single-file-meta", (F("stored_name.txt", _SINGLE_CONTENT),), ("gz-meta",)

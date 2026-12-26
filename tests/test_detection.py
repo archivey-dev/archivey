@@ -5,12 +5,16 @@ Inner-TAR / ISO probes and SFX scanning land with their backends in later stages
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import io
 import logging
 import lzma
+import pickle
 import random
 import struct
 import subprocess
+import tarfile
 import zipfile
 import zlib
 from pathlib import Path
@@ -18,7 +22,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
-from archivey import ArchiveFormat, detect_format, open_archive
+from archivey import ArchiveFormat, detect_format, open_archive, open_stream
 from archivey.config import ArchiveyConfig
 from archivey.detection import DetectionConfidence, FormatInfo
 from archivey.exceptions import FormatDetectionError
@@ -26,13 +30,17 @@ from archivey.format_policy import FormatPolicy
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.streamtools import source_name
-from archivey.types import MagicSignature, StreamFormat
+from archivey.types import ContainerFormat, MagicSignature, StreamFormat
+from tests import moved_formats
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.detection_cost_util import within_budget
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from _typeshed import WriteableBuffer
+
 
 # LZMA Alone, zlib and Brotli are recognised only by a content probe, and by default a
 # probe runs only when the source's name carries that format's extension. Tests of the
@@ -319,7 +327,7 @@ def test_brotli_detected_by_content_probe() -> None:
 
     data = brotli.compress(b"some brotli payload to decode")
     info = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -337,7 +345,7 @@ def test_brotli_probe_skipped_when_backend_missing(
     path = tmp_path / "thing.br"
     path.write_bytes(b"not a brotli stream, just bytes")
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.GUESS
     assert info.detected_by == "extension"
 
@@ -476,6 +484,7 @@ def test_inner_tar_over_xz_is_tar_xz() -> None:
     assert info.format == ArchiveFormat.TAR_XZ
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_inner_tar_over_unix_compress_is_tar_z() -> None:
     """Bounded peek reader is seekable within its limit for inner-TAR upgrade."""
@@ -484,7 +493,7 @@ def test_inner_tar_over_unix_compress_is_tar_z() -> None:
 
     data = make_unix_compress(_tar_bytes())
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS)
+    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z"))
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -495,7 +504,7 @@ def test_unix_compress_without_inner_tar_stays_bare_z() -> None:
 
     data = make_unix_compress(b"just some bytes, definitely not a tar header region")
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.Z
+    assert info.format == DOT_Z
     assert info.detected_by == "magic"
 
 
@@ -516,7 +525,7 @@ def test_detect_format_atheris_z_clear_collisions_do_not_assert(hex_blob: str) -
     """Atheris: hostile .Z with consecutive CLEARs must not crash detect_format."""
     data = bytes.fromhex(hex_blob)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.Z
+    assert info.format == DOT_Z
     assert info.detected_by == "magic"
 
 
@@ -652,7 +661,11 @@ def test_inner_tar_probe_skipped_when_codec_missing(
     # With the zstd backend absent, a .tar.zst can't be probed: per the spec, detection
     # reports the *bare* compressor (ZST, by its magic) and defers the inner-TAR
     # determination to open time — without warning about the benign tar.zst/zst mismatch.
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     path = tmp_path / "thing.tar.zst"
     path.write_bytes(
         b"\x28\xb5\x2f\xfd" + b"\x00" * 64
@@ -693,7 +706,7 @@ def test_iso_detected_via_extended_window() -> None:
     iso.write_fp(out)
     iso.close()
     info = detect_format(io.BytesIO(out.getvalue()))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.confidence == DetectionConfidence.CERTAIN
     assert info.detected_by == "magic"
 
@@ -823,7 +836,7 @@ _LZ4_LEGACY = bytes.fromhex("02214c180d000000c06c7a34207061796c6f61640a")
 def test_lz4_behind_skippable_frames(stream: bytes, skipped: int) -> None:
     data = b"".join(_skippable_frame(b"s" * (5 + i)) for i in range(skipped)) + stream
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.LZ4
+    assert info.format == moved_formats.LZ4
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN
     with open_archive(io.BytesIO(data)) as reader:
@@ -1112,7 +1125,7 @@ def _system_area_the_brotli_probe_accepts(source_length: int) -> bytes:
     from archivey.internal.detection_workspace import DETECTION_LIMIT
     from archivey.internal.streams.codecs import stream_codec_for_format
 
-    probe = stream_codec_for_format(StreamFormat.BROTLI)
+    probe = stream_codec_for_format(StreamFormat("br"))
     for seed in range(256):
         candidate = random.Random(seed).randbytes(_ISO_SYSTEM_AREA)
         if probe.content_probe(
@@ -1132,7 +1145,7 @@ def test_bootable_iso_is_not_claimed_by_the_content_probe() -> None:
     length = len(_iso_bytes(b"\x00" * _ISO_SYSTEM_AREA))
     data = _iso_bytes(_system_area_the_brotli_probe_accepts(length))
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 
@@ -1144,7 +1157,7 @@ def test_zeroed_system_area_iso_still_detected() -> None:
     # before any probe runs.
     data = _iso_bytes(b"\x00" * _ISO_SYSTEM_AREA)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 
@@ -1308,6 +1321,59 @@ def test_far_budget_below_the_iso_span_records_the_far_tier_as_cut_short(
     assert info.cost_receipt.far_bytes == 0
 
 
+@pytest.mark.parametrize("call", [detect_format, open_archive, open_stream])
+def test_a_failed_detection_lists_the_steps_that_the_budget_cut_short(
+    call: Callable[..., object],
+) -> None:
+    # A ZIP behind 300 KiB of a photo: FAST scans 256 KiB, BALANCED 2 MiB.
+    from archivey.detection_cost import TierSkip, TierSkipReason
+
+    data = b"\xff\xd8\xff\xe0" + b"\x01" * 300 * 1024 + _zip_bytes()
+    with pytest.raises(FormatDetectionError) as caught:
+        call(io.BytesIO(data), config=ArchiveyConfig(detection_budget="fast"))
+    cut = TierSkip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
+    assert cut in caught.value.unavailable_tiers
+    # A worker process hands the error to its parent whole.
+    copied = pickle.loads(pickle.dumps(caught.value))
+    assert copied.unavailable_tiers == caught.value.unavailable_tiers
+    assert detect_format(io.BytesIO(data)).format == ArchiveFormat.ZIP
+
+
+def test_a_failed_detection_that_a_larger_budget_would_not_change_says_so() -> None:
+    from archivey.detection_cost import TierSkip, TierSkipReason
+
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(
+            io.BytesIO(b"just text"), config=ArchiveyConfig(detection_budget="fast")
+        )
+    # The probes for formats without a signature are off for a source with no name.
+    assert caught.value.unavailable_tiers == (
+        TierSkip("content_probe", TierSkipReason.NOT_ENABLED_BY_POLICY),
+    )
+
+
+@requires("brotli")
+def test_the_error_does_not_list_a_probe_whose_package_is_turned_off() -> None:
+    """The limit that the attribute's documentation states: a package turned off reads
+    as an absent one, whose probe answers no and records nothing."""
+    brotli = pytest.importorskip("brotli")
+    data = brotli.compress(b"hello world " * 200)
+    found = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
+    assert found.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br"))
+    config = ArchiveyConfig(
+        always_probe_content=True, formats=FormatPolicy(only_libraries=set())
+    )
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(io.BytesIO(data), config=config)
+    assert caught.value.unavailable_tiers == ()
+
+
+def test_the_error_for_a_format_that_was_detected_lists_no_skipped_steps() -> None:
+    with pytest.raises(FormatDetectionError) as caught:
+        open_stream(io.BytesIO(_zip_bytes()))
+    assert caught.value.unavailable_tiers == ()
+
+
 def test_far_budget_skip_is_not_recorded_for_a_source_too_short_for_the_iso_span() -> (
     None
 ):
@@ -1384,6 +1450,21 @@ def test_stub_volume_fallback_keeps_the_stub_pass_cost(tmp_path: Path) -> None:
     assert info.format == ArchiveFormat.SEVEN_Z
     near_magic = TierSkip("near_magic", TierSkipReason.BUDGET_EXHAUSTED)
     assert info.unavailable_tiers.count(near_magic) == 1
+
+
+def test_stub_volume_fallback_sums_the_far_cost_of_both_passes(tmp_path: Path) -> None:
+    from archivey.detection_cost import BALANCED_BUDGET
+
+    stub = tmp_path / "vol.exe"
+    stub.write_bytes(b"MZ" + bytes(3 * 1024 * 1024))
+    volume = bytes(32_768) + b"\x01CD001" + bytes(8192)
+    (tmp_path / "vol.7z.001").write_bytes(volume)
+    info = detect_format(stub)
+    assert info.format == ArchiveFormat.ISO
+    receipt = info.cost_receipt
+    assert receipt is not None
+    assert receipt.passes == 2
+    assert receipt.far_bytes == 2 * BALANCED_BUDGET.max_far_bytes
 
 
 def _incompressible_tar_bz2(first_member: int) -> bytes:
@@ -1531,6 +1612,40 @@ def test_sfx_miss_in_a_budget_shortened_window_records_the_scan_as_cut_short(
             long_miss, config=ArchiveyConfig(detection_budget=FAST_BUDGET)
         ).unavailable_tiers
     )
+
+
+def test_a_miss_on_stub_and_volume_lists_what_both_passes_left_out(
+    tmp_path: Path,
+) -> None:
+    # The stub's search was cut short by the budget; the volume beside it is empty.
+    # open_archive runs two detections here and used to report the second one's skips.
+    from archivey.detection_cost import (
+        BALANCED_BUDGET,
+        FAST_BUDGET,
+        TierSkip,
+        TierSkipReason,
+    )
+
+    stub = tmp_path / "vol.exe"
+    stub.write_bytes(b"MZ" + b"\x00" * (300 * 1024 - 2) + _zip_bytes())
+    (tmp_path / "vol.exe.001").write_bytes(b"")
+    fast = ArchiveyConfig(detection_budget=FAST_BUDGET)
+
+    with pytest.raises(FormatDetectionError) as detected:
+        detect_format(stub, config=fast)
+    with pytest.raises(FormatDetectionError) as opened:
+        open_archive(stub, config=fast)
+    cut_short = TierSkip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
+    skips = opened.value.unavailable_tiers
+    assert cut_short in skips
+    assert len(set(skips)) == len(skips)
+    assert set(skips) == set(detected.value.unavailable_tiers)
+
+    # What the skip says is true: the larger budget opens it.
+    with open_archive(
+        stub, config=ArchiveyConfig(detection_budget=BALANCED_BUDGET)
+    ) as reader:
+        assert reader.info.format == ArchiveFormat.ZIP
 
 
 def test_sfx_miss_in_a_source_shorter_than_the_window_is_not_cut_short(
@@ -1691,9 +1806,6 @@ def _budget_config() -> ArchiveyConfig:
 
     return ArchiveyConfig(
         detection_budget=replace(BALANCED_BUDGET, max_scan_bytes=64 * 1024),
-        # Non-None on purpose: the probe configs must not inherit it, and the
-        # ``on_diagnostic is None`` assertions only mean something if it is set here.
-        on_diagnostic=lambda _diagnostic: None,
     )
 
 
@@ -1737,13 +1849,19 @@ def test_format_argument_stub_checks_detect_under_the_config_budget(
     (tmp_path / "vol.7z.002").write_bytes(data[half:])
     config = _budget_config()
     calls = _record_detect(monkeypatch, core_module)
-    with open_archive(stub, format=ArchiveFormat.SEVEN_Z, config=config) as reader:
+    # The callback is given on purpose: the probe configs must not inherit it.
+    with open_archive(
+        stub,
+        format=ArchiveFormat.SEVEN_Z,
+        config=config,
+        on_diagnostic=lambda _diagnostic: None,
+    ) as reader:
         assert any(m.is_file for m in reader)
     assert sorted(name for name, _ in calls) == ["vol.7z.001", "vol.exe"]
     for _name, probe in calls:
         assert probe is not None and probe is not config
         assert probe.detection_budget is config.detection_budget
-        assert probe.on_diagnostic is None
+        assert probe._on_diagnostic is None
 
 
 def test_empty_listing_rescan_detects_under_the_config_budget(
@@ -1758,13 +1876,19 @@ def test_empty_listing_rescan_detects_under_the_config_budget(
     calls = _record_detect(monkeypatch, detection_module)
     path = tmp_path / "zeros.tar"
     path.write_bytes(b"\x00" * (32 * 1024))
-    with open_archive(path, format=ArchiveFormat.TAR, config=config) as reader:
+    # The callback is given on purpose: the probe config must not inherit it.
+    with open_archive(
+        path,
+        format=ArchiveFormat.TAR,
+        config=config,
+        on_diagnostic=lambda _diagnostic: None,
+    ) as reader:
         assert list(reader) == []
     assert [name for name, _ in calls] == ["zeros.tar"]
     probe = calls[0][1]
     assert probe is not None and probe is not config
     assert probe.detection_budget is config.detection_budget
-    assert probe.on_diagnostic is None
+    assert probe._on_diagnostic is None
 
 
 def test_empty_listing_rescan_stays_internal(tmp_path: Path) -> None:
@@ -1785,9 +1909,10 @@ def test_empty_listing_rescan_stays_internal(tmp_path: Path) -> None:
         diagnostic_policy=DiagnosticPolicy(
             raise_on=frozenset({DiagnosticCode.FORMAT_EXTENSION_CONFLICT})
         ),
-        on_diagnostic=seen.append,
     )
-    with open_archive(path, format=ArchiveFormat.ZIP, config=config) as reader:
+    with open_archive(
+        path, format=ArchiveFormat.ZIP, config=config, on_diagnostic=seen.append
+    ) as reader:
         assert list(reader) == []
     assert [d.code for d in seen] == [DiagnosticCode.EMPTY_ARCHIVE]
 
@@ -1838,9 +1963,10 @@ def test_the_leading_scan_error_names_every_format_it_searched_for() -> None:
     with pytest.raises(FormatDetectionError) as caught:
         detect_format(io.BytesIO(b"hello world " * 400))
     message = str(caught.value)
-    assert " No 7z, ARJ, LHA, RAR or ZIP archive starts in the first " in message
+    assert " No 7z, ARJ, CAB, LHA, RAR or ZIP archive starts in the first " in message
     validators = get_registry().sfx_hit_validators()
-    assert {ArchiveFormat.LHA, ArchiveFormat.ARJ} <= set(validators)
+    stub_formats = {ArchiveFormat("lha"), ArchiveFormat("arj"), ArchiveFormat("cab")}
+    assert stub_formats <= set(validators)
 
 
 def test_mutable_receipt_freezes_every_public_counter() -> None:
@@ -1868,3 +1994,105 @@ def test_mutable_receipt_freezes_every_public_counter() -> None:
     assert {name: getattr(frozen, name) for name in public} == {
         name: 1000 + i for i, name in enumerate(public)
     }
+
+
+class _FailsOnce(io.BytesIO):
+    """Raises ``error`` on read number ``fail_at`` (from 1), before any byte is taken."""
+
+    def __init__(self, data: bytes, fail_at: int, error: Exception) -> None:
+        super().__init__(data)
+        self.reads = 0
+        self._fail_at = fail_at
+        self._error = error
+
+    def _count(self) -> None:
+        self.reads += 1
+        if self.reads == self._fail_at:
+            raise self._error
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._count()
+        return super().read(size)
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        self._count()
+        return super().read1(size)
+
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
+        self._count()
+        return super().readinto(buffer)
+
+
+class _FailsOncePipe(_FailsOnce):
+    """The same as a pipe whose data arrives in short pieces."""
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        return super().read1(min(size, 100) if size and size > 0 else 100)
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        raise io.UnsupportedOperation("seek")
+
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+
+def _tar_of_noise() -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("noise.bin")
+        info.size = 15_000
+        tar.addfile(info, io.BytesIO(random.Random(1).randbytes(info.size)))
+    return out.getvalue()
+
+
+def _odc_cpio_of_noise() -> bytes:
+    data = random.Random(1).randbytes(15_000)
+
+    def entry(name: bytes, body: bytes) -> bytes:
+        fields = (0o070707, 1, 1, 0o100644, 0, 0, 1, 0)
+        head = b"".join(b"%06o" % field for field in fields)
+        return head + b"%011o%06o%011o" % (0, len(name) + 1, len(body)) + name + b"\0"
+
+    return entry(b"noise.bin", data) + data + entry(b"TRAILER!!!", b"")
+
+
+@pytest.mark.parametrize("source_type", [_FailsOnce, _FailsOncePipe])
+@pytest.mark.parametrize(
+    "error", [OSError("boom"), BlockingIOError("nothing ready")], ids=["error", "stall"]
+)
+@pytest.mark.parametrize(
+    ("compress", "stream"),
+    [
+        pytest.param(gzip.compress, StreamFormat.GZIP, id="gz"),
+        pytest.param(bz2.compress, StreamFormat.BZIP2, id="bz2"),
+        pytest.param(lzma.compress, StreamFormat.XZ, id="xz"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("container", "payload"),
+    [
+        pytest.param(ContainerFormat.TAR, _tar_of_noise(), id="tar"),
+        pytest.param(ContainerFormat("cpio"), _odc_cpio_of_noise(), id="cpio"),
+    ],
+)
+def test_a_failed_source_read_is_not_taken_for_no_archive_inside(
+    container: ContainerFormat,
+    payload: bytes,
+    compress: Callable[[bytes], bytes],
+    stream: StreamFormat,
+    error: Exception,
+    source_type: type[_FailsOnce],
+) -> None:
+    # The probe that looks for a TAR or CPIO inside a compressed file reads the source
+    # too. An error there says nothing of the bytes: calling the file a bare ``.gz``
+    # would extract the archive as one file.
+    raw = compress(payload)
+    clean = source_type(raw, 0, error)
+    assert detect_format(clean).format == ArchiveFormat(container, stream)
+    assert clean.reads > 1
+    for fail_at in range(1, clean.reads + 1):
+        with pytest.raises(type(error), match=str(error)):
+            detect_format(source_type(raw, fail_at, error))

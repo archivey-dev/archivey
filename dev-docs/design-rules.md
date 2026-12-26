@@ -276,8 +276,9 @@ than with a diagnostic on every member.
   truncated (2026-09-23, PR 412).
 - A cut-short RAR5 extra area: the member still lists, but its stored bytes are checked
   against a surviving digest before any are returned (2026-09-22, PR 401).
-- The RAR5 encryption record stays fatal: a member shown as plaintext would be a wrong
-  answer (PR 371, `formats/rar.md` §6).
+- A member whose RAR5 encryption record cannot be read is listed as encrypted, never as
+  plaintext, its data is refused, and the listing ends in `CorruptionError` (maintainer,
+  2026-12-23, replacing PR 371, which refused the archive; `formats/rar.md` §6).
 - Salvage (2026-11-07, davi): "since the goal of salvage is to salvage as much as
   possible, a file under a wrong name is better than nothing." A member listed from a
   header that failed its CRC, once the next header confirms its sizes, is listed with
@@ -323,8 +324,11 @@ verified (DR-1 wins).
 
 **Rule.**
 - Leftover compressed input inside a member's declared data is a `CorruptionError` by
-  default. rapidgzip on a DEFLATE member is the one exception, for a long second stream
-  (DR-5a).
+  default. rapidgzip on a DEFLATE member lets a long second stream through (DR-5a).
+  Bytes that a known writer leaves and that can hold nothing else are part of the data's
+  end: one zero byte after LZMA data with no end marker, which 7-Zip's encoder sometimes
+  writes, and one more zero literal after an Implode member (agent decision, PR #2368,
+  2026-12-24).
 - Bytes after the end of an archive or stream are reported as `ARCHIVE_TRAILING_DATA`: a
   warning by default, refused under strict.
 - Zero padding is silent.
@@ -486,7 +490,7 @@ that is right on one format and wrong on another breaks callers silently.
   0.6.0, and a bool raises (davi, 2026-11-21). `ALL` also returns the bytes of a read
   whose checksum or size check fails, and the next read raises the same error: again
   only the partial bytes before the error differ. Extraction under
-  `OnError.KEEP_PARTIAL` reads at `ALL`.
+  `OnProblem.KEEP_PARTIAL` reads at `ALL`.
 
 **Reopen if** matching would require an OS feature that one platform lacks; then refuse
 on every platform rather than diverge.
@@ -722,9 +726,8 @@ turns up where the field would be false for most members of an ordinary read.
 - Every resource bound is a field on a public limits object (`ListingLimits`,
   `ExtractionLimits`, `DecoderLimits`, `SpoolLimits`), with `None`/`UNLIMITED` as the
   escape hatch. Not a module constant, unless the bound is structural rather than
-  policy; then the reason goes in a comment at the constant and the bound gets a spec
-  row, or a Guarantees row on a format page that has no spec (CONTRIBUTING §Coding
-  standards).
+  policy; then the reason goes in a comment at the constant and the bound gets a
+  Guarantees row on its handbook page (CONTRIBUTING §Coding standards).
 - Defaults admit the real archives real tools write. Tighter numbers belong in a preset,
   not the default.
 - Work the archive chooses counts against the limits. Work the destination causes counts
@@ -937,21 +940,22 @@ the rulings above.
   for an old spelling: a command-line user has no Python call site to attribute a
   `DeprecationWarning` to. The text it prints for people may change in a
   minor release. A minor release may add a verb, which then wins over a file of that
-  name; `archivey list <path>` and `./<path>` always reach the file (`cli` spec).
+  name; `archivey list <path>` and `./<path>` always reach the file
+  (`dev-docs/topics/cli.md`).
 - `archivey.internal` is not public and changes freely.
 - The plugin interface is experimental and outside this rule: `archivey.formats` and the
-  names that exist only for it (`PluginContainer`, `PluginStream`,
-  `FormatPolicy.replace`, `FormatInfo.from_plugin`) may change or go in any release,
-  with no deprecation release (maintainer, 2026-10-31: it should not freeze before
-  the maintainer has reviewed it closely). `scripts/checks/api_surface.py` `EXPERIMENTAL`
-  lists them, and `release.py notes` does not ask for a minor for a line whose own
-  name is one of them.
-  A stable signature that only mentions one (`FormatPolicy`'s constructor with
-  `replace=`, `ArchiveFormat`'s `container` field typed `ContainerFormat |
-  PluginContainer`) still shows as a minor; the maintainer judges that change.
-  `FormatPolicy.plugins` stays stable (maintainer, 2026-10-31): a switch that refuses
-  plugin formats keeps working whatever happens to the interface it refuses. Declaring
-  the interface stable is the maintainer's call.
+  name that exists only for it (`FormatPolicy.replace`) may change or go in any release,
+  with no deprecation release (maintainer, 2026-10-31: it should not freeze before the
+  maintainer has reviewed it closely). `scripts/checks/api_surface.py` `EXPERIMENTAL`
+  lists them, and `release.py notes` does not ask for a minor for a line whose own name
+  is one of them. A stable signature that only mentions one (`FormatPolicy`'s
+  constructor with `replace=`) still shows as a minor; the maintainer judges that
+  change. `FormatPolicy.providers` is stable: `providers={"archivey"}`, which refuses
+  every plugin, keeps working whatever happens to the interface it refuses. It replaces
+  `plugins=`, which stays as a deprecated spelling until the next minor release (ruling
+  R2, maintainer, 2026-11-26, which supersedes the 2026-10-31 rule that
+  `FormatPolicy.plugins` stays stable). Declaring the interface stable is the
+  maintainer's call.
 - The verification level is experimental too, on the same terms: `Verification`,
   `ArchiveStream.verified` and `ArchiveStream.verifiable` may change or be removed in any
   release (maintainer, 2026-11-01: the levels are still confusing and need a redesign,
@@ -959,7 +963,7 @@ the rulings above.
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
 
-Public docs: `docs/how-it-is-built.md` §Versioning and stability.
+Public docs: `docs/versioning.md`.
 
 **Why.** 1.0 waits until early users have run archivey for a while (maintainer,
 2026-10-21), so those users are who the 0.x line serves. A warning release keeps their

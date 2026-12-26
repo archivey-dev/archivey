@@ -84,7 +84,11 @@ from tests.test_ppmd_raw_streams import (
     _run_ppmd_child,
 )
 
-pytestmark = requires("pyppmd")
+pytestmark = [
+    requires("pyppmd"),
+    # archivey-speedups' decoder, tried first, runs in no child under the default.
+    pytest.mark.usefixtures("ppmd_through_pyppmd"),
+]
 
 # Paths: "whole" is ``NONE``'s in-process hold; "child" is the default.
 _PATHS = ["whole", "child"]

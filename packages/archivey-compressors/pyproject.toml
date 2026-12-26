@@ -1,0 +1,69 @@
+# More compression formats for archivey, as a plugin package of archivey's own. The
+# `archivey.plugins` entry point is how archivey finds it; `archivey-manifest.toml` in the
+# package says which files it reads. It uses archivey's public names only
+# (tests/test_plugin_modules_use_public_api.py).
+#
+# The libraries it decodes with (lz4, brotli, bzip3) are archivey's optional dependencies,
+# not its own: some have no wheel on every platform, and lzop and Snappy need none.
+#
+# Released with archivey, at the same version. `~=` on that version keeps it to one minor
+# of archivey: the plugin interface may still change between minors.
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "archivey-compressors"
+version = "0.6.3.dev0"
+description = "More compression formats for archivey: LZ4, Brotli, lzop, bzip3, Snappy and mozlz4 (.lz4, .br, .lzo, .bz3, .sz, .jsonlz4)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Davi Figueiredo", email = "archivey@davitf.com" }
+]
+keywords = ["archive", "compression", "lz4", "brotli", "lzop", "lzo", "bzip3", "snappy", "mozlz4", "decompress", "archivey"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: Implementation :: PyPy",
+    "Topic :: System :: Archiving",
+    "Typing :: Typed",
+]
+dependencies = [
+    "archivey~=0.6.3.dev0",
+]
+
+[project.urls]
+Homepage = "https://archivey-dev.github.io/archivey/"
+Documentation = "https://archivey-dev.github.io/archivey/formats/"
+Source = "https://github.com/archivey-dev/archivey"
+Changelog = "https://github.com/archivey-dev/archivey/blob/main/CHANGELOG.md"
+Issues = "https://github.com/archivey-dev/archivey/issues"
+
+[project.entry-points."archivey.plugins"]
+compressors = "archivey_compressors"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/archivey_compressors"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "LICENSE", "README.md"]
+
+# The tests, run against an installed archivey (CI's `format-packages` job):
+#     pytest -c packages/archivey-compressors/pyproject.toml packages/archivey-compressors/tests
+# The helpers they share with archivey's own tests are in the repository's tests/. The
+# repository's root is on the path for them, and its src/ is not. From the repository's
+# root, a plain `pytest` runs these tests with the settings of the root pyproject.toml.
+[tool.pytest.ini_options]
+pythonpath = ["../..", "../../tests"]
+testpaths = ["tests"]
+addopts = "--timeout=60"
+timeout_method = "thread"

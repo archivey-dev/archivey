@@ -21,7 +21,10 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.selection import CollectionSelector
+from archivey.internal.selection import (
+    CollectionSelector,
+    normalize_member_selector,
+)
 from archivey.types import ArchiveMember, MemberType
 
 
@@ -470,3 +473,11 @@ def test_the_directory_hint_needs_the_name_plus_a_slash() -> None:
         "(a directory's name ends in '/')."
     )
     assert messages == [hint, "members= entry 'di' matched no member."]
+
+
+def test_a_built_selector_passes_through_unwrapped() -> None:
+    """The extraction coordinator hands its own ``CollectionSelector`` to the pass, which
+    asks it ahead which file copies it yields. Wrapped as a plain predicate it could
+    not be asked, and a solid RAR pass kept sources for copies nobody selected."""
+    selector = CollectionSelector(["a.txt"], record=False)
+    assert normalize_member_selector(selector) is selector

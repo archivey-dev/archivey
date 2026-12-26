@@ -552,6 +552,12 @@ def _ncompress_available() -> bool:
     return importlib.util.find_spec("ncompress") is not None
 
 
+def _legacy_formats_available() -> bool:
+    """True when ``archivey-legacy-formats`` is importable: it decodes the ``.Z``
+    cases."""
+    return importlib.util.find_spec("archivey_legacy_formats") is not None
+
+
 def _unrar_available() -> bool:
     """True when RARLAB ``unrar`` is on PATH (needed for RAR *data* cases)."""
     try:
@@ -596,6 +602,10 @@ def missing_baseline_requirements() -> list[str]:
         (
             _ncompress_available(),
             "ncompress — builds the .Z fixtures behind the z_* cases; dev group",
+        ),
+        (
+            _legacy_formats_available(),
+            "archivey-legacy-formats — reads the z_* cases; install the [recommended] extra",
         ),
     )
     return [why for available, why in checks if not available]
@@ -954,15 +964,16 @@ def run_cases(
         )
     )
 
-    # --- unix-compress (.Z) single-file: archivey's own pure-Python LZW decoder ---
-    # No stdlib peer, and a C decoder (ncompress) would sit far past the wall ceiling,
-    # so these rows carry wall time and structure only. The zero run builds dictionary
-    # entries longer than the flat-entry cap, so it times the linked-entry path.
+    # --- unix-compress (.Z) single-file: the Python LZW decoder of
+    # archivey-legacy-formats --- No stdlib peer, and a C decoder (ncompress) would sit
+    # far past the wall ceiling, so these rows carry wall time and structure only. The
+    # zero run builds dictionary entries longer than the flat-entry cap, so it times the
+    # linked-entry path.
     for z_case, z_path in (
         ("z_text_read_all", fixtures.unix_compress_text_path),
         ("z_zeros_read_all", fixtures.unix_compress_zeros_path),
     ):
-        if z_path is None:
+        if z_path is None or not _legacy_formats_available():
             results.append(
                 CaseResult(
                     z_case,
@@ -971,7 +982,11 @@ def run_cases(
                     0.0,
                     0,
                     0,
-                    notes="skipped: ncompress not installed (dev group)",
+                    notes=(
+                        "skipped: ncompress not installed (dev group)"
+                        if z_path is None
+                        else "skipped: archivey-legacy-formats not installed"
+                    ),
                     skipped=True,
                 )
             )

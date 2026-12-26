@@ -17,8 +17,7 @@ from pathlib import Path
 
 import compress_utils as cu
 import lzo
-
-from archivey.internal.streams.codecs.lzo_decoder import lzo1x_decompress_python
+from archivey_compressors.lzo_decoder import lzo1x_decompress_python
 
 
 def dec_py(d, n):

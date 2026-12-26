@@ -549,4 +549,4 @@ def test_tar_z_detection_upgrades_via_inner_probe() -> None:
     materialized = _materialize_archive(uu)
     assert materialized is not None
     info = detect_format(materialized[0])
-    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS)
+    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z"))

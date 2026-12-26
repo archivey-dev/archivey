@@ -4,7 +4,8 @@ The extra area of a RAR5 FILE header is a list of optional records. The parser h
 always ignored a record whose type it does not implement; a record whose type it
 *does* implement but whose body it cannot parse used to raise out of
 ``open_archive``, discarding every member that parsed — over a checksum. ``unrar``
-7.00 lists such an archive. These pin the new posture and its one exception.
+7.00 lists such an archive. These pin the new posture, and what the encryption record
+adds to it: its member is refused, and the listing ends in the damage.
 
 Found by the #315 sweep (batch S16, finding R2-K7).
 """
@@ -12,7 +13,9 @@ Found by the #315 sweep (batch S16, finding R2-K7).
 from __future__ import annotations
 
 import binascii
+import contextlib
 import io
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,7 +23,13 @@ import pytest
 
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.diagnostics import MemberHeaderRecordContext
-from archivey.exceptions import DiagnosticRaisedError, TruncatedError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    DiagnosticRaisedError,
+    TruncatedError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.backends.rar import unrar as rar_unrar
 from archivey.internal.backends.rar.headers import _MAX_DAMAGED_SERVICE_HEADERS
 from archivey.internal.backends.rar.parser import parse_rar_archive
@@ -28,8 +37,9 @@ from archivey.internal.backends.rar.rar5 import _MAX_SKIPPED_HEADER_RECORDS, loa
 from archivey.internal.streams import verify
 from archivey.types import HashAlgorithm, MemberType
 from tests.atheris_fuzz.crc_fixup import fixup_rar_header_crcs
-from tests.conftest import requires_unrar_cli
+from tests.conftest import requires, requires_binary, requires_unrar_cli
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.streams_util import NonSeekableBytesIO
 from tests.test_rar_owner import OWNER_IDS_RAR5
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -192,20 +202,154 @@ def test_a_short_checksum_record_still_refuses_the_archive_under_strict(
     assert raised.value.diagnostic.code is DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED
 
 
-def test_a_short_encryption_record_still_refuses_the_archive(tmp_path: Path) -> None:
-    """The one exception. Dropping this record would leave the encryption parameters
-    unset, and a member with no encryption parameters is presented as *plaintext* —
-    a wrong answer rather than a missing one."""
-    data = (_FIXTURES / "encryption__.rar").read_bytes()
-    record = next(r for r in _extra_records(data) if r.xtype == _XTYPE_CRYPT)
+def _short_crypt(tmp_path: Path, fixture: str, index: int = 0) -> Path:
+    """``fixture`` with the encryption record of its ``index``-th encrypted member cut
+    short."""
+    data = (_FIXTURES / fixture).read_bytes()
+    record = [r for r in _extra_records(data) if r.xtype == _XTYPE_CRYPT][index]
     path = tmp_path / "short_crypt.rar"
     path.write_bytes(_shrink_record(data, record, new_size=3))
+    return path
 
+
+@requires("cryptography")
+@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
+@requires_binary("unrar")
+def test_a_short_encryption_record_costs_one_member(
+    tmp_path: Path, piped: bool
+) -> None:
+    """The member is listed as encrypted, never as plaintext, and its data is refused.
+    The others list, and the listing ends in the damage. They read from a file; on a
+    pipe one ``unrar`` serves the whole pass, and what it wrote for the damaged member
+    is unknown, so a member after it is refused."""
+    with open_archive(_FIXTURES / "encryption__.rar", password="password") as archive:
+        (first, *others) = [(m.name, archive.read(m)) for m in archive.members()]
+    assert others
+    path = _short_crypt(tmp_path, "encryption__.rar")
+    source = NonSeekableBytesIO(path.read_bytes()) if piped else path
+    got: list[tuple[str, bytes]] = []
     with (
-        raises_corruption_not_truncation(),
-        open_archive(path, password="password") as archive,
+        open_archive(
+            source, password="password", streaming=True, pipe=piped
+        ) as archive,
+        raises_corruption_not_truncation(match="encryption record of RAR member"),
+    ):
+        for member, stream in archive.stream_members():
+            assert member.is_encrypted
+            assert stream is not None
+            if member.name == first[0]:
+                assert [d.code for d in member.diagnostics] == [
+                    DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED
+                ]
+                with raises_corruption_not_truncation(match="cannot be decrypted"):
+                    stream.read()
+            elif piped:
+                with pytest.raises(UnsupportedFeatureError, match="lining up"):
+                    stream.read()
+                got.append((member.name, dict(others)[member.name]))
+            else:
+                got.append((member.name, stream.read()))
+    assert got == others
+
+
+@requires("cryptography")
+@requires_binary("unrar")
+def test_a_short_encryption_record_by_random_access(tmp_path: Path) -> None:
+    path = _short_crypt(tmp_path, "encryption__.rar")
+    with open_archive(path, password="password") as archive:
+        assert not archive.info.is_encrypted  # the member list itself is readable
+        report = archive.members_report()
+        assert isinstance(report.error, CorruptionError)
+        damaged, *others = report.members
+        assert damaged.is_encrypted and others
+        # Its CRC32 may be key-tweaked: the flag that says so was in the record.
+        assert damaged.hashes == {}
+        with raises_corruption_not_truncation(match="cannot be decrypted"):
+            archive.read(damaged)
+        for member in others:
+            assert archive.read(member)
+
+
+@requires_binary("unrar")
+def test_a_short_encryption_record_in_a_solid_archive_gives_no_wrong_bytes(
+    tmp_path: Path,
+) -> None:
+    """The members after it need the solid state its data makes, which nobody can
+    decrypt: they list, and a read of one gives its bytes or raises."""
+    with open_archive(
+        _FIXTURES / "encryption_solid__.rar", password="password"
+    ) as archive:
+        expected = {m.name: archive.read(m) for m in archive.members()}
+    path = _short_crypt(tmp_path, "encryption_solid__.rar")
+    with open_archive(path, password="password") as archive:
+        members = archive.members_report().members
+        assert [m.name for m in members] == list(expected)
+        for member in members:
+            with contextlib.suppress(ArchiveyError):
+                assert archive.read(member) == expected[member.name]
+        with raises_corruption_not_truncation():
+            for member, stream in archive.stream_members():
+                assert stream is not None
+                with contextlib.suppress(ArchiveyError):
+                    assert stream.read() == expected[member.name]
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("source", ["path", "stream", "pipe"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_a_short_encryption_record_is_never_a_wrong_password(
+    tmp_path: Path, index: int, source: str
+) -> None:
+    """The password is right, and the check values say so. ``unrar`` stops at the
+    damaged member with a code of its own for any password (11 in 7.00, 2 in 7.23), so
+    neither a read, nor a later member of the solid stream, nor the end of a pass may
+    call the password wrong."""
+    path = _short_crypt(tmp_path, "encryption_solid__.rar", index)
+    data = path.read_bytes()
+    piped = source == "pipe"
+    opened = {"path": path, "stream": io.BytesIO(data)}.get(
+        source, NonSeekableBytesIO(data)
+    )
+    errors: list[ArchiveyError] = []
+    good = []
+    with open_archive(
+        opened, password="password", streaming=piped, pipe=piped
+    ) as archive:
+        if not piped:
+            for member in archive.members_report().members:
+                try:
+                    archive.read(member)
+                except ArchiveyError as exc:
+                    errors.append(exc)
+            assert "comes after" in str(errors[-1]) or index == 1
+        with raises_corruption_not_truncation(match="encryption record of RAR member"):
+            for member, stream in archive.stream_members():
+                assert stream is not None
+                try:
+                    good.append((member.name, len(stream.read())))
+                except ArchiveyError as exc:
+                    errors.append(exc)
+    assert len(good) == index
+    assert errors
+    for error in errors:
+        # On a pipe, a member after the damaged one is refused as unsupported there.
+        allowed = (
+            (CorruptionError, UnsupportedFeatureError) if piped else CorruptionError
+        )
+        assert isinstance(error, allowed)
+        assert not isinstance(error, TruncatedError)
+
+
+def test_a_short_encryption_record_is_refused_under_strict(tmp_path: Path) -> None:
+    path = _short_crypt(tmp_path, "encryption__.rar")
+    with (
+        pytest.raises(DiagnosticRaisedError) as raised,
+        open_archive(
+            path, config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+        ) as archive,
     ):
         archive.members()
+    assert raised.value.diagnostic.code is DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED
 
 
 def test_an_unimplemented_record_type_lists_silently(tmp_path: Path) -> None:
@@ -1517,3 +1661,123 @@ def test_unrar_places_the_extra_area_the_same_way(
     else:
         assert result.returncode == 0, output
         assert f"Type: {expected_type}" in output, output
+
+
+def _rar5_block(block_type: int, body: bytes, extra: bytes, data: bytes) -> bytes:
+    flags = (1 if extra else 0) | (2 if data else 0)
+    header = _vint(block_type) + _vint(flags)
+    if extra:
+        header += _vint(len(extra))
+    if data:
+        header += _vint(len(data))
+    header += body + extra
+    sized = _vint(len(header)) + header
+    return binascii.crc32(sized).to_bytes(4, "little") + sized + data
+
+
+def _rar5_record(record_type: int, payload: bytes) -> bytes:
+    record = _vint(record_type) + payload
+    return _vint(len(record)) + record
+
+
+def _redirect_record(kind: int, target: bytes) -> bytes:
+    return _rar5_record(5, _vint(kind) + _vint(0) + _vint(len(target)) + target)
+
+
+def _version_record(number: int) -> bytes:
+    return _rar5_record(4, _vint(0) + _vint(number))
+
+
+def _one_stored_member(tmp_path: Path, extra: bytes) -> Path:
+    """A RAR5 archive of ``a.txt`` (stored, ``AAAA\\n``) with ``extra`` as its extra
+    area."""
+    data = b"AAAA\n"
+    name = b"a.txt"
+    body = _vint(0x04) + _vint(len(data)) + _vint(0o644)
+    body += binascii.crc32(data).to_bytes(4, "little")
+    body += _vint(0) + _vint(1) + _vint(len(name)) + name
+    path = tmp_path / "records.rar"
+    path.write_bytes(
+        b"Rar!\x1a\x07\x01\x00"
+        + _rar5_block(1, _vint(0), b"", b"")
+        + _rar5_block(2, body, extra, data)
+        + _rar5_block(5, _vint(0), b"", b"")
+    )
+    return path
+
+
+def _unrar_listing(path: Path) -> dict[str, str]:
+    """The ``Name``, ``Type`` and ``Target`` lines of ``unrar lt`` for the one member."""
+    out = subprocess.run(
+        ["unrar", "lt", str(path)], capture_output=True, text=True, check=False
+    ).stdout
+    fields = {}
+    for line in out.splitlines():
+        key, _, value = line.strip().partition(": ")
+        if key in ("Name", "Type", "Target"):
+            fields[key] = value.strip()
+    return fields
+
+
+@pytest.mark.parametrize(
+    ("records", "kind", "target", "unrar_type"),
+    [
+        pytest.param([(1, b"x"), (0, b"y")], MemberType.FILE, None, "File", id="none"),
+        pytest.param(
+            [(0, b"y"), (1, b"x")],
+            MemberType.SYMLINK,
+            "x",
+            "Unix symbolic link",
+            id="link-last",
+        ),
+        pytest.param(
+            [(4, b"b.txt"), (1, b"x")],
+            MemberType.SYMLINK,
+            "x",
+            "Unix symbolic link",
+            id="two-links",
+        ),
+    ],
+)
+def test_the_last_of_two_redirection_records_decides(
+    tmp_path: Path,
+    records: list[tuple[int, bytes]],
+    kind: MemberType,
+    target: str | None,
+    unrar_type: str,
+) -> None:
+    """No writer stores two redirection records. ``unrar`` lets the last one decide,
+    and a record of type 0 after a link's makes the member a file whose data it
+    extracts, so the listing must not call that member a link with no data."""
+    extra = b"".join(_redirect_record(k, t) for k, t in records)
+    path = _one_stored_member(tmp_path, extra)
+    with open_archive(path) as archive:
+        (member,) = archive.members()
+        assert (member.type, member.link_target) == (kind, target)
+        if kind is MemberType.FILE:
+            assert archive.read(member) == b"AAAA\n"
+    if shutil.which("unrar") is not None:
+        assert _unrar_listing(path)["Type"] == unrar_type
+
+
+@pytest.mark.parametrize(
+    ("numbers", "name", "skipped"),
+    [
+        ([2, 0], "a.txt;2", False),
+        ([0, 2], "a.txt;2", False),
+        ([1, 2], "a.txt;1", True),
+    ],
+)
+def test_a_second_file_version_record(
+    tmp_path: Path, numbers: list[int], name: str, skipped: bool
+) -> None:
+    """A version record with the number 0 changes nothing, as in ``unrar``. A second
+    number keeps the first and is reported: ``unrar`` writes both into the name
+    (``a.txt;1;2``), and no writer stores two."""
+    path = _one_stored_member(tmp_path, b"".join(map(_version_record, numbers)))
+    with open_archive(path) as archive:
+        (member,) = archive.members()
+        codes = [d.code for d in archive.diagnostics.retained]
+        assert member.name == name
+        assert archive.read(member) == b"AAAA\n"
+    assert (DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED in codes) is skipped

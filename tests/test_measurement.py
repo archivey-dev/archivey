@@ -303,7 +303,7 @@ def test_solid_sequential_decodes_once(
 
 @requires("py7zr")
 def test_solid_selective_stream_decodes_only_needed(tmp_path: Path) -> None:
-    """Unselected solid members must not be decompressed (archive-reading laziness).
+    """Unselected solid members must not be decompressed (``reading-members.md``).
 
     Regression for the perf-review H1 trap: eager solid positioning at yield time
     made ``stream_members`` / selective extract of one early member decode ~the

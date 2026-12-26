@@ -13,6 +13,10 @@ takes the first that passes (``dev-docs/formats/7z.md`` §2.6):
 - R4: for a start header that is zero, a header in the last 1 MiB that starts with
   ``17 06`` or ``01 04`` and parses to its ``kEnd``, followed only by zero bytes.
 
+An archive whose signature is gone, opened as 7z by ``format=`` or its name, is read
+from its start header when that still passes its CRC, and otherwise from the end header
+R4 finds: :func:`lost_start_origin` then says where the signature header was.
+
 Everything here is pure on bytes, through a ``read_at(offset, size)`` of the archive
 counted from its signature header. The reader parses and decodes what is found
 (``SevenZipReader``).
@@ -36,6 +40,8 @@ from archivey.exceptions import (
 from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
+    ParseWork,
+    packed_streams_end,
     parse_header_prefix,
 )
 from archivey.internal.salvage import ARCHIVE_LAYER, SalvageState
@@ -53,12 +59,22 @@ ZERO_RUN_ENDS = 64 << 10
 # counts this many bytes, for the call itself. A real end header needs one pass.
 R3_WORK_FACTOR = 16
 _R3_CALL_COST = 64
+# R4 parses its candidates until they cost this many times the tail. The bytes a parse
+# skips by a stored size do not count, so ordinary data, whose candidates fail after a
+# few fields, stays far below it. A real end header costs about its own size once.
+R4_WORK_FACTOR = 8
+# How many of the candidates that parse to the file's end R4 gives to the caller, who
+# decodes each encoded one (up to 64 MiB, or a key derivation). In a real archive the
+# first is the end header.
+R4_MAX_CANDIDATES = 8
 # The first two bytes of a plain or encoded next header R3c tries: kEncodedHeader
 # then kPackInfo, and kHeader then kArchiveProperties, kMainStreamsInfo or kFilesInfo.
 _R3C_STARTS = re.compile(rb"(?=\x17\x06|\x01[\x02\x04\x05])")
 _R4_STARTS = re.compile(rb"(?=\x17\x06|\x01\x04)")
 
-Rule = Literal["R1", "R2", "R3a", "R3b", "R3c", "R4", "next_header", "copy"]
+Rule = Literal[
+    "R1", "R2", "R3a", "R3b", "R3c", "R4", "next_header", "copy", "signature", "lost"
+]
 
 _RULE_TEXT: dict[str, str] = {
     "R1": "its stored next-header offset and size, whose bytes pass the stored "
@@ -76,6 +92,9 @@ _RULE_TEXT: dict[str, str] = {
     "next_header": "parsing the next header, which fails its CRC, as it stands",
     "copy": "the walk of the packed area, as a copy of the end header whose pack "
     "layout agrees with the streams before it",
+    "signature": "its start header, which passes its CRC behind a damaged 7z signature",
+    "lost": "a search of the file's last 1 MiB for an end header that parses to its "
+    "end, the archive's start being lost",
 }
 
 
@@ -98,13 +117,35 @@ class EndHeaderFind:
     def method(self) -> Literal["header_repair", "header_search"]:
         """``SalvageScanContext.method`` for the members listed from it: stored
         fields corrected under a CRC, or a header found by a search."""
-        if self.rule in ("R1", "R2", "next_header"):
+        if self.rule in ("R1", "R2", "next_header", "signature"):
             return "header_repair"
         return "header_search"
 
     @property
     def description(self) -> str:
         return _RULE_TEXT[self.rule]
+
+
+def lost_start_origin(start: int, data: bytes) -> int | None:
+    """Where the signature header was, for the end header ``data`` found at ``start``
+    in a source whose start is lost: negative when bytes are gone, zero when the first
+    bytes were overwritten, positive when others were put in front.
+
+    7-Zip writes the last packed stream (the packed header, for an encoded end header)
+    right before the end header, so where that stream ends, as the header counts it, is
+    ``start``. ``None`` when ``data`` names no packed stream, which places nothing."""
+    try:
+        header, _ = parse_header_prefix(data, max_members=None)
+    except (
+        CorruptionError,
+        TruncatedError,
+        UnsupportedFeatureError,
+        ResourceLimitError,
+    ):
+        return None
+    if not header.streams.pack_sizes:
+        return None
+    return start - packed_streams_end(header.streams)
 
 
 def _fields(start_header: bytes) -> tuple[int, int, int]:
@@ -445,42 +486,78 @@ def _starts_from_end(
     return found
 
 
-def header_parses_to_end(data: bytes) -> int | None:
+class RefusedHeaders:
+    """What a salvage search keeps of the header candidates it passed over because they
+    name more than ``max_members`` files or folders: the first one's error, for the
+    caller to raise when no header loads. A crafted tail can hold a hundred thousand
+    such candidates, so the later errors are dropped, and the kept one's traceback too:
+    its frames hold the parser and the candidate's bytes."""
+
+    def __init__(self) -> None:
+        self.first: ResourceLimitError | None = None
+
+    def add(self, error: ResourceLimitError) -> None:
+        if self.first is None:
+            self.first = error.with_traceback(None)
+
+
+def header_parses_to_end(
+    data: bytes | memoryview,
+    *,
+    max_members: int | None,
+    refused: RefusedHeaders,
+    work: ParseWork | None = None,
+) -> int | None:
     """The length of the header block that starts ``data`` when it parses to its
-    final ``kEnd``, or ``None``. Only the structure is checked: no limit applies
-    here (the header's own size bounds every count), and the caller loads what
-    passes under the reader's limits."""
+    final ``kEnd``, or ``None``. One that names more than ``max_members`` files or
+    folders is ``None`` too, before its records are built, and its error goes to
+    ``refused``: it may be no header (a member's name can hold the bytes that start
+    one), so the caller tries the rest and raises the error only when no header loads.
+    ``work`` is charged for the parse."""
     try:
-        _, consumed = parse_header_prefix(data, max_members=None)
-    except (
-        CorruptionError,
-        TruncatedError,
-        UnsupportedFeatureError,
-        ResourceLimitError,
-    ):
+        _, consumed = parse_header_prefix(data, max_members=max_members, work=work)
+    except (CorruptionError, TruncatedError, UnsupportedFeatureError):
+        return None
+    except ResourceLimitError as exc:
+        refused.add(exc)
         return None
     return consumed
 
 
 def zeroed_start_candidates(
-    read_at: ReadAt, file_size: int, budget: TailBudget
+    read_at: ReadAt,
+    file_size: int,
+    budget: TailBudget,
+    *,
+    max_members: int | None,
+    refused: RefusedHeaders,
 ) -> Iterator[tuple[int, bytes]]:
     """R4's candidates, nearest the end first: each header in the last
     :data:`TAIL_SEARCH` bytes that starts with ``17 06`` or ``01 04`` and parses to
     its ``kEnd`` with only zero bytes after it, as ``(start, header bytes)``. The
-    caller decodes an encoded one and keeps the first that passes."""
+    caller decodes an encoded one and keeps the first that passes. At most
+    :data:`R4_MAX_CANDIDATES` are given, and none once the parses cost
+    :data:`R4_WORK_FACTOR` times the tail. ``refused`` is as in
+    :func:`header_parses_to_end`."""
     lo = budget.claim(file_size - TAIL_SEARCH, file_size)
     if lo >= file_size:
         return
     tail = read_at(lo, file_size - lo)
+    view = memoryview(tail)
+    last_nonzero = len(tail.rstrip(b"\x00"))
+    work = ParseWork(R4_WORK_FACTOR * len(tail))
+    given = 0
     for start in _starts_from_end(_R4_STARTS, tail, 0, lo):
+        if work.left <= 0 or given == R4_MAX_CANDIDATES:
+            return
         index = start - lo
-        consumed = header_parses_to_end(tail[index:])
-        if consumed is None:
+        consumed = header_parses_to_end(
+            view[index:], max_members=max_members, refused=refused, work=work
+        )
+        if consumed is None or index + consumed < last_nonzero:
             continue
-        if any(tail[index + consumed :]):
-            continue
-        yield lo + index, tail[index : index + consumed]
+        given += 1
+        yield start, tail[index : index + consumed]
 
 
 __all__ = [
@@ -488,6 +565,7 @@ __all__ = [
     "EndHeaderFind",
     "TailBudget",
     "header_parses_to_end",
+    "lost_start_origin",
     "one_byte_candidates",
     "repair_one_byte",
     "repair_stored_fields",

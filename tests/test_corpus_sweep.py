@@ -1,4 +1,4 @@
-"""The corpus conformance sweep (``testing-contract``: corpus conformance sweep).
+"""The corpus conformance sweep (``topics/testing.md``: Corpus sweep).
 
 One parametrized driver over (corpus entry × format): every archive the declarative
 corpus describes, in every format it is built in, must open, list members matching the
@@ -44,7 +44,7 @@ _MODE_FORMATS = {
     "zip",
 }
 # Single-member formats: the member name is inferred from the archive filename, so the
-# listing check differs (see format-single-file-compressors).
+# listing check differs (see dev-docs/formats/single-file.md).
 _SINGLE_FILE_KEYS = {
     "gz",
     "gz-meta",
@@ -119,7 +119,7 @@ def _check_listing(ar, entry: CorpusEntry, key: str) -> None:
 
 
 def _assert_stored_digest_parity(member, key: str) -> None:
-    """Assert documented stored-digest keys are present/absent (testing-contract)."""
+    """Assert documented stored-digest keys are present/absent (topics/testing.md)."""
     keys = set(member.hashes)
     digest_keys = keys & {
         HashAlgorithm.CRC32,

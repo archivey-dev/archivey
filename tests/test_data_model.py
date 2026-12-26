@@ -1,6 +1,6 @@
-"""Archive-data-model contract tests (phase-5 task 6.3 audit).
+"""Tests of the data records themselves (``dev-docs/topics/member-model.md``).
 
-Pure data-type behaviours required by ``archive-data-model`` that the per-format tests
+Pure data-type behaviours that the per-format tests
 don't exercise directly: ``ArchiveFormat`` identity (compositional round-trip, on-demand
 construction of uncommon container×codec pairs, ``file_extension``) and the
 ``ArchiveMember`` value-object contract (unhashable, copy-on-edit via ``replace``,
@@ -29,10 +29,12 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     ContainerFormat,
+    ExtraKey,
     HashAlgorithm,
     MemberExtra,
     MemberType,
     StreamFormat,
+    ZipExtra,
 )
 
 # ---------------------------------------------------------------------------
@@ -309,3 +311,19 @@ def test_every_timestamp_has_a_utc_helper(field: str) -> None:
     assert getattr(naive, field).tzinfo is None
     others = {"modified", "accessed", "created", "ctime"} - {field}
     assert all(getattr(naive, f"{other}_utc")() is None for other in others)
+
+
+def test_an_extra_key_is_its_string() -> None:
+    key = ZipExtra.COMPRESS_TYPE
+    assert key == "zip.compress_type"
+    assert hash(key) == hash("zip.compress_type")
+    assert MemberExtra({"zip.compress_type": 8})[key] == 8
+    assert MemberExtra({key: 8})["zip.compress_type"] == 8
+    assert MemberExtra().get(key) is None
+    assert json.dumps({key: 8}) == '{"zip.compress_type": 8}'
+    # Not a subclass: ``orjson`` and ``yaml.safe_dump`` refuse one as a key.
+    assert type(key) is str
+    assert type(ExtraKey[int]("zoo.generation")) is str
+    # A type checker allows any argument, as for ``str`` itself.
+    assert ExtraKey[int](5) == "5"
+    assert pickle.loads(pickle.dumps(key)) == key

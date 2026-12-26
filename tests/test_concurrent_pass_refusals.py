@@ -38,7 +38,7 @@ from archivey.internal.reader_state import PassKind, ReaderState
 from archivey.reader import ArchiveReader
 from archivey.types import MemberStreams
 from tests.cab_util import CabFile, CabFolder, write_cab
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_for
 
 pytestmark = pytest.mark.concurrent_reader
 
@@ -243,6 +243,7 @@ def _lookup_calls(reader: ArchiveReader, name: str) -> list[Callable[[], object]
     ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("concurrent", _MODES)
 @pytest.mark.parametrize("make", ALL_FORMATS)
 def test_lookup_calls_beside_a_pass_raise_and_leave_it_usable(
@@ -432,7 +433,7 @@ _PEEK_UPFRONT = [
     pytest.param(_zip, id="zip"),
     pytest.param(_fixture("sevenzip/links_mid_folder_solid.7z"), id="7z"),
     pytest.param(_gz, id="gz"),
-    pytest.param(_cab, id="cab"),
+    pytest.param(_cab, id="cab", marks=requires("archivey_package_formats")),
 ]
 
 
@@ -519,6 +520,7 @@ def _many_files_cab(count: int) -> io.BytesIO:
     return io.BytesIO(write_cab(files, [CabFolder("none")]))
 
 
+@requires("archivey_package_formats")
 def test_a_listing_limit_met_by_the_drain_at_pass_start() -> None:
     """A streaming pass over an upfront list drains it first. Past a listing limit the
     pass yields the members before it and raises the limit, and the peek in it and
@@ -535,6 +537,7 @@ def test_a_listing_limit_met_by_the_drain_at_pass_start() -> None:
         assert reader.members_report_if_available() is None
 
 
+@requires("archivey_package_formats")
 def test_a_peek_that_met_the_limit_refuses_the_next_pass() -> None:
     """A peek before the pass raises the limit; the pass then raises the ``ReadError``
     naming it before any member."""
@@ -866,8 +869,7 @@ def test_a_link_resolution_diagnostic_cannot_call_the_reader(
                 seen[name].append(exc)
 
     blob = _zip64_header_offset_zip(2**63, symlink=True)
-    config = ArchiveyConfig(on_diagnostic=on_diagnostic)
-    with open_archive(io.BytesIO(blob), config=config) as reader:
+    with open_archive(io.BytesIO(blob), on_diagnostic=on_diagnostic) as reader:
         holder.append(reader)
         if outer == "extract_all":
             reader.extract_all(tmp_path / "out", on_problem="continue")

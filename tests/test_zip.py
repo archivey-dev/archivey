@@ -1,5 +1,5 @@
 """ZIP backend tests — Stage 1 (member mapping, cost, O(1) lookup, non-seekable
-fail-fast, multi-volume rejection) and the ZIP slice of access-mode-and-cost."""
+fail-fast, multi-volume rejection) and the ZIP slice of topics/access-modes.md."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def _zip_with_unix_mode(path: Path, name: str, data: bytes, mode: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Cost / format properties (also covers access-mode-and-cost for ZIP)
+# Cost / format properties (also covers topics/access-modes.md for ZIP)
 # ---------------------------------------------------------------------------
 
 
@@ -109,7 +109,7 @@ def test_format_detected_as_zip(simple_zip: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Indexed listing + random access (access-mode-and-cost, default streaming=False)
+# Indexed listing + random access (topics/access-modes.md, default streaming=False)
 # ---------------------------------------------------------------------------
 
 
@@ -216,7 +216,7 @@ def test_directory_member_type(simple_zip: Path) -> None:
 
 
 def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
-    # archive-data-model: ZIP CRC32 under HashAlgorithm.CRC32 as 4 big-endian bytes.
+    # ZIP CRC32 under HashAlgorithm.CRC32 as 4 big-endian bytes.
     with open_archive(simple_zip) as ar:
         member = ar.get("hello.txt")
         assert member is not None
@@ -1574,10 +1574,11 @@ def test_concurrent_open_members_interleaved_stream_source(simple_zip: Path) -> 
 
 
 def test_read_after_source_close_raises_typed_error() -> None:
-    # archive-reading "fail loudly" scenario: once the caller's source stream is closed,
-    # reading a still-open member stream surfaces a typed error at the reader boundary —
-    # not a raw ValueError, and not a misleading CorruptionError. The member must exceed
-    # ZipExtFile's read-ahead so the second read actually touches the closed source.
+    # `dev-docs/topics/reading-members.md`, "Opening": once the caller's source stream
+    # is closed, reading a still-open member stream surfaces a typed error at the reader
+    # boundary — not a raw ValueError, and not a misleading CorruptionError. The member
+    # must exceed ZipExtFile's read-ahead so the second read actually touches the closed
+    # source.
     payload = bytes(range(256)) * 1024  # 256 KiB, incompressible-ish and > read-ahead
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -1596,7 +1597,7 @@ def test_read_after_source_close_raises_typed_error() -> None:
 
 # ---------------------------------------------------------------------------
 # Corrupt / truncated input -> CorruptionError (with the original cause attached).
-# (Per-format slice of testing-contract's adversarial-corpus requirement, pulled
+# (Per-format slice of the "Mutation" layer in topics/testing.md, pulled
 # forward to lock down the backend's exception translation as it lands.)
 # ---------------------------------------------------------------------------
 
@@ -1799,7 +1800,7 @@ def test_an_overlapping_entry_fails_alone_under_strict_and_continue(
     tmp_path: Path,
 ) -> None:
     # The overlap refusal is a per-member CorruptionError, not the always-stop
-    # DiagnosticRaisedError a STRICT name report would raise, so OnError.CONTINUE
+    # DiagnosticRaisedError a STRICT name report would raise, so OnProblem.CONTINUE
     # extracts the members around it.
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     data = _second_entry_over_the_first_header()
@@ -2554,22 +2555,6 @@ def test_a_flag_overridden_name_collides_as_a_duplicate(
     ]
 
 
-def test_the_deprecated_encoding_argument_replaces_the_configured_fallback() -> None:
-    # 0xE9 alone is not valid UTF-8: encoding= decodes it, ahead of the config's
-    # fallback, and the report names the codec it used.
-    data = _stored_zip(b"caf\xe9.txt", utf8_flag=False)
-    cfg = ArchiveyConfig(fallback_encoding="cp437")
-    with (
-        pytest.warns(DeprecationWarning),
-        open_archive(io.BytesIO(data), config=cfg, encoding="latin-1") as ar,
-    ):
-        (member,) = ar.members()
-    assert member.name == "café.txt"
-    assert member.raw_name == b"caf\xe9.txt"
-    (diag,) = member.diagnostics
-    assert diag.context.fallback_encoding == "latin-1"
-
-
 def test_explicit_encoding_escapes_bytes_it_cannot_decode() -> None:
     # The caller's codec is used as the fallback is: bytes it cannot decode become
     # surrogate escapes rather than failing the open.
@@ -2759,6 +2744,48 @@ def test_extended_timestamp_pre_epoch(tmp_path: Path) -> None:
         member = ar.get("t.txt")
         assert member is not None
         assert member.modified == datetime(1969, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+
+_UNIX_TIME_FIELDS = {
+    "extended-timestamp": lambda seconds: struct.pack(
+        "<HHBI", 0x5455, 5, 0x01, seconds
+    ),
+    "info-zip-old-unix": lambda seconds: struct.pack(
+        "<HHII", 0x5855, 8, seconds, seconds
+    ),
+    "pkware-unix": lambda seconds: struct.pack("<HHII", 0x000D, 8, seconds, seconds),
+}
+
+
+@pytest.mark.parametrize("field", list(_UNIX_TIME_FIELDS))
+@pytest.mark.parametrize(
+    ("dos_date", "after_2038"),
+    [
+        ((2040, 6, 2, 12, 0, 0), True),
+        # The DOS stamp is local time, so unzip's line is a day before 2038-01-19.
+        ((2038, 1, 18, 0, 0, 0), True),
+        ((2038, 1, 17, 23, 59, 58), False),
+        ((1990, 1, 1, 0, 0, 0), False),
+    ],
+    ids=["2040", "2038-01-18", "2038-01-17", "1990"],
+)
+def test_a_unix_time_with_its_top_bit_set_is_read_by_the_dos_date(
+    field: str, dos_date: tuple[int, int, int, int, int, int], after_2038: bool
+) -> None:
+    """A 32-bit Unix time past 2**31 is after 2038 when the DOS date is, as unzip 6.00
+    reads it (its extracted file's mtime, measured), and before 1970 otherwise."""
+    seconds = 2222251200
+    info = zipfile.ZipInfo("f.txt", date_time=dos_date)
+    info.extra = _UNIX_TIME_FIELDS[field](seconds)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        z.writestr(info, b"hi\n")
+    with open_archive(io.BytesIO(buffer.getvalue())) as ar:
+        (member,) = ar.members()
+    if after_2038:
+        assert member.modified == datetime(2040, 6, 2, 12, 0, 0, tzinfo=UTC)
+    else:
+        assert member.modified == datetime(1904, 4, 27, 5, 31, 44, tzinfo=UTC)
 
 
 def test_extended_timestamp_pre_epoch_does_not_depend_on_gmtime(

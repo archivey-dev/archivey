@@ -1,9 +1,8 @@
 """``extract_all(on_problem=…)``: one setting for what a failed or refused member does.
 
 A problem is a member that failed (damaged data, a write error, an existing entry
-under ``overwrite="error"``) or that a safety check refused. The maintainer chose on
-2026-11-27 that ``on_problem`` replaces ``on_error``, ``on_blocked`` and ``abort_on``,
-with ``"finish"`` as the default: every member is tried, then the call raises the first
+under ``overwrite="error"``) or that a safety check refused. The default is
+``"finish"``: every member is tried, then the call raises the first
 problem's error, carrying the whole report.
 """
 
@@ -14,9 +13,11 @@ import io
 import os
 import pickle
 import tarfile
+import threading
 import zipfile
-from contextlib import nullcontext
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,8 +27,9 @@ from archivey import (
     CorruptionError,
     open_archive,
 )
-from archivey.exceptions import FilterRejectionError
-from archivey.types import ExtractionStatus, OnProblem
+from archivey.exceptions import ExtractionError, FilterRejectionError
+from archivey.types import ArchiveMember, ExtractionStatus, MemberType, OnProblem
+from tests.conftest import requires_for
 
 _PAYLOAD = bytes(range(256)) * 40
 
@@ -171,32 +173,6 @@ def test_a_bad_value_is_a_usage_error(tmp_path: Path) -> None:
         reader.extract_all(tmp_path / "out", on_problem="halt")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    ("old", "value"),
-    [
-        ("on_error", "continue"),
-        ("on_blocked", "skip"),
-        ("abort_on", ["blocked_member"]),
-    ],
-)
-def test_an_old_keyword_warns_and_keeps_its_behaviour(
-    tmp_path: Path, old: str, value: object, streaming: bool
-) -> None:
-    src = _zip(tmp_path / "a.zip", damaged=True)
-    # The old default on_error="stop" raises at the damaged member.
-    stopped = pytest.raises(CorruptionError) if old != "on_error" else nullcontext()
-    with (
-        open_archive(src, streaming=streaming) as reader,
-        stopped,
-        pytest.warns(DeprecationWarning, match="on_problem") as caught,
-    ):
-        reader.extract_all(tmp_path / "out", **{old: value})
-    assert caught[0].filename == __file__
-    if old != "on_error":
-        # Under the old rules the failure stopped the run: last.txt is not written.
-        assert not (tmp_path / "out" / "last.txt").exists()
-
-
 def _failure_then_refusal() -> bytes:
     """``bad.bin`` (a failed CRC), then ``../evil.txt`` (refused), then ``last.txt``."""
     buf = io.BytesIO()
@@ -238,22 +214,6 @@ def test_finish_raises_a_failure_that_comes_before_a_refusal(
     assert (dest / "last.txt").read_bytes() == b"last"
 
 
-def test_the_old_abort_on_blocked_member_stops_at_a_refusal(
-    tmp_path: Path, streaming: bool
-) -> None:
-    # The old on_blocked default skips a refusal; abort_on=["blocked_member"] stops
-    # there instead, so the member after it is not written.
-    src = _zip(tmp_path / "a.zip", unsafe=True)
-    with (
-        open_archive(src, streaming=streaming) as reader,
-        pytest.raises(FilterRejectionError),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        reader.extract_all(tmp_path / "out", abort_on=["blocked_member"])
-    assert (tmp_path / "out" / "first.txt").exists()
-    assert not (tmp_path / "out" / "last.txt").exists()
-
-
 @pytest.mark.parametrize(
     "duplicate",
     [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy],
@@ -273,15 +233,81 @@ def test_the_error_raised_with_its_report_survives_pickle_and_copy(
     assert next(r.error for r in dup.report.results if r.error) is dup
 
 
-def test_an_old_keyword_beside_on_problem_is_a_usage_error(tmp_path: Path) -> None:
-    src = _zip(tmp_path / "a.zip")
-    with (
-        open_archive(src) as reader,
-        pytest.raises(ArchiveyUsageError, match="on_problem") as caught,
-    ):
-        reader.extract_all(tmp_path / "out", on_problem="continue", on_blocked="skip")
-    # A refused combination of usable values is a ValueError (DR-15).
-    assert isinstance(caught.value, ValueError)
+def _ar(data: bytes) -> bytes:
+    header = f"{'a.txt/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n"
+    return b"!<arch>\n" + header.encode() + data + b"\n" * (len(data) % 2)
+
+
+def _tar_gz(data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        info = tarfile.TarInfo("a.txt")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class _NamedMember(ArchiveMember):
+    """A plugin's member: an attribute of its own in the instance's ``__dict__``."""
+
+
+class _SlottedMember(ArchiveMember):
+    __slots__ = ("display_name",)
+
+
+def _stored_zip(data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a.txt", data)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy, copy.copy],
+    ids=["pickle", "deepcopy", "copy"],
+)
+@pytest.mark.parametrize("base", [ArchiveMember, _SlottedMember, _NamedMember])
+def test_a_copied_member_keeps_the_attributes_of_its_subclass(
+    base: type[ArchiveMember], duplicate: Callable[[Any], Any]
+) -> None:
+    member = base(type=MemberType.FILE, name="a.txt", _raw=threading.Lock())
+    if base is not ArchiveMember:
+        member.display_name = "A"  # type: ignore[attr-defined]
+    again = duplicate(member)
+    assert type(again) is base
+    assert again == member
+    assert again._raw is None and member._raw is not None
+    assert getattr(again, "display_name", None) == getattr(member, "display_name", None)
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy, copy.copy],
+    ids=["pickle", "deepcopy", "copy"],
+)
+@requires_for("archivey_package_formats", "ar")
+@pytest.mark.parametrize("build", [_ar, _tar_gz, _stored_zip], ids=["ar", "tgz", "zip"])
+def test_a_report_and_its_members_survive_pickle_and_copy(
+    tmp_path: Path, build: Callable[[bytes], bytes], duplicate: Callable[[Any], Any]
+) -> None:
+    """The members in a report leave the open reader's own handle behind, which may hold
+    locks, and the reader still opens a copied member."""
+    (tmp_path / "a.txt").write_bytes(b"already here")
+    with open_archive(io.BytesIO(build(b"hello"))) as reader:
+        with pytest.raises(ExtractionError) as caught:
+            reader.extract_all(tmp_path)
+        dup = duplicate(caught.value)
+        assert type(dup) is type(caught.value)
+        assert str(dup) == str(caught.value)
+        assert dup.report is not None and caught.value.report is not None
+        assert _statuses(dup.report) == _statuses(caught.value.report)
+
+        (member,) = reader.members()
+        again = duplicate(member)
+        assert again == member
+        assert reader.read(again) == b"hello"
+        assert reader.read(member) == b"hello"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")

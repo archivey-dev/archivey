@@ -1,7 +1,7 @@
 """Core data types for the Archivey public API.
 
 The values a caller gets back from a reader or passes to one: formats
-(:class:`ArchiveFormat` and the enums it is built from), members
+(:class:`ArchiveFormat` and the two names it is built from), members
 (:class:`ArchiveMember` and its ``extra``), archive-level :class:`ArchiveInfo`,
 format availability, and the extraction policies, progress and results. Readers build
 these values; nothing here reads an archive. :mod:`archivey` re-exports the names a
@@ -21,9 +21,11 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Final,
+    Generic,
     Literal,
     NamedTuple,
     NoReturn,
+    TypeVar,
     cast,
     overload,
 )
@@ -31,11 +33,22 @@ from typing import (
 from archivey.cost import CostReceipt, StreamCapability
 from archivey.exceptions import ArchiveyError
 from archivey.internal.dataclass_copy import copy_with
-from archivey.internal.enum_args import coerce_enum
+from archivey.internal.open_names import (
+    OpenName,
+    OpenValue,
+    coerce_name,
+    core_name,
+    is_core_name,
+    moved_constant,
+    moved_name,
+)
 from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
     from archivey.diagnostics import Diagnostic
+
+_V = TypeVar("_V")
+_D = TypeVar("_D")
 
 
 class MemberStreams(Flag):
@@ -79,219 +92,184 @@ class MemberStreams(Flag):
     SEEKABLE = auto()
 
 
-class ContainerFormat(StrEnum):
+class ContainerFormat(OpenName):
     """The archive format that holds the members, the first half of an
-    :class:`~archivey.ArchiveFormat`."""
+    :class:`~archivey.ArchiveFormat`: a constant for each one archivey ships, or any
+    other name, such as a plugin's (``ContainerFormat("zoo")``).
 
-    ZIP = "zip"
-    TAR = "tar"
-    RAR = "rar"
-    SEVEN_Z = "7z"
-    ISO = "iso"
-    """An ISO 9660 disc image."""
-    AR = "ar"
-    """A Unix ar archive: a static library (``.a``, ``.lib``) or the outer layer of a
-    ``.deb`` package. Read in one forward pass, so from a pipe and inside a compression
-    stream too."""
-    DEB = "deb"
-    """A Debian binary package (``.deb``): an ar archive holding a control tar and a
-    data tar. Listed as the files it installs, the control files under ``DEBIAN/``, as
-    ``dpkg-deb -R`` unpacks it; ``format=ArchiveFormat.AR`` reads the ar layer instead.
-    Read in one forward pass, so from a pipe too."""
-    CPIO = "cpio"
-    """A CPIO archive in any of its variants (binary, odc, newc, crc): an initramfs or
-    an RPM payload, for example. Read in one forward pass, so from a pipe and inside a
-    compression stream too."""
-    RPM = "rpm"
-    """An RPM package, binary or source: its files, listed from its header, with their
-    data from the CPIO payload that follows. Read in one forward pass, so from a pipe
-    too."""
-    MAKESELF = "makeself"
-    """A makeself self-extracting archive (a ``.run`` installer): a shell script that
-    states where its payloads start, followed by one or more compressed TARs. Its
-    files are the TARs' files, payload after payload. Read in one forward pass, so
-    from a pipe too."""
-    SQUASHFS = "squashfs"
-    """A SquashFS 4.0 filesystem image: a snap package or a live system's root, for
-    example. Needs a source that can seek."""
-    XAR = "xar"
-    """A XAR archive (``.xar``), listed as the archive holds it: a macOS installer
-    package's ``Payload`` is one member, not expanded. Needs a source that can seek."""
-    PKG = "pkg"
-    """A macOS installer package (``.pkg``) or Xcode ``.xip``: a XAR archive whose
-    ``Payload``, ``Scripts`` and ``Content`` members are listed as the files they hold,
-    under ``Payload/``, ``Scripts/`` and ``Content/``, as ``pkgutil --expand-full``
-    unpacks a package. ``format=ArchiveFormat.XAR`` reads the XAR layer instead.
-    Needs a source that can seek."""
-    CAB = "cab"
-    """A Microsoft cabinet (``.cab``): Windows updates, drivers and installer
-    payloads. Stored, MSZIP and LZX folders are read; needs a source that can seek."""
-    LHA = "lha"
-    """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs.
-    Header levels 0 to 3 are read, with stored members (``-lh0-``, ``-lz4-``,
-    ``-pm0-``) and the ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``,
-    ``-lzs-`` and ``-lz5-`` methods; needs a source that can seek."""
-    ARJ = "arj"
-    """An ARJ archive (``.arj``), from DOS and ARJ for Unix. Methods 0 to 4 are read;
-    garbled (password-protected) members and members split across volumes are listed
-    but not read. Needs a source that can seek."""
-    DMG = "dmg"
-    """An Apple disk image. archivey recognises one so that opening it can refuse it by
-    name, but cannot read it."""
-    DIRECTORY = "directory"
+    A string, equal to a plain string of the same spelling. Building one checks the
+    spelling only (ASCII letters, digits, ``.``, ``_`` and ``-``); a name no format
+    goes by raises :class:`~archivey.ArchiveyUsageError` when a call uses it. Code that
+    matches on one needs a default case.
+    """
+
+    __slots__ = ()
+
+    ZIP: ClassVar[ContainerFormat] = core_name("zip")
+    TAR: ClassVar[ContainerFormat] = core_name("tar")
+    RAR: ClassVar[ContainerFormat] = core_name("rar")
+    SEVEN_Z: ClassVar[ContainerFormat] = core_name("7z")
+    ISO: ClassVar[ContainerFormat] = moved_name(
+        "iso", package="archivey-disk-images", instead='ContainerFormat("iso")'
+    )
+    """Deprecated: the package ``archivey-disk-images`` reads CD and DVD images and has
+    their constant, ``archivey_disk_images.ISO``. Write ``ContainerFormat("iso")``
+    here."""
+    AR: ClassVar[ContainerFormat] = moved_name(
+        "ar", package="archivey-package-formats", instead='ContainerFormat("ar")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads ar archives and has
+    their constant, ``archivey_package_formats.AR``. Write ``ContainerFormat("ar")``
+    here."""
+    DEB: ClassVar[ContainerFormat] = moved_name(
+        "deb", package="archivey-package-formats", instead='ContainerFormat("deb")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads Debian packages and has
+    their constant, ``archivey_package_formats.DEB``. Write ``ContainerFormat("deb")``
+    here."""
+    CPIO: ClassVar[ContainerFormat] = moved_name(
+        "cpio", package="archivey-package-formats", instead='ContainerFormat("cpio")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads CPIO archives and has
+    their constant, ``archivey_package_formats.CPIO``. Write ``ContainerFormat("cpio")``
+    here."""
+    RPM: ClassVar[ContainerFormat] = moved_name(
+        "rpm", package="archivey-package-formats", instead='ContainerFormat("rpm")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads RPM packages and has
+    their constant, ``archivey_package_formats.RPM``. Write ``ContainerFormat("rpm")``
+    here."""
+    MAKESELF: ClassVar[ContainerFormat] = moved_name(
+        "makeself",
+        package="archivey-package-formats",
+        instead='ContainerFormat("makeself")',
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads makeself archives and
+    has their constant, ``archivey_package_formats.MAKESELF``. Write
+    ``ContainerFormat("makeself")`` here."""
+    SQUASHFS: ClassVar[ContainerFormat] = moved_name(
+        "squashfs",
+        package="archivey-disk-images",
+        instead='ContainerFormat("squashfs")',
+    )
+    """Deprecated: the package ``archivey-disk-images`` reads SquashFS images and has
+    their constant, ``archivey_disk_images.SQUASHFS``. Write
+    ``ContainerFormat("squashfs")`` here."""
+    XAR: ClassVar[ContainerFormat] = moved_name(
+        "xar", package="archivey-package-formats", instead='ContainerFormat("xar")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads XAR archives and has
+    their constant, ``archivey_package_formats.XAR``. Write ``ContainerFormat("xar")``
+    here."""
+    PKG: ClassVar[ContainerFormat] = moved_name(
+        "pkg", package="archivey-package-formats", instead='ContainerFormat("pkg")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads macOS installer
+    packages and has their constant, ``archivey_package_formats.PKG``. Write
+    ``ContainerFormat("pkg")`` here."""
+    CAB: ClassVar[ContainerFormat] = moved_name(
+        "cab", package="archivey-package-formats", instead='ContainerFormat("cab")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads Microsoft cabinets and
+    has their constant, ``archivey_package_formats.CAB``. Write
+    ``ContainerFormat("cab")`` here."""
+    LHA: ClassVar[ContainerFormat] = moved_name(
+        "lha", package="archivey-legacy-formats", instead='ContainerFormat("lha")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` reads LHA archives and has
+    their constant, ``archivey_legacy_formats.LHA``. Write ``ContainerFormat("lha")``
+    here."""
+    ARJ: ClassVar[ContainerFormat] = moved_name(
+        "arj", package="archivey-legacy-formats", instead='ContainerFormat("arj")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` reads ARJ archives and has
+    their constant, ``archivey_legacy_formats.ARJ``. Write ``ContainerFormat("arj")``
+    here."""
+    DMG: ClassVar[ContainerFormat] = moved_name(
+        "dmg", package="archivey-dmg", instead='ContainerFormat("dmg")'
+    )
+    """Deprecated: the package ``archivey-dmg`` reads Apple disk images and has their
+    constant, ``archivey_dmg.DMG``. Write ``ContainerFormat("dmg")`` here."""
+    DIRECTORY: ClassVar[ContainerFormat] = core_name("directory")
     """A folder on disk, read as if it were an archive."""
-    RAW_STREAM = "raw_stream"
+    RAW_STREAM: ClassVar[ContainerFormat] = core_name("raw_stream")
     """No container: a single compressed file, such as a ``.gz``. The
     :class:`~archivey.StreamFormat` says which compressor."""
-    UNKNOWN = "unknown"
+    UNKNOWN: ClassVar[ContainerFormat] = core_name("unknown")
     """What detection reports when no format matches. Passing a format with this
     container to ``open_archive()`` or ``open_stream()`` raises
     :class:`~archivey.ArchiveyUsageError`."""
 
 
-# The string spellings of ``ContainerFormat``, which ``ArchiveFormat`` takes for its
-# ``container`` argument, so a type checker flags a bad one at the call. Deliberately
-# narrower than what ``internal.enum_args`` accepts: coercion also takes the member
-# *name* and ignores case, and a literal can express neither. A plugin's container has
-# no spelling here: it is passed as its member. Keep it beside the enum:
-# ``tests/test_enum_arguments.py`` fails if the two drift.
-ContainerFormatStr = Literal[
-    "zip",
-    "tar",
-    "rar",
-    "7z",
-    "iso",
-    "ar",
-    "deb",
-    "cpio",
-    "rpm",
-    "makeself",
-    "squashfs",
-    "xar",
-    "pkg",
-    "cab",
-    "lha",
-    "arj",
-    "dmg",
-    "directory",
-    "raw_stream",
-    "raw-stream",
-    "unknown",
-]
-
-
-class PluginContainer(StrEnum):
-    """Base class for a container enum that a format plugin defines.
-
-    A plugin subclasses it with one member per container it adds, and builds its
-    :class:`~archivey.ArchiveFormat` from that member::
-
-        class ZooContainer(PluginContainer):
-            ZOO = "zoo"
-
-        ZOO = ArchiveFormat(ZooContainer.ZOO, StreamFormat.UNCOMPRESSED)
-
-    Experimental, with the rest of ``archivey.formats``: any release may change it.
-    Code that matches on ``ArchiveFormat.container`` needs a default case once a plugin
-    is registered.
-    """
-
-
-class PluginStream(StrEnum):
-    """Base class for a stream enum that a codec plugin defines.
-
-    A plugin subclasses it with one member per compression stream format it adds. The
-    value is the format's file extension, as a :class:`~archivey.StreamFormat` value
-    is::
-
-        class LzhamStream(PluginStream):
-            LZHAM = "lzham"
-
-    The member is the codec's ``CodecHandler.stream_format``, and the second half of
-    each :class:`~archivey.ArchiveFormat` read with it: ``ArchiveFormat(RAW_STREAM,
-    LzhamStream.LZHAM)`` for a single ``.lzham`` file, ``ArchiveFormat(TAR, ...)`` for
-    a ``.tar.lzham``.
-
-    Experimental, with the rest of ``archivey.formats``: any release may change it.
-    Code that matches on ``ArchiveFormat.stream`` needs a default case once a codec is
-    registered.
-    """
-
-
-class StreamFormat(StrEnum):
+class StreamFormat(OpenName):
     """The compression around the whole container, the second half of an
-    :class:`~archivey.ArchiveFormat`. Each value is the format's file extension."""
+    :class:`~archivey.ArchiveFormat`. Each value is the format's file extension.
 
-    UNCOMPRESSED = "uncompressed"
+    A constant for each one archivey ships, or any other name, such as a plugin
+    codec's (``StreamFormat("lzham")``), as for :class:`~archivey.ContainerFormat`.
+    """
+
+    __slots__ = ()
+
+    UNCOMPRESSED: ClassVar[StreamFormat] = core_name("uncompressed")
     """No compression around the container. ZIP, 7z, RAR, ISO and a plain TAR use this;
     their members can still be compressed inside."""
-    GZIP = "gz"
-    BZIP2 = "bz2"
-    XZ = "xz"
-    ZSTD = "zst"
-    LZ4 = "lz4"
-    LZIP = "lz"
-    LZMA_ALONE = "lzma"
+    GZIP: ClassVar[StreamFormat] = core_name("gz")
+    BZIP2: ClassVar[StreamFormat] = core_name("bz2")
+    XZ: ClassVar[StreamFormat] = core_name("xz")
+    ZSTD: ClassVar[StreamFormat] = core_name("zst")
+    LZ4: ClassVar[StreamFormat] = moved_name(
+        "lz4", package="archivey-compressors", instead='StreamFormat("lz4")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes LZ4. Write
+    ``StreamFormat("lz4")`` here."""
+    LZIP: ClassVar[StreamFormat] = core_name("lz")
+    LZMA_ALONE: ClassVar[StreamFormat] = core_name("lzma")
     """The legacy ``.lzma`` file format, also called LZMA Alone."""
-    ZLIB = "zz"
-    BROTLI = "br"
-    """Brotli has no signature, so archivey detects it by the file name."""
-    UNIX_COMPRESS = "Z"
-    """The Unix ``compress`` format."""
-    LZOP = "lzo"
-    """The ``.lzo`` file format ``lzop`` writes: LZO1X blocks behind a header.
-    archivey decodes LZO1X with ``compress-utils`` when it is installed, else in Python,
-    more than 20 times slower on text."""
-    BZIP3 = "bz3"
-    """The ``.bz3`` files the ``bzip3`` tool writes. Needs ``archivey[bzip3]``; the
-    decoder runs in a child process unless ``process_isolation`` is ``NONE``."""
-    MOZLZ4 = "mozlz4"
-    """Firefox's ``mozLz40`` files (``.jsonlz4``, ``.mozlz4``, ``.baklz4``, and
-    ``addonStartup.json.lz4``): one raw LZ4 block behind a magic and the decoded size.
-    Needs ``lz4``, as LZ4 does."""
-    SNAPPY = "sz"
-    """Snappy's framing format (``.sz``), as ``snzip`` and the Snappy libraries write
-    it: 64 KiB chunks, each with a CRC-32C. archivey decodes it in Python; ``cramjam``
-    or ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or
-    ``crc32c`` speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no
-    signature and are not read."""
-    PBZX = "pbzx"
-    """Apple's pbzx framing: xz chunks, or chunks stored as they are, behind a chunk
-    size. A macOS ``.pkg`` stores its ``Payload`` this way, and a ``.xip`` its
-    ``Content``, each around a CPIO archive."""
-    UU = "uu"
+    ZLIB: ClassVar[StreamFormat] = core_name("zz")
+    BROTLI: ClassVar[StreamFormat] = moved_name(
+        "br", package="archivey-compressors", instead='StreamFormat("br")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Brotli. Write
+    ``StreamFormat("br")`` here."""
+    UNIX_COMPRESS: ClassVar[StreamFormat] = moved_name(
+        "Z", package="archivey-legacy-formats", instead='StreamFormat("Z")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` decodes Unix ``compress``
+    files. Write ``StreamFormat("Z")`` here."""
+    LZOP: ClassVar[StreamFormat] = moved_name(
+        "lzo", package="archivey-compressors", instead='StreamFormat("lzo")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes ``lzop``'s ``.lzo``
+    files. Write ``StreamFormat("lzo")`` here."""
+    BZIP3: ClassVar[StreamFormat] = moved_name(
+        "bz3", package="archivey-compressors", instead='StreamFormat("bz3")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes ``.bz3`` files. Write
+    ``StreamFormat("bz3")`` here."""
+    MOZLZ4: ClassVar[StreamFormat] = moved_name(
+        "mozlz4", package="archivey-compressors", instead='StreamFormat("mozlz4")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Firefox's
+    mozlz4 files. Write ``StreamFormat("mozlz4")`` here."""
+    SNAPPY: ClassVar[StreamFormat] = moved_name(
+        "sz", package="archivey-compressors", instead='StreamFormat("sz")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Snappy's
+    ``.sz`` files. Write ``StreamFormat("sz")`` here."""
+    PBZX: ClassVar[StreamFormat] = moved_name(
+        "pbzx", package="archivey-package-formats", instead='StreamFormat("pbzx")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` decodes pbzx. Write
+    ``StreamFormat("pbzx")`` here."""
+    UU: ClassVar[StreamFormat] = core_name("uu")
     """uuencoded files (``.uu``, ``.uue``), including the ``begin-base64`` variant
     ``uuencode -m`` writes. Text before the ``begin`` line (a mail or news post's
     headers) is skipped."""
-    BASE64 = "b64"
+    BASE64: ClassVar[StreamFormat] = core_name("b64")
     """Bare base64 text (``.b64``, ``.base64``), in lines of one length or one long
     line. Detected without such a name only when it decodes to a known format's
     magic."""
-
-
-# The string spellings of ``StreamFormat``, which ``ArchiveFormat`` takes for its
-# ``stream`` argument; see ``ContainerFormatStr``. A plugin's stream has no spelling
-# here: it is passed as its member.
-StreamFormatStr = Literal[
-    "uncompressed",
-    "gz",
-    "bz2",
-    "xz",
-    "zst",
-    "lz4",
-    "lz",
-    "lzma",
-    "zz",
-    "br",
-    "Z",
-    "lzo",
-    "bz3",
-    "mozlz4",
-    "sz",
-    "pbzx",
-    "uu",
-    "b64",
-]
 
 
 @dataclass(frozen=True)
@@ -304,63 +282,52 @@ class ArchiveFormat:
     without per-use suppressions. ``_FORMAT_NAMES`` is built from the same
     assignments so ``repr`` / ``display_name`` stay in sync automatically.
 
-    A pair built by hand from strings — ``ArchiveFormat("raw_stream", "gz")``, say,
-    from a format round-tripped through a config file — is converted to the enum
-    members at construction, with the same spellings the other enum arguments take,
-    and an unknown spelling raises :class:`~archivey.ArchiveyUsageError` there.
+    A pair built by hand from strings, such as ``ArchiveFormat("tar", "gz")`` from a
+    config file, is converted to the two name types at construction. A string that
+    spells a constant in any case gives that constant, and any other well-formed one is
+    kept as written: a plugin's format is ``ArchiveFormat("zoo")``. Whether a format
+    goes by the name is checked when a call uses it, which raises
+    :class:`~archivey.ArchiveyUsageError` if none does.
     """
 
-    container: ContainerFormat | PluginContainer
-    """The archive format, such as ``ZIP`` or ``TAR``, or a member of a
-    :class:`~archivey.types.PluginContainer` subclass for a format a plugin adds."""
+    container: ContainerFormat
+    """The archive format, such as ``ZIP`` or ``TAR``."""
 
-    stream: StreamFormat | PluginStream
+    stream: StreamFormat = StreamFormat.UNCOMPRESSED
     """The compression around the archive, such as ``GZIP`` for a ``.tar.gz``, or
-    ``UNCOMPRESSED``, or a member of a :class:`~archivey.types.PluginStream` subclass for a
-    compression format a plugin adds."""
+    ``UNCOMPRESSED``."""
 
     if TYPE_CHECKING:
-        # The constructor's input types, wider than the fields: a string spelling is
-        # converted to the member in ``__post_init__``, so the fields hold members only.
-        # ``@dataclass`` does not replace an ``__init__`` the class body defines, and
-        # this one exists only for type checkers, so the runtime keeps the generated
-        # one. ``tests/test_api_surface.py`` fails if the two differ in anything but
-        # these annotations.
+        # The constructor's input types, wider than the fields: a plain string is
+        # converted in ``__post_init__``. ``@dataclass`` does not replace an
+        # ``__init__`` the class body defines, and this one exists only for type
+        # checkers, so the runtime keeps the generated one.
+        # ``tests/test_api_surface.py`` fails if the two differ in anything but these
+        # annotations.
         def __init__(
             self,
-            container: ContainerFormat | PluginContainer | ContainerFormatStr,
-            stream: StreamFormat | PluginStream | StreamFormatStr,
+            container: ContainerFormat | str,
+            stream: StreamFormat | str = ...,
         ) -> None: ...
 
     def __post_init__(self) -> None:
-        # Converted, not only checked: both enums are ``StrEnum``, so a member is a
-        # ``str`` and a string pair compares and hashes equal to the named format,
-        # while the code that decides behaviour tests ``container is
-        # ContainerFormat.RAW_STREAM`` and would take the other branch for it.
-        # Holding members makes the two agree. A member of another enum is refused
-        # as a container, but left as it is as a stream: the codec registry is keyed
-        # on these pairs, and a codec registered from outside
-        # (``tests/test_codec_descriptor.py`` does) brings its own stream enum. A
-        # plugin's container is kept as it is too (``archivey.formats``).
-        if not isinstance(self.container, (ContainerFormat, PluginContainer)):
-            object.__setattr__(
-                self,
-                "container",
-                coerce_enum(
-                    self.container,
-                    ContainerFormat,
-                    call="ArchiveFormat()",
-                    param="container=",
-                ),
+        # Converted, not only checked: a string pair would compare and hash equal to
+        # the named format, while the code that decides behaviour tests ``container is
+        # ContainerFormat.RAW_STREAM`` and would take the other branch for it. A name
+        # of the other half's type is refused.
+        if type(self.container) is not ContainerFormat:
+            container = coerce_name(
+                self.container,
+                ContainerFormat,
+                call="ArchiveFormat()",
+                param="container=",
             )
-        if not isinstance(self.stream, Enum):
-            object.__setattr__(
-                self,
-                "stream",
-                coerce_enum(
-                    self.stream, StreamFormat, call="ArchiveFormat()", param="stream="
-                ),
+            object.__setattr__(self, "container", container)
+        if type(self.stream) is not StreamFormat:
+            stream = coerce_name(
+                self.stream, StreamFormat, call="ArchiveFormat()", param="stream="
             )
+            object.__setattr__(self, "stream", stream)
 
     ZIP: ClassVar[ArchiveFormat]
     TAR: ClassVar[ArchiveFormat]
@@ -424,26 +391,35 @@ class ArchiveFormat:
         return f"{self.container.value}.{self.stream.value}"
 
     @property
+    def outer_stream(self) -> StreamFormat | None:
+        """The compression around the whole file, which
+        :func:`~archivey.open_stream` removes: ``GZIP`` for a ``.gz`` and for a
+        ``.tar.gz``. ``None`` when there is none, as for a ZIP, whose members are
+        compressed one by one, or a plain TAR."""
+        from archivey.internal.format_args import outer_stream_format
+
+        stream = outer_stream_format(self)
+        return None if stream is StreamFormat.UNCOMPRESSED else stream
+
+    @property
     def display_name(self) -> str:
         """Human-readable name for this format, e.g. ``"ZIP"``, ``"TAR_GZ"``.
 
         Uses the predefined named-instance attribute name (``ZIP``, ``TAR_GZ``, …).
-        A pair with no named constant, such as ``tar.lz``, gets
-        ``CONTAINER_STREAM`` from the two enum member names (``"TAR_LZIP"``), or the
-        container name alone when the stream is ``UNCOMPRESSED`` (a plugin's
-        ``"CPIO"``); its ``repr()`` stays the explicit constructor form. ``_FORMAT_NAMES`` is
-        populated just after the class definition — safe at runtime because this
-        property is never called before the module is fully loaded.
+        A pair with no named constant, such as ``tar.lz``, gets ``CONTAINER_STREAM``
+        from its two names (``"TAR_LZIP"``), or one of them alone when the other says
+        nothing: the container's for an ``UNCOMPRESSED`` stream, the stream's for a
+        ``RAW_STREAM`` container. A registered plugin's name is shown in capitals
+        (``"ZOO"``), and one no format goes by as it is written.
         """
         name = _FORMAT_NAMES.get(self)
         if name is not None:
             return name
-        if self.stream == StreamFormat.UNCOMPRESSED:
-            return self.container.name
+        if self.stream is StreamFormat.UNCOMPRESSED:
+            return _shown_name(self.container)
         if self.container is ContainerFormat.RAW_STREAM:
-            # A plugin codec's single file, named by its stream as ``GZ`` is.
-            return self.stream.name
-        return f"{self.container.name}_{self.stream.name}"
+            return _shown_name(self.stream)
+        return f"{_shown_name(self.container)}_{_shown_name(self.stream)}"
 
     @override
     def __repr__(self) -> str:
@@ -453,6 +429,18 @@ class ArchiveFormat:
         return f"ArchiveFormat({self.container!r}, {self.stream!r})"
 
 
+def _shown_name(name: ContainerFormat | StreamFormat) -> str:
+    """``name`` as :attr:`ArchiveFormat.display_name` shows it."""
+    if not is_core_name(name):
+        # Imported here: the registry sits above this module. Only a name archivey has
+        # no constant for asks it.
+        from archivey.internal.registry import get_registry
+
+        if not get_registry().knows_name(name):
+            return str(name)
+    return name.name
+
+
 # Predefined named instances, assigned as class attributes.
 ArchiveFormat.ZIP = ArchiveFormat(ContainerFormat.ZIP, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.TAR = ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNCOMPRESSED)
@@ -460,47 +448,153 @@ ArchiveFormat.TAR_GZ = ArchiveFormat(ContainerFormat.TAR, StreamFormat.GZIP)
 ArchiveFormat.TAR_BZ2 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP2)
 ArchiveFormat.TAR_XZ = ArchiveFormat(ContainerFormat.TAR, StreamFormat.XZ)
 ArchiveFormat.TAR_ZST = ArchiveFormat(ContainerFormat.TAR, StreamFormat.ZSTD)
-ArchiveFormat.TAR_LZ4 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4)
+ArchiveFormat.TAR_LZ4 = moved_constant(
+    "ArchiveFormat.TAR_LZ4",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")),
+    package="archivey-compressors",
+    instead='ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4"))',
+)
 ArchiveFormat.GZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.GZIP)
 ArchiveFormat.BZ2 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2)
 ArchiveFormat.XZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.XZ)
 ArchiveFormat.ZST = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZSTD)
-ArchiveFormat.LZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZ4)
+ArchiveFormat.LZ4 = moved_constant(
+    "ArchiveFormat.LZ4",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lz4")),
+    package="archivey-compressors",
+    instead="archivey_compressors.LZ4",
+)
 ArchiveFormat.LZIP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZIP)
 ArchiveFormat.LZMA_ALONE = ArchiveFormat(
     ContainerFormat.RAW_STREAM, StreamFormat.LZMA_ALONE
 )
 ArchiveFormat.ZLIB = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZLIB)
-ArchiveFormat.BROTLI = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BROTLI)
-ArchiveFormat.Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS)
-ArchiveFormat.LZOP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)
-ArchiveFormat.MOZLZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)
-ArchiveFormat.SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.SNAPPY)
-ArchiveFormat.BZIP3 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP3)
-ArchiveFormat.PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.PBZX)
+ArchiveFormat.BROTLI = moved_constant(
+    "ArchiveFormat.BROTLI",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br")),
+    package="archivey-compressors",
+    instead="archivey_compressors.BROTLI",
+)
+ArchiveFormat.Z = moved_constant(
+    "ArchiveFormat.Z",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z")),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.Z",
+)
+ArchiveFormat.LZOP = moved_constant(
+    "ArchiveFormat.LZOP",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo")),
+    package="archivey-compressors",
+    instead="archivey_compressors.LZOP",
+)
+ArchiveFormat.MOZLZ4 = moved_constant(
+    "ArchiveFormat.MOZLZ4",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("mozlz4")),
+    package="archivey-compressors",
+    instead="archivey_compressors.MOZLZ4",
+)
+ArchiveFormat.SNAPPY = moved_constant(
+    "ArchiveFormat.SNAPPY",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("sz")),
+    package="archivey-compressors",
+    instead="archivey_compressors.SNAPPY",
+)
+ArchiveFormat.BZIP3 = moved_constant(
+    "ArchiveFormat.BZIP3",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("bz3")),
+    package="archivey-compressors",
+    instead="archivey_compressors.BZIP3",
+)
+ArchiveFormat.PBZX = moved_constant(
+    "ArchiveFormat.PBZX",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx")),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.PBZX",
+)
 ArchiveFormat.UU = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UU)
 ArchiveFormat.BASE64 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BASE64)
 ArchiveFormat.SEVEN_Z = ArchiveFormat(
     ContainerFormat.SEVEN_Z, StreamFormat.UNCOMPRESSED
 )
 ArchiveFormat.RAR = ArchiveFormat(ContainerFormat.RAR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.ISO = ArchiveFormat(ContainerFormat.ISO, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.AR = ArchiveFormat(ContainerFormat.AR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.DEB = ArchiveFormat(ContainerFormat.DEB, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.CPIO = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.RPM = ArchiveFormat(ContainerFormat.RPM, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.MAKESELF = ArchiveFormat(
-    ContainerFormat.MAKESELF, StreamFormat.UNCOMPRESSED
+ArchiveFormat.ISO = moved_constant(
+    "ArchiveFormat.ISO",
+    ArchiveFormat("iso"),
+    package="archivey-disk-images",
+    instead="archivey_disk_images.ISO",
 )
-ArchiveFormat.SQUASHFS = ArchiveFormat(
-    ContainerFormat.SQUASHFS, StreamFormat.UNCOMPRESSED
+ArchiveFormat.AR = moved_constant(
+    "ArchiveFormat.AR",
+    ArchiveFormat("ar"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.AR",
 )
-ArchiveFormat.XAR = ArchiveFormat(ContainerFormat.XAR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.PKG = ArchiveFormat(ContainerFormat.PKG, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.CAB = ArchiveFormat(ContainerFormat.CAB, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.LHA = ArchiveFormat(ContainerFormat.LHA, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.ARJ = ArchiveFormat(ContainerFormat.ARJ, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.DMG = ArchiveFormat(ContainerFormat.DMG, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.DEB = moved_constant(
+    "ArchiveFormat.DEB",
+    ArchiveFormat("deb"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.DEB",
+)
+ArchiveFormat.CPIO = moved_constant(
+    "ArchiveFormat.CPIO",
+    ArchiveFormat("cpio"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.CPIO",
+)
+ArchiveFormat.RPM = moved_constant(
+    "ArchiveFormat.RPM",
+    ArchiveFormat("rpm"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.RPM",
+)
+ArchiveFormat.MAKESELF = moved_constant(
+    "ArchiveFormat.MAKESELF",
+    ArchiveFormat("makeself"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.MAKESELF",
+)
+ArchiveFormat.SQUASHFS = moved_constant(
+    "ArchiveFormat.SQUASHFS",
+    ArchiveFormat("squashfs"),
+    package="archivey-disk-images",
+    instead="archivey_disk_images.SQUASHFS",
+)
+ArchiveFormat.XAR = moved_constant(
+    "ArchiveFormat.XAR",
+    ArchiveFormat("xar"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.XAR",
+)
+ArchiveFormat.PKG = moved_constant(
+    "ArchiveFormat.PKG",
+    ArchiveFormat("pkg"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.PKG",
+)
+ArchiveFormat.CAB = moved_constant(
+    "ArchiveFormat.CAB",
+    ArchiveFormat("cab"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.CAB",
+)
+ArchiveFormat.LHA = moved_constant(
+    "ArchiveFormat.LHA",
+    ArchiveFormat("lha"),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.LHA",
+)
+ArchiveFormat.ARJ = moved_constant(
+    "ArchiveFormat.ARJ",
+    ArchiveFormat("arj"),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.ARJ",
+)
+ArchiveFormat.DMG = moved_constant(
+    "ArchiveFormat.DMG",
+    ArchiveFormat("dmg"),
+    package="archivey-dmg",
+    instead="archivey_dmg.DMG",
+)
 ArchiveFormat.DIRECTORY = ArchiveFormat(
     ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED
 )
@@ -517,74 +611,57 @@ _FORMAT_NAMES: dict[ArchiveFormat, str] = {
 }
 
 
-class OptionalLibrary(StrEnum):
-    """An optional package archivey can decode with, by its import name.
+class OptionalLibrary(OpenName):
+    """A package that archivey or a plugin can decode with, by its import name.
 
-    :attr:`MissingComponent.name` holds one of these when the missing component is
-    one of archivey's own packages. A program (``unrar``) or a plugin's own module is
-    not a member.
+    A constant for each one archivey uses, or any other import name, such as a plugin's
+    (``OptionalLibrary("numpy")``). It is a string, equal to the plain one. Building
+    one checks the spelling only: whether archivey knows the package is checked when a
+    call uses it. ``archivey.core.list_known_libraries()`` lists the known ones.
+
+    :attr:`MissingComponent.name` holds one of the constants when the missing component
+    is one of archivey's own packages.
     """
 
-    PYPPMD = "pyppmd"
-    """PPMd members in 7z and ZIP."""
-    INFLATE64 = "inflate64"
+    __slots__ = ()
+    _listing: ClassVar[str] = "archivey.core.list_known_libraries() lists the packages"
+
+    PYPPMD: ClassVar[OptionalLibrary] = core_name("pyppmd")
+    """PPMd members in 7z and ZIP. archivey-speedups decodes them too, and is used
+    instead when it is installed and allowed."""
+    INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
-    BROTLI = "brotli"
-    """Brotli streams and 7z members."""
-    LZ4 = "lz4"
+    BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
+    """Brotli streams and 7z members. archivey-speedups decodes them too, and is used
+    first when installed: turn off both to refuse Brotli."""
+    LZ4: ClassVar[OptionalLibrary] = core_name("lz4")
     """LZ4 streams and 7z members."""
-    BACKPORTS_ZSTD = "backports.zstd"
+    BACKPORTS_ZSTD: ClassVar[OptionalLibrary] = core_name("backports.zstd")
     """Zstandard before Python 3.14."""
-    COMPRESSION_ZSTD = "compression.zstd"
+    COMPRESSION_ZSTD: ClassVar[OptionalLibrary] = core_name("compression.zstd")
     """Zstandard from Python 3.14, part of the standard library when the build has it."""
-    RAPIDGZIP = "rapidgzip"
+    RAPIDGZIP: ClassVar[OptionalLibrary] = core_name("rapidgzip")
     """The gzip, zlib, Deflate and bzip2 accelerator."""
-    CRYPTOGRAPHY = "cryptography"
+    CRYPTOGRAPHY: ClassVar[OptionalLibrary] = core_name("cryptography")
     """AES decryption in ZIP, 7z and RAR."""
-    COMPRESS_UTILS = "compress_utils"
+    COMPRESS_UTILS: ClassVar[OptionalLibrary] = core_name("compress_utils")
     """``compress-utils``: LZO1X in ``.lzo`` files and SquashFS images, and Snappy raw
-    blocks in ``.sz`` files (chosen over cramjam when both are installed). archivey
-    decodes both in Python without it, more slowly."""
-    BZIP3 = "bz3"
+    blocks in ``.sz`` files. archivey decodes both in Python without it, more slowly."""
+    BZIP3: ClassVar[OptionalLibrary] = core_name("bz3")
     """The ``bzip3`` package (imported as ``bz3``): ``.bz3`` files."""
-    CRAMJAM = "cramjam"
-    """Snappy raw blocks in ``.sz`` files. archivey decodes them in Python without it,
-    more slowly."""
-    GOOGLE_CRC32C = "google_crc32c"
+    GOOGLE_CRC32C: ClassVar[OptionalLibrary] = core_name("google_crc32c")
     """``google-crc32c``: the CRC-32C of ``.sz`` files. archivey computes it in Python
     without it, more slowly."""
-    CRC32C = "crc32c"
+    CRC32C: ClassVar[OptionalLibrary] = core_name("crc32c")
     """``crc32c``: the CRC-32C of ``.sz`` files, used when ``google-crc32c`` is not
     installed."""
-    ARCHIVEY_SPEEDUPS = "archivey_speedups"
-    """``archivey-speedups``: Rust versions of decoders archivey otherwise runs in
-    Python: CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V
-    filters, traditional ZIP encryption, the CRC-16 of LHA archives, and the LZFSE
-    and LZVN of DMG images. They give the same bytes and the same errors, faster.
-    The package is not on PyPI yet; until it is installed, this switch changes
-    nothing."""
-
-
-OptionalLibraryStr = Literal[
-    "pyppmd",
-    "inflate64",
-    "brotli",
-    "lz4",
-    "backports.zstd",
-    "compression.zstd",
-    "rapidgzip",
-    "cryptography",
-    "compress_utils",
-    "compress-utils",
-    "bz3",
-    "cramjam",
-    "google_crc32c",
-    "google-crc32c",
-    "crc32c",
-    "archivey_speedups",
-    "archivey-speedups",
-]
-"""The values of :class:`OptionalLibrary`, for an argument that takes either spelling."""
+    ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
+    """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
+    (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
+    CRC-16 of LHA archives, and the LZFSE and LZVN of DMG images. The results are
+    the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]
@@ -635,7 +712,8 @@ class MissingComponent:
     install_hint: str
     """For a package, the command that installs it, such as
     ``"pip install archivey[recommended]"``. For a program such as ``unrar``, the whole
-    message a read raises without it."""
+    message a read raises without it. Empty for a plugin package that is
+    installed and not loaded, or in use without the format asked for."""
 
     unlocks: tuple[str, ...] = ()
     """The codecs or features it enables, such as ``("ppmd",)``."""
@@ -668,7 +746,8 @@ class MissingComponent:
         For package entries only: a program entry's ``install_hint`` is already a
         complete message.
         """
-        # ``str()`` first: the repr of an OptionalLibrary member is the enum's.
+        # ``str()`` first: an OptionalLibrary's repr is its constant
+        # (``OptionalLibrary.LZ4``), not the quoted name.
         name = str(self.name)
         if self.reason:
             text = f"The {name!r} package is required for {purpose}, but {self.reason}."
@@ -685,8 +764,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
@@ -721,8 +800,9 @@ class FormatAvailability:
 
     faster_with: tuple[MissingComponent, ...] = ()
     """Optional packages that are not installed and would make reading this format
-    faster. Without them archivey reads the same data, more slowly: it decodes LZO and
-    Snappy in Python, and gzip, zlib, DEFLATE and bzip2 without parallel decoding.
+    faster, such as ``archivey-speedups`` or ``rapidgzip``. Without them archivey reads
+    the same data, more slowly: it decodes LZO and Snappy in Python, and gzip, zlib,
+    DEFLATE and bzip2 without parallel decoding.
 
     Never changes ``support``. Empty when the format cannot be read, and when every
     package that would speed it up is installed. A package that ``config.formats``
@@ -738,7 +818,8 @@ class MagicSignature(NamedTuple):
 
     Detection accepts a match on the byte comparison alone. Formats too unspecific
     for an exact magic (zlib's 2-byte CMF/FLG header) or with no signature (Brotli)
-    use a content probe instead — see codec ``content_probe`` and ``format-detection``.
+    use a content probe instead — see codec ``content_probe`` and
+    ``dev-docs/topics/detection.md`` §2.6.
     """
 
     offset: int
@@ -844,82 +925,178 @@ class Verification(IntEnum):
     a 7z folder CRC, raises them all once it passes, read or not."""
 
 
-class CompressionAlgorithm(Enum):
+class CompressionAlgorithm(OpenValue):
     """A compression method or filter in a member's :class:`CompressionMethod` chain.
 
-    Later versions may add members, so treat the set as open-ended.
+    A constant for each one archivey decodes itself, or any other well-formed name, such
+    as a plugin's method (``CompressionAlgorithm("oodle")``). Later versions may add
+    constants. The methods that archivey's own packages decode have a name and no
+    constant: ``"lz4"``, ``"brotli"``, ``"lzo"``, ``"bzip3"`` and ``"snappy"``
+    (``archivey-compressors``); ``"shrink"``, ``"implode"``, ``"reduce"``,
+    ``"dcl_implode"``, ``"lzh"``, ``"arj_fast"`` and ``"lzw"``
+    (``archivey-legacy-formats``); ``"lzx"`` and ``"quantum"``
+    (``archivey-package-formats``); ``"lzfse"``, ``"lzvn"`` and ``"adc"``
+    (``archivey-dmg``). It is not a string: ``CompressionAlgorithm.XZ`` is unequal to
+    ``"xz"`` and to ``StreamFormat.XZ``, because :attr:`FormatPolicy.exclude
+    <archivey.FormatPolicy.exclude>` takes both and they turn different things off.
+    ``value`` is the name as a string.
     """
 
-    STORED = "stored"
+    __slots__ = ()
+    _listing: ClassVar[str] = "The class's documentation lists the constants"
+
+    STORED: ClassVar[CompressionAlgorithm] = core_name("stored")
     """No compression."""
-    DEFLATE = "deflate"
-    DEFLATE64 = "deflate64"
-    BZIP2 = "bzip2"
-    LZMA = "lzma"
-    LZMA2 = "lzma2"
-    ZSTD = "zstd"
-    LZ4 = "lz4"
-    BROTLI = "brotli"
-    PPMD = "ppmd"
-    XZ = "xz"
+    DEFLATE: ClassVar[CompressionAlgorithm] = core_name("deflate")
+    DEFLATE64: ClassVar[CompressionAlgorithm] = core_name("deflate64")
+    BZIP2: ClassVar[CompressionAlgorithm] = core_name("bzip2")
+    LZMA: ClassVar[CompressionAlgorithm] = core_name("lzma")
+    LZMA2: ClassVar[CompressionAlgorithm] = core_name("lzma2")
+    ZSTD: ClassVar[CompressionAlgorithm] = core_name("zstd")
+    PPMD: ClassVar[CompressionAlgorithm] = core_name("ppmd")
+    XZ: ClassVar[CompressionAlgorithm] = core_name("xz")
     """A complete ``.xz`` stream, with its own header and checks, as a ZIP member with
     method 95 stores it."""
-    BCJ = "bcj"
+    BCJ: ClassVar[CompressionAlgorithm] = core_name("bcj")
     """A filter that makes x86 executable code compress better. It does not compress
     by itself."""
-    BCJ2 = "bcj2"
+    BCJ2: ClassVar[CompressionAlgorithm] = core_name("bcj2")
     """7z's variant of ``BCJ``, which splits the code into four streams."""
-    DELTA = "delta"
+    DELTA: ClassVar[CompressionAlgorithm] = core_name("delta")
     """A filter that stores the difference between bytes a fixed distance apart. It
     does not compress by itself."""
-    SHRINK = "shrink"
-    """ZIP method 1, an LZW variant from PKZIP 1.x. No current tool writes it."""
-    IMPLODE = "implode"
-    """ZIP method 6, LZ77 with Shannon-Fano codes, from PKZIP 1.x. No current tool
-    writes it."""
-    REDUCE = "reduce"
-    """ZIP methods 2 to 5, a byte predictor with an LZ77 layer, from PKZIP 0.9x. No
-    current tool writes it."""
-    DCL_IMPLODE = "dcl_implode"
-    """ZIP method 10, the stream format of PKWARE's Data Compression Library (DCL),
-    which is not the same as ``IMPLODE``. Old installers and games use it too."""
-    LZO = "lzo"
-    """Raw LZO1X with no header, as SquashFS stores a block. Not the ``.lzo`` file
-    format, which is ``StreamFormat.LZOP``."""
-    LZX = "lzx"
-    """Microsoft's LZX, as cabinets store it: LZ77 with Huffman codes over a window
-    of 32 KiB to 2 MiB."""
-    LZH = "lzh"
-    """LHA's LZ77 methods: with Huffman codes, ``-lh1-`` to ``-lh7-`` and their kin,
-    and without, LArc's ``-lzs-`` and ``-lz5-``; and ARJ's methods 1 to 3.
-    ``ArchiveMember.extra["lha.method"]`` or ``["arj.method"]`` names the exact
-    method."""
-    ARJ_FAST = "arj_fast"
-    """ARJ's method 4, "fastest": LZ77 with no Huffman codes."""
-    QUANTUM = "quantum"
-    """Quantum, an older cabinet method. archivey lists its members but cannot read
-    them."""
-    RAR = "rar"
+    RAR: ClassVar[CompressionAlgorithm] = core_name("rar")
     """RAR's own compression, any version. Not the same as ``ContainerFormat.RAR``,
     which is the archive format."""
-    LZW = "lzw"
-    """LZW as the Unix ``compress`` tool writes it, the method of a ``.Z`` file
-    (``StreamFormat.UNIX_COMPRESS``)."""
-    BZIP3 = "bzip3"
-    """bzip3's block-sorting compression, the method of a ``.bz3`` file
-    (``StreamFormat.BZIP3``). Not the same as ``BZIP2``."""
-    SNAPPY = "snappy"
-    """Snappy, the method of a ``.sz`` file (``StreamFormat.SNAPPY``)."""
-    LZFSE = "lzfse"
-    """Apple's LZFSE, as macOS disk images (``ULFO``) store their data. A stream may
-    hold LZVN blocks too, so excluding ``LZVN`` excludes LZFSE as well."""
-    LZVN = "lzvn"
-    """Apple's LZVN with no LZFSE framing, as HFS+ and APFS transparent compression
-    stores a file (decmpfs types 7 and 8)."""
-    ADC = "adc"
-    """Apple Data Compression, a small LZ77 that old disk images (``UDCO``) use."""
-    UNKNOWN = "unknown"
+    UNKNOWN: ClassVar[CompressionAlgorithm] = core_name("unknown")
     """A method archivey does not recognise. Listing still works."""
+    LZ4: ClassVar[CompressionAlgorithm] = moved_name(
+        "lz4",
+        package="archivey-compressors",
+        instead='CompressionAlgorithm("lz4")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lz4")``. LZ4, the method of a ``.lz4``
+    file, and of a 7z or SquashFS block."""
+    BROTLI: ClassVar[CompressionAlgorithm] = moved_name(
+        "brotli",
+        package="archivey-compressors",
+        instead='CompressionAlgorithm("brotli")',
+    )
+    """Deprecated: ``CompressionAlgorithm("brotli")``. Brotli, the method of a
+    ``.br`` file, and one that 7z forks store."""
+    LZO: ClassVar[CompressionAlgorithm] = moved_name(
+        "lzo",
+        package="archivey-compressors",
+        instead='CompressionAlgorithm("lzo")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lzo")``. Raw LZO1X with no header, as
+    SquashFS stores a block. Not the ``.lzo`` file format, which is
+    ``StreamFormat("lzo")``."""
+    BZIP3: ClassVar[CompressionAlgorithm] = moved_name(
+        "bzip3",
+        package="archivey-compressors",
+        instead='CompressionAlgorithm("bzip3")',
+    )
+    """Deprecated: ``CompressionAlgorithm("bzip3")``. bzip3's block-sorting
+    compression, the method of a ``.bz3`` file (``StreamFormat("bz3")``). Not
+    the same as ``BZIP2``."""
+    SNAPPY: ClassVar[CompressionAlgorithm] = moved_name(
+        "snappy",
+        package="archivey-compressors",
+        instead='CompressionAlgorithm("snappy")',
+    )
+    """Deprecated: ``CompressionAlgorithm("snappy")``. Snappy, the method of a
+    ``.sz`` file (``StreamFormat("sz")``)."""
+    SHRINK: ClassVar[CompressionAlgorithm] = moved_name(
+        "shrink",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("shrink")',
+    )
+    """Deprecated: ``CompressionAlgorithm("shrink")``. ZIP method 1, an LZW variant
+    from PKZIP 1.x. No current tool writes it."""
+    IMPLODE: ClassVar[CompressionAlgorithm] = moved_name(
+        "implode",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("implode")',
+    )
+    """Deprecated: ``CompressionAlgorithm("implode")``. ZIP method 6, LZ77 with
+    Shannon-Fano codes, from PKZIP 1.x. No current tool writes it."""
+    REDUCE: ClassVar[CompressionAlgorithm] = moved_name(
+        "reduce",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("reduce")',
+    )
+    """Deprecated: ``CompressionAlgorithm("reduce")``. ZIP methods 2 to 5, a byte
+    predictor with an LZ77 layer, from PKZIP 0.9x. No current tool writes it."""
+    DCL_IMPLODE: ClassVar[CompressionAlgorithm] = moved_name(
+        "dcl_implode",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("dcl_implode")',
+    )
+    """Deprecated: ``CompressionAlgorithm("dcl_implode")``. ZIP method 10, the
+    stream format of PKWARE's Data Compression Library (DCL), which is not the
+    same as ``IMPLODE``. Old installers and games use it too."""
+    LZH: ClassVar[CompressionAlgorithm] = moved_name(
+        "lzh",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("lzh")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lzh")``. LHA's LZ77 methods: with
+    Huffman codes, ``-lh1-`` to ``-lh7-`` and their kin, and without, LArc's
+    ``-lzs-`` and ``-lz5-``; and ARJ's methods 1 to 3.
+    ``ArchiveMember.extra["lha.method"]`` or ``["arj.method"]`` names the exact
+    method."""
+    ARJ_FAST: ClassVar[CompressionAlgorithm] = moved_name(
+        "arj_fast",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("arj_fast")',
+    )
+    """Deprecated: ``CompressionAlgorithm("arj_fast")``. ARJ's method 4, "fastest":
+    LZ77 with no Huffman codes."""
+    LZW: ClassVar[CompressionAlgorithm] = moved_name(
+        "lzw",
+        package="archivey-legacy-formats",
+        instead='CompressionAlgorithm("lzw")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lzw")``. LZW as the Unix ``compress``
+    tool writes it, the method of a ``.Z`` file (``StreamFormat("Z")``)."""
+    LZX: ClassVar[CompressionAlgorithm] = moved_name(
+        "lzx",
+        package="archivey-package-formats",
+        instead='CompressionAlgorithm("lzx")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lzx")``. Microsoft's LZX, as cabinets
+    store it: LZ77 with Huffman codes over a window of 32 KiB to 2 MiB."""
+    QUANTUM: ClassVar[CompressionAlgorithm] = moved_name(
+        "quantum",
+        package="archivey-package-formats",
+        instead='CompressionAlgorithm("quantum")',
+    )
+    """Deprecated: ``CompressionAlgorithm("quantum")``. Quantum, an older cabinet
+    method. archivey lists its members but cannot read them."""
+    LZFSE: ClassVar[CompressionAlgorithm] = moved_name(
+        "lzfse",
+        package="archivey-dmg",
+        instead='CompressionAlgorithm("lzfse")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lzfse")``. Apple's LZFSE, as macOS disk
+    images (``ULFO``) store their data. A stream may hold LZVN blocks too, so
+    excluding ``LZVN`` excludes LZFSE as well."""
+    LZVN: ClassVar[CompressionAlgorithm] = moved_name(
+        "lzvn",
+        package="archivey-dmg",
+        instead='CompressionAlgorithm("lzvn")',
+    )
+    """Deprecated: ``CompressionAlgorithm("lzvn")``. Apple's LZVN with no LZFSE
+    framing, as HFS+ and APFS transparent compression stores a file (decmpfs
+    types 7 and 8)."""
+    ADC: ClassVar[CompressionAlgorithm] = moved_name(
+        "adc",
+        package="archivey-dmg",
+        instead='CompressionAlgorithm("adc")',
+    )
+    """Deprecated: ``CompressionAlgorithm("adc")``. Apple Data Compression, a small
+    LZ77 that old disk images (``UDCO``) use."""
 
 
 @dataclass(frozen=True)
@@ -950,8 +1127,10 @@ class CreateSystem(Enum):
     The values are ZIP's "version made by" host numbers. Other formats map their own
     host field onto them:
 
-    - ZIP: any of these values, and ``UNKNOWN`` for a number not listed here. A pass
-      over a pipe leaves it ``None`` until it reaches the central directory.
+    - ZIP: any of these values except ``MVS``, and ``UNKNOWN`` for a number not listed
+      here. Info-ZIP on Windows writes MVS's number, 11, for NTFS, so it is reported as
+      ``WINDOWS_NTFS``. A pass over a pipe leaves it ``None`` until it reaches the
+      central directory.
     - RAR 1.5 to 4: ``FAT`` (MS-DOS), ``OS2_HPFS``, ``WINDOWS_NTFS``, ``UNIX``,
       ``MACINTOSH`` or ``BEOS``; ``UNKNOWN`` for any other host byte.
     - RAR5: ``WINDOWS_NTFS`` or ``UNIX``.
@@ -987,62 +1166,141 @@ class CreateSystem(Enum):
     UNKNOWN = 255
 
 
-# Key in ArchiveMember.extra marking a member as a Windows NTFS junction. The formats
-# ZIP, 7z and RAR can all describe a junction, so this key is deliberately NOT
-# namespaced under a single format like "zip.". Which readers actually set it is a
-# narrower list: see ArchiveMember.is_junction.
-# Final keeps an overloaded ``__getitem__`` subscript with this constant a literal
-# key; without it a checker that widens the assignment to ``str`` falls through
-# to the ``str → object`` fallback.
-EXTRA_IS_JUNCTION: Final = "is_junction"
+class ExtraKey(str, Generic[_V]):
+    """A key of ``ArchiveMember.extra`` or ``ArchiveInfo.extra`` that knows the type of
+    its value.
 
-# Key in ArchiveMember.extra marking a member that the archive recorded as a Windows
-# reparse point — a Windows symlink or a junction, as opposed to a POSIX symlink. Set
-# whenever the archive says so: the FILE_ATTRIBUTE_REPARSE_POINT bit for ZIP and 7z,
-# the redirect type for RAR5, and the live entry for a directory scan on Windows. Not
-# namespaced, for the same reason as EXTRA_IS_JUNCTION.
-#
-# Every junction is a reparse point, but not every reparse point is a junction, and the
-# two keys answer different questions from different places: this one comes off metadata
-# the archive always carries, while EXTRA_IS_JUNCTION needs the reparse *tag*, which
-# lives in the member's data and which 7-Zip does not store for a directory reparse
-# point. So a junction written by 7-Zip carries this key and not that one.
-EXTRA_IS_REPARSE_POINT: Final = "is_reparse_point"
+    ``extra[ZipExtra.COMPRESS_TYPE]`` is an ``int`` to a type checker, and
+    ``extra.get(ZipExtra.COMPRESS_TYPE)`` an ``int | None``. The key is a string equal
+    to its spelling, so ``extra["zip.compress_type"]`` finds the same value, typed
+    ``object``. A format plugin makes its own::
 
-# Key in ArchiveMember.extra marking a FILE member whose bytes the archive stores once,
-# under an earlier member: a RAR5 "file reference" (``rar -oi``). The member reads and
-# extracts as an independent file; ``link_target`` names the source as stored and
-# ``link_target_member`` is the source member. Only RAR sets it today; not namespaced,
-# as the idea is not RAR's alone.
-EXTRA_IS_FILE_COPY: Final = "is_file_copy"
+        class ZooExtra:
+            GENERATION: Final = ExtraKey[int]("zoo.generation")
 
-# Key in ArchiveMember.extra holding the other stored spelling of a member's name, as
-# bytes, when the archive stores the name twice and ``raw_name`` is the spelling
-# ``name`` was decoded from. ZIP sets it when an Info-ZIP Unicode Path extra field
-# (0x7075) names the member: the field's UTF-8 bytes are ``raw_name`` and the header's
-# legacy bytes are here. Not namespaced, as other formats store a name twice too.
-EXTRA_ALTERNATE_RAW_NAME: Final = "alternate_raw_name"
+    and lists them in its handler's ``extra_keys``. The type is for the type checker:
+    archivey does not check the value.
 
-# Key in ArchiveMember.extra holding the member's size modulo 2**32, when the archive
-# stores only that and ``size`` is None until a read counts it. ZIP sets it for a member
-# of a macOS Archive Utility ZIP whose size past 4 GiB the format cannot settle. Not
-# namespaced: other formats store a 32-bit size too (gzip's ISIZE).
-EXTRA_SIZE_MOD_2_32: Final = "size_mod_2_32"
+    At run time ``ExtraKey[int]("zoo.generation")`` is the plain string. The readers use
+    these constants as dictionary keys, and some serializers (``orjson``, ``PyYAML``'s
+    ``safe_dump``) refuse a key that is a subclass of ``str``.
+    """
 
-# RAR3 FILE-header ``UNP_VER`` byte as stored (unvalidated); RAR5 reports 50
-# because RAR5 records no per-file unpack version. Lives here, not on
-# CompressionMethod.level, which carries the method-byte offset instead.
-EXTRA_RAR_EXTRACT_VERSION: Final = "rar.extract_version"
+    __slots__ = ()
 
-# What the archive called a member whose stored type is a device, FIFO, socket or an
-# unknown file type: set on every such member, the stream-less ``OTHER`` and the
-# data-bearing ``FILE`` alike (design rule DR-25). Not namespaced: TAR, ZIP, 7z, RAR
-# and ISO all carry one.
-EXTRA_SPECIAL_FILE_TYPE: Final = "special_file_type"
+    if not TYPE_CHECKING:
+
+        def __new__(cls, key: str) -> str:
+            return str(key)
+
+
+EXTRA_IS_JUNCTION: Final = ExtraKey[bool]("is_junction")
+"""Key in ``ArchiveMember.extra`` marking a member as a Windows NTFS junction. The formats
+ZIP, 7z and RAR can all describe a junction, so this key is deliberately NOT
+namespaced under a single format like "zip.". Which readers actually set it is a
+narrower list: see ``ArchiveMember.is_junction``."""
+
+EXTRA_IS_REPARSE_POINT: Final = ExtraKey[bool]("is_reparse_point")
+"""Key in ``ArchiveMember.extra`` marking a member that the archive recorded as a Windows
+reparse point — a Windows symlink or a junction, as opposed to a POSIX symlink. Set
+whenever the archive says so: the FILE_ATTRIBUTE_REPARSE_POINT bit for ZIP and 7z,
+the redirect type for RAR5, and the live entry for a directory scan on Windows. Not
+namespaced, for the same reason as EXTRA_IS_JUNCTION.
+
+Every junction is a reparse point, but not every reparse point is a junction, and the
+two keys answer different questions from different places: this one comes off metadata
+the archive always carries, while EXTRA_IS_JUNCTION needs the reparse *tag*, which
+lives in the member's data and which 7-Zip does not store for a directory reparse
+point. So a junction written by 7-Zip carries this key and not that one."""
+
+EXTRA_IS_FILE_COPY: Final = ExtraKey[bool]("is_file_copy")
+"""Key in ``ArchiveMember.extra`` marking a FILE member whose bytes the archive stores once,
+under an earlier member: a RAR5 "file reference" (``rar -oi``). The member reads and
+extracts as an independent file; ``link_target`` names the source as stored and
+``link_target_member`` is the source member. Only RAR sets it today; not namespaced,
+as the idea is not RAR's alone."""
+
+EXTRA_ALTERNATE_RAW_NAME: Final = ExtraKey[bytes]("alternate_raw_name")
+"""Key in ``ArchiveMember.extra`` holding the other stored spelling of a member's name, as
+bytes, when the archive stores the name twice and ``raw_name`` is the spelling
+``name`` was decoded from. ZIP sets it when an Info-ZIP Unicode Path extra field
+(0x7075) names the member: the field's UTF-8 bytes are ``raw_name`` and the header's
+legacy bytes are here. Not namespaced, as other formats store a name twice too."""
+
+EXTRA_SIZE_MOD_2_32: Final = ExtraKey[int]("size_mod_2_32")
+"""Key in ``ArchiveMember.extra`` holding the member's size modulo 2**32, when the archive
+stores only that and ``size`` is None until a read counts it. ZIP sets it for a member
+of a macOS Archive Utility ZIP whose size past 4 GiB the format cannot settle. Not
+namespaced: other formats store a 32-bit size too (gzip's ISIZE)."""
 
 SpecialFileType = Literal["fifo", "char_device", "block_device", "socket", "unknown"]
 """Values of ``extra["special_file_type"]``: the stored type of a device, FIFO or socket
 entry as the format recorded it, or ``"unknown"`` for file-type bits no Unix type uses."""
+
+EXTRA_SPECIAL_FILE_TYPE: Final = ExtraKey[SpecialFileType]("special_file_type")
+"""What the archive called a member whose stored type is a device, FIFO, socket or an
+unknown file type: set on every such member, the stream-less ``OTHER`` and the
+data-bearing ``FILE`` alike (design rule DR-25). Not namespaced: TAR, ZIP, 7z, RAR
+and ISO all carry one."""
+
+
+# The keys of one format each, for the formats archivey reads itself. A package has the
+# classes of its own formats (``archivey_dmg.DmgExtra``).
+
+
+class ZipExtra:
+    """The ``extra`` keys of ZIP."""
+
+    COMPRESS_TYPE: Final = ExtraKey[int]("zip.compress_type")
+    AES_VENDOR_VERSION: Final = ExtraKey[int]("zip.aes_vendor_version")
+    AES_STRENGTH: Final = ExtraKey[int]("zip.aes_strength")
+    AES_ACTUAL_METHOD: Final = ExtraKey[int]("zip.aes_actual_method")
+    EXTRA_FIELDS: Final = ExtraKey[dict[int, bytes]]("zip.extra_fields")
+    VOLUME_COUNT: Final = ExtraKey[int]("zip.volume_count")
+
+
+class TarExtra:
+    """The ``extra`` keys of TAR."""
+
+    TYPE: Final = ExtraKey[bytes]("tar.type")
+    PAX_HEADERS: Final = ExtraKey[Mapping[str, str]]("tar.pax_headers")
+    DEVMAJOR: Final = ExtraKey[int]("tar.devmajor")
+    DEVMINOR: Final = ExtraKey[int]("tar.devminor")
+
+
+class RarExtra:
+    """The ``extra`` keys of RAR."""
+
+    EXTRACT_VERSION: Final = ExtraKey[int]("rar.extract_version")
+    FILE_VERSION: Final = ExtraKey[int]("rar.file_version")
+    TWEAKED_CRC32: Final = ExtraKey[int]("rar.tweaked_crc32")
+    TWEAKED_BLAKE2SP: Final = ExtraKey[bytes]("rar.tweaked_blake2sp")
+    VOLUME_COUNT: Final = ExtraKey[int]("rar.volume_count")
+
+
+class SevenZExtra:
+    """The ``extra`` keys of 7z."""
+
+    VOLUME_COUNT: Final = ExtraKey[int]("7z.volume_count")
+
+
+class GzipExtra:
+    """The ``extra`` keys of gzip."""
+
+    ORIGINAL_FILENAME: Final = ExtraKey[str]("gzip.original_filename")
+    ISIZE: Final = ExtraKey[int]("gzip.isize")
+
+
+class UuExtra:
+    """The ``extra`` keys of uuencode."""
+
+    ORIGINAL_FILENAME: Final = ExtraKey[str]("uu.original_filename")
+
+
+EXTRA_RAR_EXTRACT_VERSION: Final = RarExtra.EXTRACT_VERSION
+"""RAR3 FILE-header ``UNP_VER`` byte as stored (unvalidated); RAR5 reports 50
+because RAR5 records no per-file unpack version. Lives here, not on
+CompressionMethod.level, which carries the method-byte offset instead."""
 
 
 class _ReadOnlyDict(dict[str, str]):
@@ -1103,18 +1361,49 @@ class _ReadOnlyDict(dict[str, str]):
         return dict(self)
 
 
-class MemberExtra(dict[str, object]):
+class _ExtraBag(dict[str, object]):
+    """A ``dict[str, object]`` in which an :class:`ExtraKey` reads as its value's type."""
+
+    __slots__ = ()
+
+    # For type checkers only, so a read at runtime is ``dict``'s own. An ``ExtraKey`` is
+    # a ``str`` too, so its overloads come first. ``get`` takes any ``object`` as its
+    # key, as ``dict.get`` does. Measured on pyright, mypy, pyrefly and ty: none reports
+    # a caller's subscript or ``get``. pyright and mypy --strict report the ``get``
+    # override itself, which a caller does not see.
+    if TYPE_CHECKING:
+
+        @overload
+        def __getitem__(self, key: ExtraKey[_V], /) -> _V: ...
+        @overload
+        def __getitem__(self, key: str, /) -> object: ...
+        @override
+        def __getitem__(self, key: str, /) -> object: ...
+
+        @overload
+        def get(self, key: ExtraKey[_V], default: None = None, /) -> _V | None: ...
+        @overload
+        def get(self, key: ExtraKey[_V], default: _D, /) -> _V | _D: ...
+        @overload
+        def get(self, key: object, default: object = None, /) -> object: ...
+        @override
+        def get(self, key: object, default: object = None, /) -> object: ...
+
+
+class MemberExtra(_ExtraBag):
     """Per-member format-specific metadata on :class:`~archivey.ArchiveMember`.
 
-    A ``dict[str, object]`` whose known keys return their declared types from a
-    subscript (``extra["zip.compress_type"]`` is an ``int``). Unknown keys
-    (third-party or future) stay legal and read as ``object``. The ``EXTRA_*``
-    constants on this module still name the keys they cover.
+    A ``dict[str, object]``. A key constant (:class:`ExtraKey`) gives the value's type
+    to a type checker, from a subscript and from ``.get()``:
+    ``extra[ZipExtra.COMPRESS_TYPE]`` is an ``int``. A plain string finds the same
+    value, typed ``object``. Each format archivey reads itself has a class of
+    constants in this module (:class:`ZipExtra`, :class:`TarExtra`, …): the part of the
+    key after the dot, in capitals. A package has the classes of the formats it reads,
+    such as ``archivey_legacy_formats.LhaExtra``. The ``EXTRA_*`` constants name the
+    keys several formats share.
 
-    Writes are not type-checked: a wrong-type assignment to a known key falls
-    through to the ``str → object`` fallback, same as an unknown key. ``.get()``
-    returns ``object`` for every key. Assign a ``MemberExtra({...})`` (or mutate
-    the existing bag); a bare dict is not assignable to the field.
+    Writes are not type-checked. Assign a ``MemberExtra({...})`` (or mutate the
+    existing bag); a bare dict is not assignable to the field.
 
     Known keys:
 
@@ -1180,256 +1469,29 @@ class MemberExtra(dict[str, object]):
       size for a file of several members (it covers only the last; a bgzip file
       ends with an empty member and reads 0) or with bytes after the last one.
       ``size`` stays ``None`` until a full read fills it in.
-    * ``lzop.original_filename`` (``str``) — the name the lzop header stores, as
-      ``gzip.original_filename`` is for gzip.
     * ``uu.original_filename`` (``str``) — the name a uuencode ``begin`` line
       stores, decoded as UTF-8 (other bytes kept as surrogates). The member keeps the
       name it gets from the file's own name; ``raw_name`` holds the stored bytes.
-    * ``iso.version`` (``int``) — plain ISO 9660 and Joliet: the ``;N`` file version
-      stripped from the name. Versions of one name share it; the highest is
-      listed last and is the current one.
-    * ``lha.method`` (``str``) — the LHA method id as stored (``"-lh5-"``), or
-      ``"-lk7-"`` for LHARK's own ``-lh7-``.
-    * ``lha.header_level`` (``int``) — the LHA header level, 0 to 3.
-    * ``lha.os_id`` (``str``) — the one-character OS id an LHA header names
-      (``"U"`` for LHa for UNIX, ``"M"`` for DOS), when it has one.
-    * ``lha.mac_type`` (``bytes``) — the Mac file type code (``b"TEXT"``) of a MacLHA
-      member whose MacBinary wrapper archivey strips; the member then reads as its
-      data fork, or as its resource fork when the data fork is empty.
-    * ``lha.mac_creator`` (``bytes``) — that member's Mac creator code (``b"ttxt"``).
-    * ``arj.method`` (``int``) — the ARJ method, 0 (stored) to 4.
-    * ``arj.file_type`` (``int``) — the ARJ file type: 0 binary, 1 text, 3 directory,
-      4 volume label, 5 chapter label, 6 Unix special file.
-    * ``dmg.xattrs`` (``dict[str, bytes | None]``) — DMG. The extended attributes of
-      the HFS+ or APFS file, by name, with each value up to 1 KiB; a longer value, or
-      one APFS stores apart from the record, is ``None``. Absent when the file has
-      none. Extraction does not write them. A transparently compressed file's
-      ``com.apple.decmpfs`` holds its data and is not listed, nor are APFS's
-      ``com.apple.fs.symlink`` (the symlink target) and ``com.apple.ResourceFork``
-      (the resource fork).
-    * ``dmg.resource_fork_size`` (``int``) — DMG. The size of the file's resource
-      fork, when it has one; its bytes are not read. Absent on a compressed file,
-      whose resource fork holds its data.
     """
 
     __slots__ = ()
 
-    # Overloaded ``__getitem__``, not a PEP 728 TypedDict: mypy rejects
-    # ``extra_items=`` and then treats the TypedDict as having no keys, so every
-    # read and write in a user's file errors. A ``total=False`` TypedDict also
-    # makes every subscript read an error under pyright. This shape was measured
-    # clean on pyright 1.1.414, mypy 1.19.1, pyrefly 1.4.0 and ty 0.0.90 with no
-    # suppressions. Writes are not overloaded: the ``str → object`` fallback
-    # unknown keys need also accepts a wrong-type write to a known key.
-    # ``.get()`` stays ``object`` because the four checkers disagree on
-    # ``dict.get``'s own signature.
 
-    @overload
-    def __getitem__(self, key: Literal["is_junction"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["is_reparse_point"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["is_file_copy"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["special_file_type"], /) -> SpecialFileType: ...
-    @overload
-    def __getitem__(self, key: Literal["alternate_raw_name"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["size_mod_2_32"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.extract_version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.file_version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.tweaked_crc32"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.tweaked_blake2sp"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.compress_type"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.aes_vendor_version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.aes_strength"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.aes_actual_method"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.extra_fields"], /) -> dict[int, bytes]: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.type"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.pax_headers"], /) -> Mapping[str, str]: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.devmajor"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.devminor"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["gzip.original_filename"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["gzip.isize"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["lzop.original_filename"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["uu.original_filename"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["iso.version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.method"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.header_level"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.os_id"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.mac_type"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.mac_creator"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["arj.method"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["arj.file_type"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.xattrs"], /) -> dict[str, bytes | None]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.resource_fork_size"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: str, /) -> object: ...
-    @override
-    def __getitem__(self, key: str, /) -> object:
-        return super().__getitem__(key)
-
-
-class ArchiveInfoExtra(dict[str, object]):
+class ArchiveInfoExtra(_ExtraBag):
     """Archive-level format-specific metadata on :class:`~archivey.ArchiveInfo`.
 
     Same shape as :class:`~archivey.types.MemberExtra` over a separate key set — do not merge
-    the two bags.
+    the two bags. A package's own keys are in its classes, such as
+    ``archivey_package_formats.DebExtra``.
 
     Known keys:
 
-    * ``iso.namespace`` (``str``)
     * ``zip.volume_count`` (``int``)
     * ``rar.volume_count`` (``int``)
     * ``7z.volume_count`` (``int``)
-    * ``ar.symbol_table`` (``bool``)
-    * ``ar.dialect`` (``str``)
-    * ``deb.package`` (``str``) — the ``Package`` field of the package's control file.
-      The three ``deb.*`` keys appear once the listing or iteration has read the
-      control tar, on any source; they are absent right after ``open_archive``.
-    * ``deb.version`` (``str``) — its ``Version`` field.
-    * ``deb.architecture`` (``str``) — its ``Architecture`` field.
-    * ``cpio.variant`` (``str``)
-    * ``squashfs.compressor`` (``str``)
-    * ``squashfs.block_size`` (``int``)
-    * ``rpm.name`` (``str``)
-    * ``rpm.version`` (``str``)
-    * ``rpm.release`` (``str``)
-    * ``rpm.arch`` (``str``)
-    * ``rpm.epoch`` (``int``)
-    * ``rpm.source`` (``bool``)
-    * ``rpm.signed`` (``bool``)
-    * ``rpm.payload_compressor`` (``str``)
-    * ``makeself.label`` (``str``)
-    * ``makeself.script`` (``str``)
-    * ``makeself.target_dir`` (``str``)
-    * ``makeself.compression`` (``str``)
-    * ``makeself.encryption`` (``str``)
-    * ``makeself.payloads`` (``int``)
-    * ``makeself.signed`` (``bool``)
-    * ``dmg.filesystem`` (``str``) — ``"HFS+"``, ``"HFSX"`` or ``"APFS"``, the first
-      volume's.
-    * ``dmg.apfs_volumes`` (``list[str]``) — the names of the APFS volumes archivey
-      lists, in container order; absent when the image holds none.
-    * ``dmg.volume_name`` (``str``) — the volume's name, when the image holds one.
-    * ``dmg.volumes`` (``list[str]``) — every volume's name, in partition order. With
-      more than one, each volume's members are under a top-level directory named
-      after it (``Untitled`` for an empty name, `` 1``, `` 2``, ... after a name
-      already taken, as macOS names its mount points).
-    * ``dmg.partition_scheme`` (``str``) — ``"GPT"``, ``"APM"`` or ``"none"``: where
-      the partitions were found (``"none"``: the image's run tables).
-    * ``dmg.run_codecs`` (``list[str]``) — the codecs of the runs that store bytes,
-      sorted: ``"raw"``, ``"adc"``, ``"zlib"``, ``"bzip2"``, ``"lzfse"``, ``"xz"``.
-    * ``dmg.code_signature`` (``bool``) — the image carries a code signature (not
-      checked).
-    * ``dmg.encryption`` (``str``) — ``"AES-128"``, ``"AES-192"`` or ``"AES-256"``
-      for an encrypted image (``hdiutil`` writes 128 and 256); absent otherwise.
     """
 
     __slots__ = ()
-
-    @overload
-    def __getitem__(self, key: Literal["iso.namespace"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.volume_count"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.volume_count"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["7z.volume_count"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["ar.symbol_table"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["ar.dialect"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["deb.package"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["deb.version"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["deb.architecture"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["cpio.variant"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["squashfs.compressor"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["squashfs.block_size"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.name"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.version"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.release"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.arch"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.epoch"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.source"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.signed"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.payload_compressor"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.label"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.script"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.target_dir"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.compression"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.encryption"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.payloads"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.signed"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.filesystem"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.volume_name"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.volumes"], /) -> list[str]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.apfs_volumes"], /) -> list[str]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.partition_scheme"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.run_codecs"], /) -> list[str]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.code_signature"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.encryption"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: str, /) -> object: ...
-    @override
-    def __getitem__(self, key: str, /) -> object:
-        return super().__getitem__(key)
 
 
 def _as_utc(dt: datetime | None, tz_for_naive: tzinfo | None) -> datetime | None:
@@ -1551,7 +1613,8 @@ class ArchiveMember:
     """
 
     mode: int | None = None
-    """Unix permission bits, or ``None`` if the format/entry carries no mode."""
+    """Unix permission bits, without the file type (``stat.S_IMODE`` of an
+    ``st_mode``), or ``None`` if the format/entry carries no mode."""
 
     uid: int | None = None
     """Owner user id, if recorded."""
@@ -1629,7 +1692,8 @@ class ArchiveMember:
     """Raw Windows file-attribute bitmask, if recorded."""
 
     # compare=False: digests may be filled after first construction; equality is
-    # about the entry identity, not verification state (see archive-data-model).
+    # about the entry identity, not verification state (see
+    # dev-docs/topics/member-model.md).
     hashes: Mapping[HashAlgorithm, bytes] = field(default_factory=dict, compare=False)
     """Stored content digests keyed by :class:`HashAlgorithm` (values always ``bytes``).
 
@@ -1654,8 +1718,9 @@ class ArchiveMember:
     A fallback decodes a name whose stored bytes are not valid UTF-8 and either
     declare no encoding or break the one they declare (a ZIP name with its UTF-8 flag
     set whose bytes are not UTF-8): the codec is the caller's ``fallback_encoding``,
-    the format's own fallback (``cp437`` for a ZIP name), or ``"surrogateescape"``
-    (UTF-8, each byte that is not valid UTF-8 kept as an escape). ``None`` for a name
+    the one guessed under ``fallback_encoding="auto"``, the format's own fallback
+    (``cp437`` for a ZIP name), or ``"surrogateescape"`` (UTF-8, each byte that is
+    not valid UTF-8 kept as an escape). ``None`` for a name
     read as UTF-8 or in an encoding the bytes keep, and for a name no decode of the
     stored bytes produced (an ISO Rock Ridge name taken from the Joliet tree). A
     format that decodes a path one component at a time gives the codec of the
@@ -1783,6 +1848,18 @@ class ArchiveMember:
     (``StreamCodec.checks_content``) or whose frames may each carry a check
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
+
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``
@@ -2135,14 +2212,18 @@ class ArchiveInfo:
     """Archive-level comment, if the format records one."""
 
     is_encrypted: bool
-    """Header-level encryption (7z, RAR5) — not per-member encryption (see
-    ``ArchiveMember.is_encrypted``)."""
+    """Whether the list of members itself is encrypted, so that listing the archive
+    needs the password: a 7z or RAR with encrypted headers, an encrypted disk image, an
+    encrypted makeself archive. ``False`` when only members' data is encrypted, in
+    every format. To know whether any member is, ask the members, which reads the whole
+    list: ``any(member.is_encrypted for member in archive.members())``. A streaming
+    reader has no ``members()``: check each member that ``stream_members()`` yields."""
 
     is_multivolume: bool
     """Whether the archive spans multiple volumes."""
 
     cost: CostReceipt
-    """Listing/access cost receipt for the archive (see the ``access-mode-and-cost`` capability)."""
+    """Listing/access cost receipt for the archive."""
 
     extra: ArchiveInfoExtra = field(default_factory=ArchiveInfoExtra, compare=False)
     """Format-specific archive-level metadata, keyed by namespaced strings (mirrors
@@ -2153,8 +2234,8 @@ class ArchiveInfo:
 
 
 # ---------------------------------------------------------------------------------------
-# Extraction value types: the ``ExtractionPolicy`` / ``OverwritePolicy`` / ``OnError`` /
-# ``AbortOn`` / ``ExtractionStatus`` enums, the ``ExtractionProgress`` /
+# Extraction value types: the ``ExtractionPolicy`` / ``OverwritePolicy`` / ``OnProblem`` /
+# ``ExtractionStatus`` enums, the ``ExtractionProgress`` /
 # ``ExtractionResult`` dataclasses, and the ``members`` / ``filter`` type aliases. Pure
 # data, shared by the public ``reader.py`` / ``core.py`` signatures and the internal
 # ``ExtractionCoordinator``; the extraction logic lives in ``internal/extraction.py`` and
@@ -2205,6 +2286,7 @@ class ExtractionPolicy(Enum):
     names, Windows reserved names such as ``CON``, names with ``:``, names with
     characters that reorder how they display, and names another OS or reader takes
     differently (a ``\\``, a control character, bytes that are not UTF-8) are refused.
+    The control characters are U+0001 to U+001F and U+007F to U+009F.
     Files keep their permissions
     without the setuid, setgid and sticky bits and without write access for group and
     others, and a file its owner cannot execute is executable by nobody. Directories
@@ -2213,7 +2295,8 @@ class ExtractionPolicy(Enum):
     """For archives you mostly trust, such as your own. As ``STRICT``, but trailing dots
     and spaces are kept (a folder named only dots or spaces, such as ``...``, is still
     refused), a ``\\``, a control character or bytes that are not UTF-8 are written in
-    a portable spelling (``a\\b`` as ``a/b``, ``caf\\xe9`` as ``caf%E9``), an absolute
+    a portable spelling (``a\\b`` as ``a/b``, ``caf\\xe9`` as ``caf%E9``; DEL and the
+    controls U+0080 to U+009F are kept as stored), an absolute
     name is extracted inside the destination (``/etc/x`` as ``etc/x``, as tar and unzip
     do), and permissions are kept as stored
     without the setuid, setgid and sticky bits."""
@@ -2259,141 +2342,6 @@ class OverwritePolicy(Enum):
 # case, and a literal can express neither, so this is the canonical spelling.
 # Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
 OverwritePolicyStr = Literal["error", "skip", "replace", "rename"]
-
-
-class OnError(Enum):
-    """Deprecated since 0.6.0: pass ``on_problem=`` (:class:`OnProblem`) instead. archivey
-    0.7.0 removes it.
-
-    What to do when an individual member cannot be extracted.
-
-    It covers failures only: damaged data, a write error, an existing entry under
-    ``OverwritePolicy.ERROR``. A member refused by a safety check is recorded as
-    ``BLOCKED`` and extraction goes on under either value; :class:`OnBlocked` says what
-    happens once it ends, and ``AbortOn.BLOCKED_MEMBER`` stops at the first one instead.
-    """
-
-    STOP = "stop"
-    """The default. The first failure raises, and extraction stops there."""
-    CONTINUE = "continue"
-    """The failure is recorded in the report as ``FAILED``, its partial output is
-    removed, and extraction goes on with the next member."""
-    KEEP_PARTIAL = "keep_partial"
-    """As ``CONTINUE``, except that a file whose data fails part-way stays on disk,
-    holding the bytes its data gave before the failure, as ``unrar x -kb``, 7-Zip and
-    GNU tar leave it. A member whose only damage is a failed CRC or size check keeps
-    every byte, unless the decoder makes that check itself (gzip's trailer CRC), which
-    can lose the last bytes it decoded: the member is read as under
-    ``PartialDataRecovery.ALL``, whatever the config says. The result is
-    ``FAILED`` with the error, and its ``path`` names the partial file. The file lands
-    as a complete one would, so under ``OverwritePolicy.REPLACE`` it replaces an entry
-    already at its name.
-
-    When the same damage also ends the archive's list of members (a cut TAR), the call
-    raises instead of returning a report, and a note on that error names each partial
-    file the run kept.
-
-    Nothing is kept when no byte was written, when the member failed before its data
-    was read (an existing entry under ``OverwritePolicy.ERROR``), when a limit refused
-    it, in a dry run, or for a hard link. The partial file gets none of the member's
-    metadata: its modification time is when it was written, and its mode is the one
-    archivey creates files with (``0o600``, or ``0o666`` less the umask for a member
-    with no stored mode under ``TRUSTED``)."""
-
-
-# The string spellings of ``OnError``, so a type checker flags a bad one at the
-# call rather than leaving it to the runtime. Deliberately narrower than what
-# ``internal.enum_args`` accepts: coercion also takes the member *name* and ignores
-# case, and a literal can express neither, so this is the canonical spelling.
-# Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-OnErrorStr = Literal["stop", "continue", "keep_partial", "keep-partial"]
-
-
-class OnBlocked(StrEnum):
-    """Deprecated since 0.6.0: pass ``on_problem=`` (:class:`OnProblem`) instead. archivey
-    0.7.0 removes it.
-
-    What ``extract_all()`` does when a safety check refused a member.
-
-    A refused member is never written, and the members after it are still extracted
-    under either value. The difference is how the call ends. To stop at the first
-    refused member instead, pass ``abort_on=["blocked_member"]``.
-    """
-
-    RAISE = "raise"
-    """The default. Once every member has been processed, the call raises
-    :class:`~archivey.exceptions.FilterRejectionError` instead of returning the report. The
-    exception carries the full report as its ``report`` attribute, and its message
-    names the first refused member. As GNU tar does: it extracts what it can, and
-    then exits with an error."""
-    SKIP = "skip"
-    """The call returns the report normally, and the refused members are in it as
-    ``BLOCKED``. Check ``report.ok`` or call ``report.raise_for_failure()``."""
-
-
-# The string spellings of ``OnBlocked``, so a type checker flags a bad one at the
-# call rather than leaving it to the runtime. Deliberately narrower than what
-# ``internal.enum_args`` accepts: coercion also takes the member *name* and ignores
-# case, and a literal can express neither, so this is the canonical spelling.
-# Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-OnBlockedStr = Literal["raise", "skip"]
-
-
-class AbortOn(StrEnum):
-    """Deprecated since 0.6.0: ``on_problem="stop"`` stops at the first refused member, and
-    ``ExtractionResult.rewrites`` in the report names every rewritten name. archivey
-    0.7.0 removes it.
-
-    Events that abort the whole extraction the first time they occur.
-
-    Passed as ``abort_on=`` to ``extract_all()`` (a collection; empty by
-    default). Independent of :class:`OnError` and of ``DiagnosticPolicy``: an event named
-    here aborts whatever those are set to, and one not named here never aborts.
-
-    The abort is immediate. The triggering member's partial output is removed, no later
-    member is processed, and no ``ExtractionReport`` is returned. Output already written
-    for earlier members stays on disk, as with ``OnError.STOP``: an abort stops the run,
-    it does not roll it back. The exception is a ZIP read from a pipe, whose pass stops
-    before the central directory says which members are links: it removes the files it
-    wrote that could still be links (see "A ZIP from a pipe" in the extraction guide).
-
-    There is no member for extraction failures, because ``OnError.STOP`` already raises
-    on the first one.
-    """
-
-    BLOCKED_MEMBER = "blocked_member"
-    """A member is refused by a safety check or by the policy. Raises the
-    :class:`~archivey.exceptions.FilterRejectionError` that refused it."""
-    NAME_COLLISION = "name_collision"
-    """Two members of the archive would be written to the same path. Raises
-    :class:`~archivey.exceptions.NameCollisionError` before ``overwrite`` is applied, so even
-    with ``OverwritePolicy.RENAME`` the second member is not written. Not checked under
-    ``ExtractionPolicy.TRUSTED``."""
-    NAME_SANITIZED = "name_sanitized"
-    """A name is rewritten to its portable spelling, or an absolute name is extracted
-    inside the destination. Raises :class:`~archivey.exceptions.NameRewrittenError`. Under
-    ``ExtractionPolicy.STRICT`` an absolute name is refused instead, so
-    ``BLOCKED_MEMBER`` is the one that catches it. No policy implies this: it is for
-    callers who refuse any name on disk that differs from the archive's, such as
-    mirroring tools. To list rewrites without stopping, read
-    ``ExtractionResult.rewrites``."""
-
-
-# The string spellings of ``AbortOn``, so a type checker flags a bad one at the
-# call rather than leaving it to the runtime. Deliberately narrower than what
-# ``internal.enum_args`` accepts: coercion also takes the member *name* and ignores
-# case, and a literal can express neither, so this is the canonical spelling,
-# plus the dash form of each underscored value, which is what the CLI's own
-# ``--help`` advertises and so the spelling most likely to be pasted into a script.
-# Keep it beside the enum — ``tests/test_enum_arguments.py`` fails if the two drift.
-AbortOnStr = Literal[
-    "blocked_member",
-    "blocked-member",
-    "name_collision",
-    "name-collision",
-    "name_sanitized",
-    "name-sanitized",
-]
 
 
 class OnProblem(StrEnum):
@@ -2472,9 +2420,9 @@ class ExtractionStatus(StrEnum):
     """Written, then replaced by a later member under ``OverwritePolicy.REPLACE``. The
     result changes to this when the later member arrives, so two members never both
     report ``EXTRACTED`` at one path, as when two names differ only in case. Under
-    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, two names that the
-    disk holds as one file (``README`` and ``readme`` on a case-insensitive disk) both
-    stay ``EXTRACTED``."""
+    ``ExtractionPolicy.TRUSTED``, which takes each name as spelled, that is so only
+    where the disk holds the two names as one file (``README`` and ``readme`` on a
+    case-insensitive disk)."""
     BLOCKED = "blocked"
     """Refused by a safety check or by the policy."""
     FAILED = "failed"
@@ -2627,7 +2575,9 @@ class ExtractionResult:
     path: Path | None
     """Where the member was written, or ``None`` if it was not. On a ``FAILED``
     result it is ``None``, except under ``on_problem="keep_partial"``, where it names
-    the partial file kept for the member."""
+    the partial file kept for the member. Where the disk makes two spellings of a name
+    one entry, it has the spelling this run used first: ``docs/b`` after ``Docs/a`` is
+    at ``Docs/b`` on a case-insensitive disk."""
 
     status: ExtractionStatus
     """What happened to the member."""
@@ -2640,7 +2590,8 @@ class ExtractionResult:
     requested_path: Path | None = None
     """Where the member was to be written before ``overwrite`` settled a collision.
 
-    Usually the same as ``path``. Under ``OverwritePolicy.RENAME`` the two differ when the
+    Usually the same as ``path``, also when the member landed under an earlier spelling
+    of its name. Under ``OverwritePolicy.RENAME`` the two differ when the
     member, or a directory it is in, was renamed (``dd/f`` written at ``dd (1)/f``).
     After a collision settled by ``SKIP`` or ``ERROR``, this is set and ``path`` is
     ``None``. On an ``OVERWRITTEN`` result it keeps the path this member wrote to, which
@@ -2677,6 +2628,12 @@ class ExtractionResult:
     name: an entry already on disk before the run started is not counted, and stays in
     ``requested_path``. The member it collided with is the result whose ``path`` equals
     this, or whose ``requested_path`` does once that result is ``OVERWRITTEN``.
+
+    One case names an entry that was on disk before the run. A member that such an
+    entry kept out under ``SKIP`` or ``ERROR`` still holds its name for the rest of
+    the run, so a later member with the same key (``readme`` after ``README``) is kept
+    out too and records that entry here. The member it collided with is then the
+    result whose ``requested_path`` equals this and whose ``path`` is ``None``.
 
     A directory this run created on disk, from a ``DIRECTORY`` member or as the parent
     of an earlier member, holds its name too: a file landing on it records the
@@ -2750,7 +2707,13 @@ class PasswordConfirmVerdict(Enum):
 # aliases of the enums, which spell out the strings a signature accepts and are typing
 # aids rather than API; ``BackendKindStr`` is listed because ``BackendUse.kind`` holds one.
 __all__ = [
-    "AbortOn",
+    "EXTRA_ALTERNATE_RAW_NAME",
+    "EXTRA_IS_FILE_COPY",
+    "EXTRA_IS_JUNCTION",
+    "EXTRA_IS_REPARSE_POINT",
+    "EXTRA_RAR_EXTRACT_VERSION",
+    "EXTRA_SIZE_MOD_2_32",
+    "EXTRA_SPECIAL_FILE_TYPE",
     "ArchiveFormat",
     "ArchiveInfo",
     "ArchiveInfoExtra",
@@ -2761,27 +2724,30 @@ __all__ = [
     "CompressionMethod",
     "ContainerFormat",
     "CreateSystem",
+    "ExtraKey",
     "ExtractionPolicy",
     "ExtractionProgress",
     "ExtractionResult",
     "ExtractionStatus",
     "FormatAvailability",
     "FormatSupport",
+    "GzipExtra",
     "HashAlgorithm",
     "MemberExtra",
     "MemberFilter",
     "MemberType",
     "MissingComponent",
     "NameRewrite",
-    "OnBlocked",
-    "OnError",
     "OnProblem",
     "OnSourceRead",
     "OptionalLibrary",
     "OverwritePolicy",
-    "PluginContainer",
-    "PluginStream",
+    "RarExtra",
+    "SevenZExtra",
     "SourceProgress",
     "StreamFormat",
+    "TarExtra",
+    "UuExtra",
     "Verification",
+    "ZipExtra",
 ]

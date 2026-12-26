@@ -1,19 +1,21 @@
 # Archivey
 
 Archivey reads ZIP, TAR, 7z, RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB, XAR, macOS installer
-packages, LHA, ARJ and single compressed files from Python, with one simple API. Untrusted archives
-extract safely by default. Archive formats hide some slow and error-prone ways of reading, and
-archivey's defaults steer around them whenever possible. The [cheat sheet](cheat-sheet.md) has the
-main calls on one page, with the zipfile and tarfile equivalents. Coding agents can read these docs
-as Markdown, starting from [llms.txt](https://archivey-dev.github.io/archivey/llms.txt), or all in
-one file from [llms-full.txt](https://archivey-dev.github.io/archivey/llms-full.txt).
+packages and disk images (`.dmg`), LHA, ARJ and single compressed files from Python, with one simple
+API. Untrusted archives extract safely by default. Archive formats hide some slow and error-prone
+ways of reading, and archivey's defaults steer around them whenever possible. The [cheat
+sheet](cheat-sheet.md) has the main calls on one page, with the zipfile and tarfile equivalents.
+Coding agents can read these docs as Markdown, starting from
+[llms.txt](https://archivey-dev.github.io/archivey/llms.txt), or all in one file from
+[llms-full.txt](https://archivey-dev.github.io/archivey/llms-full.txt).
 
 ## Install
 
 Install the `archivey` package from PyPI with your usual tool (e.g. `uv add "archivey[recommended]"`
 or `pip install "archivey[recommended]"`). Without `recommended`, archivey has no dependencies and
-reads ZIP, TAR, 7z with its common compression methods, ISO images, and the single compressed files
-the standard library handles, such as gzip, bzip2 and xz. The extra adds lz4, Brotli, zstd on Python
+reads ZIP, TAR, 7z with its common compression methods, and the single compressed files
+the standard library handles, such as gzip, bzip2 and xz. The extra adds ISO, RPM
+and the other formats above that aren't in this list, lz4, Brotli, zstd on Python
 3.13 and older, the rarer compression methods in 7z and ZIP, and AES decryption, which most
 encrypted 7z and ZIP archives need.
 

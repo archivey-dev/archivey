@@ -88,7 +88,7 @@ REFUSE_RAR5_SOLID_AFTER_EMPTY = (
 # which leaves most of the smallest of those for the environment, the fixed argv and
 # a long archive path. ``unar`` is not packaged for Windows, so its 32 767-character
 # command line is not the constraint. Only a pass with a refused member names entries
-# at all; the cap is in the ``format-rar`` spec and in ``docs/formats.md``.
+# at all; the cap is ``unar`` rule 4 in ``dev-docs/formats/rar.md``.
 MAX_SELECTED_ENTRIES = 4000
 
 REFUSE_TOO_MANY_SELECTED = (
@@ -131,6 +131,39 @@ def uses_no_dictionary(info: RarMemberInfo) -> bool:
     start a stream.
     """
     return _carries_no_data(info) or info.is_stored
+
+
+def restarts_decoder(info: RarMemberInfo) -> bool:
+    """Whether a solid decode starts fresh at this entry, so that no member from it on
+    needs one before it: compressed data with a clear solid flag.
+
+    An entry that uses no dictionary restarts nothing, whatever its flag is. ``rar``
+    leaves the flag of a stored file clear after compressed ones (``rar a -se
+    -ms<ext>``), and a compressed member after it may still continue the stream.
+    """
+    return not info.file_solid and not uses_no_dictionary(info)
+
+
+def walk_solid_start(info: RarMemberInfo, *, damaged: bool) -> tuple[bool, bool]:
+    """``(starts, restarts)`` for a file the header walk reads after damage in a solid
+    archive (``RarMemberInfo.after_damaged_header``).
+
+    ``starts``: its own solid flag is clear, so nothing before it reaches its data.
+    ``restarts``: it restarts the decoder too (:func:`restarts_decoder`), so nothing
+    before it reaches the members after it, and the walk's mark ends there. Both are
+    false for a directory, for a RAR 1.3-1.5 member (``UNP_VER`` 15 or lower), which
+    never sets the flag (``rar.parser._settle_rar15_solid``), and for a ``damaged``
+    header (one that failed its CRC): its flag may be the damaged byte.
+    """
+    version = info.extract_version
+    if (
+        damaged
+        or info.file_solid
+        or info.is_directory
+        or (version is not None and version <= 15)
+    ):
+        return False, False
+    return True, restarts_decoder(info)
 
 
 def unar_emitted_size(info: RarMemberInfo) -> int:
@@ -291,24 +324,29 @@ def _rar4_solid_after_encrypted(archive: RarArchive) -> set[int]:
 
 
 @dataclass(frozen=True)
-class SolidAfterUnknown:
-    """Why a member after an unknown-version member is not decoded.
+class SolidAfterUndecodable:
+    """Why a member after one that no program can decode is not decoded.
 
-    ``blocker`` is the unknown-version member. ``same_stream`` says whether the
+    ``blocker`` is that member. ``same_stream`` says whether the
     member shares its solid stream, so that no decoder can rebuild the window it
     needs; when ``False``, only ``unrar``'s masked read is blocked
-    (:func:`solid_after_unknown_compression`).
+    (:func:`solid_after_undecodable`).
     """
 
     blocker: RarMemberInfo
     same_stream: bool
 
 
-def solid_after_unknown_compression(
+def solid_after_undecodable(
     archive: RarArchive,
-) -> dict[int, SolidAfterUnknown]:
-    """``id``s of the payload members that an unknown-version member ahead of them
-    keeps from being decoded, each mapped to why.
+) -> dict[int, SolidAfterUndecodable]:
+    """``id``s of the payload members that a member ahead of them that no program can
+    decode keeps from being decoded, each mapped to why.
+
+    That member is one of an unknown compression version, or one whose encryption record
+    is damaged (:attr:`RarMemberInfo.encryption_damaged`). ``unrar`` stops at the second
+    too, whatever the password: 7.00 exits 11 and 7.23 exits 2. What follows is written
+    for the first, and holds for both.
 
     No decoder archivey runs decodes that member
     (:meth:`RarMemberInfo.unknown_compression_version`), so no decoder rebuilds the
@@ -333,7 +371,7 @@ def solid_after_unknown_compression(
     A member a program does not decode (stored and read by archivey itself) is not
     affected, so callers check this only on the way to a program.
     """
-    blocked: dict[int, SolidAfterUnknown] = {}
+    blocked: dict[int, SolidAfterUndecodable] = {}
     first: RarMemberInfo | None = None
     in_stream: RarMemberInfo | None = None
     for info in archive.members:
@@ -347,17 +385,20 @@ def solid_after_unknown_compression(
         # Only payload members are read, so only they are recorded.
         if info.is_payload_file():
             if decoded and in_stream is not None:
-                blocked[id(info)] = SolidAfterUnknown(in_stream, same_stream=True)
+                blocked[id(info)] = SolidAfterUndecodable(in_stream, same_stream=True)
             elif first is not None and archive.is_solid:
-                blocked[id(info)] = SolidAfterUnknown(first, same_stream=False)
-        if decoded and info.unknown_compression_version() is not None:
+                blocked[id(info)] = SolidAfterUndecodable(first, same_stream=False)
+        if decoded and (
+            info.unknown_compression_version() is not None
+            or (info.encryption_damaged and info.compress_size)
+        ):
             # Refused on its own first; recorded as the blocker of what follows.
             first = first or info
             in_stream = in_stream or info
     return blocked
 
 
-def solid_after_unknown_compression_reason(block: SolidAfterUnknown) -> str:
+def solid_after_undecodable_reason(block: SolidAfterUndecodable) -> str:
     """Why a member that ``block`` names cannot be decoded.
 
     For a member of the blocker's own solid stream it is worded like
@@ -366,6 +407,17 @@ def solid_after_unknown_compression_reason(block: SolidAfterUnknown) -> str:
     archivey runs ``unrar``, and the text says so. The reader's refusal uses it too.
     """
     blocker = block.blocker
+    if blocker.encryption_damaged:
+        damage = "the encryption record in that member's header is damaged"
+        if block.same_stream:
+            return (
+                f"it comes after {quoted(blocker.filename)} in its solid stream, and "
+                f"decoding it means decrypting that member first, but {damage}."
+            )
+        return (
+            f"it comes after {quoted(blocker.filename)} in this solid archive, which "
+            f"unrar decodes from its start, and {damage}."
+        )
     version = blocker.unknown_compression_version()
     assert version is not None
     if block.same_stream:
@@ -422,9 +474,9 @@ class UnarRarPolicy:
         self._solid_after_empty = _rar5_solid_after_empty(archive)
         self._solid_after_encrypted = _rar4_solid_after_encrypted(archive)
         # Only the blocker's own stream: ``unar`` reads a later one (see the function).
-        self._solid_after_unknown = {
+        self._solid_after_undecodable = {
             key: block
-            for key, block in solid_after_unknown_compression(archive).items()
+            for key, block in solid_after_undecodable(archive).items()
             if block.same_stream
         }
         self._archive_refusal = _archive_refusal(archive)
@@ -489,9 +541,9 @@ class UnarRarPolicy:
         version = info.unknown_compression_version()
         if version is not None:
             return REFUSE_UNKNOWN_COMPRESSION.format(version=version)
-        block = self._solid_after_unknown.get(id(info))
+        block = self._solid_after_undecodable.get(id(info))
         if block is not None:
-            return solid_after_unknown_compression_reason(block)
+            return solid_after_undecodable_reason(block)
         if _rar4_encrypted(self._archive, info):
             return REFUSE_RAR4_ENCRYPTED
         if id(info) in self._solid_after_encrypted:

@@ -28,10 +28,11 @@ from archivey.exceptions import (
     CorruptionError,
     ExtractionError,
     FilterRejectionError,
+    ResourceLimitError,
 )
 from archivey.internal.bomb_tracker import BombTracker
+from archivey.internal.extraction import _CHUNK
 from archivey.types import (
-    AbortOn,
     ArchiveMember,
     ExtractionPolicy,
     ExtractionStatus,
@@ -206,7 +207,7 @@ def test_a_link_out_of_the_destination_is_refused_from_a_pipe(
     assert "payload" not in tree
 
 
-def test_a_refused_link_stops_the_run_under_abort_on(tmp_path: Path) -> None:
+def test_a_refused_link_stops_the_run_under_stop(tmp_path: Path) -> None:
     from archivey.exceptions import FilterRejectionError
 
     data = _link_zip("../../etc/passwd", name="payload")
@@ -1043,7 +1044,7 @@ def test_a_directory_entry_with_no_local_entry_is_reported_to_on_progress(
 
 
 def test_a_directory_entry_with_no_local_entry_can_be_blocked(tmp_path: Path) -> None:
-    """The policy checks run on it as on any member, and AbortOn applies."""
+    """The policy checks run on it as on any member, and ``stop`` applies."""
     report = _piped_report(_missing_entry(b"../.."), tmp_path / "a")
     assert _outcomes(report)[-1][:2] == ("../..", ExtractionStatus.BLOCKED)
     with pytest.raises(FilterRejectionError):
@@ -1232,7 +1233,7 @@ def test_a_refused_first_member_stops_the_run_before_the_rest_is_decoded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The universal checks run on the local header's name before anything is
-    staged, so ``abort_on`` refuses a hostile archive without decoding the rest."""
+    staged, so ``stop`` refuses a hostile archive without decoding the rest."""
     from archivey.internal.extraction import ExtractionCoordinator
 
     staged: list[int] = []
@@ -1381,6 +1382,99 @@ def test_a_member_staged_and_not_placed_stops_counting_toward_max_entries(
     assert sorted(tree) == ["d"]
 
 
+@pytest.mark.parametrize("overwrite", ["skip", "error"])
+@pytest.mark.parametrize("held", ["a.txt", "d", "w/x"])
+def test_a_member_an_existing_entry_keeps_out_counts_no_entry_while_staged(
+    tmp_path: Path, held: str, overwrite: str
+) -> None:
+    """A second extraction into the same folder writes only what is missing, so only
+    that counts, as from a file. The file ``d`` keeps the members below it out, and
+    ``w\\x`` is ``w/x`` only once the directory names a DOS host."""
+    names = {"a.txt": ["a.txt", "a.txt "], "d": ["d/x", "d/y", "d/e/z"]}.get(
+        held, ["w\\x", "w\\x "]
+    )
+    data = _zip([(_entry(name, host=0), b"1") for name in [*names, "new"]])
+    for where in ("file", "pipe"):
+        _seed(tmp_path / where, {held: b"MINE"})
+    results, tree = _both(
+        data,
+        tmp_path,
+        policy="strict",
+        overwrite=overwrite,
+        limits=ExtractionLimits(max_entries=2),
+        on_problem="continue",
+    )
+    kept_out = "not_overwritten" if overwrite == "skip" else "failed"
+    assert [status for _, status, _ in results] == [kept_out] * len(names) + [
+        "extracted"
+    ]
+    assert sorted(tree.keys() - {"w"}) == sorted([held, "new"])
+
+
+def test_a_member_staged_for_a_name_that_was_taken_still_counts_when_placed(
+    tmp_path: Path,
+) -> None:
+    """The local names are taken and count nothing while staged; a filter gives the
+    members free names, so the folder after them is past the limit, as from a file."""
+    data = _zip([(_entry("a"), b"1"), (_entry("b"), b"2"), (_entry("d/"), b"")])
+    for where, piped in (("file", False), ("pipe", True)):
+        _seed(tmp_path / where, {"a": b"MINE", "b": b"MINE"})
+        with pytest.raises(ResourceLimitError, match="max_entries=2"):
+            _extract(
+                data,
+                tmp_path / where,
+                piped=piped,
+                overwrite="skip",
+                filter=lambda m: m.replace(name="new-" + m.name),
+                limits=ExtractionLimits(max_entries=2),
+            )
+        assert sorted(p.name for p in (tmp_path / where).iterdir()) == [
+            "a",
+            "b",
+            "new-a",
+            "new-b",
+        ]
+
+
+@pytest.mark.parametrize("local", ["a", "a/x"])
+def test_staged_files_stay_bounded_when_the_destination_holds_their_name(
+    tmp_path: Path, local: str
+) -> None:
+    """No entry is counted for a member the overwrite policy looks set to keep out, so
+    without a bound of its own a crafted ZIP naming one existing file (or going
+    through it) could fill the staging directory far past ``max_entries``."""
+    _seed(tmp_path, {"a": b"MINE"})
+    hand = _Hand()
+    for _ in range(50):
+        hand.local(local.encode(), b"x")
+    staged: list[int] = []
+
+    def count(_: archivey.types.ExtractionProgress) -> None:
+        staged.append(sum(1 for p in tmp_path.glob(".archivey-tmp-*/*")))
+
+    with pytest.raises(ResourceLimitError, match="max_entries=10"):
+        _piped_report(
+            hand.directory(0),
+            tmp_path,
+            limits=ExtractionLimits(max_entries=10),
+            on_progress=count,
+        )
+    assert max(staged) == 20
+    assert [p.name for p in tmp_path.iterdir()] == ["a"]
+
+
+def test_a_streamed_member_is_said_to_be_written_once(tmp_path: Path) -> None:
+    """Its size comes only after its data, so the size cannot tell the pass that a
+    full chunk was the last."""
+    size = 2 * _CHUNK
+    data = _streamed(_zip([(_entry("a"), bytes(size)), (_entry("b"), b"b")]))
+    seen: list[archivey.types.ExtractionProgress] = []
+    _piped_report(data, tmp_path, on_progress=seen.append)
+    assert [(p.member.name, p.member_bytes_written, p.members_done) for p in seen][
+        :3
+    ] == [("a", _CHUNK, 0), ("a", size, 1), ("b", 1, 2)]
+
+
 def test_progress_reports_each_member_while_staged_then_the_tallies(
     tmp_path: Path,
 ) -> None:
@@ -1401,19 +1495,13 @@ def test_progress_reports_each_member_while_staged_then_the_tallies(
     assert [p.member_bytes_written for p in seen[:3]] == [3, 3, 5]
 
 
-def test_a_collision_abort_keeps_the_member_placed_before_it(tmp_path: Path) -> None:
+def test_a_collision_stop_keeps_the_member_placed_before_it(tmp_path: Path) -> None:
     data = _zip([(_entry("A.txt"), b"first"), (_entry("a.txt"), b"second")])
-    from archivey.exceptions import NameCollisionError
-
-    # abort_on= is deprecated (0.6.0); its name events keep working until 0.7.0.
     with (
         archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
-        pytest.raises(NameCollisionError),
-        pytest.warns(DeprecationWarning, match="on_problem"),
+        pytest.raises(ExtractionError),
     ):
-        reader.extract_all(
-            tmp_path, overwrite="replace", abort_on={AbortOn.NAME_COLLISION}
-        )
+        reader.extract_all(tmp_path, overwrite="error", on_problem="stop")
     assert [(p.name, p.read_bytes()) for p in tmp_path.iterdir()] == [
         ("A.txt", b"first")
     ]

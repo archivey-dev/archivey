@@ -135,9 +135,9 @@ def test_rapidgzip_truncation_is_reported(tmp_path: Path) -> None:
     pytest.importorskip("rapidgzip")
     full = gzip.compress(b"the quick brown fox " * 5000)
     path = _write(tmp_path, "truncated.gz", full[: len(full) // 2])
-    # Truncation must surface as a read/close error (testing-contract: "CorruptionError or
-    # TruncatedError"). Linux often soft-EOFs then empty→stdlib / ISIZE → TruncatedError;
-    # macOS often raises from rapidgzip itself (CorruptionError). Either satisfies.
+    # Truncation must surface as a read/close error (CorruptionError or TruncatedError).
+    # Linux often soft-EOFs then empty→stdlib / ISIZE → TruncatedError; macOS often
+    # raises from rapidgzip itself (CorruptionError). Either satisfies.
     with (
         pytest.raises(CorruptionError),
         open_codec_stream(Codec.GZIP, path, config=_GZ_ON) as s,
@@ -605,7 +605,7 @@ def test_bzip2_failed_read_keeps_tell_at_the_bytes_delivered(
 # The bundled bzip2 decoder ends the stream with no output and no error when the input is
 # not bzip2 at all: its offsets, ``tell_compressed()`` and ``size()`` read the same for
 # garbage as for a valid empty stream. The accelerated path must still raise what the
-# stdlib path raises (compressed-streams: an accelerator preserves the error contract).
+# stdlib path raises (process-isolation.md: the same errors under every value).
 _BZ2_EMPTY = bz2.compress(b"")
 
 _BZ2_NOT_A_STREAM = {

@@ -75,8 +75,8 @@ from archivey.terminal import quoted
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
 
-_MAGIC = b"LZIP"
-_HEADER_SIZE = 6
+MAGIC = b"LZIP"
+HEADER_SIZE = 6
 _VERSION = 1
 _TRAILER_SIZE = 20
 # The trailer's last field, the member size.
@@ -91,11 +91,11 @@ _UNKNOWN_SIZE = b"\xff" * 8
 def _check_version(header: bytes, offset: int) -> None:
     """Refuse a member header, magic already matched, whose version is not 1.
 
-    A header shorter than :data:`_HEADER_SIZE` is not checked, even when it holds the
+    A header shorter than :data:`HEADER_SIZE` is not checked, even when it holds the
     version byte: it is a cut-off member, and the forward decoder, which never starts a
     member from fewer bytes, reports it as truncated. The caller reports it the same way.
     """
-    if len(header) >= _HEADER_SIZE and header[4] != _VERSION:
+    if len(header) >= HEADER_SIZE and header[4] != _VERSION:
         raise UnsupportedFeatureError(
             f"Unsupported lzip version {header[4]} in the member at offset {offset}: "
             f"only version {_VERSION} is read; a damaged header reads the same way"
@@ -125,7 +125,7 @@ def _member_ends_at(
     ``window`` holds the source's bytes from ``base``; bytes it covers are not read
     again.
     """
-    if end - stop_at < _HEADER_SIZE + _TRAILER_SIZE:
+    if end - stop_at < HEADER_SIZE + _TRAILER_SIZE:
         return False
     if end - _TRAILER_SIZE >= base and end <= base + len(window):
         trailer = window[end - _TRAILER_SIZE - base : end - base]
@@ -136,14 +136,14 @@ def _member_ends_at(
         return False
     member_size = int.from_bytes(trailer[12:20], "little")
     start = end - member_size
-    if member_size < _HEADER_SIZE + _TRAILER_SIZE or start < stop_at:
+    if member_size < HEADER_SIZE + _TRAILER_SIZE or start < stop_at:
         return False
-    if base <= start and start + len(_MAGIC) <= base + len(window):
-        header = window[start - base : start - base + len(_MAGIC)]
+    if base <= start and start + len(MAGIC) <= base + len(window):
+        header = window[start - base : start - base + len(MAGIC)]
     else:
         stream.seek(start)
-        header = stream.read(len(_MAGIC))
-    return header == _MAGIC
+        header = stream.read(len(MAGIC))
+    return header == MAGIC
 
 
 def _data_end(stream: BinaryIO, file_size: int, stop_at: int, origin: int = 0) -> int:
@@ -190,13 +190,13 @@ def _data_end(stream: BinaryIO, file_size: int, stop_at: int, origin: int = 0) -
 
     for end in itertools.islice(candidate_ends(), TRAILING_DATA_CANDIDATES):
         if _member_ends_at(stream, base + end, stop_at, window, base):
-            if window[end : end + len(_MAGIC)] == _MAGIC:
-                _check_version(window[end : end + _HEADER_SIZE], origin + base + end)
+            if window[end : end + len(MAGIC)] == MAGIC:
+                _check_version(window[end : end + HEADER_SIZE], origin + base + end)
                 raise CorruptionError(
                     f"Lzip member starting at offset {origin + base + end} has no valid "
                     "trailer at the end of the file"
                 )
-            if near_stream_magic(window[end : end + len(_MAGIC)], _MAGIC):
+            if near_stream_magic(window[end : end + len(MAGIC)], MAGIC):
                 raise damaged_stream_error(origin + base + end)
             return base + end
     raise CorruptionError(
@@ -230,8 +230,8 @@ def _iter_trailers_backwards(
     ``origin`` is where ``stream`` starts in the file, added to the offsets errors name.
     """
     stream.seek(stop_at)
-    header = stream.read(_HEADER_SIZE)
-    if header[:4] == _MAGIC:
+    header = stream.read(HEADER_SIZE)
+    if header[:4] == MAGIC:
         _check_version(header, origin + stop_at)
     compressed_end = _data_end(stream, file_size, stop_at, origin)
     while compressed_end > stop_at:
@@ -242,7 +242,7 @@ def _iter_trailers_backwards(
         if len(trailer) < _TRAILER_SIZE:
             raise CorruptionError("Lzip file truncated during backward index scan")
         crc32, data_size, member_size = struct.unpack_from("<IQQ", trailer, 0)
-        if member_size < _HEADER_SIZE + _TRAILER_SIZE:
+        if member_size < HEADER_SIZE + _TRAILER_SIZE:
             raise CorruptionError(
                 f"Lzip member_size {member_size} in trailer is too small to be valid"
             )
@@ -252,8 +252,8 @@ def _iter_trailers_backwards(
                 f"Lzip member_size {member_size} exceeds remaining file size"
             )
         stream.seek(compressed_start)
-        header = stream.read(_HEADER_SIZE)
-        if header[:4] != _MAGIC:
+        header = stream.read(HEADER_SIZE)
+        if header[:4] != MAGIC:
             raise CorruptionError(
                 "Lzip magic not found at expected member start "
                 f"{origin + compressed_start} "
@@ -320,7 +320,7 @@ def last_member_is_the_whole_file(stream: BinaryIO, file_size: int) -> bool:
             member_size = int.from_bytes(trailer[12:20], "little")
             if member_size == file_size:
                 return True
-            if _HEADER_SIZE + _TRAILER_SIZE <= member_size < file_size:
+            if HEADER_SIZE + _TRAILER_SIZE <= member_size < file_size:
                 return False
     for start, _data_size, _member_size, _crc in _iter_trailers_backwards(
         stream, file_size
@@ -367,6 +367,8 @@ class _LzipState:
         read_bound: int | None = None,
         natives: Natives = IN_PROCESS,
         usage: ResourceUsageRecorder | None = None,
+        *,
+        one_member: bool = False,
     ) -> None:
         self._limits = limits
         self._read_bound = read_bound
@@ -385,6 +387,13 @@ class _LzipState:
         self._member_comp_size = 0
         self._finished = False
         self._members_seen = 0
+        # End after the first member, without looking at what follows it.
+        self._one_member = one_member
+        # Where the current member starts, in the source and in the output, counted from
+        # this state's start.
+        self.member = (0, 0)
+        # The current member's decode failed.
+        self.failed = False
         self.truncated = False
         # Bytes fed past the last member that start no further one (see Decoder).
         self.trailing_bytes: int | None = None
@@ -397,26 +406,39 @@ class _LzipState:
                 self._end_at(data)  # only zeros so far: keep looking
             return b"", []
         self._buf.extend(data)
-        return self._process(max_length=max_length)
+        try:
+            return self._process(max_length=max_length)
+        except Exception:
+            self.failed = True
+            raise
 
     def flush(self) -> tuple[bytes, list[tuple[int, int]]]:
+        try:
+            result = self._flush()
+        except Exception:
+            self.failed = True
+            raise
+        self.failed = self.failed or self.truncated
+        return result
+
+    def _flush(self) -> tuple[bytes, list[tuple[int, int]]]:
         if self._state == self._NEED_HEADER:
             head = bytes(self._buf[:4])
             if self._members_seen == 0:
                 # The source ended before a first header. Nothing, or the start of the
                 # magic, is a cut-short lzip file; anything else was never one, since
                 # trailing data is allowed only *after* a member (lzip spec §7).
-                if head != _MAGIC[: len(head)]:
+                if head != MAGIC[: len(head)]:
                     raise CorruptionError(
-                        f"Not a valid lzip file: expected magic {_MAGIC!r}, "
+                        f"Not a valid lzip file: expected magic {MAGIC!r}, "
                         f"got {quoted(head.decode('ascii', 'surrogateescape'))}"
                     )
                 self.truncated = True
                 return b"", []
-            if head == _MAGIC:
+            if head == MAGIC:
                 self.truncated = True
                 return b"", []
-            if near_stream_magic(head, _MAGIC):
+            if near_stream_magic(head, MAGIC):
                 raise damaged_stream_error(self._comp_offset)
             self._end_at(bytes(self._buf))
             return b"", []
@@ -457,6 +479,11 @@ class _LzipState:
     def is_finished(self) -> bool:
         return self._finished
 
+    def close(self) -> None:
+        """Release the current member's decoder, for a decode abandoned part-way."""
+        release_decoder(self._dec)
+        self._dec = None
+
     @property
     def needs_input(self) -> bool:
         if self._finished:
@@ -472,13 +499,13 @@ class _LzipState:
             if max_length >= 0 and len(output) >= max_length:
                 break
             if self._state == self._NEED_HEADER:
-                if len(self._buf) < _HEADER_SIZE:
+                if len(self._buf) < HEADER_SIZE:
                     break
-                header = bytes(self._buf[:_HEADER_SIZE])
+                header = bytes(self._buf[:HEADER_SIZE])
                 if not self._start_member(header):
                     self._end_at(bytes(self._buf))
                     break
-                del self._buf[:_HEADER_SIZE]
+                del self._buf[:HEADER_SIZE]
                 self._state = self._IN_MEMBER
 
             elif self._state == self._IN_MEMBER:
@@ -518,17 +545,20 @@ class _LzipState:
                 del self._buf[:_TRAILER_SIZE]
                 new_members.append(self._verify_trailer(trailer))
                 self._state = self._NEED_HEADER
+                if self._one_member:
+                    self._finished = True
+                    break
         return bytes(output), new_members
 
     def _start_member(self, header: bytes) -> bool:
         """Initialise a new member; return ``False`` on valid trailing data after a member."""
-        if header[:4] != _MAGIC:
+        if header[:4] != MAGIC:
             if self._members_seen == 0:
                 raise CorruptionError(
-                    f"Not a valid lzip file: expected magic {_MAGIC!r}, "
+                    f"Not a valid lzip file: expected magic {MAGIC!r}, "
                     f"got {quoted(header[:4].decode('ascii', 'surrogateescape'))}"
                 )
-            if near_stream_magic(header, _MAGIC):
+            if near_stream_magic(header, MAGIC):
                 # lzip's own rule: "corrupt header in multimember file".
                 raise damaged_stream_error(self._comp_offset)
             return False  # lzip spec §7: trailing data after members is allowed
@@ -565,7 +595,7 @@ class _LzipState:
             raise lzma_error_to_archivey(e, "Error reading lzip header") from e
         self._crc = 0
         self._member_size = 0
-        self._member_comp_size = _HEADER_SIZE
+        self._member_comp_size = HEADER_SIZE
         return True
 
     def _verify_trailer(self, trailer: bytes) -> tuple[int, int]:
@@ -587,7 +617,37 @@ class _LzipState:
             )
         self._members_seen += 1
         self._comp_offset += int(member_size)
+        self.member = (self.member[0] + member_size, self.member[1] + data_size)
         return (int(data_size), int(member_size))
+
+
+def passing_header(head: bytes) -> bool:
+    """Whether ``head`` starts with a member header this decoder reads: the magic,
+    version 1, and a dictionary size the format allows."""
+    return (
+        len(head) >= HEADER_SIZE
+        and head.startswith(MAGIC)
+        and head[4] == _VERSION
+        and 12 <= head[5] & 0x1F <= 29
+    )
+
+
+class MemberDecode:
+    """The decode of one member, from its header to its trailer, for a salvage trial
+    (:class:`~.whole_unit_segments.UnitDecode`)."""
+
+    def __init__(self, limits: DecoderLimits, natives: Natives) -> None:
+        self._state = _LzipState(limits, 0, natives=natives, one_member=True)
+
+    @property
+    def eof(self) -> bool:
+        return self._state.is_finished()
+
+    def decompress(self, data: bytes, max_length: int) -> bytes:
+        return self._state.feed(data, max_length=max_length)[0]
+
+    def close(self) -> None:
+        self._state.close()
 
 
 class LzipDecoder(BaseDecoder):
@@ -615,6 +675,8 @@ class LzipDecoder(BaseDecoder):
         self._usage = usage
         self._comp_cursor = comp_cursor
         self._decomp_cursor = decomp_cursor
+        # Where ``state`` starts, in the source and in the output.
+        self._start = (comp_cursor, decomp_cursor)
         self._collector = collector
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> LzipDecoder:
@@ -650,6 +712,22 @@ class LzipDecoder(BaseDecoder):
     @property
     def finished(self) -> bool:
         return self._state.is_finished() and not self._state.truncated
+
+    @property
+    def damaged_unit_bit(self) -> int | None:
+        """Once a decode failed, the source bit where the member that failed starts;
+        else ``None``. Salvage starts its search for the next member there
+        (``codecs.segments``)."""
+        if not self._state.failed:
+            return None
+        return 8 * (self._start[0] + self._state.member[0])
+
+    @property
+    def damaged_unit_offset(self) -> int | None:
+        """The output offset where the member :attr:`damaged_unit_bit` names starts."""
+        if not self._state.failed:
+            return None
+        return self._start[1] + self._state.member[1]
 
     @property
     @override
@@ -701,6 +779,7 @@ def LzipDecompressorStream(
     usage: ResourceUsageRecorder | None = None,
     file_index: bool = True,
     source_origin: int = 0,
+    owns_inner: bool = False,
 ) -> DecompressorStream:
     """Seekable lzip decompressor backed by stdlib ``lzma``.
 
@@ -739,5 +818,6 @@ def LzipDecompressorStream(
         seekable=seekable,
         report_trailing_data=report_trailing_data,
         file_index=file_index,
+        owns_inner=owns_inner,
         source_origin=source_origin,
     )

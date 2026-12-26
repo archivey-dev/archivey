@@ -63,8 +63,7 @@ with ArchiveyFileSystem(fsspec.open("s3://bucket/dataset.zip", anon=True)) as fs
 
 The archive can be an `OpenFile`, a URL, a local path or a binary file object, and `format`,
 `password`, `config` and `on_diagnostic` are those of `open_archive`, so a chained URL's options
-can carry each of them. `encoding` is deprecated since 0.6.0: pass
-`config=ArchiveyConfig(fallback_encoding=...)`. The file system opens the archive once and reads
+can carry each of them. The file system opens the archive once and reads
 it as the rest of this page describes. `fs.reader` is that `ArchiveReader`, and closing the file
 system, or leaving its `with` block, closes it. The file system is read-only: `fs.open` in a
 write or append mode raises `NotImplementedError`, while `"r"` opens a member as text. A member
@@ -236,10 +235,10 @@ archive needs the members before the one read, as in any solid archive. The [RAR
 development docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/rar.md) say
 what each temporary file holds.
 
-`SpoolLimits.max_bytes` (default 1 GiB) caps each copy, and a remote archive has no way around
-it: an archive opened from a local path reads a large member in place, but a remote one can't.
-So a member whose packed bytes pass the limit, or in a solid archive the part of the stream up
-to that member, raises `ResourceLimitError`. Raising the limit lets archivey read it.
+`SpoolLimits.max_bytes` (default 1 GiB) caps each copy. With `unrar` 7.00 or later, a member that
+doesn't fit is written a piece at a time instead, so it still reads. With an older `unrar`, a member
+whose packed bytes pass the limit, or in a solid archive the part of the stream up to that member,
+raises `ResourceLimitError`, and raising the limit lets archivey read it.
 
 ## If the remote file changes
 
@@ -251,14 +250,21 @@ If the new file is shorter, a request past its end comes back short, and archive
 `SourceChangedError`, a `ReadError`. It isn't damage, so it isn't a `CorruptionError`: opening the
 archive again reads the new file. Over HTTP, an answer that names the file's size and names a size
 other than the one seen at open raises `SourceChangedError` too, so a longer file is usually caught
-there. If the new file is the same length, nothing in the requests shows the change, and on other
-stores neither does a longer one. Members with a checksum are still checked as they're read, so
-changed bytes there most often raise `CorruptionError`, but bytes with no checksum, such as an
+there. Most HTTP servers also send an `ETag` or a `Last-Modified` header with each answer. When both
+differ from the first ones, or the only one sent does, archivey raises `SourceChangedError`, so it
+catches a new file of the same length too. If the server redirects to another address, archivey may
+have nothing to compare, and a new file can be missed. On Amazon S3 (`s3fs`) and Google Cloud
+Storage (`gcsfs` 2026.7 or later), archivey notes the file's version when it opens it and checks
+every request against it, so a new file raises `SourceChangedError` whatever its length, except that
+a Cloud Storage bucket that keeps old versions goes on serving the one you opened. Without those
+headers, and on other stores, nothing in the requests shows a new file of the same length, and on
+other stores neither does a longer one. Members with a checksum are still checked as they're read,
+so changed bytes there most often raise `CorruptionError`, but bytes with no checksum, such as an
 index, may be read from the new file with no error.
 
-Archivey says so at open, with the diagnostic `SOURCE_CHANGE_UNDETECTABLE`. Its context names the
-store's protocol and why the reads aren't guarded. It is advisory: it describes how the archive
-arrives, not the archive, so `DiagnosticPolicy.STRICT` doesn't turn it into an error
+Archivey says at open that it can't tell, with the diagnostic `SOURCE_CHANGE_UNDETECTABLE`. Its
+context names the store's protocol and why the reads aren't guarded. It is advisory: it describes
+how the archive arrives, not the archive, so `DiagnosticPolicy.STRICT` doesn't turn it into an error
 ([Diagnostics](errors-and-diagnostics.md#diagnostics)). If you need the guarantee, read from a
 store or a URL that can't change under you, such as an object version, or copy the file before
 opening it.
@@ -277,3 +283,7 @@ archivey unchanged, so a missing object's `FileNotFoundError` or an HTTP 401 can
 URL, credentials included. Don't log those errors as they are. Remove the credentials first, or
 keep them out of the URL by passing them as options to `fsspec.open`, where your store's library
 accepts them.
+
+When the store itself can't be read by range, the error is archivey's own and a plain `OSError`,
+not an `ArchiveyError`: a file system that gives no size for the file, one that answers a range
+request with more bytes than were asked for, or one that keeps answering with fewer.

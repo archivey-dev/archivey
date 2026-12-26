@@ -12,10 +12,12 @@ external origin — notably the native XZ parser, first implemented in
 only as provenance, not as a stand-in for the rationale.
 
 Archivey reads codecs through one uniform, pull-based stream layer
-(`compressed-streams`); format parsers compose those streams instead of calling codec
-libraries directly. Random access *inside* a compressed stream is a separate concern owned by
-`seekable-decompressor-streams`. The packaging contract (which extra pulls which library)
-lives in `packaging-and-extras`; this doc explains the *reasoning* the extras encode.
+([`topics/member-streams.md`](topics/member-streams.md)); format parsers compose those
+streams instead of calling codec libraries directly. Random access *inside* a compressed
+stream is a separate concern owned by [`topics/seeking.md`](topics/seeking.md). The
+packaging contract (which extra pulls which library) lives in
+[`topics/packaging.md`](topics/packaging.md); this doc explains the *reasoning* the
+extras encode.
 
 ## How each candidate is scored
 
@@ -33,11 +35,11 @@ Two recurring notes:
 
 - **"Re-decode rewind" is acceptable, not failure.** A codec with no native index services a
   backward seek by re-decompressing from the start — O(n) per rewind. Per
-  `seekable-decompressor-streams` this is permitted but never silent: the first rewinding seek
-  logs a warning. So "no efficient seeking" is a quality-of-implementation note, not a
-  disqualifier.
+  [`topics/seeking.md`](topics/seeking.md) this is permitted but never silent: a seek
+  that decodes about 1 MiB or more again is reported. So "no efficient seeking" is a
+  quality-of-implementation note, not a disqualifier.
 - **Container CRCs are a second integrity net.** Even when a codec does not detect corruption
-  itself, the `compressed-streams` verification stage checks the container-supplied digest
+  itself, the member verifier checks the container-supplied digest
   (e.g. a ZIP/7z member CRC32) over the decompressed bytes at clean EOF. Standalone single-file
   streams (`.gz`, `.zst`, …) without a member digest rely on the codec's own check.
 
@@ -56,19 +58,18 @@ Two recurring notes:
 | raw Deflate / zlib | stdlib `zlib` | core | no (rewind) | yes | yes |
 | zstd | **stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14)** | `[recommended]` on <3.14; core on 3.14+ | per frame (frame starts, seek table) | yes (frame checksum) | **yes** |
 | lz4 | `lz4` | `[recommended]` | no (rewind) | yes | yes |
-| brotli | `brotli` | `[recommended]` | no (rewind) | yes | partial² |
-| unix-compress (`.Z`) | native `unix_compress_decoder.py` (LZW) | core | **yes** (CLEAR seek points) | yes | best-effort³ |
+| brotli | archivey-speedups, else `brotli` | `[recommended]` | no (rewind) | yes | partial² |
+| unix-compress (`.Z`) | native `unix_compress_decoder.py` (LZW) | `archivey-legacy-formats`, in `[recommended]` | **yes** (CLEAR seek points) | yes | best-effort³ |
 | Deflate64 | `inflate64` | `[recommended]` | no | yes | yes |
-| PPMd (var.H) | `pyppmd` | `[recommended]` | no | yes | yes |
+| PPMd (var.H) | archivey-speedups, else `pyppmd` | `[recommended]` | no | yes | yes |
 
 ¹ gzip truncation (stdlib / accelerator-off path): bounded `read(n)` returns the recoverable
 prefix, then `TruncatedError` on the next empty `read`; `read()` / `readall` raises and returns
 nothing (a silent lossy success is worse than not salvaging — recover the prefix only via a
 chunked loop). The `rapidgzip` accelerator often soft-EOFs by design (empty or short/full with
-no exception); Archivey backstops gzip from any seekable source by switching to the same stdlib engine on
-silent empty EOF, plus a single-member ISIZE compare on non-empty soft EOF
-(`seekable-decompressor-streams`; see `rapidgzip-upstream-report.md`). Multi-member ISIZE
-summing is deferred. Container members still rely on container CRC/`VerifyingStream`.
+no exception) in 0.16; Archivey switches to the same stdlib engine on a silent empty
+EOF, and 0.17 raises on the other cuts itself ([`formats/gzip.md`](formats/gzip.md)
+§2.3). Container members still rely on container CRC/`VerifyingStream`.
 
 ² brotli has no length/CRC trailer, so a truncated stream is detected only when the
 decompressor never reports "finished" at EOF (surfaced as `TruncatedError`), not by a stored
@@ -248,7 +249,7 @@ block-reader LRU cache.
 DEV kept `python-xz` only as a *disabled-by-default* comparison/benchmark backend. **v2 did not
 carry that over** — there is no `use_python_xz` config, no `src/` import, and the test oracle
 does not use it — so the `python-xz` pin that lingered in `[all]` was entirely dead and has been
-**removed** (`packaging-and-extras`).
+**removed**.
 
 ---
 
@@ -269,8 +270,8 @@ single accelerator library for both gzip and bzip2 — see bzip2 below and
 `TruncatedError` and returns nothing** — a silent lossy success is worse than not salvaging.
 The recoverable prefix is reachable only via a chunked `read(n)` loop (large `read(n)` is
 safe; no byte-at-a-time requirement). On a seekable source, a silent empty rapidgzip EOF
-fully switches to this same engine; non-empty soft EOF uses the single-member ISIZE
-backstop (`seekable-decompressor-streams`, `rapidgzip-upstream-report.md`).
+fully switches to this same engine; other cuts raise from rapidgzip 0.17 itself
+([`formats/gzip.md`](formats/gzip.md) §2.3).
 
 ### bzip2 — stdlib `bz2`, accelerated by `rapidgzip.IndexedBzip2File`
 
@@ -345,14 +346,19 @@ Seeks resume at frame starts only, since a frame's blocks are not used as points
 (`dev-docs/formats/zstd-lz4.md` §2.3). No compelling alternative for the LZ4 frame
 format in Python.
 
-### brotli — `brotli`
+### brotli — archivey-speedups, else `brotli`
+
+archivey-speedups' kernel wraps `brotli-decompressor` 6.4.2 (BSD-3-Clause or MIT, a port
+of Google's decoder, also used by the `brotli` crate). It is used when the package is
+installed, because it says where a stream ends, which `brotli` does not
+([`formats/brotli.md`](formats/brotli.md) §2.3).
 
 Google's `brotli` package, used via its incremental `Decompressor` (it exposes no file-like
 `open()`, so Archivey wraps it in `BrotliDecompressorStream`). Brotli has no magic and no
 length/CRC trailer, so it is detected by trial-decoding a bounded prefix, and truncation is
-caught only by "never finished at EOF". Pulled by the `[recommended]` extra (7z can use Brotli) and used
-for standalone `.br`. The `brotlicffi` fork is an alternative for PyPy but adds nothing on
-CPython.
+caught only by "never finished at EOF". Pulled by the `[recommended]` extra where archivey-speedups
+has no wheel (7z can use Brotli) and used for standalone `.br`. The `brotlicffi` fork is an
+alternative for PyPy but adds nothing on CPython.
 
 ### unix-compress (`.Z`) — native LZW
 
@@ -369,19 +375,24 @@ last complete code (`TruncatedError` on the next empty `read()`). `ncompress` re
 Deflate64 (a.k.a. Enhanced Deflate, used by some ZIP/7z members) via `inflate64`. The de-facto
 Python implementation (same author as `pyppmd`/`py7zr`); no real alternative. `[recommended]` extra.
 
-### PPMd (var.H) — `pyppmd`
+### PPMd (var.H) — archivey-speedups, else `pyppmd`
 
-PPMd variant H (7z) via `pyppmd`. The only maintained Python PPMd binding. `[recommended]` extra.
-(Concrete construction lands with the native 7z reader in Phase 6; the backend selection and
-missing-dependency gating are already wired.)
+archivey-speedups' kernel wraps `ppmd-rust` 1.6.0 (CC0-1.0 or MIT-0, a port of 7-Zip's
+decoder, also used by the `zip` and `sevenz-rust2` crates). It is used when the package
+is installed ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.6).
+
+PPMd variant H (7z) via `pyppmd`. The only maintained Python PPMd binding. `[recommended]` extra,
+where archivey-speedups has no wheel. (Concrete construction lands with the native 7z reader in
+Phase 6; the backend selection and missing-dependency gating are already wired.)
 
 ---
 
 ## Test-only libraries (not runtime, not in any user-facing extra)
 
-These live in the `dev` dependency group, never an extra (`packaging-and-extras`): `py7zr` and
-`rarfile` (decode **oracles** to cross-check the native 7z reader and RAR metadata parser),
-`ncompress` (an LZW **compressor** to generate `.Z` fixtures for the native unix-compress
+These live in the `dev` dependency group, never an extra
+([`packaging.md`](topics/packaging.md)): `py7zr` and `rarfile` (decode **oracles** to
+cross-check the native 7z reader and RAR metadata parser), `ncompress` (an LZW
+**compressor** to generate `.Z` fixtures for the native unix-compress
 decoder). The active suite uses `backports.zstd` (or stdlib `compression.zstd` on 3.14+) for
 zstd fixture generation.
 

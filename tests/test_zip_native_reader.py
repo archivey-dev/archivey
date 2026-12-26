@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import io
 import re
@@ -22,6 +23,7 @@ import struct
 import threading
 import tracemalloc
 import zipfile
+import zlib
 from collections.abc import Callable
 from functools import partial
 
@@ -195,7 +197,7 @@ def _with_lying_local_size() -> bytes:
         pytest.param(
             lambda: _bit3_with_bad_second_header(last_descriptor=False),
             ["m0.txt", "m1.txt", "m2.txt"],
-            UnsupportedFeatureError,
+            CorruptionError,
             id="no-descriptor",
         ),
         pytest.param(
@@ -223,6 +225,64 @@ def test_a_walk_stopped_past_a_damaged_directory_fails_only_its_member(
         with pytest.raises(cut_error) as raised:
             reader.read(cut)
         assert not isinstance(raised.value, TruncatedError)
+
+
+@pytest.mark.parametrize("lost", [1, 20, 60])
+def test_the_last_member_reads_when_the_directory_lost_its_first_bytes(
+    lost: int,
+) -> None:
+    """The directory is sought its stated size before the end record, so bytes lost at
+    its start put it that far back, over the last member, or before its local header.
+    The walk over the local headers found where the members really end."""
+    data = _zip()
+    directory = data.index(b"PK\x01\x02")
+    with open_archive(
+        io.BytesIO(data[:directory] + data[directory + lost :]),
+        format=ArchiveFormat.ZIP,
+    ) as reader:
+        report = reader.members_report()
+        assert [m.name for m in report.members] == list(_NAMES)
+        assert type(report.error) is CorruptionError
+        for member in report.members:
+            assert reader.read(member) == member.name.encode() * 3
+
+
+def test_directory_entries_inside_a_walked_member_never_share_its_data() -> None:
+    """The one member the walk passes is stored and holds, by its stated size, all of the
+    directory and a second local header after it. Every directory entry before the
+    damaged one points at that header: read, each would decode the same bytes."""
+    big = bytes(1_000_000)
+    squeeze = zlib.compressobj(9, wbits=-15)
+    packed = squeeze.compress(big) + squeeze.flush()
+    crc = zlib.crc32(big)
+
+    def local(name: bytes, method: int, crc: int, packed: int, size: int) -> bytes:
+        fields = (20, 0, method, 0, 0x21, crc, packed, size, len(name), 0)
+        return struct.pack("<4s5H3I2H", b"PK\x03\x04", *fields) + name
+
+    def central(name: bytes, offset: int) -> bytes:
+        fields = (20, 20, 0, 8, 0, 0x21, crc, len(packed), len(big), len(name))
+        rest = (0, 0, 0, 0, 0, offset)
+        return struct.pack("<4s6H3I5H2I", b"PK\x01\x02", *fields, *rest) + name
+
+    names = [b"e%d" % i for i in range(5)]
+    head = len(local(b"w", 0, 0, 0, 0))
+    inner_at = head + 48 * (len(names) + 1)
+    directory = b"".join(central(name, inner_at) for name in names)
+    directory += b"XXXX" + central(b"ex", inner_at)[4:]
+    held = directory + local(b"e0", 8, crc, len(packed), len(big)) + packed
+    data = local(b"w", 0, zlib.crc32(held), len(held), len(held)) + held
+    # The directory is sought its size before the end record, so the size counts the
+    # second local header and its data too.
+    data += struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 6, 6, len(held), head, 0)
+    decoded = 0
+    with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+        assert [m.name for m in report.members] == ["w", "e0", "e1", "e2", "e3", "e4"]
+        for member in report.members:
+            with contextlib.suppress(CorruptionError):
+                decoded += len(reader.read(member))
+    assert decoded <= len(held)
 
 
 def test_a_local_header_past_the_end_lists_nothing_more_past_a_damaged_directory() -> (
@@ -930,6 +990,28 @@ def test_a_bit3_member_s_read_is_checked_against_its_descriptor_crc() -> None:
         first = reader.members_report().members[0]
         with raises_corruption_not_truncation(match="crc32"):
             reader.read(first)
+
+
+def test_a_damaged_descriptor_keeps_the_members_when_the_end_record_is_unusable() -> (
+    None
+):
+    """The walk cannot tell where the middle member's data ends, and the end record's
+    signature is still in the file. A listing keeps its members past damage only, so
+    this has to be damage."""
+    data = bytearray(_bit3_zip(zipfile.ZIP_STORED))
+    middle = data.index(b"PK\x07\x08", data.index(b"PK\x07\x08") + 1)
+    data[middle : middle + 16] = bytes(16)
+    end = data.rindex(b"PK\x05\x06")
+    struct.pack_into("<I", data, end + 12, 0x7FFFFFFF)  # the directory's size
+    with open_archive(io.BytesIO(bytes(data)), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+        assert [m.name for m in report.members] == ["a.txt", "b.txt"]
+        assert type(report.error) is CorruptionError
+        assert "none matches its data" in str(report.error)
+        assert "seekable" not in str(report.error)
+        assert reader.read(report.members[0]) == b"a.txt" * 3
+        with raises_corruption_not_truncation(match="none matches its data"):
+            reader.read(report.members[1])
 
 
 def test_a_zip_with_no_member_before_the_cut_fails_at_open() -> None:

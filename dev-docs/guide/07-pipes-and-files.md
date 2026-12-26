@@ -5,12 +5,12 @@ a download in progress) can be read once, front to back. Remote objects sit in b
 you can seek, but each seek can cost a network round trip. Archive formats were designed
 with different assumptions: ZIP puts its index at the end, 7z too, TAR has no index at all,
 and compressed data cannot be entered in the middle. Archivey's answer is to make the
-caller say what they will do (`streaming=`) and whether the source is a pipe (`pipe=`),
-to keep the expensive capabilities off until asked for (`seekable_members=`,
-`concurrent_operations=`), to never buffer a pipe behind the caller's back, and then to
-make each format do the best it honestly can in each mode. This page explains the
-switches, what each format can do from a pipe, and every place where the code had to
-bend.
+caller say what they will do (`streaming=`) and whether the source is a pipe
+(`open_pipe()`), to keep the expensive capabilities off until asked for
+(`seekable_members=`, `concurrent_operations=`), to never buffer a pipe behind the
+caller's back, and then to make each format do the best it honestly can in each mode.
+This page explains the switches, what each format can do from a pipe, and every place
+where the code had to bend.
 
 ## The switches, and why they exist
 
@@ -42,13 +42,13 @@ forward-only view before anything measures it (`PipeView`,
 `ArchiveSource.read_as_pipe`), so the same call gives the same result on a pipe and on a
 file carrying the same bytes and name, and nothing seeks the caller's object.
 
-In 0.6 this was the flag `open_archive(pipe=True)`. The maintainer moved it to a
+Until 0.7 this was the flag `open_archive(pipe=True)`. The maintainer moved it to a
 function of its own on 2026-12-22, when asked whether archivey should copy a pipe to
 disk for the formats that need to seek. The function takes only the arguments one
 forward read can use, and its docstring can open with how a pipe's members differ. An
 option to copy the pipe first could go there later; the maintainer ranked it less
-important, so nothing copies a pipe today. The flag still works in 0.7 with a
-`DeprecationWarning` (DR-12a) and goes in 0.8.0.
+important, so nothing copies a pipe today. The flag still works in 0.8 with a
+`DeprecationWarning` (DR-12a) and goes in 0.9.0.
 
 ### `seekable_members` and `concurrent_operations` (ADR 0003)
 
@@ -263,7 +263,7 @@ and bytes read per operation, and a PR that adds a seek to a common path fails i
   before it applies; `max_extracted_bytes` still bounds the total (PR 775).
 - **A hard link whose source the caller filtered out** can be recovered from a seekable
   source by a second pass. From a pipe the source's bytes are gone, so that link fails
-  under the caller's `OnError` setting.
+  under the caller's `OnProblem` setting.
 - **A same-name pair in a streaming TAR**: the later copy replaces the earlier one on disk
   and the earlier result is reported `SUPERSEDED`, exactly as in random access. The
   maintainer's rule: "both modes should always end up the same on disk unless there's a

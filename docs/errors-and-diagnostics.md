@@ -32,10 +32,10 @@ the first two.
 
 Damage can look like something else, and then the exception names what it looks like. In an
 encrypted member, a format with no reliable password check can't tell damaged data from a wrong
-password, so it raises `EncryptionError`. That's the case for 7z, and for the old ZIP encryption,
-whose check is a single byte. WinZip AES and RAR 5 check the password on its own, so damage there
-raises `CorruptionError`. A damaged header field that nothing else checks, such as a ZIP entry's
-compression method, can look like a feature archivey doesn't support and raise
+password, so it raises `EncryptionError`. That's the case for 7z, for RAR 4 and older, and for the
+old ZIP encryption, whose check is a single byte. WinZip AES and RAR 5 check the password on its
+own, so damage there raises `CorruptionError`. A damaged header field that nothing else checks, such
+as a ZIP entry's compression method, can look like a feature archivey doesn't support and raise
 `UnsupportedFeatureError`. Either way, you can't use the file.
 
 If reading fails and the format was only a guess, the exception has `format_unconfirmed=True`. That
@@ -46,8 +46,15 @@ rather than a damaged one.
 
 Errors that aren't about the archive also pass through as themselves. A missing file raises
 `FileNotFoundError`, and a disk or permission error while reading or writing raises `OSError`, so
-catch `OSError` next to `ArchiveyError` if your program cares about both. Any other exception type
-from inside archivey is a bug, and we'd like to hear about it.
+catch `OSError` next to `ArchiveyError` if your program cares about both.
+
+If you pass your own stream to archivey, an exception that the stream raises while archivey reads it
+also comes through as itself, whatever its type, so `except ArchiveyError` doesn't catch it. There
+are two exceptions. `EOFError` becomes `TruncatedError`: streams such as `gzip.GzipFile` raise it
+when their own data is cut short. And if you close the stream before you are done with the archive,
+the next read from the archive raises `ArchiveyUsageError`.
+
+Any other exception type from inside archivey is a bug, and we'd like to hear about it.
 
 ??? note "Why not turn every error into an `ArchiveyError`?"
     Archivey translates the library errors it knows about, such as those for damaged data, a wrong
@@ -76,10 +83,21 @@ catch-all for archive problems never hides a bug. The ones you're most likely to
   accepted values.
 
 [Choosing how to read](reading.md) explains the first two. A source that isn't a path or a file
-object raises `TypeError`, and asking for a member name the archive doesn't have raises `KeyError`,
-as a dictionary would.
+object raises an `ArchiveyUsageError` that is also a `TypeError`, and asking for a member name the
+archive doesn't have raises `KeyError`, as a dictionary would.
+
+### Bugs in a plugin
+
+A format or codec plugin that breaks archivey's plugin interface raises
+`archivey.exceptions.PluginError`. The archive may be fine and so may your code, so it is
+neither an `ArchiveyError` nor an `ArchiveyUsageError`. Report it to the package that ships the
+plugin: the message ends with its name, which is also in `e.provider`, and `e.plugin` is the name
+of the plugin's class. An error in the plugin's own code, such as an `AttributeError`, reaches you
+as it is.
 
 ## Damaged archives
+
+### Damage in the list of members
 
 `members()` raises if the archive is damaged partway through its list of members, and gives you
 nothing. Iterating over the reader, or over `stream_members()`, gives you the members before the
@@ -95,6 +113,18 @@ with archivey.open_archive("damaged.tar") as archive:
     if not report.ok:
         print("The list stops early:", report.error)
 ```
+
+The members in the report can be opened, and after damage `get()`, `open()` and `read()` still
+find them by name. The exception is a failed checksum over the whole compressed archive, such as
+the gzip trailer of a `.tar.gz`: it covers the files that were listed, so those three calls raise
+it for every name. To take the bytes anyway, open a member from the report.
+
+When the listing of a TAR, CPIO or ar inside a compressed stream (`.tar.xz`, `.cpio.gz`) ends on
+other damage before the end of that stream, a file found by name before the damage still reads,
+but its bytes came out of a stream whose checksum was never reached. The first such lookup reports
+`DIGEST_UNVERIFIABLE`. `STRICT` refuses that report, on every lookup by name. Nothing is reported
+when the listing reached the end of the compressed stream and its checksum passed, as it does for
+a TAR that was cut short and then compressed.
 
 `report.ok` is `True` when the list is complete, and `report.raise_for_failure()` raises the
 error that stopped it. Test `ok`, not the report itself: `if report:` always raises `TypeError`. As
@@ -136,7 +166,13 @@ and also to a TAR file opened with `streaming=True`: there the error says to ope
 LHA works the same way. When an LHA header fails its checksum, archivey takes the member's size
 from it and goes on if the header at that position is intact, or if the archive ends there. The
 damaged member is listed and records `MEMBER_HEADER_DAMAGED` on each read, and its data is still
-checked against its CRC-16.
+checked against its CRC-16. ARJ does the same, with a CRC-32.
+
+A SquashFS image stores each file's details in its own place, so when some of them are damaged,
+archivey leaves those files out, lists the rest, and then raises an exception that names the first
+one it left out. When a folder's details are damaged, everything inside it is left out too.
+
+### Damage in a member's data
 
 Where the format stores a checksum for each member, reading a member from start to end checks it,
 and the read that reaches the end raises if the data is damaged. If you stop early, nothing is
@@ -200,6 +236,8 @@ No option makes archivey check a member before handing you its bytes. If you mus
 unchecked data, read the whole member into memory or a temporary file first, and use it only once
 the read has finished without an error.
 
+### What has been checked
+
 A member tells you what has been checked so far. `member.verified` is a `Verification` level,
 and `member.verifiable` is the most a read from the start to the end can reach if the archive
 isn't damaged. Every member has a `verifiable` from the listing, but treat it as provisional
@@ -213,7 +251,7 @@ member, reports its own.
 !!! warning "Experimental"
     `Verification`, `verified`, `verifiable`, `stream.verify()`, `reader.verify_all()` and the
     `VerifyReport` it returns are experimental and outside the
-    [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
+    [stability policy](versioning.md): any release, a patch
     release included, may change or remove them, their levels, names or meaning. The checks
     themselves are not experimental: a read that fails one raises as before, whatever level
     the stream reports.
@@ -246,8 +284,8 @@ file's `verifiable` is `CHECKSUM` until a read finds one without a check, and th
 An encrypted member whose password was accepted only on a weak check, such as the one-byte check of
 old ZIP encryption, also depends on a read to the end. Its `stream.verified` stays `NONE` until its checksum
 matches. If you close its stream before the end, or seek past bytes without reading them, archivey
-logs `ENCRYPTED_MEMBER_UNVERIFIED`, since the bytes you read may come from a wrong password. WinZip
-AES members are the exception: their check holds across seeks.
+logs `ENCRYPTED_MEMBER_UNVERIFIED`, since the bytes you read may come from a wrong password.
+Encrypted ZIP members are the exception for seeks: their check holds across them.
 
 A 7z archive can compress several files together in one folder and store one checksum for the
 whole folder and none for each file. Each of those files has `verifiable` at `CHECKSUM`, but
@@ -266,6 +304,8 @@ folder, a file whose checksum matches also confirms the password for the other f
 not for other folders, which can use another password. A file you read before that confirmation
 keeps the level it had; calling `verify_all()` again reads it once more.
 
+### Checks after a seek
+
 If you opened the archive with `seekable_members=True` (see [Choosing how to read](reading.md)),
 most seeks keep the checksum check: a seek back, a seek to or past the end, and a seek forward that
 the next read has to decode its way through anyway. Bytes you read again after a seek back aren't
@@ -282,6 +322,8 @@ a seek, so seeking back can't hand you the damaged member as if it were complete
 After seeks, `stream.verified` shows whether the checksum still ran. If it's below
 `stream.verifiable` once you've read to the end, a seek back to the start and a read to the end
 runs every check.
+
+### One checksum over many files
 
 A compressed TAR, CPIO or ar archive, such as a `.tar.gz`, `.cpio.xz` or `.a.bz2`, has one
 checksum for the whole compressed stream, checked at its end. Its files have `verifiable` at
@@ -306,6 +348,8 @@ the damage: an xz block counts as checked only once the decompressor is past its
 still returns the files that kept `CHECKSUM`: only the check at the end of the archive shows that no
 block is missing, and a file that spans a block cut out whole has passed every block check with the
 wrong bytes.
+
+### Checking without keeping the bytes
 
 To check a member without keeping its bytes, call `stream.verify()`. It runs every check a read
 to the end runs, throws the bytes away, and returns `stream.verified`. What it does to the
@@ -364,8 +408,9 @@ a `.tar.zst` of several frames, and nothing says which ones, so archivey reports
 than pass a damaged file. On a streaming reader `verify_all()` is the one pass, and
 `members_report()` returns what it listed without reading again.
 
-`report.diagnostics` holds the diagnostics recorded during the call; the ones recorded earlier,
-such as while opening or listing the archive, stay in `reader.diagnostics`. Diagnostics don't make
+`report.diagnostics` holds the diagnostics from listing the archive, whether you listed it before
+the call or not, and those recorded while checking the members. Other earlier ones, such as those
+from detecting the format or reading a member, stay in `reader.diagnostics`. Diagnostics don't make
 `ok` false: your [diagnostic policy](#raising-or-quieting-a-diagnostic)
 decides which ones are errors, and one it raises on stops `verify_all()` with
 `DiagnosticRaisedError`.
@@ -446,8 +491,8 @@ the archive:
 - `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` report shapes that ordinary archives have
   and that other tools read differently, such as two members with one name. They matter when you
   compare archivey with another reader.
-- `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive whose store can't
-  pin a version.
+- `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive and archivey can't
+  tell whether the file is replaced while it reads.
 - `SALVAGE_UNAVAILABLE` says how archivey took your salvage request, not what the archive holds.
 
 `logging.basicConfig()` and the `archivey` command without `-v` show only warnings, so these print

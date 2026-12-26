@@ -95,6 +95,14 @@ Self-validating data beats a caller hint: `fallback_encoding` fills only the gap
 leaves ([DR-7](../design-rules.md#dr-7-trust-self-validating-data-over-caller-hints)). A
 wrong `fallback_encoding` cannot then break names that were fine.
 
+**Why is the name encoding guessed only when asked (`fallback_encoding="auto"`)?** A
+cp437 name in a Japanese archive is visibly wrong; a wrong guess can look right. The
+guess is wrong in under 1% of real archives, but it is a statistic, not a fact the
+archive holds ([DR-1](../design-rules.md)), so the caller chooses it. Every name says
+which codec was guessed. It works from the names in listing order, never from the whole
+archive at once: otherwise a pipe and a file would name the same member differently
+(DR-5).
+
 **Why is a FIFO or device entry `OTHER`, when `unzip` writes an empty file?**
 An empty file in place of a device is useless to a caller, so consistency across formats
 won over the tools (2026-10-06,
@@ -179,6 +187,7 @@ Registering a plugin must never change the answer for a file a built-in format a
 reads. Plugin magic counts only when no built-in signature matched
 ([page 5](05-formats-and-plugins.md#plugins-from-outside)).
 
-**Why do ISO, CPIO and ar use the "plugin" interface though they are built in?**
-To keep that interface honest: if something is missing from it, a built-in format notices
-first ([page 5](05-formats-and-plugins.md#why-some-built-in-formats-use-the-public-interface)).
+**Why do archivey's own ISO, CPIO and ar readers use the "plugin" interface?** To keep
+that interface honest: if something is missing from it, one of archivey's own formats
+notices first ([page
+5](05-formats-and-plugins.md#why-archiveys-own-formats-use-the-public-interface)).

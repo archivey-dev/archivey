@@ -17,27 +17,29 @@ read.
 
 | Format | Install |
 |---|---|
-| [ZIP](#zip) (`.zip`, `.jar`, `.whl`, `.apk`) | Core. `[recommended]` adds Deflate64, PPMd, WinZip AES, and Zstandard* |
+| [ZIP](#zip) (`.zip`, `.jar`, `.whl`, `.apk`) | Core. `[recommended]` adds Deflate64, PPMd, the old PKZIP methods, WinZip AES, and Zstandard* |
 | [TAR](#tar-and-compressed-tar) (`.tar`) | Core |
 | [Compressed TAR](#tar-and-compressed-tar) (`.tar.gz` or `.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, …) | What its compressor needs (below) |
 | [7z](#7z) (`.7z`) | Core. `[recommended]` adds PPMd, Deflate64, Brotli, LZ4, AES, and Zstandard* |
 | [RAR](#rar) (`.rar`) | Core lists it and reads uncompressed members. Compressed members need the `unrar` program, and encrypted headers need `[recommended]` |
-| [gzip](#single-file-compressors) (`.gz`), bzip2 (`.bz2`), xz (`.xz`), lzip (`.lz`), LZMA Alone (`.lzma`), zlib (`.zz`), Unix compress (`.Z`), lzop (`.lzo`), Snappy (`.sz`) | Core. `[recommended]` makes `.lzo` and `.sz` faster |
+| [gzip](#single-file-compressors) (`.gz`), bzip2 (`.bz2`), xz (`.xz`), lzip (`.lz`), LZMA Alone (`.lzma`), zlib (`.zz`) | Core |
+| [lzop](#single-file-compressors) (`.lzo`), Snappy (`.sz`) | `[recommended]`, or the package `archivey-compressors` alone, which decodes them more slowly |
+| [Unix compress](#single-file-compressors) (`.Z`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
 | [Zstandard](#single-file-compressors) (`.zst`) | Core on Python 3.14 and later, `[recommended]` before |
-| [LZ4](#single-file-compressors) (`.lz4`), Firefox's mozlz4 (`.jsonlz4`, `.mozlz4`), Brotli (`.br`) | `[recommended]` |
-| [bzip3](#single-file-compressors) (`.bz3`) | `[bzip3]` |
+| [LZ4](#single-file-compressors) (`.lz4`), Firefox's mozlz4 (`.jsonlz4`, `.mozlz4`), Brotli (`.br`) | `[recommended]`, or `archivey-compressors` with `lz4` or `brotli` |
+| [bzip3](#single-file-compressors) (`.bz3`) | `[bzip3]`, or `archivey-compressors` with `bzip3` |
 | [uuencode](#single-file-compressors) (`.uu`, `.uue`), base64 (`.b64`) | Core |
-| [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | Core |
-| [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | Core. Zstandard* and LZ4 images need `[recommended]` |
-| [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
-| [Debian packages](#debian-packages) (`.deb`, `.udeb`) | Core. Zstandard* packages need `[recommended]` |
-| [RPM](#rpm) (`.rpm`) | Core. Zstandard* payloads (Fedora's default) need `[recommended]` |
-| [XAR](#xar) (`.xar`) | Core |
-| [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | Core |
-| [CAB](#cab) (`.cab`) | Core |
-| [makeself](#makeself) (`.run`) | Core. The payload needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
-| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | Core |
-| [CPIO](#cpio) (`.cpio`), [ar](#ar) (`.a`, `.lib`) | Core |
+| [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | `[recommended]`, or the package `archivey-disk-images` alone |
+| [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | `[recommended]`, or the package `archivey-disk-images` alone. Zstandard*, LZ4 and LZO images need `[recommended]` |
+| [macOS disk images](#disk-images) (`.dmg`) | `[recommended]`, or the package `archivey-dmg` alone. Encrypted images need `[recommended]` |
+| [Debian packages](#debian-packages) (`.deb`, `.udeb`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* packages need `[recommended]` |
+| [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
+| [XAR](#xar) (`.xar`) | `[recommended]`, or the package `archivey-package-formats` alone |
+| [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | `[recommended]`, or the package `archivey-package-formats` alone |
+| [CAB](#cab) (`.cab`) | `[recommended]`, or the package `archivey-package-formats` alone |
+| [makeself](#makeself) (`.run`) | `[recommended]`, or the package `archivey-package-formats` alone. The payload also needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
+| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
+| [CPIO](#cpio) (`.cpio`), [ar](#ar) (`.a`, `.lib`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [A directory on disk](#directory) | Core |
 
 \* Only before Python 3.14, which has Zstandard built in.
@@ -66,10 +68,12 @@ credits them.
 Archivey reads the index at the end of the file, so listing is quick and every member can be read
 directly.
 
-- **Supported:** every compression method in common use, the old PKZIP ones included.
-  ZipCrypto, and WinZip AES with `[recommended]`. Sets split by 7-Zip (`name.zip.001`, `.002`, …)
-  or spanned by `zip -s` or WinZip (`name.z01`, `.z02`, …, `name.zip`), opened from any part when
-  all parts are in one folder. Archives over 4 GiB that macOS Finder wrote without ZIP64.
+- **Supported:** every compression method in common use, and with `[recommended]` the old PKZIP ones
+  too (Shrink, Reduce, Implode and DCL Implode). The package `archivey-legacy-formats` reads those,
+  and you can install it alone. ZipCrypto, and WinZip AES with `[recommended]`. Sets split by 7-Zip
+  (`name.zip.001`, `.002`, …) or spanned by `zip -s` or WinZip (`name.z01`, `.z02`, …, `name.zip`),
+  opened from any part when all parts are in one folder. Archives over 4 GiB that macOS Finder wrote
+  without ZIP64.
 - **Not supported:** WinZip's JPEG, WavPack and MP3 methods and IBM's mainframe methods. A member
   that uses one is listed normally, and reading it raises `UnsupportedFeatureError`. PKWARE Strong
   Encryption.
@@ -137,13 +141,24 @@ describes each case.
 
 Archivey reads the index at the end of the file. Members are solid, so reaching one decodes the ones
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
-`stream_members()` pass decodes each solid block once, and opening a member in the middle of a block
-may decode the block again from its start.
+`stream_members()` pass always decodes each solid block once. By default, opening its members one
+after another in archive order does too, and opening a member before the last one you read decodes
+the block again from its start. Every open starts over with `seekable_members=True`, in a
+block whose files have only one checksum between them, and in an encrypted block with no checksum
+that confirmed the password.
+
+Starting over is cheaper in a large LZMA2 block that 7-Zip wrote with several threads, which it does
+by default: it has a restart point about every four times the dictionary size (every 64 or 128 MiB
+at the default level, depending on the version), and archivey decodes from the last one before the
+member. Blocks that are encrypted, use an executable or Delta filter, or have one checksum for
+several files always decode from the start, and so does any archive read from a remote file or from
+inside another archive.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
-  ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
-  PPMd, Deflate64, Brotli, LZ4, AES encryption, and Zstandard[\*](#overview), with
-  `[recommended]`. Self-extracting `.exe` files, code-signed ones included.
+  ARM64 and RISC-V, in the core install (the last three are slower without
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups)). PPMd, Deflate64, Brotli, LZ4,
+  AES encryption, and Zstandard[\*](#overview), with `[recommended]`. Self-extracting `.exe` files,
+  code-signed ones included.
 - **Not supported:** rare LZMA settings that 7-Zip writes only when asked (for example
   `-mlc=8`). Such an archive can be listed, and reading its members raises
   `UnsupportedFeatureError`.
@@ -192,6 +207,8 @@ RarOptions(decompressor="none")   # run no program
   reading a member with data in the missing volume raises `TruncatedError`.
 - **Encryption:** RAR5 stores a password check, so a list of passwords is tried quickly. RAR 1.5-4
   doesn't, so each wrong candidate costs a decode, and putting the likely password first is faster.
+  For the same reason, a wrong password and a damaged member fail there with the same
+  `EncryptionError`.
 - **File versions:** older revisions are listed under names like `path;1`, as `unrar`
   names them, with the number in `extra["rar.file_version"]` and `is_current=False`. Extraction
   skips them by default.
@@ -250,11 +267,12 @@ Some formats have more to know:
   (`sessionstore.jsonlz4`, `search.json.mozlz4`). Archivey finds it by its header, whatever the
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
-- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` is
-  installed. A `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for
-  that format.
-- **bzip3** (`.bz3`) needs `[bzip3]`, which is in neither `[recommended]` nor `[all]` and doesn't
-  install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
+- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, when `archivey-compressors` is
+  installed without `compress-utils` and without
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups), which `[recommended]` adds. A
+  `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for that format.
+- **bzip3** (`.bz3`) needs `[bzip3]`, whose library is in neither `[recommended]` nor `[all]` and
+  doesn't install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
   the same way: `files.tar.uu` lists the tar. A uuencoded file is found by its `begin` line, and a
   base64 one by a `.b64` or `.base64` name, or when its decoded start is a format archivey knows.
@@ -269,21 +287,21 @@ why, and the checks archivey adds around the accelerators.
 
 ### ISO 9660
 
-Reading an ISO image needs no extra. An image can carry several name trees over the same files.
-Archivey lists Rock Ridge first, then UDF, then Joliet, then plain ISO 9660,
-and says which in `ArchiveInfo.extra["iso.namespace"]`.
+The package `archivey-disk-images` reads ISO images, which `[recommended]` includes and you can
+install alone. An image can carry several name trees over the same files. Archivey lists Rock Ridge
+first, then UDF, then Joliet, then plain ISO 9660, and says which in
+`ArchiveInfo.extra["iso.namespace"]`.
 
 - **Supported:** Rock Ridge, UDF, Joliet and plain ISO 9660 names. Images with only UDF, as on
-  most Blu-ray discs. zisofs compression (`mkzftree`,
-  `genisoimage -z`, `xorriso --zisofs`). Files of 4 GiB or more, stored in several pieces, read as
-  one member. Raw CD images (`.bin` with or without its `.cue`) in Mode 1 or Mode 2 Form 1,
-  multisession discs included. Hybrid installer images, with an EFI partition after the ISO data.
+  most Blu-ray discs. zisofs compression (`mkzftree`, `genisoimage -z`, `xorriso --zisofs`). Files
+  of 4 GiB or more, stored in several pieces, read as one member. Raw CD images (`.bin` with or
+  without its `.cue`) in Mode 1 or Mode 2 Form 1, multisession discs included. Hybrid installer
+  images, with an EFI partition after the ISO data.
 - **Not supported:** UDF on a rewritable or incrementally written disc (a sparable or virtual
   partition), or with extended allocation descriptors: the image is listed from another tree when
   it has one, and otherwise raises `UnsupportedFeatureError`. zisofs2 members are listed, and
-  reading one raises `UnsupportedFeatureError`. Video and audio-only CD images raise
+  reading one raises `UnsupportedFeatureError`. Video CD, CD-i and audio-only CD images raise
   `UnsupportedFeatureError`.
-
 - **Names:** Rock Ridge and plain names are read as UTF-8, then with `fallback_encoding` when you
   set one. Without it, a name that isn't UTF-8 takes the matching Joliet name when the image has
   one, and is escaped otherwise. Joliet names are UTF-16, and UDF names are Latin-1 or UTF-16, as
@@ -302,9 +320,11 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
   `UnsupportedFeatureError`. When the sector addresses can't place a later session, it reads the
   first and reports `ARCHIVE_UNREAD_SESSION`.
 - **Damage:** ISO 9660 stores no checksums, so damaged data comes back without an error. A
-  truncated image still opens when its folders survive, and only the files the cut reaches raise
-  `TruncatedError`. A cut that reaches the folders, or the UDF anchor at block 256, makes
-  `open_archive` raise `TruncatedError`.
+  truncated image still opens when its folders survive, with the diagnostic
+  `ARCHIVE_EOF_MARKER_MISSING`, and only the files the cut reaches raise `TruncatedError`. The
+  diagnostic stays off for raw sector images, `.cue` sheets and UDF-only images, and when only
+  padding is missing (up to 150 blocks). A cut that reaches the folders, or the UDF anchor at block
+  256, makes `open_archive` raise `TruncatedError`.
 
 Archivey also refuses folder trees that loop back on themselves. The details, and how `.cue`
 sheets and multisession discs are read, are in the
@@ -312,8 +332,9 @@ sheets and multisession discs are read, are in the
 
 ### SquashFS
 
-gzip, xz, LZMA and LZO images need nothing extra. Zstandard[\*](#overview) and LZ4 images need
-`[recommended]`. Members are read directly. `ArchiveInfo.extra`
+The package `archivey-disk-images` reads SquashFS images, which `[recommended]` includes and you can
+install alone. gzip, xz and LZMA images need nothing more. Zstandard[\*](#overview), LZ4
+and LZO images need `[recommended]`. Members are read directly. `ArchiveInfo.extra`
 names the compressor (`"squashfs.compressor"`) and the block size (`"squashfs.block_size"`).
 
 - **Supported:** SquashFS 4.0, written since 2009. Files, folders, symlinks, hard links, sparse
@@ -329,7 +350,8 @@ cover the layout and how damaged images are handled.
 
 ### Disk images
 
-A macOS disk image (`.dmg`, UDIF, as `hdiutil` writes it) needs no extra, unless it is encrypted.
+The package `archivey-dmg` reads macOS disk images (`.dmg`, UDIF, as `hdiutil` writes them), which
+`[recommended]` includes and you can install alone.
 Archivey lists the files of the volumes inside it, as the Mac shows them once the image is mounted.
 An uncompressed image of an ISO 9660 disk is read as that ISO.
 
@@ -341,9 +363,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
 - **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
   recognised as a disk image; an encrypted one is, and with its password raises
   `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
-  certificate, and HFS+ volumes whose journal still holds changes raise `UnsupportedFeatureError`.
+  certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
-  containers, raise it too when nothing else in the image can be read; beside a volume archivey
+  containers raise it too when nothing else in the image can be read; beside a volume archivey
   reads, they are left out and reported as `ARCHIVE_UNLISTED_DATA`. APFS snapshots are not listed:
   you get the live files.
 - **Several volumes:** an image with one volume lists its files at the top. With several, each
@@ -371,14 +393,20 @@ is recognised, which damaged images are refused and why, and where archivey diff
 
 ## Packages and installers
 
+The package `archivey-package-formats` reads the formats of this section, and [CPIO](#cpio) and
+[ar](#ar). `[recommended]` installs it, and so does `pip install archivey-package-formats` alone.
+Without it archivey still recognises these files, and opening one raises
+`PackageNotInstalledError` with that command.
+
 ### Debian packages
 
 A `.deb` is an ar archive holding two tars: the control files and the files the package
 installs. Archivey lists it as `dpkg-deb -R` unpacks it: the installed files under their own
-names, and the control files (`control`, `md5sums`, the maintainer scripts) under `DEBIAN/`. xz,
-gzip, bzip2 and LZMA packages need nothing extra, and Zstandard[\*](#overview) ones need
-`[recommended]`. Listing decompresses both tars, and members are read one after another, as in a
-compressed TAR.
+names, and the control files (`control`, `md5sums`, the maintainer scripts) under `DEBIAN/`.
+Packages compressed with xz, gzip, bzip2 or LZMA need nothing more, and Zstandard[\*](#overview)
+ones need `[recommended]`. Listing decompresses both tars. The first member opened after a listing
+decompresses what comes before it once more. After that, opening members out of order costs what it
+does in the same compressed TAR.
 
 - **Package fields:** `ArchiveInfo.extra` has `deb.package`, `deb.version` and
   `deb.architecture`, each when the control file has that field, once the listing or
@@ -386,7 +414,7 @@ compressed TAR.
 - **Checksums:** each file that `DEBIAN/md5sums` lists gets its MD5 in `member.hashes`, checked
   when you read it to its end. A file whose `md5sums` line has something other than an MD5, such
   as a SHA-256 digest, is read unchecked and reported as `DIGEST_UNVERIFIABLE`.
-- **The raw layout:** `format=ArchiveFormat.AR` lists the ar members instead (`debian-binary`,
+- **The raw layout:** `format="ar"` lists the ar members instead (`debian-binary`,
   `control.tar.xz`, `data.tar.xz`, and a signature member when the package has one), to read a
   tar whole.
 
@@ -398,12 +426,13 @@ the rules and their limits.
 ### RPM
 
 An RPM package is a header listing every file, followed by a compressed CPIO payload. gzip,
-bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) ones (Fedora's default)
-need `[recommended]`.
+bzip2, xz and LZMA payloads need nothing more, and Zstandard[\*](#overview) ones (Fedora's default)
+need `[recommended]`. Where a call takes a format, use `archivey_package_formats.RPM` or
+`"rpm"`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
-- **Not supported:** delta RPMs, and payloads in a compression archivey can't decode, raise
-  `UnsupportedFeatureError`.
+- **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
+  compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
@@ -423,8 +452,8 @@ cover payload forms, hard links, symlink targets and how damage is reported.
 
 The archive format written by Apple's `xar` and `bsdtar --format xar`. macOS installer packages
 and `.xip` files are XAR archives too: archivey opens them as
-[installer packages](#macos-installer-packages), and as XAR only with `format=ArchiveFormat.XAR`.
-XAR needs nothing extra. Members are read directly, each compressed on its own.
+[installer packages](#macos-installer-packages), and as XAR only with `format="xar"`. Members are
+read directly, each compressed on its own.
 
 - **Supported:** stored, gzip, bzip2, LZMA and xz data. MD5, SHA-1, SHA-224, SHA-256, SHA-384
   and SHA-512 checksums.
@@ -445,7 +474,7 @@ A macOS installer package (`.pkg`, `.mpkg`, written by `pkgbuild` and `productbu
 Xcode `.xip` is a [XAR](#xar) archive whose payloads are compressed CPIO archives. Archivey lists
 the files inside the payloads, as `pkgutil --expand-full` unpacks them, under a folder named after
 the payload: `app.pkg/Payload/Applications/App.app/...`. `Distribution`, `PackageInfo`, `Bom` and
-the other files are listed as they are. Packages need nothing extra.
+the other files are listed as they are.
 
 - **Supported:** component packages, product archives with one folder per component, and `.xip`.
   Payloads compressed with gzip or Apple's pbzx.
@@ -456,8 +485,7 @@ the other files are listed as they are. Packages need nothing extra.
   listing reads it, and a payload that fails raises `CorruptionError`. Files from a payload have
   nothing in `member.hashes`; `Distribution`, `Bom` and the other XAR files keep their XAR checksum
   there.
-- **The raw layout:** `format=ArchiveFormat.XAR` lists the XAR files instead, with each payload
-  as one file.
+- **The raw layout:** `format="xar"` lists the XAR files instead, with each payload as one file.
 
 A payload that is not a CPIO, or that is stored with a XAR encoding archivey does not read or
 `FormatPolicy` turns off, is listed as the one file it is. The
@@ -467,13 +495,18 @@ cover packages too.
 ### CAB
 
 Microsoft cabinets: Windows updates and drivers, the payloads inside many installers, and what
-`makecab` and `gcab` write. Cabinets need nothing extra: MSZIP is read with Python's `zlib`, and
-LZX is decoded by archivey itself, in Python, at a few megabytes a second.
+`makecab` and `gcab` write. They need nothing more than the package: MSZIP is read with Python's
+`zlib`, and LZX is decoded in Python, at a few megabytes a second, or faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups).
 
-- **Supported:** stored, MSZIP and LZX folders.
+- **Supported:** stored, MSZIP and LZX folders, cabinets split across several files, and the
+  cabinet inside a Windows installer ([Self-extracting archives](#self-extracting-archives)).
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
-  `UnsupportedFeatureError`. A cabinet split across several files (`file.cab`, `file2.cab`) raises
-  `UnsupportedFeatureError` at open.
+  `UnsupportedFeatureError`.
+- **Split cabinets:** open any one file of the set (`disk1.cab`, `disk2.cab`), and archivey finds
+  the others beside it by the names their headers give. If the files were renamed, pass them as a
+  list, in order. With one missing, `members()` raises `TruncatedError` naming it, and the files
+  that don't need it still read.
 - **Solid folders:** a cabinet groups its files into folders, each one compressed stream.
   Reaching a file decodes its folder from the start. Reading the files in listed order, as
   `stream_members()` does, decodes each folder once.
@@ -493,8 +526,10 @@ A makeself archive is a `.run` installer: a shell script that unpacks the TARs s
 NVIDIA's Linux drivers, VirtualBox extension packs and many vendor SDKs are shipped this way.
 Archivey reads the TARs and never runs the script. It finds them by
 the script's first lines, whatever the file is called. The payload needs what its compressor needs
-(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it, and members are read one after
-another.
+(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it. The first member opened after a
+listing decompresses what comes before it once more. After that, opening members out of order costs
+what it does in the same compressed TAR, except in a `--base64` or `--ssl-encrypt` payload, where
+each such open decodes the files before it again.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and
@@ -515,9 +550,11 @@ cover the header forms, the encryption schemes and the limits.
 ### LHA
 
 LHA and LZH archives, from LHarc, LHA and their kin on DOS, the Amiga, OS/2, OS-9, the Atari ST
-and Japanese PCs, and from LHa for UNIX. They need nothing extra: archivey decodes the methods
-itself, in Python, at about 4 to 8 MB a second. Each member is compressed on its own and read
-directly.
+and Japanese PCs, and from LHa for UNIX. The package `archivey-legacy-formats` reads them, which
+`[recommended]` includes and you can install alone. It decodes the methods itself, in Python, at
+about 4 to 8 MB a second, or faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups). Each member is compressed on its
+own and read directly.
 
 - **Supported:** header levels 0 to 3. Stored members and the `-lh1-`, `-lh4-` to `-lh7-`,
   `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` methods. Self-extracting programs for DOS, Windows, the
@@ -536,9 +573,11 @@ levels, the per-system fields, and how the MacLHA wrapper is recognised.
 
 ### ARJ
 
-ARJ archives, from ARJ for DOS, ARJ32 and ARJ for Unix (the `arj` command on Linux). They need
-nothing extra: archivey decodes methods 0 to 4 itself, in Python, at about 10 to 30 MB a second.
-Each member is compressed on its own and read directly.
+ARJ archives, from ARJ for DOS, ARJ32 and ARJ for Unix (the `arj` command on Linux). The package
+`archivey-legacy-formats` reads them, which `[recommended]` includes and you can install alone. It
+decodes methods 0 to 4 itself, in Python, at about 10 to 30 MB a second, or faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups). Each member is compressed
+on its own and read directly.
 
 - **Supported:** methods 0 (stored) to 4. Self-extracting programs: ARJ's DOS `.EXE` modules and
   ARJ for Unix's ELF programs ([Self-extracting archives](#self-extracting-archives)).
@@ -546,8 +585,12 @@ Each member is compressed on its own and read directly.
   password check of its own, so with more than one password, or a password callback, archivey
   decodes each candidate to the member's checksum before the read. One password is decoded once,
   and a wrong one fails the read with `EncryptionError`.
-- **Not supported:** members encrypted with ARJ's later GOST cipher, and members split across the
-  volumes of a multi-volume set, raise `UnsupportedFeatureError` when read.
+- **Volume sets:** `.arj`, `.a01`, `.a02` and so on open from any one volume when all are in one
+  folder, or as a list in order. If volumes are missing, the files in the others are listed, then
+  `members()` raises `TruncatedError`, and so does reading a file with a part in a missing volume.
+  If the first volume is a self-extracting program, pass the volumes as a list.
+- **Not supported:** members encrypted with ARJ's later GOST cipher raise `UnsupportedFeatureError`
+  when read.
 - **Checksums:** each member stores a CRC-32 of its data, checked when you read it to its end.
 - **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding`. DOS archives are
   usually `fallback_encoding="cp437"`, or `"cp866"` from Russian systems.
@@ -559,28 +602,38 @@ per-system fields and the ARJ-SECURITY envelope.
 ### CPIO
 
 CPIO is the old Unix archive format still used inside RPM packages, Linux initramfs images and macOS
-installer payloads. CPIO archives need nothing extra. Members are read directly, or inside a
-compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
+installer payloads. The [package for software packages](#packages-and-installers) reads it. Members
+are read directly, or inside a compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
 
 - **Supported:** the binary (either byte order), odc, newc and crc variants, plain or inside any
   compressor a TAR can be in. `ArchiveInfo.extra["cpio.variant"]` names the variant as GNU cpio's
   `-H` option does. In crc, each file's checksum is checked as it is read.
+- **Initramfs images:** CPIO archives written one after another in one file are listed as one
+  archive, including a compressed one at the end. That is how Linux distributions build an
+  initramfs. `reader.cost` says from the start that reading such a file needs decompression. A cut
+  or damaged plain CPIO file may say so too. The cost can still change when the listing reaches
+  the compressed part if archivey could not read the end of the file cheaply (a pipe, a stream of
+  unknown size, a compressed member of another archive), or if the end looks like that of a plain
+  archive.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.
 - **Hard links:** names that share a device and inode are one file. newc and crc store the data
   with the last name, so archivey lists that name first and the others right after it as
-  `HARDLINK` members.
+  `HARDLINK` members. binary and odc store the data with every name, but cut the inode number
+  short, so two files can share one: when their size, mode, owner or time differs, archivey lists
+  both as files.
 - **Endings:** an archive cut before its trailer raises `TruncatedError`.
 
 The [CPIO development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/cpio.md) cover afio's
-large headers, detection inside a compressor, and data after the trailer.
+large headers, detection inside a compressor, and data after the last trailer.
 
 ### ar
 
-ar archives (static libraries, Windows `.lib` files) need nothing extra. Every member is a file,
-read directly: ar has no folders or links.
+ar archives (static libraries, Windows `.lib` files) are read by the [package for software
+packages](#packages-and-installers). Every member is a file, read directly: ar has no folders or
+links.
 
 - **Supported:** the GNU (System V, Windows `.lib`) and BSD (macOS) dialects.
   `ArchiveInfo.extra["ar.dialect"]` says which.
@@ -634,6 +687,7 @@ restart, or from the start of the stream when there is none.
 - **lzop:** from the start of the block, 256 KiB of data by default.
 - **Snappy:** from the start of the chunk, which holds at most 64 KiB of data.
 - **Legacy LZ4** (`lz4 -l`): from the start of the block, which holds 8 MiB of data.
+- **uuencode and base64:** from a point archivey keeps about every 192 KiB that a read has passed.
 
 **Near the target only if the file was written in pieces:**
 
@@ -684,9 +738,9 @@ Whether a format can be read that way depends on where it keeps what archivey ne
 - **Can be read from a pipe:** ZIP, TAR and compressed TAR, CPIO, ar, Debian packages, RPM,
   makeself, and every single-file compressor. RAR can too, for an archive in one volume, when
   `unrar` 7.00 or later is installed.
-- **Need a source that can seek:** 7z, ISO 9660, SquashFS, XAR and macOS installer packages, CAB,
-  LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`. Copy it to a file or
-  an `io.BytesIO` first, and open that with `open_archive`.
+- **Need a source that can seek:** 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer packages,
+  CAB, LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`. Copy it to a file
+  or an `io.BytesIO` first, and open that with `open_archive`.
 
 Some formats behave differently from a pipe:
 
@@ -701,8 +755,9 @@ Some formats behave differently from a pipe:
   wrong password or a member with no size, that member and every later member with data raise.
   Closing the reader can leave a read of the source pending, so give a socket a timeout, or call
   `shutdown()` on it before you close it.
-- **TAR** reads up to 1 MiB past the end of the archive to check for trailing data, so the listing
-  ends only when the sender closes the pipe.
+- **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
+  lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
+  pipe.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_archive` on a file of a few KiB waits for the pipe to close. Close the sending side when
@@ -716,11 +771,13 @@ Some formats behave differently from a pipe:
 A self-extracting archive is a program with an archive stored after it, or for some Windows
 installers inside it. Archivey reads the archive and never runs the program. It finds:
 
-- a ZIP, 7z, RAR, LHA or ARJ behind a Windows, Linux or macOS program;
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a Windows, Linux or macOS program;
+- the cabinet inside a Windows installer, such as one made with IExpress, and the first cabinet of
+  a WiX bundle, which holds its setup screens;
 - the DOS, Windows, Amiga, Atari and X68000 self-extractors of LHA, and ARJ's own;
-- a ZIP, 7z, RAR, LHA or ARJ behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
   compressed TAR behind a shell-script installer, such as CMake's CPack `.sh`;
-- a ZIP, 7z, RAR, LHA or ARJ behind any other bytes, such as an image, within the first 2 MiB.
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind any other bytes, such as an image, within the first 2 MiB.
 
 `FormatInfo.prefixed` is `True`, and `payload_offset` says where the archive starts. A signed
 Windows program's signature isn't reported as data after the archive. makeself `.run` installers

@@ -11,14 +11,18 @@
 //! first, so no other thread can change the bytes a kernel is reading. The BCJ2
 //! decoder holds the GIL: it reads its input streams by calling their `read()`.
 
+mod crc32c_cpu;
 pub mod kernels;
 
 use std::borrow::Cow;
 
 use kernels::error::DecodeError;
-use kernels::{adc, bcj2, crc16, filters, lzfse, lzh, lzo, lzw, lzx, state, zip_legacy, zipcrypto};
+use kernels::{
+    adc, bcj2, brotli, crc16, crc32c, filters, lzfse, lzh, lzo, lzw, lzx, ppmd, snappy, state,
+    zip_legacy, zipcrypto,
+};
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::{PyEOFError, PyOverflowError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyEOFError, PyMemoryError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyInt, PyMemoryView};
@@ -56,15 +60,19 @@ const KERNELS: &[(&str, u32)] = &[
     ("adc", 1),
     ("arm64", 1),
     ("bcj2", 1),
+    ("brotli", 1),
     ("crc16_arc", 1),
+    ("crc32c", 1),
     ("lzfse", 1),
     ("lzh", 2),
     ("lzo1x", 1),
     ("lzvn", 1),
     ("lzw", 1),
     ("lzx", 2),
+    ("ppmd", 1),
     ("riscv", 1),
-    ("zip_legacy", 1),
+    ("snappy", 1),
+    ("zip_legacy", 2),
     ("zipcrypto", 1),
 ];
 
@@ -86,6 +94,7 @@ fn to_py0(err: DecodeError) -> PyErr {
         DecodeError::Truncated(m) => TruncatedDataError::new_err(m),
         DecodeError::Unsupported(m) => UnsupportedDataError::new_err(m),
         DecodeError::Value(m) => PyValueError::new_err(m),
+        DecodeError::Memory(m) => PyMemoryError::new_err(m),
         DecodeError::Source(never) => match never {},
     }
 }
@@ -96,6 +105,7 @@ fn to_py(err: DecodeError<PyErr>) -> PyErr {
         DecodeError::Truncated(m) => TruncatedDataError::new_err(m),
         DecodeError::Unsupported(m) => UnsupportedDataError::new_err(m),
         DecodeError::Value(m) => PyValueError::new_err(m),
+        DecodeError::Memory(m) => PyMemoryError::new_err(m),
         DecodeError::Source(e) => e,
     }
 }
@@ -330,6 +340,38 @@ fn crc16_arc(
     Ok(u32::from(crc16_update(py, value, data)?))
 }
 
+// ── CRC-32C ─────────────────────────────────────────────────────────────────────────
+
+/// CRC-32C (Castagnoli) of `data`, continuing from `value`, like `zlib.crc32`. Unlike
+/// `zlib.crc32`, `value` must be in 0 to 0xFFFFFFFF: an int outside it raises
+/// `ValueError`.
+#[pyfunction]
+#[pyo3(name = "crc32c", signature = (data, value = None, /))]
+fn crc32c_py(
+    py: Python<'_>,
+    data: &Bound<'_, PyAny>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<u32> {
+    let value: u32 = match value {
+        None => 0,
+        Some(value) => int_arg(value.as_borrowed(), || {
+            PyValueError::new_err("CRC-32C value is outside 0 to 0xFFFFFFFF")
+        })?,
+    };
+    let data = input(data)?;
+    let slice: &[u8] = &data;
+    let crc = |data: &[u8], crc: u32| {
+        crc32c_cpu::crc32c(data, crc).unwrap_or_else(|| crc32c::crc32c(data, crc))
+    };
+    // Snappy's chunks are at most 64 KiB, at most about 30 microseconds each: too short
+    // for a release of the GIL to pay.
+    if slice.len() > GIL_RELEASE_BYTES {
+        Ok(py.detach(|| crc(slice, value)))
+    } else {
+        Ok(crc(slice, value))
+    }
+}
+
 // ── LZO1X ───────────────────────────────────────────────────────────────────────────
 
 /// Decode one LZO1X block: exactly `out_size` bytes (lzop records each block's
@@ -419,6 +461,22 @@ fn adc_decompress<'py>(
     let max_size = max_size.map(|MaxSize(n)| as_usize(n));
     let limit = one_size("adc.decompress", out_size, max_size)?;
     one_shot(py, data, limit, out_size, adc::adc_decompress)
+}
+
+/// Decode one raw Snappy block, the whole input: exactly `out_size` bytes, or at most
+/// `max_size`. The block declares its own size, which is checked first.
+#[pyfunction]
+#[pyo3(signature = (block, /, *, out_size = None, max_size = None))]
+fn snappy_decompress<'py>(
+    py: Python<'py>,
+    block: &Bound<'py, PyAny>,
+    out_size: Option<OutSize>,
+    max_size: Option<MaxSize>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let out_size = out_size.map(|OutSize(n)| as_usize(n));
+    let max_size = max_size.map(|MaxSize(n)| as_usize(n));
+    let limit = one_size("snappy.decompress", out_size, max_size)?;
+    one_shot(py, block, limit, out_size, snappy::snappy_decompress)
 }
 
 /// Decode a whole LZFSE stream (blocks up to `bvx$`, nothing after it): exactly
@@ -1091,6 +1149,7 @@ fn lzx_error(err: DecodeError<NeedMore>) -> PyErr {
         DecodeError::Truncated(m) => TruncatedDataError::new_err(m),
         DecodeError::Unsupported(m) => UnsupportedDataError::new_err(m),
         DecodeError::Value(m) => PyValueError::new_err(m),
+        DecodeError::Memory(m) => PyMemoryError::new_err(m),
         DecodeError::Source(NeedMore) => PyValueError::new_err("LZX input ran out"),
     }
 }
@@ -1102,6 +1161,7 @@ fn lzx_error_parts(err: DecodeError<NeedMore>) -> (u8, String) {
         DecodeError::Truncated(m) => (1, m),
         DecodeError::Unsupported(m) => (2, m),
         DecodeError::Value(m) => (3, m),
+        DecodeError::Memory(m) => (4, m),
         DecodeError::Source(NeedMore) => (3, "LZX input ran out".into()),
     }
 }
@@ -1112,6 +1172,7 @@ fn lzx_error_again(err: &(u8, String)) -> PyErr {
         0 => DecodeError::Corrupt(m),
         1 => DecodeError::Truncated(m),
         2 => DecodeError::Unsupported(m),
+        4 => DecodeError::Memory(m),
         _ => DecodeError::Value(m),
     })
 }
@@ -1311,6 +1372,139 @@ impl ZipLegacyDecompressor {
     fn end_input(&mut self, py: Python<'_>) -> PyResult<()> {
         let inner = &mut self.inner;
         py.detach(|| inner.end_input()).map_err(to_py0)
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn unused_data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.unused_data())
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.inner.needs_input()
+    }
+}
+
+// ── Brotli ──────────────────────────────────────────────────────────────────────────
+
+/// One Brotli stream, with the interface of `lzma.LZMADecompressor`: `eof` is set where
+/// the stream ends, and `unused_data` is the input after it. A stream that ends early
+/// raises nothing: `eof` stays false. The window, 16 MiB at most, grows with the output;
+/// `MemoryError` when it cannot be allocated.
+#[pyclass(module = "archivey_speedups.brotli", name = "Decompressor")]
+struct BrotliDecompressor {
+    inner: brotli::BrotliDecoder,
+}
+
+#[pymethods]
+impl BrotliDecompressor {
+    #[new]
+    fn new() -> Self {
+        BrotliDecompressor {
+            inner: brotli::BrotliDecoder::new(),
+        }
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let data = input(data)?;
+        let inner = &mut self.inner;
+        let out = py
+            .detach(|| inner.decompress(&data, max_length.0))
+            .map_err(to_py0)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    #[getter]
+    fn eof(&self) -> bool {
+        self.inner.eof()
+    }
+
+    #[getter]
+    fn unused_data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.unused_data())
+    }
+
+    #[getter]
+    fn needs_input(&self) -> bool {
+        self.inner.needs_input()
+    }
+}
+
+// ── PPMd ────────────────────────────────────────────────────────────────────────────
+
+int_param!(PpmdVariant, u32, "variant", "7 to 8");
+int_param!(PpmdOrder, u32, "order", "2 to 64");
+int_param!(PpmdMemSize, u32, "mem_size", "0 to 2**32 - 1");
+int_param!(PpmdRestore, u32, "restore_method", "0 to 1");
+
+/// One PPMd stream, with the interface of `lzma.LZMADecompressor` plus `end_input()`:
+/// 7z's PPMd7 (`variant` 7, which needs `size`) or ZIP method 98's PPMd8 (`variant` 8).
+///
+/// A symbol starts only with 160 bytes of input at hand or after `end_input()`: call
+/// that where the input ends, then `decompress(b"")` until `eof`. With a `size` the
+/// stream must end there: `unused_data` is not empty when it goes on, and a PPMd8 stream
+/// without its end mark there raises `CorruptDataError`. The model's memory is allocated
+/// with the first bytes; `MemoryError` when it cannot be.
+#[pyclass(module = "archivey_speedups.ppmd", name = "Decompressor")]
+struct PpmdDecompressor {
+    inner: ppmd::PpmdDecoder,
+}
+
+#[pymethods]
+impl PpmdDecompressor {
+    #[new]
+    #[pyo3(signature = (variant, order, mem_size, *, restore_method = PpmdRestore(0), size = None))]
+    fn new(
+        variant: PpmdVariant,
+        order: PpmdOrder,
+        mem_size: PpmdMemSize,
+        restore_method: PpmdRestore,
+        size: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let size = size.map(member_size).transpose()?;
+        let restore = match restore_method.0 {
+            0 => ppmd_rust::RestoreMethod::Restart,
+            1 => ppmd_rust::RestoreMethod::CutOff,
+            _ => return Err(PyValueError::new_err("restore_method is outside 0 to 1")),
+        };
+        let variant = match variant.0 {
+            7 => ppmd::Variant::Ppmd7,
+            8 => ppmd::Variant::Ppmd8(restore),
+            _ => return Err(PyValueError::new_err("variant is outside 7 to 8")),
+        };
+        let inner = ppmd::PpmdDecoder::new(variant, order.0, mem_size.0, size).map_err(to_py0)?;
+        Ok(PpmdDecompressor { inner })
+    }
+
+    #[pyo3(signature = (data, max_length = MaxLength(-1)))]
+    fn decompress<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        max_length: MaxLength,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let data = input(data)?;
+        let inner = &mut self.inner;
+        let out = py
+            .detach(|| inner.decompress(&data, max_length.0))
+            .map_err(to_py0)?;
+        Ok(PyBytes::new(py, &out))
+    }
+
+    /// The input ended: `decompress(b"")` gives the rest of the output.
+    fn end_input(&mut self) {
+        self.inner.end_input();
     }
 
     #[getter]
@@ -2072,6 +2266,8 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<UnsupportedDataError>(),
     )?;
     m.add_function(wrap_pyfunction!(crc16_arc, m)?)?;
+    m.add_function(wrap_pyfunction!(crc32c_py, m)?)?;
+    m.add("snappy_decompress", wrap_pyfunction!(snappy_decompress, m)?)?;
     m.add("lzo1x_decompress", wrap_pyfunction!(lzo1x_decompress, m)?)?;
     m.add("adc_decompress", wrap_pyfunction!(adc_decompress, m)?)?;
     m.add("lzfse_decompress", wrap_pyfunction!(lzfse_decompress, m)?)?;
@@ -2086,6 +2282,8 @@ fn _speedups(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "ZipLegacyDecompressor",
         py.get_type::<ZipLegacyDecompressor>(),
     )?;
+    m.add("BrotliDecompressor", py.get_type::<BrotliDecompressor>())?;
+    m.add("PpmdDecompressor", py.get_type::<PpmdDecompressor>())?;
     m.add("Bcj2Decompressor", py.get_type::<Bcj2Decompressor>())?;
     Ok(())
 }

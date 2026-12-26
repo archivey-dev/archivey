@@ -25,6 +25,7 @@ from archivey.internal.config import (
     StreamConfig,
 )
 from archivey.internal.dataclass_copy import copy_with
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -88,7 +89,6 @@ from archivey.types import (
     ArchiveFormat,
     MagicSignature,
     MissingComponent,
-    OptionalLibrary,
     StreamFormat,
 )
 
@@ -681,8 +681,8 @@ def _bzip2_marker_at(view: BinaryIO, bit: int) -> tuple[int, int] | None:
 
 # The most bytes between two streams that :class:`_Bzip2Layout` reads to check they are
 # empty streams. A longer stretch counts as skipped, which only hands the read to the
-# standard library: it then decodes that stretch itself. The spec row on what may lie
-# between streams states this bound.
+# standard library: it then decodes that stretch itself. ``dev-docs/formats/bzip2.md``
+# states this bound.
 _BZIP2_LAYOUT_MAX_BETWEEN = 1 << 20
 
 
@@ -712,8 +712,8 @@ class _Bzip2Layout:
     not been seen to do, restarts the walk over the whole index.
 
     For a container coder's single stream (``single_stream``), no further stream may
-    start: the standard library ends the data at the first one, so a block after it
-    counts as skipped, and the read hands over there.
+    start, after an empty one either: the standard library ends the data at the first
+    one, so a block after it counts as skipped, and the read hands over there.
     """
 
     def __init__(self, *, single_stream: bool = False) -> None:
@@ -770,10 +770,11 @@ class _Bzip2Layout:
                         self._last_bit = bit
                         self.covered = offsets[bit]
                         continue
-                    # Byte 0 is the first stream, checked as usual; under
-                    # single_stream any later stream is a gap.
+                    # Under single_stream the first entry must be the first block of a
+                    # stream at byte 0, at bit 32 after its header. A first block
+                    # anywhere else follows empty streams, and is a further stream too.
                     if (
-                        self._single_stream and self._next_stream != 0
+                        self._single_stream and bit != _BZIP2_HEADER_LEN * 8
                     ) or not _bzip2_stream_starts(view, self._next_stream, bit):
                         self.gap = offsets[bit]
                         return self.gap
@@ -941,14 +942,9 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
-        mode = (
-            config.use_rapidgzip
-            if config.use_indexed_bzip2 is None
-            else config.use_indexed_bzip2
-        )
-        return speedups.missing_rapidgzip(excluded, mode, config)
+        return speedups.missing_rapidgzip(excluded, config.use_rapidgzip, config)
 
     @override
     def prepare_config(self, source: CodecSource, config: StreamConfig) -> StreamConfig:
@@ -1005,7 +1001,7 @@ class Bzip2Codec(StreamCodec):
         if config.use_indexed_bzip2 is not AcceleratorMode.ON:
             return
         if self._use_accelerator(config):
-            _refuse_forward_only_accelerator(source, config.bzip2_setting, "bzip2")
+            _refuse_forward_only_accelerator(source, "use_rapidgzip", "bzip2")
             _require_rapidgzip_child("bzip2", config)
 
     def _use_accelerator(self, config: StreamConfig) -> bool:
@@ -1013,7 +1009,7 @@ class Bzip2Codec(StreamCodec):
         and rapidgzip is absent."""
         why = _bzip2_auto_without_child(config)
         if why is not None:
-            _warn_child_fallback(why, config.bzip2_setting, bzip2=True)
+            _warn_child_fallback(why, "use_rapidgzip", bzip2=True)
         if _bzip2_uses_accelerator(config):
             return True
         if config.use_indexed_bzip2 is AcceleratorMode.ON:
@@ -1029,7 +1025,7 @@ class Bzip2Codec(StreamCodec):
         """Open ``source`` through rapidgzip's bzip2 decoder in a child process, or
         ``None`` for an ``AUTO`` open whose child could not start
         (:func:`_open_rapidgzip`)."""
-        _refuse_forward_only_accelerator(source, config.bzip2_setting, "bzip2")
+        _refuse_forward_only_accelerator(source, "use_rapidgzip", "bzip2")
         # rapidgzip's bundled bzip2 decoder, not the separate indexed_bzip2 package
         # (ADR 0008). Bound the input: an AES pad after the end-of-stream marker is
         # trailing garbage, which rapidgzip would read as such.
@@ -1038,13 +1034,20 @@ class Bzip2Codec(StreamCodec):
         )
         # _refuse_forward_only_accelerator has refused a source that cannot seek.
         assert views is not None
-        child = _open_rapidgzip(accel_source, "bzip2", config)
-        if child is None:
-            return None
 
-        # Both fallbacks below decode with the accelerator off.
+        # Every fallback below decodes with the accelerator off.
         def open_stdlib(fallback: CodecSource) -> BinaryIO:
             return self.open_framed(fallback, params, config)
+
+        try:
+            child = _open_rapidgzip(accel_source, "bzip2", config)
+        except Exception as exc:
+            if not crashed_on_data(exc):
+                raise
+            # The child may have moved the source: a fresh view reads from its start.
+            return open_stdlib(views.for_stdlib())
+        if child is None:
+            return None
 
         # A data error hands the read to the standard library, which delivers what it
         # delivers with the accelerator off and raises its error; see
@@ -1073,10 +1076,6 @@ class Bzip2Codec(StreamCodec):
         # CPython and PyPy 8 say "Invalid data stream", PyPy 7.3 "invalid data stream".
         if isinstance(exc, OSError) and "invalid data stream" in str(exc).lower():
             return CorruptionError(f"bzip2 stream is corrupt: {exception_detail(exc)}")
-        if isinstance(exc, ValueError):
-            return TruncatedError(
-                f"{truncated_message('bzip2')}: {exception_detail(exc)}"
-            )
         return None
 
     @override

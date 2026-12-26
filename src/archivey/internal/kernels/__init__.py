@@ -27,8 +27,9 @@ import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Protocol, get_args
 
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels._select import (
     caused_by_panic,
     decoding_kernels,
@@ -36,28 +37,27 @@ from archivey.internal.kernels._select import (
     kernels,
     panic_of,
 )
+from archivey.internal.kernels.child import ChildBlockDecompress
 from archivey.internal.overrides import override
 from archivey.speedups import (
     BlockDecompress,
     Crc16,
+    Crc32c,
     LzhDecompressor,
     LzhFactory,
     LzwDecompressor,
     LzwFactory,
-    LzxDecompressor,
-    LzxFactory,
     SpeedupName,
-    ZipLegacyDecompressor,
-    ZipLegacyFactory,
 )
-from archivey.types import OptionalLibrary
+from archivey.types import CompressionAlgorithm, OptionalLibrary
 
 if TYPE_CHECKING:
+    from archivey.formats import Decompressor
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
-    "AppleLz",
     "Bcj2",
     "Bcj2Decompressor",
     "Bcj2Factory",
@@ -65,39 +65,29 @@ __all__ = [
     "BranchDecoder",
     "BranchFactory",
     "Crc16",
+    "Crc32c",
     "Filters",
     "KernelLease",
-    "Lzh",
     "LzhDecompressor",
     "LzhFactory",
-    "Lzo1x",
     "LzwDecompressor",
     "LzwFactory",
-    "Lzx",
-    "LzxDecompressor",
-    "LzxFactory",
+    "PpmdFactory",
     "Readable",
     "ZipCrypto",
     "ZipCryptoDecryptor",
     "ZipCryptoFactory",
-    "ZipLegacy",
-    "ZipLegacyDecompressor",
-    "ZipLegacyFactory",
-    "adc",
     "bcj2",
+    "brotli",
     "caused_by_panic",
     "crc16_arc",
+    "crc32c",
     "filters",
     "for_plugin",
     "is_panic",
-    "lzfse",
-    "lzh",
-    "lzo1x",
-    "lzvn",
     "lzw",
-    "lzx",
     "panic_of",
-    "zip_legacy",
+    "ppmd",
     "zipcrypto",
 ]
 
@@ -176,6 +166,20 @@ class BranchFactory(Protocol):
     def __call__(self, start_offset: int = 0) -> BranchDecoder: ...
 
 
+class PpmdFactory(Protocol):
+    """``variant`` 7 is 7z's PPMd7, which needs ``size``; 8 is ZIP's PPMd8."""
+
+    def __call__(
+        self,
+        variant: int,
+        order: int,
+        mem_size: int,
+        *,
+        restore_method: int = 0,
+        size: int | None = None,
+    ) -> Decompressor: ...
+
+
 class Bcj2Factory(Protocol):
     def __call__(
         self,
@@ -208,48 +212,6 @@ class Filters:
 
 
 @dataclass(frozen=True, slots=True)
-class Lzo1x:
-    """``archivey_speedups.lzo1x``."""
-
-    decompress: BlockDecompress
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class AppleLz:
-    """``archivey_speedups.adc``, ``archivey_speedups.lzfse`` or
-    ``archivey_speedups.lzvn``: a one-shot ``decompress`` with ``lzo1x.decompress``'s
-    shape."""
-
-    decompress: BlockDecompress
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class Lzh:
-    """``archivey_speedups.lzh``."""
-
-    Decompressor: LzhFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class ZipLegacy:
-    """``archivey_speedups.zip_legacy``."""
-
-    Decompressor: ZipLegacyFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
-class Lzx:
-    """``archivey_speedups.lzx``."""
-
-    Decompressor: LzxFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -267,11 +229,10 @@ def _bind(cls: Callable[..., Any], module: object) -> Any:
     return functools.partial(cls, module)
 
 
-def crc16_arc(excluded: frozenset[OptionalLibrary]) -> Crc16 | None:
+def crc16_arc(excluded: LibrariesOff) -> Crc16 | None:
     """``crc16_arc``: the package's when it is installed and ``excluded`` leaves it
-    on, else ``None``. Its Python twin lives with the LHA reader, which leaves core
-    (:func:`archivey.internal.backends.lha_reader.crc16_arc`), so core never loads
-    it: the reader calls its own when this is ``None``."""
+    on, else ``None``. Its Python twin lives with the LHA reader, in the package
+    ``archivey-legacy-formats``: the reader calls its own when this is ``None``."""
     module = kernels("crc16_arc", excluded)
     if module is None:
         return None
@@ -280,7 +241,18 @@ def crc16_arc(excluded: frozenset[OptionalLibrary]) -> Crc16 | None:
     return rust.crc16_arc(module)
 
 
-def zipcrypto(excluded: frozenset[OptionalLibrary]) -> ZipCrypto:
+def crc32c(excluded: LibrariesOff) -> Crc32c | None:
+    """``crc32c``: the package's when it is installed and ``excluded`` leaves it on,
+    else ``None``. Snappy's reader has the Python one, and leaves core with it."""
+    module = kernels("crc32c", excluded)
+    if module is None:
+        return None
+    from archivey.internal.kernels import rust
+
+    return rust.crc32c(module)
+
+
+def zipcrypto(excluded: LibrariesOff) -> ZipCrypto:
     """``zipcrypto``, in this process under every isolation setting."""
     module = kernels("zipcrypto", excluded)
     if module is None:
@@ -292,7 +264,7 @@ def zipcrypto(excluded: frozenset[OptionalLibrary]) -> ZipCrypto:
     return ZipCrypto(Decryptor=_bind(rust.ZipCryptoDecryptor, module), library=_CODECS)
 
 
-def filters(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Filters:
+def filters(excluded: LibrariesOff, *, isolated: bool) -> Filters:
     """``filters`` (ARM64 and RISC-V). The two filters are separate kernels, so each
     is the package's or the twin as its own revision allows."""
     from archivey.internal.kernels import rust
@@ -312,25 +284,10 @@ def filters(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Filters:
     )
 
 
-def lzo1x(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzo1x:
-    """``lzo1x``. Under ``isolated`` each block decodes in a decoder child. LZO's call
-    site takes only the package from here: compress-utils comes between it and the
-    Python decoder (design question 11), which the call site calls directly."""
-    module = decoding_kernels("lzo1x", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzo1x as twin
-
-        return Lzo1x(decompress=twin.decompress, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzo1x(decompress=rust.lzo1x_decompress(module), library=_CODECS)
-
-
-def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> LzwFactory | None:
+def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     """``lzw.Decompressor`` (Unix ``compress``), or ``None`` when the package's cannot
-    run. Its Python twin lives with the ``.Z`` codec, which leaves core
-    (:mod:`archivey.internal.streams.codecs.unix_compress_decoder`), so core never
-    loads it: the codec calls its own when this is ``None``."""
+    run. Its Python twin lives with the ``.Z`` codec, in the package
+    ``archivey-legacy-formats``: the codec calls its own when this is ``None``."""
     module = decoding_kernels("lzw", excluded, isolated=isolated)
     if module is None:
         return None
@@ -339,45 +296,26 @@ def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> LzwFactory |
     return _bind(rust.LzwDecompressor, module)
 
 
-def zip_legacy(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> ZipLegacy:
-    """``zip_legacy`` (ZIP's Shrink, Reduce, Implode and DCL Implode)."""
-    module = decoding_kernels("zip_legacy", excluded, isolated=isolated)
+def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
+    """``ppmd.Decompressor`` (7z's PPMd7 and ZIP's PPMd8), or ``None`` when the
+    package's cannot run. It has no Python twin: the codec decodes with pyppmd then
+    (``codecs/ppmd_codec.py``)."""
+    module = decoding_kernels("ppmd", excluded, isolated=isolated)
     if module is None:
-        from archivey.internal.kernels.python import zip_legacy as twin
-
-        return ZipLegacy(Decompressor=twin.Decompressor, library=None)
+        return None
     from archivey.internal.kernels import rust
 
-    return ZipLegacy(
-        Decompressor=_bind(rust.ZipLegacyDecompressor, module), library=_CODECS
-    )
+    return _bind(rust.PpmdDecompressor, module)
 
 
-def lzh(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzh:
-    """``lzh`` (every LHA and ARJ method archivey decodes)."""
-    module = decoding_kernels("lzh", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzh as twin
-
-        return Lzh(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzh(Decompressor=_bind(rust.LzhDecompressor, module), library=_CODECS)
+def brotli(excluded: LibrariesOff, *, isolated: bool) -> bool:
+    """Whether ``brotli.Decompressor`` can run. It has no Python twin: Brotli's codec, a
+    plugin's, asks for it with ``CodecCall.speedup`` and decodes with the ``brotli``
+    package otherwise."""
+    return decoding_kernels("brotli", excluded, isolated=isolated) is not None
 
 
-def lzx(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzx:
-    """``lzx`` (CAB's LZX)."""
-    module = decoding_kernels("lzx", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzx as twin
-
-        return Lzx(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzx(Decompressor=_bind(rust.LzxDecompressor, module), library=_CODECS)
-
-
-def bcj2(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Bcj2:
+def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
     """``bcj2`` (7-Zip's four-stream x86 filter). Under ``isolated`` the twin
     decodes, until the decoder child can carry BCJ2's four inputs."""
     module = None if isolated else kernels("bcj2", excluded)
@@ -388,48 +326,6 @@ def bcj2(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Bcj2:
     from archivey.internal.kernels import rust
 
     return Bcj2(Decompressor=_bind(rust.Bcj2Decompressor, module), library=_CODECS)
-
-
-def adc(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> AppleLz:
-    """``adc`` (Apple Data Compression, in old DMG runs). Under ``isolated`` each run
-    decodes in a decoder child."""
-    return _apple_lz("adc", excluded, isolated=isolated)
-
-
-def lzfse(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> AppleLz:
-    """``lzfse`` (Apple's LZFSE, in DMG runs). Under ``isolated`` each stream decodes
-    in a decoder child."""
-    return _apple_lz("lzfse", excluded, isolated=isolated)
-
-
-def lzvn(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> AppleLz:
-    """``lzvn`` (raw LZVN, in HFS+ compressed files). Under ``isolated`` each chunk
-    decodes in a decoder child."""
-    return _apple_lz("lzvn", excluded, isolated=isolated)
-
-
-AppleLzName = Literal["adc", "lzfse", "lzvn"]
-
-
-def _apple_lz(
-    kernel: AppleLzName,
-    excluded: frozenset[OptionalLibrary],
-    *,
-    isolated: bool,
-) -> AppleLz:
-    module = decoding_kernels(kernel, excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import (
-            adc as adc_twin,
-            lzfse as lzfse_twin,
-            lzvn as lzvn_twin,
-        )
-
-        twin = {"adc": adc_twin, "lzfse": lzfse_twin, "lzvn": lzvn_twin}[kernel]
-        return AppleLz(decompress=twin.decompress, library=None)
-    from archivey.internal.kernels import rust
-
-    return AppleLz(decompress=rust.apple_lz_decompress(module, kernel), library=_CODECS)
 
 
 # ── The plugin helper ─────────────────────────────────────────────────────────────────
@@ -504,33 +400,49 @@ class CallSpeedups:
     ``decompressor(call)``: the caller's excluded libraries and isolation (the
     setting, which ``native`` weighs against the handler's floor, and whether it is
     ``NATIVE_DECODERS``, which isolates every native decoder), the handler's native
-    object (``native``, or ``None``), the usage record core's decoders note what they
-    declare to, and the lease of what it hands out. archivey passes it to the call it
+    object (``native``, or ``None``), what core's decoders refuse and report to
+    (``excluded_methods``, the usage record they note what they declare to, the
+    ``collector``, and ``reported_checks``, the xz check IDs already reported for this
+    data), and the lease of what it hands out. archivey passes it to the call it
     builds as the init-only argument
     ``CodecCall._speedups``, which ``__post_init__`` keeps on the instance, so a
     ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
     __slots__ = (
+        "collector",
         "excluded",
+        "excluded_methods",
         "isolated",
         "isolation",
         "label",
         "lease",
         "native",
+        "reported_checks",
+        "stream",
         "usage",
     )
 
     def __init__(
         self,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         *,
         usage: ResourceUsageRecorder | None = None,
         isolation: str = "KNOWN_CRASHES",
         native: NativeTarget | None = None,
         label: str = "",
+        excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
+        collector: DiagnosticCollector | None = None,
+        reported_checks: set[int] | None = None,
+        stream: object | None = None,
     ) -> None:
         self.excluded = excluded
+        self.excluded_methods = excluded_methods
+        self.collector = collector
+        self.reported_checks = set() if reported_checks is None else reported_checks
+        # Stands for the stream whose units one decode's decompressors read, so their
+        # decoder children count them as one decoder (``DecoderChild``'s ``stream``).
+        self.stream = object() if stream is None else stream
         # The stream's name, what ``backends_used`` says a speed-up was used for.
         self.label = label
         self.usage = usage
@@ -550,24 +462,35 @@ class CallSpeedups:
             isolation=self.isolation,
             native=self.native,
             label=self.label,
+            excluded_methods=self.excluded_methods,
+            collector=self.collector,
+            reported_checks=self.reported_checks,
+            stream=self.stream,
         )
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
         # A copy asks with the same policy and owns what it hands out itself. It
-        # notes to no reader's usage record: the record is the stream's, not a value.
+        # notes to no reader's usage record or diagnostics: those are the stream's, not
+        # values.
         return (
             _call_speedups,
-            (self.excluded, self.isolation, self.native),
+            (self.excluded, self.isolation, self.native, self.excluded_methods),
         )
 
 
 def _call_speedups(
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     isolation: str = "KNOWN_CRASHES",
     native: NativeTarget | None = None,
+    excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
 ) -> CallSpeedups:
-    return CallSpeedups(excluded, isolation=isolation, native=native)
+    return CallSpeedups(
+        excluded,
+        isolation=isolation,
+        native=native,
+        excluded_methods=excluded_methods,
+    )
 
 
 def speedups_of(call: object) -> CallSpeedups:
@@ -583,27 +506,31 @@ def speedups_of(call: object) -> CallSpeedups:
 
 def for_plugin(
     name: SpeedupName,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     *,
     isolated: bool,
     lease: KernelLease,
+    codec: bool = False,
 ) -> object | None:
     """The kernel ``name`` for a plugin, or ``None`` when its Python decoder must run:
     archivey-speedups is missing, too old for it, or excluded, or no decoder child can
-    run it under ``isolated``. A usage error for a name that is not a
-    :data:`~archivey.speedups.SpeedupName`."""
+    run it under ``isolated``. A :class:`~archivey.exceptions.PluginError` for a name
+    that is not a :data:`~archivey.speedups.SpeedupName`, marked as the codec's own when
+    ``codec`` is true."""
     if name not in get_args(SpeedupName):
-        from archivey.exceptions import ArchiveyUsageError
+        from archivey.exceptions import PluginError
+        from archivey.internal.plugin_errors import codec_plugin_error
         from archivey.terminal import quoted
 
         names = ", ".join(quoted(n) for n in get_args(SpeedupName))
-        raise ArchiveyUsageError(
-            f"no speedup is named {quoted(str(name))}; the speedups are {names}"
-        )
+        message = f"no speedup is named {quoted(str(name))}; the speedups are {names}"
+        raise codec_plugin_error(message) if codec else PluginError(message)
     # Every branch asks for the package alone and never loads a Python twin: the
     # twin of a plugin's kernel leaves core with the plugin, so core may not have it.
     if name == "crc16_arc":
         return crc16_arc(excluded)
+    if name == "crc32c":
+        return crc32c(excluded)
     if name == "lzw":
         make = lzw(excluded, isolated=isolated)
         return None if make is None else lease.track(make)
@@ -612,11 +539,16 @@ def for_plugin(
         return None
     from archivey.internal.kernels import rust
 
-    if name == "lzo1x":
-        return rust.lzo1x_decompress(module)
-    if name in ("adc", "lzfse", "lzvn"):
-        return rust.apple_lz_decompress(module, name)
+    if name in ("lzo1x", "adc", "lzfse", "lzvn", "snappy"):
+        decompress = getattr(module, name).decompress
+        if isinstance(decompress, ChildBlockDecompress):
+            # One child for all the blocks of the call site, not one for each.
+            lease.add(decompress.hold())
+        if name == "lzo1x":
+            return rust.lzo1x_decompress(module)
+        return rust.block_decompress(module, name)
     stream = {
+        "brotli": rust.BrotliDecompressor,
         "lzh": rust.LzhDecompressor,
         "lzx": rust.LzxDecompressor,
         "zip_legacy": rust.ZipLegacyDecompressor,

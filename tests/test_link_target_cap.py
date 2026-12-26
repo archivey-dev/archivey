@@ -374,7 +374,7 @@ _MANY_TARGETS = [bytes([ord("e") + i]) * 4000 for i in range(10)]
 def test_resolved_targets_count_against_max_metadata_bytes(streaming: bool) -> None:
     """Registration saw these targets as ``None``; the limit has to see them anyway.
 
-    `archive-reading` §"Listing metadata-byte accounting" names ``link_target`` among
+    `dev-docs/topics/limits.md` names ``link_target`` among
     the weighed fields, and before this the listing below passed a 20 000-byte cap
     while holding 40 000 bytes of targets.
     """

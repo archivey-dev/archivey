@@ -159,16 +159,33 @@ class HeaderSearch:
     header that straddles a window's end is found once, in the window where it fits.
 
     ``unaligned``, for a step above 1, is the same search at every byte: what a walk
-    over a later segment of a damaged compressed stream runs where the step's phase
-    is not proven, since the bytes lost before the segment have no known size
-    (``internal.salvage_segments``). ``None`` means the format has no such search,
-    and such a segment is searched at the step from its first byte.
+    over a later segment of a damaged compressed stream runs where the step's phase is
+    not proven, since the bytes lost before the segment have no known size
+    (``internal.salvage_segments``), and what a look at a hinted offset runs over the
+    bytes before it. ``None`` means the format has no such search, and such a segment is
+    searched at the step from its first byte. A layer whose codec can hand out a wrong
+    count of bytes before its check fails runs it too
+    (``salvage_segments.counts_exactly``).
+
+    ``find_header_at``, when given, is called in place of ``find_header``, with the
+    offset of ``window[0]`` in the layer as a fourth argument: a search at every byte
+    that looks for some headers only at their step (TAR's v7 headers, which have no
+    magic).
+
+    ``next_header``, when given, takes a header the search accepts and returns how far
+    after its start the next header starts, by the sizes it states; ``None`` when they
+    do not read. Two headers in a row confirm where a segment of a damaged compressed
+    stream starts (``SalvageSegments.confirm_hint``). ``end_mark``: what may stand there
+    in place of the next header, at the archive's end.
     """
 
     find_header: Callable[[bytes, int, int], int | None]
     step: int
     max_header_size: int
     unaligned: HeaderSearch | None = None
+    find_header_at: Callable[[bytes, int, int, int], int | None] | None = None
+    next_header: Callable[[bytes], int | None] | None = None
+    end_mark: bytes | None = None
 
     def __post_init__(self) -> None:
         # A header at least as long as the step keeps every window's next position
@@ -803,6 +820,11 @@ def search_forward(
         at_end = lookahead.at_end
     buf_end = buf_base + len(buf)
 
+    def find(window: bytes, start: int, stop: int) -> int | None:
+        if search.find_header_at is not None:
+            return search.find_header_at(window, start, stop, buf_base)
+        return search.find_header(window, start, stop)
+
     def keep(result: SearchResult) -> SearchResult:
         if lookahead is not None:
             lookahead.base, lookahead.data, lookahead.at_end = buf_base, buf, at_end
@@ -859,7 +881,7 @@ def search_forward(
             stop = last - buf_base + 1
             limit = stop - 1 + search.max_header_size
             examined = buf if limit >= len(buf) else buf[:limit]
-            found = search.find_header(examined, first, stop)
+            found = find(examined, first, stop)
             while found is not None:
                 if found < first or (found - first) % step or found >= stop:
                     raise AssertionError(
@@ -871,7 +893,7 @@ def search_forward(
                 if accept is not None and not accept(header_at):
                     # Passed over inside the same range: look on from the next
                     # position in the bytes already read.
-                    found = search.find_header(examined, found + step, stop)
+                    found = find(examined, found + step, stop)
                     continue
                 after = header_at + step
                 count_examined(pos, min(after, buf_end) if at_end else after)
@@ -1026,6 +1048,7 @@ class WalkSalvage:
         report_found: Callable[[ArchiveMember, SalvageScanContext, str], None] | None,
         format_name: str,
         segments: SalvageSegments | None = None,
+        counts_exactly: bool = True,
     ) -> None:
         self.state = state
         self.layer = layer
@@ -1037,6 +1060,9 @@ class WalkSalvage:
         # The layer's stream segments, on a damaged compressed stream the walk reads
         # in one offset space (:meth:`search`).
         self._segments = segments
+        # False where damage to the layer's codec can shift the bytes after it
+        # (``salvage_segments.counts_exactly``): the searches run at every byte.
+        self._counts_exactly = counts_exactly
         # On a layer of unknown size, per segment (1 on a layer without segments):
         # how far the probes have read, and the segment's end once one reached it
         # (``read_at``).
@@ -1066,15 +1092,21 @@ class WalkSalvage:
         On a layer read over the segments of a damaged compressed stream
         (``internal.salvage_segments``), codec damage the search meets ends the
         segment: the search goes on in the next segment the codec's segment search
-        finds (design §5 of ``openspec/changes/salvage-stream-segments``). A segment
-        whose decoded start is not known counts its records from its first byte and
-        is searched at every byte (``HeaderSearch.unaligned``); a header found there
-        realigns the walk for the chain it starts, since the walk reads on from it.
-        One whose decoded start is known counts in the decoded stream's offsets and is
-        searched at the step from ``base``. There, when this search starts at a
-        header the walk expected and that header lies past the lost bytes, the walk
-        goes on at it, without a search, when it passes (:meth:`_go_on_at`)."""
+        finds (design §5 of
+        ``openspec/changes/archive/2026-12-23-salvage-stream-segments``). A segment
+        whose decoded start is not known counts its records from its first byte and is
+        searched at every byte (``HeaderSearch.unaligned``); a header found there
+        realigns the walk for the chain it starts, since the walk reads on from it. One
+        whose decoded start is known counts in the decoded stream's offsets and is
+        searched at the step from ``base``. There, when this search starts at a header
+        the walk expected and that header lies past the lost bytes, the walk goes on at
+        it, without a search, when it passes (:meth:`_go_on_at`).
+
+        On a layer whose codec may hand out a wrong count of bytes before its check
+        fails (``counts_exactly``), every search runs at every byte."""
         self._moves_back = False
+        if not self._counts_exactly and search.unaligned is not None:
+            search, base = search.unaligned, 0
         self._went_on_at = None
         if self.size is not None:
             start = min(start, self.size)
@@ -1102,6 +1134,7 @@ class WalkSalvage:
             if origin is None:
                 return SearchResult(None, segments.codec_limit)
             if expected is not None:
+                segments.confirm_hint(expected, origin, search, self.state)
                 at = self._go_on_at(segments, search, expected, origin)
                 if at is not None:
                     return SearchResult(at)
@@ -1239,7 +1272,9 @@ class WalkSalvage:
         if self._segment_of(position)[0] != key:
             position = origin
         start = max(position, self._held.get(key, origin))
-        if offset <= start:
+        segments = self._segments
+        read_ahead = segments is not None and segments.stream.remembers(offset)
+        if offset <= start or read_ahead:
             data = self._read_at_refused_as_nothing(offset, n)
         else:
             data = self._read_forward(key, start, offset, n)

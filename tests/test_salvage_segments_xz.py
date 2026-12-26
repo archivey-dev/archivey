@@ -15,16 +15,29 @@ import random
 import shutil
 import struct
 import subprocess
+import tarfile
 import zlib
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
 
-from archivey import DiagnosticCode
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    DiagnosticCode,
+    FormatPolicy,
+    open_archive,
+)
 from archivey.config import ProcessIsolation, SalvageLimits
 from archivey.diagnostics import RegionSkippedContext
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
-from archivey.internal.config import StreamConfig
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    UnsupportedFeatureError,
+)
+from archivey.internal.config import DecoderLimits, StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import (
@@ -41,6 +54,9 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.internal.streams.codecs.xz_decoder import _read_xz_index_backwards
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.types import CompressionAlgorithm
+from tests.salvage_util import SALVAGE
+from tests.test_format_policy_methods import _one_stream
 
 _MAGIC = b"\xfd7zXZ\x00"
 _CHECK_SIZE = {
@@ -354,13 +370,22 @@ def test_a_failed_check_names_its_own_block() -> None:
 
 def test_a_damaged_header_names_its_own_block_not_the_one_before() -> None:
     blob, starts = _xz()
-    start, _decoded = starts[4]
+    start, decoded = starts[4]
     damaged = _flipped(blob, start + 2)
     with open_codec_stream(Codec.XZ, io.BytesIO(damaged), config=_config()) as s:
         data, error = _read_to_error(s)
         assert isinstance(error, CorruptionError)
-        assert DATA.startswith(data)
+        assert data == DATA[:decoded]
         assert _engine(s).damaged_unit_bit() == 8 * start
+
+
+def test_each_segment_before_a_damaged_header_gives_its_blocks_whole() -> None:
+    """Neither the first segment nor a later one loses its last block's last byte to
+    the damaged header behind it."""
+    blob, starts = _xz()
+    damaged = _no_index(_flipped(blob, starts[2][0] + 2, starts[5][0] + 2))
+    segments = _salvage(damaged)
+    assert [data for _segment, data in segments] == _expect(starts, {2, 5})
 
 
 def test_an_intact_stream_names_no_damaged_unit() -> None:
@@ -1242,3 +1267,234 @@ def test_a_segment_with_an_empty_block_reads_again_after_a_seek_back() -> None:
         assert seg.read() == want
         seg.seek(0)
         assert seg.read() == want
+
+
+@pytest.mark.parametrize("index", [True, False])
+def test_a_trial_does_not_run_a_filter_the_policy_excludes(
+    index: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The block after a damaged one declares x86 BCJ, which the format policy
+    excludes: the search raises the policy's refusal, as a read of the block does, and
+    no liblzma decoder is given its header."""
+    x86 = [{"id": lzma.FILTER_X86}, {"id": lzma.FILTER_LZMA2}]
+    # The check is named: PyPy raises "Internal error" for a chain with the default one.
+    crc64 = lzma.CHECK_CRC64
+    parts = [
+        lzma.compress(DATA[:_BLOCK]),
+        lzma.compress(DATA[:_BLOCK], check=crc64, filters=x86),
+    ]
+    blob = _one_stream(parts[0], parts[0], parts[1])
+    index_size = (int.from_bytes(parts[0][-8:-4], "little") + 1) * 4
+    second = len(parts[0]) - 12 - index_size  # where the first block ends
+    damaged = _flipped(blob, second + 3000)
+    if not index:
+        damaged = _no_index(damaged)
+    header = parts[1][12 : 12 + (parts[1][12] + 1) * 4]
+    assert header in damaged
+
+    fed: list[bytes] = []
+    real = xz_decoder.new_capped_decompressor
+
+    class Recorder:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._inner = real(*args, **kwargs)
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            fed.append(data)
+            return self._inner.decompress(data, max_length)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(xz_decoder, "new_capped_decompressor", Recorder)
+    state, _collector = _state()
+    config = _config(excluded_methods=frozenset({CompressionAlgorithm.BCJ}))
+    with pytest.raises(UnsupportedFeatureError, match="BCJ"):
+        find_next_segment(
+            state,
+            XZ_SEGMENTS,
+            _reader(damaged),
+            after_bit=8 * second,
+            number=2,
+            config=config,
+        )
+    assert not any(header in data for data in fed)
+    segment = find_next_segment(
+        _state()[0], XZ_SEGMENTS, _reader(damaged), after_bit=8 * second, number=2
+    )
+    assert segment is not None
+    assert header in b"".join(fed)
+
+
+def test_a_filter_the_policy_excludes_is_no_damage_in_a_later_segment() -> None:
+    """The refusal is about the caller's policy, so the walk raises it instead of
+    going on after the block, as it does where no block before is damaged."""
+    noise = random.Random(4)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for index in range(10):
+            info = tarfile.TarInfo(f"f{index}")
+            info.size = 10_000
+            tar.addfile(info, io.BytesIO(noise.randbytes(info.size)))
+    raw = buf.getvalue()
+    lzma2: list[dict[str, Any]] = [{"id": lzma.FILTER_LZMA2}]
+    x86: list[dict[str, Any]] = [{"id": lzma.FILTER_X86}, *lzma2]
+    streams = [
+        # The check is named: PyPy's lzma raises "Internal error" for a filter chain with
+        # the default -1.
+        bytearray(
+            lzma.compress(raw[at : at + 20_000], check=lzma.CHECK_CRC64, filters=chain)
+        )
+        for at, chain in zip(
+            range(0, len(raw), 20_000), [lzma2, lzma2, lzma2, x86, *[lzma2] * 9]
+        )
+    ]
+    streams[1][500] ^= 0xFF
+    policy = FormatPolicy(exclude={CompressionAlgorithm.BCJ})
+    with (
+        open_archive(
+            io.BytesIO(b"".join(streams)),
+            format=ArchiveFormat.TAR_XZ,
+            config=replace(SALVAGE, formats=policy),
+        ) as archive,
+        pytest.raises(UnsupportedFeatureError, match="BCJ"),
+    ):
+        archive.members_report()
+
+
+# ---------------------------------------------------------------------------
+# The listing and the pass name the same block
+# ---------------------------------------------------------------------------
+
+
+def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]:
+    """Each member's name with its decoded length or its error's type, and where
+    each lost range starts. ``listing_first`` lists every member before any read;
+    otherwise each is read as a pass yields it."""
+    found: list[Any] = []
+    members: list[Any] = []
+
+    def read(name: str, take: Any) -> None:
+        try:
+            members.append((name, len(take())))
+        except ArchiveyError as exc:
+            members.append((name, type(exc).__name__))
+
+    with open_archive(
+        io.BytesIO(blob),
+        format="xz",
+        config=ArchiveyConfig(salvage=SalvageLimits()),
+        on_diagnostic=found.append,
+    ) as archive:
+        if listing_first:
+            for member in archive.members_report().members:
+                read(member.name, lambda member=member: archive.read(member))
+        else:
+            pass_ = archive.stream_members()
+            while True:
+                try:
+                    member, stream = next(pass_)
+                except (StopIteration, ArchiveyError):
+                    # The pass ends in the first lost range's error.
+                    break
+                assert stream is not None
+                read(member.name, stream.read)
+    lost = [
+        d.context.offset
+        for d in found
+        if d.code is DiagnosticCode.ARCHIVE_REGION_SKIPPED
+    ]
+    return members, lost
+
+
+@pytest.mark.parametrize("change", ["deleted", "inserted", "flipped"])
+@pytest.mark.parametrize(
+    ("size", "blocks"),
+    [
+        (8000, [2]),
+        (8000, [1, 3]),
+        (8000, [2, 7]),
+        (8000, [0, 4]),
+        (1000, [3]),
+        (1000, [40]),
+        (1000, [3, 30, 60]),
+        (2000, [3, 20]),
+    ],
+)
+def test_the_listing_names_the_same_lost_blocks_as_a_pass(
+    change: str, size: int, blocks: list[int]
+) -> None:
+    """salvage-segments.md Guarantees: each lost range is one
+    ``ARCHIVE_REGION_SKIPPED`` that tells where; DR-5: the same whatever reads first.
+
+    The listing decodes in large calls, and liblzma hands out nothing of a call that
+    raises, so the intact blocks before the damaged one in that call's input are in
+    no output. The damaged block is still the one named. These rows pin the first
+    engine (``_XzState``); the two that resume have their own test below, because
+    here the second decode names their block again, a block at a time.
+
+    The rows of 1000 and 2000 bytes put many blocks of under 1 KiB in one call. The
+    walk that names the block must not give up on them as a walk kept for block
+    checks does (``_walk_failed_call``): nothing after the damage was recovered
+    when it did."""
+    blob, starts = _stream(_text(80_000, 5), block=size)
+    damaged = bytearray(blob)
+    for block in reversed(blocks):
+        at = starts[block][0] + 40
+        if change == "deleted":
+            del damaged[at : at + 7]
+        elif change == "inserted":
+            damaged[at:at] = b"\x5a" * 7
+        else:
+            damaged[at] ^= 0x10
+
+    shift = {"deleted": -7, "inserted": 7, "flipped": 0}[change]
+    want = [starts[block][0] + shift * i for i, block in enumerate(blocks)]
+    listed = _outcome(bytes(damaged), listing_first=True)
+    passed = _outcome(bytes(damaged), listing_first=False)
+    assert passed[1] == want
+    assert listed == passed
+
+
+@pytest.mark.parametrize("block", [8000, 1000])
+@pytest.mark.parametrize("engine", ["index", "salvage"])
+def test_a_resume_that_fails_inside_one_call_names_every_block_of_the_call(
+    engine: str, block: int
+) -> None:
+    """salvage-segments.md Guarantees: each lost range tells where.
+
+    Both engines that resume inside a stream, the one from the index
+    (``_XzBlockResume``) and the one from a block salvage found
+    (``_XzSegmentResume``), are given the rest of the stream in one call. liblzma
+    raises at the damaged block and the call's output is dropped, so the blocks
+    before it in the call are in no output. Each is named as one that may have
+    passed (``FailedUnit.pending``), up to the damaged one, and ``XzDecoder._settle``
+    then finds the first that fails. With 1000-byte blocks the call holds more tiny
+    chunks than a walk kept for block checks follows; the walk still names them."""
+    blob, starts = _stream(_text(80_000, 5), block=block)
+    first, damaged = 1, len(starts) * 3 // 4
+    broken = _flipped(blob, starts[damaged][0] + 40)
+    source = io.BytesIO(broken)
+    resume: Any
+    if engine == "index":
+        bounds = _read_xz_index_backwards(io.BytesIO(blob), len(blob))
+        resume = xz_decoder._XzBlockResume(
+            bounds[first], source, DecoderLimits(), lambda _check: None
+        )
+    else:
+        resume = xz_decoder._XzSegmentResume(
+            starts[first][0],
+            xz_decoder.XzBlockStart(lzma.CHECK_CRC64, xz_decoder.IndexWalks(len(blob))),
+            source,
+            DecoderLimits(),
+            lambda _check: None,
+        )
+    with pytest.raises(CorruptionError):
+        resume.feed(source.read())
+    failed = resume.failed
+    assert failed is not None
+    assert (failed.offset, failed.decoded) == (starts[first][0], 0)
+    # The walk goes on past the damaged block when the damage leaves it walkable;
+    # the settle step stops at the first block that fails.
+    wanted = [start for start, _ in starts[first : damaged + 1]]
+    assert [start for start, *_ in failed.pending][: len(wanted)] == wanted

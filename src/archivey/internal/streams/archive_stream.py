@@ -1,7 +1,7 @@
 """``ArchiveStreamImpl``, archivey's ``ArchiveStream``: wraps a member/codec stream and
 translates raw exceptions.
 
-This is the carrier for the exception-translation contract (see ``error-handling`` and
+This is the carrier for the exception-translation contract (see ``topics/errors.md`` and
 CONTRIBUTING). Any exception raised while opening or reading the wrapped stream is routed
 through a per-library *translator* (raw third-party exception → ``ArchiveyError`` subclass
 or ``None`` to let it propagate), then *stamped* with format/archive/member context.
@@ -49,7 +49,10 @@ from archivey.internal.reader_state import (
     LifecycleState,
     closed_stream_error,
 )
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     retire_decoder_children,
@@ -177,6 +180,19 @@ def closed_source_error(member_name: str | None = None) -> ArchiveyUsageError:
     return ArchiveyUsageError(
         f"Cannot read member {quoted(member_name)}: the archive source has been closed."
     )
+
+
+def raise_if_closed_source(stream: object) -> None:
+    """Refuse a caller's file object that is already closed, before anything probes it.
+
+    Called where a caller's stream comes in (``ArchiveSource.for_stream``, each
+    stream of a volume list, ``detect_format``), so that every way in gives
+    :func:`closed_source_error`. ``closed`` decides, not the error of a probe: a probe
+    of a closed ``io`` stream raises a bare ``ValueError``, and a closed
+    ``gzip.GzipFile`` an ``AttributeError``.
+    """
+    if getattr(stream, "closed", False) is True:
+        raise closed_source_error()
 
 
 def as_closed_source_error(
@@ -658,12 +674,13 @@ class ArchiveStreamImpl(ArchiveStream):
         (a size it already knows, or a scan that reads only the index/trailer) is
         consulted. A BGZF stream reports ``None`` until a seek or a read finds its size:
         its index scan reads the whole file. That scan reads payload, so the
-        ``safe-extraction`` rule for a static ratio denominator requires ``None`` here;
-        the live compressed-byte counter (``compressed_bytes_consumed``) or
-        ``max_extracted_bytes`` then guards extraction instead. Lets a nested
-        ``open_archive(reader.open("inner.zip"))`` learn its source size — e.g. for the
-        extraction bomb tracker — without an expensive end-seek. A lazy, still-unopened
-        stream reports ``None`` rather than opening itself just to answer.
+        rule for a static ratio denominator (``dev-docs/topics/extraction.md`` §6)
+        requires ``None`` here; the live compressed-byte counter
+        (``compressed_bytes_consumed``) or ``max_extracted_bytes`` then guards
+        extraction instead. Lets a nested ``open_archive(reader.open("inner.zip"))``
+        learn its source size — e.g. for the extraction bomb tracker — without an
+        expensive end-seek. A lazy, still-unopened stream reports ``None`` rather than
+        opening itself just to answer.
         """
         if self._size is not None:
             return self._size
@@ -772,7 +789,7 @@ class ArchiveStreamImpl(ArchiveStream):
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
-            # publish, as ``reader-concurrency`` asks).
+            # publish, as ``topics/concurrency.md`` asks).
             try:
                 opened.close()
             except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
@@ -908,7 +925,7 @@ class ArchiveStreamImpl(ArchiveStream):
         """Read at ``PartialDataRecovery.ALL``: a read whose checksum or size check
         fails returns its bytes, and the next read raises the check's error. Set by the
         reader for a caller's config at that level, and by extraction under
-        ``OnError.KEEP_PARTIAL``; a lazy handle passes it to the verifier its open
+        ``OnProblem.KEEP_PARTIAL``; a lazy handle passes it to the verifier its open
         brings."""
         self._returns_failed_chunks = True
         verifier = self._verifier
@@ -1602,6 +1619,25 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted(
             "nearest_resume_offset()", ask_resume_offset, self._inner, target
         )
+
+    def decode_to(self, target: int) -> int:
+        """``binaryio.decode_to`` with its own seek back to the end unreported.
+
+        A layer above asks for the end or for a stretch to be decoded. When the data
+        ends inside the move, the seek back is this method's, not a rewind of the
+        caller's.
+        """
+        return self._counted("decode_to()", self._in_scope, self._decode_to, target)
+
+    def _decode_to(self, target: int) -> int:
+        self._seek(target, io.SEEK_SET)
+        if self._read(1):
+            return target + 1
+        quiet, self._rewind_quiet = self._rewind_quiet, True
+        try:
+            return self._seek(0, io.SEEK_END)
+        finally:
+            self._rewind_quiet = quiet
 
     def _maybe_warn_rewind(self, before: int, after: int) -> None:
         """Report a backward seek that discards an expensive amount of decoded progress.
@@ -2450,6 +2486,8 @@ def _translation(
         # the same error raised while a member opens, with the same message.
         logger.debug("Translated exception: %r -> %r", e, translated_closed)
         return translated_closed
+    if from_source_read(e):
+        return None
     translated = translate(e)
     if translated is not None:
         stamp(translated)

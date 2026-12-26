@@ -2,7 +2,7 @@
 
 Registering one synthetic StreamCodec subclass must make a new standalone codec detectable,
 readable as a one-member archive, and availability-reported — without touching the detector,
-the single-file reader, or the registry's availability logic (see ``compressed-streams``).
+the single-file reader, or the registry's availability logic.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from archivey.types import (
     FormatSupport,
     MagicSignature,
     MissingComponent,
-    PluginStream,
+    StreamFormat,
 )
 
 # The synthetic codec stores its payload verbatim behind a unique 6-byte magic, so detection
@@ -33,12 +33,8 @@ from archivey.types import (
 _MAGIC = b"SYNTH\x00"
 
 
-class _SyntheticStream(PluginStream):
-    SYNTHETIC = "syn"
-
-
 # A bare ArchiveFormat (not one of the named singletons) for the synthetic standalone format.
-_FORMAT = ArchiveFormat(ContainerFormat.RAW_STREAM, _SyntheticStream.SYNTHETIC)
+_FORMAT = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("syn"))
 
 
 @contextmanager
@@ -50,8 +46,8 @@ def _install_synthetic(
     """Add one synthetic StreamCodec subclass to the codec list, then restore on exit."""
 
     class SyntheticCodec(codecs.StreamCodec):
-        codec = _SyntheticStream.SYNTHETIC
-        stream_format = _SyntheticStream.SYNTHETIC
+        codec = StreamFormat("syn")
+        stream_format = StreamFormat("syn")
         # single_file_format (== _FORMAT) and extensions (".syn") are derived from
         # stream_format by the base class — no need to declare them.
         magic = (MagicSignature(0, _MAGIC, _FORMAT),)

@@ -64,12 +64,11 @@ import logging
 import sys
 import threading
 import uuid
-import warnings
 import weakref
 from abc import ABC, abstractmethod
+from bisect import bisect_left, bisect_right
 from collections.abc import (
     Callable,
-    Collection,
     Generator,
     Hashable,
     Iterable,
@@ -91,25 +90,27 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
-    assert_never,
+    TypeAlias,
+    TypeVar,
     cast,
+    overload,
 )
 from weakref import WeakMethod, ref
 
 from archivey.internal.caller_stop import (
     CallerStop,
+    ProviderStop,
     as_raised_to_caller,
     combined,
     raise_collected,
 )
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
 if TYPE_CHECKING:
     from archivey.config import PasswordInput
     from archivey.diagnostics import OnDiagnostic
-    from archivey.internal.bomb_tracker import ReadRatioTally
+    from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
     from archivey.internal.registry import ContentProbe
@@ -129,6 +130,7 @@ from archivey.detection import FormatInfo
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticSummary,
+    DigestContext,
     DirectoryDataContext,
     EmptyArchiveContext,
     EncryptedVerificationContext,
@@ -181,7 +183,7 @@ from archivey.internal.diagnostics_collector import (
     joined_summaries,
     leave_scope,
 )
-from archivey.internal.enum_args import coerce_enum, coerce_enum_collection
+from archivey.internal.enum_args import coerce_enum
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import (
     FormatProvenance,
@@ -250,14 +252,23 @@ from archivey.internal.streams.archive_stream import (
     as_closed_source_error,
     compose_translators,
 )
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.counting import (
     CountingReader,
     OutputCountingStream,
     SeekCountingStream,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import (
+    KeptError,
+    copy_to_raise,
+    drop_frames,
+    without_frames,
+)
+from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     OverReadError,
@@ -267,8 +278,11 @@ from archivey.internal.streams.streamtools import (
     source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
+from archivey.internal.streams.streamtools.slice import SharedView
 from archivey.internal.streams.verification import (
     SpanningCheckError,
+    ask_verification_proofs,
+    drop_spanning_ceiling,
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
@@ -284,8 +298,6 @@ from archivey.types import (
     EXTRA_IS_FILE_COPY,
     EXTRA_IS_JUNCTION,
     EXTRA_SPECIAL_FILE_TYPE,
-    AbortOn,
-    AbortOnStr,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -303,16 +315,11 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
-    OnBlocked,
-    OnBlockedStr,
-    OnError,
-    OnErrorStr,
     OnProblem,
     OnProblemStr,
     OptionalLibrary,
     OverwritePolicy,
     OverwritePolicyStr,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
     Verification,
@@ -434,85 +441,6 @@ def _settle_listing(members: list[ArchiveMember]) -> None:
         member._listing_pending = False
 
 
-def _problem_handling(
-    on_problem: object,
-    on_error: object,
-    on_blocked: object,
-    abort_on: object,
-) -> tuple[OnError, OnBlocked, frozenset[AbortOn], bool]:
-    """The coordinator's three switches for ``extract_all()``'s problem arguments.
-
-    Returns ``on_error``, ``on_blocked``, ``abort_on`` and whether the call raises its
-    first problem at the end (``OnProblem.FINISH``). The three old keywords are the
-    deprecated spellings (0.6.0): they keep their 0.5 behaviour, with the old
-    defaults for the ones left out, and warn at the caller's line; the one change is
-    that an exception raised by ``on_progress`` or ``on_source_read`` stops the run
-    under every value (``_handling``). 0.7.0 removes them,
-    and the two ``abort_on`` events that have no ``on_problem`` value with them.
-    """
-    old = [
-        name
-        for name, value in (
-            ("on_error", on_error),
-            ("on_blocked", on_blocked),
-            ("abort_on", abort_on),
-        )
-        if value is not None
-    ]
-    if old:
-        if on_problem is not None:
-            raise _UsageValueError(
-                f"extract_all(): pass on_problem= alone; {old[0]}= is its deprecated "
-                "spelling and cannot be combined with it"
-            )
-        warnings.warn(
-            f"extract_all({old[0]}=…) is deprecated; use on_problem= ('stop', "
-            "'finish', 'continue' or 'keep_partial'). archivey 0.7.0 removes "
-            "on_error=, on_blocked= and abort_on=.",
-            DeprecationWarning,
-            # The caller's extract_all() line, past archivey's own frames.
-            stacklevel=caller_stacklevel(),
-        )
-        return (
-            coerce_enum(
-                OnError.STOP if on_error is None else on_error,
-                OnError,
-                call="extract_all()",
-                param="on_error=",
-            ),
-            coerce_enum(
-                OnBlocked.RAISE if on_blocked is None else on_blocked,
-                OnBlocked,
-                call="extract_all()",
-                param="on_blocked=",
-            ),
-            frozenset(
-                coerce_enum_collection(
-                    () if abort_on is None else abort_on,
-                    AbortOn,
-                    call="extract_all()",
-                    param="abort_on=",
-                )
-            ),
-            False,
-        )
-    mode = coerce_enum(
-        OnProblem.FINISH if on_problem is None else on_problem,
-        OnProblem,
-        call="extract_all()",
-        param="on_problem=",
-    )
-    if mode is OnProblem.STOP:
-        return OnError.STOP, OnBlocked.RAISE, frozenset({AbortOn.BLOCKED_MEMBER}), False
-    if mode is OnProblem.FINISH:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), True
-    if mode is OnProblem.CONTINUE:
-        return OnError.CONTINUE, OnBlocked.SKIP, frozenset(), False
-    if mode is OnProblem.KEEP_PARTIAL:
-        return OnError.KEEP_PARTIAL, OnBlocked.SKIP, frozenset(), False
-    assert_never(mode)
-
-
 def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> None:
     """Raise once an ``OnProblem.FINISH`` extraction ended with a problem.
 
@@ -534,7 +462,7 @@ def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> 
 
 
 def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> None:
-    """Raise once an extraction ended with refused members (``OnBlocked.RAISE``).
+    """Raise once an extraction ended with refused members.
 
     The error names the first refused member and carries the whole report, so a
     caller that catches it loses nothing a returned report would have told it. The
@@ -564,14 +492,93 @@ def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> Non
 class SolidRun(NamedTuple):
     """Where an ``open()`` starts decoding: :meth:`BaseArchiveReader._solid_run`.
 
-    ``key`` names the run (a 7z folder, a solid RAR archive), and every open of a member
-    in it decodes from the run's start: ``offset`` is the member's first byte in the
-    run's decoded output, ``size`` its length.
+    ``key`` names the run (a 7z folder, a solid RAR archive). ``offset`` is the member's
+    first byte in the run's decoded output, ``size`` its length. ``start`` is where this
+    open's decode begins: 0, the run's start, unless the backend goes on from where an
+    earlier open left its decoder, or starts at a restart point. ``reports_stop``: the
+    backend calls :meth:`BaseArchiveReader._solid_open_stopped` when the open's stream
+    closes, with how far it decoded.
     """
 
     key: Hashable
     offset: int
     size: int
+    start: int = 0
+    reports_stop: bool = False
+
+
+class _Ranges:
+    """A set of offsets, as sorted and disjoint ranges."""
+
+    __slots__ = ("_starts", "_stops")
+
+    def __init__(self) -> None:
+        self._starts: list[int] = []
+        self._stops: list[int] = []
+
+    def add(self, start: int, stop: int) -> None:
+        if start >= stop:
+            return
+        # The ranges that touch the new one, which joins them.
+        first = bisect_left(self._stops, start)
+        last = bisect_right(self._starts, stop)
+        if first < last:
+            start = min(start, self._starts[first])
+            stop = max(stop, self._stops[last - 1])
+        self._starts[first:last] = [start]
+        self._stops[first:last] = [stop]
+
+    def _inside(self, start: int, stop: int) -> Iterator[tuple[int, int]]:
+        """The ranges cut to ``start`` to ``stop``, in order."""
+        for i in range(bisect_right(self._stops, start), len(self._starts)):
+            if self._starts[i] >= stop:
+                return
+            yield max(start, self._starts[i]), min(stop, self._stops[i])
+
+    def count(
+        self, start: int, stop: int, others: Iterable[tuple[int, int]] = ()
+    ) -> int:
+        """How many offsets in ``start`` to ``stop`` are in the set or in ``others``."""
+        ranges = list(self._inside(start, stop))
+        ranges += [(max(start, low), min(stop, high)) for low, high in others]
+        total, at = 0, start
+        for low, high in sorted(ranges):
+            total += max(0, high - max(low, at))
+            at = max(at, high)
+        return total
+
+
+class _SolidDecoded:
+    """What opens have decoded of one solid run, and of that what they decoded only to
+    skip. An open can start past bytes no open has decoded (a restart point in a 7z
+    folder), so both are ranges."""
+
+    __slots__ = ("decoded", "skipped")
+
+    def __init__(self) -> None:
+        self.decoded = _Ranges()
+        self.skipped = _Ranges()
+
+    def add(self, run: SolidRun) -> None:
+        """Record an open that has decoded ``run``."""
+        self.decoded.add(run.start, run.offset + run.size)
+        self.skipped.add(run.start, run.offset)
+
+    def bytes_again(
+        self,
+        run: SolidRun,
+        others: Iterable[SolidRun] = (),
+        claims: Iterable[tuple[int, int]] = (),
+    ) -> int:
+        """How many of the bytes ``run`` would decode were decoded before, counting
+        ``others`` and the ranges ``claims`` as decoded too. The member's own count only
+        where they were skipped: a read of the same member again pays for them in an
+        archive that is not solid too."""
+        others = tuple(others)
+        decoded = [(other.start, other.offset + other.size) for other in others]
+        prefix = self.decoded.count(run.start, run.offset, [*decoded, *claims])
+        skipped = [(other.start, other.offset) for other in others]
+        return prefix + self.skipped.count(run.offset, run.offset + run.size, skipped)
 
 
 @dataclass(frozen=True)
@@ -584,6 +591,36 @@ class _Materialized:
     """
 
     report: MemberListReport
+
+
+_T = TypeVar("_T")
+
+# The key of the mark on a reader's listing error and its copies, in the exception's
+# ``__dict__``, which a copy keeps: the archive id of the reader whose listing it ended
+# (``BaseArchiveReader._is_listing_error``).
+_LISTING_ERROR_OF = "_archivey_listing_error_of"
+
+# Stream formats that carry, or can carry, a checksum over the whole decoded stream
+# or its last block, which is checked only when the stream's end is read. A read that
+# stops before that end leaves the checksum unchecked, and says so: TAR's trailing scan
+# at its bound, and a by-name lookup in a listing that ended on damage
+# (``BaseArchiveReader._found_in_damaged_listing``).
+STREAMS_WITH_CHECKSUM = frozenset(
+    (
+        StreamFormat.GZIP,
+        StreamFormat.BZIP2,
+        StreamFormat.XZ,
+        StreamFormat.ZSTD,
+        StreamFormat("lz4"),
+        StreamFormat.LZIP,
+        StreamFormat.ZLIB,
+    )
+)
+
+# The ``_record_once`` key of the report a by-name lookup makes in a damaged listing
+# (``BaseArchiveReader._judge_found_by_name``): this, less the position of the stream it
+# reports. Member ids start at 0.
+_FOUND_IN_DAMAGE_KEY = -1
 
 
 def _data_owner(member: ArchiveMember) -> ArchiveMember:
@@ -709,6 +746,10 @@ def open_at_script_payload(
         left -= len(chunk)
 
 
+RefinementCheck: TypeAlias = Callable[[Callable[[int], bytes], str | None], bool]
+"""``check(peek, name)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`."""
+
+
 class ReadBackend(ABC):
     """Stateless factory for creating ArchiveReader instances.
 
@@ -767,10 +808,10 @@ class ReadBackend(ABC):
     # are inert data and do not have this problem.
     SFX_HIT_VALIDATOR: ClassVar[HitValidator | None] = None
     # Whether this backend's parser finds a payload behind a stub with its own capped
-    # forward scan (``sfx.scan_for_magic``), as the RAR, 7z, LHA and ARJ parsers do. The
-    # detector applies the same rejection cap to these formats only, so detection
-    # gives up exactly where forced ``format=`` does. A format whose reader locates
-    # its directory another way (ZIP reads the end of central directory from the
+    # forward scan (``sfx.scan_for_magic``), as the RAR, 7z, LHA, ARJ and CAB parsers
+    # do. The detector applies the same rejection cap to these formats only, so
+    # detection gives up exactly where forced ``format=`` does. A format whose reader
+    # locates its directory another way (ZIP reads the end of central directory from the
     # tail) has no scan to agree with and is never capped.
     SFX_PARSER_SCANS: ClassVar[bool] = False
     # Formats this backend reads that have no exact magic and are recognized by a content
@@ -792,10 +833,10 @@ class ReadBackend(ABC):
     # ``peek(end)`` returns the source's first ``end`` bytes, within detection's read
     # ceiling; on a forward-only one it may return only what detection already holds
     # (the near window), so detection never waits on a pipe for it. The check keeps
-    # its own read small and bounded, as it runs on every hit of that magic.
-    MAGIC_REFINEMENTS: tuple[
-        tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]], ...
-    ] = ()
+    # its own read small and bounded, as it runs on every hit of that magic. ``None`` in
+    # its place is a check whose package is missing: detection then goes by the name's
+    # extension alone, as it does under a policy that bars the package.
+    MAGIC_REFINEMENTS: tuple[tuple[ArchiveFormat, RefinementCheck | None], ...] = ()
     # False when the backend exists so detection can name the format, and open
     # refuses it. Availability is NONE with nothing to install.
     READ_IMPLEMENTED: bool = True
@@ -824,9 +865,7 @@ class ReadBackend(ABC):
     SUPPORTS_SALVAGE: bool = False
     # Whether this backend applies the caller's fallback encoding when decoding member
     # names. False for backends that decode names some other way — 7z stores UTF-16LE,
-    # the directory and single-file names come from the filesystem — so open_archive()
-    # can record ENCODING_ARGUMENT_UNUSED for the deprecated `encoding=` rather than
-    # let the argument be dropped with no signal.
+    # the directory and single-file names come from the filesystem.
     USES_ENCODING: bool = False
     # The optional package this backend needs, an ``OptionalLibrary``; the registry
     # derives availability centrally from whether it imports. ``None`` for core
@@ -839,6 +878,15 @@ class ReadBackend(ABC):
     # Human-readable install hint surfaced when the dependency is absent
     # (e.g. "pip install archivey[recommended]").
     INSTALL_HINT: str | None = None
+    # The distribution that has the reader, when this class only stands in for it: the
+    # format is recognised and not read (``format_table.HINTED_FORMATS``).
+    READS_FOR: str | None = None
+    # Whether ``CONTENT_PROBES`` is archivey's own check of a format that a package
+    # reads (``hint_checks``). It then runs on every install and under every provider
+    # policy.
+    CORE_PROBES: ClassVar[bool] = False
+    # The installed package whose manifest the backend comes from, or None.
+    PROVIDER: ClassVar[str | None] = None
 
     @classmethod
     def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:
@@ -971,10 +1019,6 @@ class ProviderAwareRLock:
         if not self._depth:
             self._owner = None
         self._lock.release()
-
-    def is_owned(self) -> bool:
-        """Whether the calling thread holds the lock."""
-        return self._owner == threading.get_ident()
 
 
 def _member_decodes(member: ArchiveMember) -> bool:
@@ -1282,11 +1326,19 @@ class BaseArchiveReader(ArchiveReader):
         # its links read, and what a pass pins at admission, by reference, so the
         # admission copies nothing under the state lock.
         self._index_report: MemberListReport | None = None
-        # The terminal damage the walk ended on. Its object identity is a contract:
-        # extraction tells listing damage (write the prefix, then raise) from a member
-        # fault by ``exc is _walk_error``, so a pass that ends on the damage re-raises
-        # this object and never wraps it.
+        # The terminal damage the walk ended on, without the frames it was raised
+        # through: the reader keeps it for life, and those frames hold the caller's,
+        # with any member stream the caller dropped. What a call raises or returns is
+        # a copy (``_listing_error``), and extraction tells listing damage (write the
+        # prefix, then raise) from a member fault by the copy's mark
+        # (``_is_listing_error``), so a pass that ends on the damage never wraps it.
         self._walk_error: CorruptionError | None = None
+        # The report the caller was last given (with the report the reader keeps), for
+        # as long as the caller holds it.
+        self._given_report: tuple[MemberListReport, ref[MemberListReport]] | None = None
+        # Makes the check and the store of ``_given_report`` one step. Held for nothing
+        # else, so a call never waits for a walk in another thread here.
+        self._given_report_lock = threading.RLock()
         # Poisons a streaming walk that failed any other way, since its prefix was
         # already handed out and cannot be walked again.
         self._walk_failure: BaseException | None = None
@@ -1338,6 +1390,33 @@ class BaseArchiveReader(ArchiveReader):
         # the index's order, with why: the walk's error is the first of them, and
         # extraction gives each its result.
         self._failed_at_end: list[tuple[ArchiveMember, CorruptionError]] = []
+        # What the listing work after the walk had emitted when a call raised out of it:
+        # by member id for a data-stored link target, under ``None`` for an empty
+        # listing, under ``_FOUND_IN_DAMAGE_KEY`` for a by-name lookup in a damaged
+        # listing; or the exception of the caller's callback that ended it
+        # (``_record_once``).
+        self._refused_emits: dict[int | None, EmitLog | KeptError] = {}
+        # The id of the last member a walk listed before it ended on damage, whose
+        # recorded size nothing vouches for (``_end_walk``); ``None`` otherwise.
+        self._size_unvouched: int | None = None
+        # The positions in ``_stream_checks_unreached`` whose report has gone through
+        # (``_judge_found_by_name``).
+        self._found_in_damage_reported: set[int] = set()
+        # The compressed streams the members sit in that a walk which ended on damage
+        # had not read to their end (``_end_walk``), so their checks never ran, each
+        # with its codec stream.
+        self._stream_checks_unreached: tuple[
+            tuple[StreamFormat, BinaryIO | None], ...
+        ] = ()
+        # By member id, the positions in ``_stream_checks_unreached`` of the streams a
+        # lookup of that member reads through, its chain of links included
+        # (``_chain_unreached_streams``).
+        self._found_in_damage_streams: dict[int, frozenset[int]] = {}
+        # The same for a chain that stops at a link with no target: the streams so
+        # far, and that link. Read only while the link still has no target.
+        self._found_in_damage_waiting: dict[
+            int, tuple[frozenset[int], ArchiveMember]
+        ] = {}
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -1367,6 +1446,9 @@ class BaseArchiveReader(ArchiveReader):
             else None
         )
         self._stage_draws = StageDraws.of(self._nest, self._listing_decode)
+        # The ratio guard on the archive's own decode, the last one of a salvage
+        # walk's (:meth:`_codec_stage`). Weak: the stream over it owns it.
+        self._codec_guard: weakref.ref[DecodeRatioGuard] | None = None
         # How close this reader came to each reader-lifetime limit (private; read by
         # the scan script and ``archivey extract --dry-run``).
         self._usage = ResourceUsageRecorder()
@@ -1393,17 +1475,26 @@ class BaseArchiveReader(ArchiveReader):
         # later ``verify_all()`` must still return the members they cover. A check
         # that passes later takes its entry out (``_spanning_check_ran``).
         self._spanning_unreachable: dict[object, SpanningCheckError] = {}
+        # Where the outer codec stood when a walk ended without raising and without its
+        # checksum having covered the walk (``_raise_members_the_codec_checked``), so
+        # that ``verify_all()`` decodes once more to there (``_run_outer_codec_check``);
+        # ``None`` otherwise.
+        self._codec_unchecked_to: int | None = None
 
         # --- Solid runs (``_solid_run``) -----------------------------------------
         # How far open() has decoded each solid run. The first open that decodes again
         # bytes an earlier one decoded records SOLID_OPEN_REDECOMPRESSES (an INFO log
         # line); later ones only escalate it, the rule for every once-per-reader code
         # (``escalate_only``).
-        self._solid_decoded: dict[Hashable, tuple[int, int]] = {}
-        # Per run, the ``(offset, end)`` of every open judged but not yet settled:
+        self._solid_decoded: dict[Hashable, _SolidDecoded] = {}
+        # Per run, every open judged but not yet settled:
         # ``_note_solid_open`` adds it, ``_settle_solid_open`` moves it into
         # ``_solid_decoded`` once the open succeeded, or drops it when it failed.
-        self._solid_inflight: dict[Hashable, list[tuple[int, int]]] = {}
+        self._solid_inflight: dict[Hashable, list[SolidRun]] = {}
+        # Per run, the bytes of each stream's member while it is open, for a backend
+        # that reports where a stream stopped (``SolidRun.reports_stop``): it may read
+        # that far, so another open counts it as decoded until ``_solid_open_stopped``.
+        self._solid_claims: dict[Hashable, list[tuple[int, int]]] = {}
         self._solid_redecode_reported = False
         self._solid_decoded_lock = threading.Lock()
 
@@ -1464,7 +1555,7 @@ class BaseArchiveReader(ArchiveReader):
           permitted;
         - any archivey-owned byte-range access MUST go through a
           :class:`~archivey.internal.streams.streamtools.SharedSource` view (see
-          *Multiple concurrently-open member streams* in ``archive-reading``).
+          ``dev-docs/topics/concurrency.md``).
 
         Immutable, already-materialized state (the member list / name index) MAY be read
         read-only. Backends whose member addressing is owned by an external library that
@@ -1484,7 +1575,7 @@ class BaseArchiveReader(ArchiveReader):
         """Map a raw exception (from a codec/library while reading a member) to an
         ``ArchiveyError`` subclass, or return ``None`` to let it propagate unchanged.
 
-        This is the backend's per-library translator hook (see ``error-handling`` and
+        This is the backend's per-library translator hook (see ``topics/errors.md`` and
         CONTRIBUTING). The default translates nothing; backends override it to map their
         library's known exceptions. It MUST NOT contain a catch-all that converts any
         ``Exception`` — an unrecognized error returns ``None`` so it surfaces and can be
@@ -1559,6 +1650,8 @@ class BaseArchiveReader(ArchiveReader):
             # Checked before the backend's translator, which may map every ValueError
             # to corruption (ZIP's bad-offset rule).
             raise closed from exc
+        if from_source_read(exc):
+            raise exc
         translated = self._translate_exception(exc)
         if translated is None:
             raise exc
@@ -1843,8 +1936,8 @@ class BaseArchiveReader(ArchiveReader):
           after one seek back to the first member.
 
         The yielded stream is only valid until the iterator advances (see the
-        ``stream_members`` contract in ``archive-reading``); it is ``None`` for every
-        member :func:`pass_has_data` rejects. A member with data gets
+        ``stream_members`` rows in ``dev-docs/topics/reading-members.md``); it is
+        ``None`` for every member :func:`pass_has_data` rejects. A member with data gets
         :meth:`_pass_member_stream`'s stream, except in a pass through the walk.
 
         A backend whose members share one decoder or process across the pass (7z's
@@ -1896,7 +1989,7 @@ class BaseArchiveReader(ArchiveReader):
 
         def _raise_report_error() -> None:
             if report is not None and report.error is not None:
-                raise report.error
+                self._raise_listing_error()
 
         yield from self._drive_pass_streams(
             members,
@@ -1935,17 +2028,21 @@ class BaseArchiveReader(ArchiveReader):
             or member._link_target_unreadable
         ):
             return
-        with self._diagnostics_collector.inside(self._listing_scope):
+
+        def _read() -> None:
             try:
-                self._read_link_target_on_request(member)
+                self._fill_link_target_locked(member)
             except UNREADABLE_LINK_TARGET_ERRORS as exc:
                 if from_source_callback(exc):
                     raise
                 self._report_unreadable_link_target(member, exc)
 
+        with self._diagnostics_collector.inside(self._listing_scope), self._walk_lock:
+            self._record_once(member._member_id, _read)
+
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
-        method in ``member``'s compression chain.
+        method in ``member``'s compression chain, or bars the package that decodes it.
 
         Every path that hands out or reads a member's data calls it before the
         member's decoder runs: :meth:`_open_member_handle`, :meth:`_lazy_member_stream`,
@@ -1956,17 +2053,26 @@ class BaseArchiveReader(ArchiveReader):
         with that member as its ``link_target_member``) is checked by the member
         whose data is decoded.
         """
-        if not self._config.formats.exclude:
+        formats = self._config.formats
+        if not formats.exclude and formats.providers is None:
             return
         decoded = member
         if member.type is MemberType.FILE and member.link_target_member is not None:
             decoded = member.link_target_member
-        excluded = self._config.formats._excluded_methods(
-            member.compression + decoded.compression
-            if decoded is not member
-            else member.compression
-        )
+        chain = member.compression
+        if decoded is not member:
+            chain += decoded.compression
+        excluded = formats._excluded_methods(chain)
         if not excluded:
+            for method in chain:
+                barred = formats._codec_refusal(method.algo)
+                if barred is not None:
+                    raise UnsupportedFeatureError(
+                        f"{quoted(member.name)}: {barred}.",
+                        source_format=self._format,
+                        archive_name=self._archive_name,
+                        member_name=member.name,
+                    )
             return
         subject = (
             f"{quoted(member.name)} is"
@@ -1974,8 +2080,8 @@ class BaseArchiveReader(ArchiveReader):
             else f"{quoted(member.name)} copies {quoted(decoded.name)}, which is"
         )
         them = "it" if len({entry for _, entry in excluded}) == 1 else "them"
-        if all(method is entry for method, entry in excluded):
-            names = ", ".join(f"CompressionAlgorithm.{m.name}" for m, _ in excluded)
+        if all(method == entry for method, entry in excluded):
+            names = ", ".join(repr(m) for m, _ in excluded)
             message = (
                 f"{subject} compressed with {names}, which ArchiveyConfig.formats "
                 f"turns off: exclude= lists {them}."
@@ -1984,12 +2090,7 @@ class BaseArchiveReader(ArchiveReader):
             # The member's method is not the entry: name both, so the message
             # matches the member's ``compression``.
             names = "; and ".join(
-                f"CompressionAlgorithm.{m.name}"
-                if m is entry
-                else (
-                    f"CompressionAlgorithm.{m.name}, which decodes with "
-                    f"CompressionAlgorithm.{entry.name}"
-                )
+                f"{m!r}" if m == entry else f"{m!r}, which decodes with {entry!r}"
                 for m, entry in excluded
             )
             message = f"{subject} compressed with {names}; exclude= lists {them}."
@@ -2147,7 +2248,22 @@ class BaseArchiveReader(ArchiveReader):
         tally = self._read_ratio_tally
         key = counted_as._member_id
         assert key is not None, counted_as.name
-        if member.size is not None and self._member_data_is_stream_bytes(member):
+        stream_bytes = member.size is not None and self._member_data_is_stream_bytes(
+            member
+        )
+        if stream_bytes and member._member_id == self._size_unvouched:
+            # The member a damaged listing ended at can record more bytes than it has
+            # (``_end_walk``), so it is not counted at its size.
+            if counted_as is member:
+                # Its own bytes need no guard, as below, and a guard would judge them
+                # against the sizes counted for the other members, which a well
+                # compressed archive alone puts past the ratio. The total leaves out
+                # what is read of it: no more than the archive stream holds.
+                return
+            # A link to it gets the guard, which counts what the link's read returns.
+            stream_bytes = False
+        if stream_bytes:
+            assert member.size is not None
             # Its output is its own bytes of the archive stream, so neither rule can
             # refuse it here: its ratio is 1:1, and the archive stream's decode is held
             # by the outer ratio guard where it is compressed. It still counts toward
@@ -2193,11 +2309,13 @@ class BaseArchiveReader(ArchiveReader):
         Such a member's output never passes its size in the stream, so
         :meth:`_hold_to_ratio` builds no guard for it and counts its recorded ``size``
         toward the archive-wide total instead; a member with no recorded size is held
-        whatever this says. ``False`` here: a format whose members are each compressed
-        (or expand, as a sparse member's holes do) is held. TAR answers ``True`` for a
-        member with no holes, and a sequential plugin (CPIO, ar) for one whose span
-        names stored bytes. ISO does not: two of its files can name the same extent,
-        so its stored bytes can be read out more than once, which a guard judges.
+        whatever this says. The last member of a listing that ended on damage can record
+        more bytes than it has, so it is not counted, and a link to it is held.
+        ``False`` here: a format whose members are each compressed (or expand, as a
+        sparse member's holes do) is held. TAR answers ``True`` for a member with no
+        holes, and a sequential plugin (CPIO, ar) for one whose span names stored bytes.
+        ISO does not: two of its files can name the same extent, so its stored bytes can
+        be read out more than once, which a guard judges.
         """
         return False
 
@@ -2309,6 +2427,33 @@ class BaseArchiveReader(ArchiveReader):
         if counter is None:
             return source
         return SeekCountingStream(source, counter)
+
+    def _buffered_forward_source(
+        self, source: ArchiveSource, buffer_size: int
+    ) -> ReadAheadStream:
+        """The buffer a streaming walk reads an uncompressed archive through, front to
+        back from where ``source`` is. It does not own ``source``.
+
+        A source error raises from the read that meets it and loses no bytes: that read
+        can be made again.
+        """
+        if not source.seekable():
+            # Each fill takes what has arrived, not a full buffer, so a short archive on
+            # a pipe whose writer keeps it open opens at once.
+            return ReadAheadStream(
+                cast("BinaryIO", source.arrived_view()),
+                buffer_size,
+                fill_arrived=True,
+                holds_errors=False,
+            )
+        # A view goes back to its own place after a read that raised.
+        return ReadAheadStream(
+            SharedView(self._track_source_seeks(source), lock=nullcontext()),
+            buffer_size,
+            # No ``rewind_oversize``: a pass reads each byte of its source once, which
+            # on a remote one is a range request saved per large member.
+            holds_errors=False,
+        )
 
     @property
     def bytes_decompressed(self) -> int:
@@ -2601,6 +2746,37 @@ class BaseArchiveReader(ArchiveReader):
 
     # --- Publishing the listing: empty-archive checks, link finalization --------------
 
+    def _record_once(self, key: int | None, work: Callable[[], _T]) -> _T:
+        """Run ``work``, which a later call repeats when it raises, so that what it
+        emits is counted, attached and called back once.
+
+        For the listing work that follows the walk: one member's data-stored link
+        target (``key`` is its id), the empty-listing report (``None``) and the report
+        of a by-name lookup in a damaged listing (``_FOUND_IN_DAMAGE_KEY``). A policy
+        that raises there refuses every later call too, from the log (the rule of
+        ``DiagnosticCollector.replaying``, as in ``_pull_replayable`` for the walk).
+        An exception out of the caller's own callback is kept and raised by every later
+        call, without the work, as ``_abandon_walk`` keeps one: a replay would not raise
+        it. It is the caller's own instance, so its traceback holds that call's frames
+        until the reader is freed (``streams/kept_errors.py``). A password
+        provider's exception is not kept, so the next call asks again.
+
+        Called under the walk lock. ``work`` must not come back here with the same key.
+        """
+        kept = self._refused_emits.pop(key, None) or EmitLog()
+        if isinstance(kept, KeptError):
+            self._refused_emits[key] = kept
+            kept.raise_again()
+        log = kept
+        try:
+            return self._diagnostics_collector.call_replaying(log, work)
+        except BaseException as exc:
+            if isinstance(exc, CallerStop) and not isinstance(exc, ProviderStop):
+                self._refused_emits[key] = KeptError.of(exc)
+            elif log.cases:
+                self._refused_emits[key] = log
+            raise
+
     def _emit_empty_listing_diagnostics(self) -> None:
         """Report a clean, zero-member listing, and an unconfirmed format behind it.
 
@@ -2735,7 +2911,7 @@ class BaseArchiveReader(ArchiveReader):
             self._stamp_error_context(error)
         elif not members:
             # Emitted before the snapshot below so it appears on the published report.
-            self._emit_empty_listing_diagnostics()
+            self._record_once(None, self._emit_empty_listing_diagnostics)
         holder = _Materialized(
             report=MemberListReport(
                 members=tuple(members),
@@ -2785,6 +2961,17 @@ class BaseArchiveReader(ArchiveReader):
             return
         read_targets = self._config.read_link_targets
 
+        def _read_target(member: ArchiveMember) -> bool:
+            """Read one link's target; ``False`` when it was reported unreadable."""
+            try:
+                self._resolve_link_target(member)
+            except UNREADABLE_LINK_TARGET_ERRORS as exc:
+                if from_source_callback(exc):
+                    raise
+                self._report_unreadable_link_target(member, exc)
+                return False
+            return True
+
         def _resolve() -> None:
             if read_targets:
                 unread = [
@@ -2801,14 +2988,10 @@ class BaseArchiveReader(ArchiveReader):
                 for member in unread:
                     was_unread = member._link_target_unread
                     try:
-                        try:
-                            self._resolve_link_target(member)
-                        except UNREADABLE_LINK_TARGET_ERRORS as exc:
-                            if from_source_callback(exc):
-                                raise
-                            self._report_unreadable_link_target(member, exc)
-                            continue
-                        if member.link_target is not None:
+                        readable = self._record_once(
+                            member._member_id, partial(_read_target, member)
+                        )
+                        if readable and member.link_target is not None:
                             self._listing_tracker.account_link_target(
                                 member.link_target
                             )
@@ -2853,7 +3036,11 @@ class BaseArchiveReader(ArchiveReader):
                 raise
 
     def _report_unreadable_link_target(
-        self, member: ArchiveMember, exc: ArchiveyError
+        self,
+        member: ArchiveMember,
+        exc: ArchiveyError,
+        *,
+        member_id: int | None = None,
     ) -> None:
         """Leave a link whose target data cannot be read listed, targetless, and reported.
 
@@ -2889,8 +3076,9 @@ class BaseArchiveReader(ArchiveReader):
             # The archive does carry the target; reading it failed. Extraction fails
             # this member rather than dropping it under a status that reads as success.
             target_in_archive=True,
+            member_id=member_id,
         )
-        # After the emit: if a strict policy raises there, the next look reports again.
+        # After the emit: if a strict policy raises there, so does the next look.
         member._link_target_unreadable = True
 
     def _prepare_link_target_reads(self, members: list[ArchiveMember]) -> None:
@@ -2933,10 +3121,11 @@ class BaseArchiveReader(ArchiveReader):
         members pulls each one through this loop, not through a call each. Called under
         ``_walk_lock``."""
         assert count >= 1, count
+        if self._walk_stop is not None:
+            # Before the next check: the stop can come as the walk ends.
+            self._walk_stop.raise_again()
         if self._walk_done:
             return None
-        if self._walk_stop is not None:
-            self._walk_stop.raise_again()
         if self._walk_failure is not None:
             if self._walk_failure_unraised:
                 self._walk_failure_unraised = False
@@ -3006,9 +3195,18 @@ class BaseArchiveReader(ArchiveReader):
                 self._listed.append(member)
             return member
         except BaseException as exc:
-            self._abandon_walk(exc)
+            # A source the caller closed is their mistake, whichever backend's walk
+            # met it and whether or not that walk read through the error boundary
+            # (``_raise_translated``): the same usage error as there, naming no member.
+            closed = as_closed_source_error(exc, None)
+            if closed is not None:
+                # Set here too: a streaming walk keeps the error to raise it later.
+                closed.__cause__ = exc
+            self._abandon_walk(closed or exc)
             if isinstance(exc, Exception):
                 self._raise_source_change(exc)
+            if closed is not None:
+                raise closed from exc
             raise
         finally:
             self._walk_pulling = False
@@ -3055,7 +3253,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _raise_source_change(self, cause: BaseException | None = None) -> None:
         """Raise ``SourceChangedError`` when the remote object this reader reads has
-        changed (``fsspec-integration`` design D7), with ``cause`` as its cause.
+        changed (``dev-docs/topics/remote-archives.md``), with ``cause`` as its cause.
 
         The walk ends here, in place of a clean end, an incomplete listing or another
         error. A backend handler built for damage (TAR's scan past the end-of-archive
@@ -3079,15 +3277,45 @@ class BaseArchiveReader(ArchiveReader):
         incomplete report holds: ``is_current`` defaults to ``True``, so an unstamped
         prefix would read every shadowed duplicate as current.
         """
+        # First: an interrupt here leaves the walk unfinished, to be started over.
+        _apply_last_entry_wins_is_current(self._listed_in_index_order())
         self._walk = None
-        self._walk_error = error
-        self._walk_built = []
-        self._walk_emits = {}
+        if error is not None:
+            # Asked here, where the walk stopped: a later read can move the streams.
+            self._stream_checks_unreached = tuple(
+                (stream, codec)
+                for stream, codec in self._streams_members_sit_in()
+                if stream in STREAMS_WITH_CHECKSUM
+                and not (codec is not None and ask_verification_proofs(codec).ended)
+            )
+            self._found_in_damage_streams = {}
+            self._found_in_damage_waiting = {}
+        if error is not None and self._listed:
+            # The walk went past the data of every member but the last one it listed,
+            # so only that one's recorded size can pass the bytes the archive has: a
+            # cut, or a failed decode, inside its data. A read that began before this
+            # counted it at that size (``_hold_to_ratio``), so that count is dropped.
+            # Nothing is asked of a walk that ends cleanly.
+            last = self._listed[-1]
+            assert last._member_id is not None
+            self._size_unvouched = last._member_id
+            if last.size is not None and self._member_data_is_stream_bytes(last):
+                # Only a count made at the recorded size: what a guard counted for
+                # any other member is bytes that were read.
+                self._read_ratio_tally.forget(last._member_id)
         try:
             if error is not None:
+                # Its diagnostic can raise, for the policy or the caller's callback.
                 self._stamp_error_context(error)
-            _apply_last_entry_wins_is_current(self._listed_in_index_order())
         finally:
+            if error is not None:
+                # Marked before the copy: ``_failed_at_end`` can hold this instance.
+                error.__dict__[_LISTING_ERROR_OF] = self._archive_id
+                raised, error = error, without_frames(error)
+                drop_frames(raised)
+                self._walk_error = error
+            self._walk_built = []
+            self._walk_emits = {}
             if self._MEMBER_LIST_UPFRONT:
                 self._index_report = MemberListReport(
                     members=tuple(self._listed),
@@ -3098,6 +3326,279 @@ class BaseArchiveReader(ArchiveReader):
             # (``_built_report``) sees ``_walk_done`` only with the error, the
             # last-entry-wins stamps and the index report that go with it.
             self._walk_done = True
+
+    def _listing_error(self) -> CorruptionError | None:
+        """The damage the listing ended on, as a new copy for one raise or one report.
+        ``None`` when the listing ended cleanly or has not ended.
+
+        Never one copy for two uses: a raise adds its frames to the error, so an error
+        the caller holds, raised again by a later call, would keep that call's frames
+        alive, with any member stream they dropped."""
+        if self._walk_error is None:
+            return None
+        return copy_to_raise(self._walk_error)
+
+    def _is_listing_error(self, exc: BaseException) -> bool:
+        """Whether ``exc`` is a :meth:`_listing_error` of this reader, not the fault of
+        one member, nor another reader's."""
+        return exc.__dict__.get(_LISTING_ERROR_OF) == self._archive_id
+
+    def _raise_listing_error(self) -> None:
+        """Raise a :meth:`_listing_error`, if the listing ended on damage."""
+        error = self._listing_error()
+        if error is not None:
+            try:
+                raise error
+            finally:
+                # This frame joins the error's traceback, so it must not hold it.
+                del error
+
+    def _judge_found_by_name(self, found: ArchiveMember) -> None:
+        """Say what a listing that ended on damage means for a member found by name.
+
+        Other damage ends the listing after the members it found, so a member found by
+        name is read as it is. A failed checksum of the archive's compressed stream
+        covers the members themselves, and nothing says which
+        (``_verify_all_failures``): a name lookup that returned one would hand out bytes
+        the check failed, with nothing said. That raises, as ``members()`` does;
+        ``members_report()`` returns the members with the error, and a member from that
+        report opens. Any other damage goes to :meth:`_found_in_damaged_listing`, for
+        each stream that ``found``, a link on the way from it, or the member the chain
+        ends at sits in (``_unreached_streams_a_name_reads_through``,
+        ``_stream_holds_member``):
+        a member outside a stream is read as it is."""
+        if self._walk_error is None:
+            return
+        if isinstance(self._walk_error, StreamChecksumError):
+            self._raise_listing_error()
+        if not self._stream_checks_unreached:
+            return
+        unreached = self._stream_checks_unreached
+        if len(self._found_in_damage_reported) == len(unreached):
+            # Every report has gone through: nothing is left to say for any name.
+            return
+        for at in sorted(self._unreached_streams_a_name_reads_through(found)):
+            if at in self._found_in_damage_reported:
+                continue
+            stream = unreached[at][0]
+            with (
+                self._diagnostics_collector.inside(self._listing_scope),
+                self._walk_lock,
+            ):
+                if at not in self._found_in_damage_reported:
+                    self._record_once(
+                        _FOUND_IN_DAMAGE_KEY - at,
+                        lambda stream=stream: self._found_in_damaged_listing(stream),
+                    )
+                    # After the report went through: a policy or a callback that
+                    # raised there refuses every later lookup too (``_record_once``).
+                    self._found_in_damage_reported.add(at)
+            # The report ran the caller's callback, after the listing's own closed
+            # check: one that closed the reader there cancels this lookup.
+            self._state.check_open("a lookup by name")
+
+    def _unreached_streams_holding(self, member: ArchiveMember) -> frozenset[int]:
+        """The positions in ``_stream_checks_unreached`` of the streams ``member``
+        sits in (``_stream_holds_member``)."""
+        return frozenset(
+            at
+            for at, (_stream, codec) in enumerate(self._stream_checks_unreached)
+            if self._stream_holds_member(codec, member)
+        )
+
+    def _unreached_streams_a_name_reads_through(
+        self, found: ArchiveMember
+    ) -> frozenset[int]:
+        """The positions in ``_stream_checks_unreached`` of the streams that ``found``,
+        a link its chain passes through, or the member the chain ends at sits in.
+
+        A link's target text chooses which bytes a read by name returns, so a link in a
+        stream whose check was not reached counts as much as the member read at the
+        end: ``link_target_member`` alone names only that end. A cycle or a dead end
+        stops the walk where it is; the read that follows raises for those.
+
+        The answer for a chain is kept by member id (``_found_in_damage_streams``), for
+        every member on it: a walk depends only on the node it is at, and the names it
+        looks up are fixed once the listing has ended, as in :meth:`_resolve_link`. So
+        a lookup follows each link of the archive once, however many lookups there are
+        and however long the chain: a report that a policy refuses is made again on
+        every lookup, and a chain outside every unreached stream is never reported, so
+        neither can end the question by itself.
+
+        A chain that stops at a link with no target is kept as well, with that link
+        (``_found_in_damage_waiting``): most such links never get one (an empty or
+        refused target), and a lookup then costs one check of the link. One whose
+        target arrives later, read from member data, is followed from there on the
+        next lookup, so no answer worked out without the target outlives it."""
+        streams = self._chain_unreached_streams(found)
+        end = found.link_target_member
+        if end is not None:
+            streams |= self._unreached_streams_holding(end)
+        return streams
+
+    def _chain_unreached_streams(self, found: ArchiveMember) -> frozenset[int]:
+        """:meth:`_unreached_streams_a_name_reads_through` without the chain's recorded
+        end: the streams of ``found`` and of each member its links lead to in turn."""
+        kept = self._found_in_damage_streams
+        waiting = self._found_in_damage_waiting
+        if found._member_id is not None:
+            known = kept.get(found._member_id)
+            if known is not None:
+                return known
+        # Under the walk lock: a ``CONCURRENT`` reader's threads share what is kept.
+        with self._walk_lock:
+            path: list[ArchiveMember] = []
+            # Beside ``path``: the streams of the members a step from that member
+            # passed over, when it went straight to the link a kept answer waited on.
+            passed: list[frozenset[int]] = []
+            on_path: dict[int, int] = {}
+            streams: frozenset[int] = frozenset()
+            cycle_from: int | None = None
+            # The link the chain stops at for want of a target. One stored as member
+            # data may still get it on a later read, so the answer is kept with the
+            # link (``_found_in_damage_waiting``) and holds while that has no target.
+            waits_on: ArchiveMember | None = None
+            current = found
+            while True:
+                member_id = current._member_id
+                held = None
+                if member_id is not None:
+                    known = kept.get(member_id)
+                    if known is not None:
+                        streams = known
+                        break
+                    held = waiting.get(member_id)
+                    if held is not None and not held[1].link_target:
+                        streams, waits_on = held
+                        break
+                on_path[id(current)] = len(path)
+                path.append(current)
+                passed.append(frozenset())
+                if held is not None and held[1] is not current:
+                    # The link this answer waited on has its target now: what was
+                    # kept still covers the way to it, and the walk goes on from it.
+                    passed[-1] = held[0]
+                    target = held[1]
+                else:
+                    if not current.is_link:
+                        break
+                    if not current.link_target:
+                        waits_on = current
+                        break
+                    target = self._find_link_target(current)
+                    if target is None:
+                        break
+                cycle_from = on_path.get(id(target))
+                if cycle_from is not None:
+                    break
+                current = target
+            if cycle_from is not None:
+                # From any member of a cycle the walk passes every other one.
+                for at in range(cycle_from, len(path)):
+                    streams |= self._unreached_streams_holding(path[at]) | passed[at]
+            for at in range(len(path) - 1, -1, -1):
+                member = path[at]
+                if cycle_from is None or at < cycle_from:
+                    own = self._unreached_streams_holding(member) | passed[at]
+                    if not own <= streams:
+                        streams |= own
+                if member._member_id is None:
+                    continue
+                if waits_on is None:
+                    kept[member._member_id] = streams
+                    waiting.pop(member._member_id, None)
+                else:
+                    waiting[member._member_id] = (streams, waits_on)
+            return streams
+
+    def _stream_holds_member(
+        self, codec: BinaryIO | None, member: ArchiveMember
+    ) -> bool:
+        """Hook: whether ``member``'s data is read through the compressed stream that
+        ``_streams_members_sit_in`` gave with ``codec``. Every member by default; a
+        reader whose stream starts part-way through the archive says which."""
+        return True
+
+    # What a compressed stream is around, in ``_found_in_damaged_listing``'s report.
+    _STREAM_HOLDS: ClassVar[str] = "archive"
+
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        """Hook: the compressed streams the listing walk decodes the members through
+        (a ``.tar.gz``'s gzip stream), each with its codec stream, or ``None`` when
+        the reader holds none to ask. A walk that ends on damage asks each whether it
+        was read to its end (``_end_walk``). None by default."""
+        return ()
+
+    def _found_in_damaged_listing(self, stream: StreamFormat) -> None:
+        """A member was found by name in a listing that ended on damage other than a
+        failed stream checksum: report ``stream``, a compressed stream the member sits
+        in whose check was never reached.
+
+        A damaged byte of a compressed stream can decode to wrong bytes for a while
+        before the decoder or the format's own header checks notice, so the members
+        listed before the damage may hold them. A pass or ``members()`` raises the
+        listing's error; a call that finds its member by name returns it, and this
+        ``DIGEST_UNVERIFIABLE`` (reason ``"listing_ended_early"``) is what tells its
+        caller (``STRICT`` refuses it).
+
+        Only for a stream the walk had not read to its end when it stopped. Damage in
+        the archive inside a whole stream (a cut TAR, compressed afterwards) ends the
+        listing at or before the stream's end with the stream itself sound: where the
+        walk reached that end, the stream's check ran and passed, and there is nothing
+        to report. The listing error's type does not tell the two apart (both can be a
+        ``TruncatedError``), so the codec stream is asked.
+
+        Nothing for a codec that carries no checksum; the zstd, lz4 and xz ones are
+        optional, so the message says "if it carries one". Called once per stream that
+        the report goes through, under the walk lock (``_judge_found_by_name``)."""
+        self._diagnostics_collector.emit(
+            code=DiagnosticCode.DIGEST_UNVERIFIABLE,
+            message=(
+                f"The {stream.value} stream around this {self._STREAM_HOLDS} was "
+                "not read to its end, because the listing ended on damage: the "
+                "stream's checksum, if it carries one, was never reached, so "
+                "damage to the members already read may go unseen."
+            ),
+            context=DigestContext(
+                archive_name=self._archive_name,
+                algorithm=f"{stream.value} stream checksum",
+                reason="listing_ended_early",
+            ),
+            logger=integrity_logger,
+        )
+
+    @overload
+    def _report_to_return(self, report: MemberListReport) -> MemberListReport: ...
+    @overload
+    def _report_to_return(
+        self, report: MemberListReport | None
+    ) -> MemberListReport | None: ...
+    def _report_to_return(
+        self, report: MemberListReport | None
+    ) -> MemberListReport | None:
+        """``report``, as a public call returns it: with a :meth:`_listing_error`
+        of its own. The same report object for as long as the caller holds
+        it."""
+        if report is None or report.error is None:
+            return report
+        given = self._report_given(report)
+        if given is not None:
+            return given
+        made = replace(report, error=self._listing_error())
+        with self._given_report_lock:
+            # Another call can have given one out since: both callers get that one.
+            given = self._report_given(report)
+            if given is None:
+                given = made
+                self._given_report = (report, ref(given))
+        return given
+
+    def _report_given(self, report: MemberListReport) -> MemberListReport | None:
+        """The copy of ``report`` that a caller got and still holds, if there is one."""
+        entry = self._given_report
+        return entry[1]() if entry is not None and entry[0] is report else None
 
     def _listed_in_index_order(self) -> list[ArchiveMember]:
         """``_listed`` in the order the archive's index lists them, which decides which
@@ -3144,11 +3645,15 @@ class BaseArchiveReader(ArchiveReader):
     def _abandon_walk(self, exc: BaseException) -> None:
         """A pull failed without terminal damage: discard the walk, or poison it."""
         self._close_walk()
-        if isinstance(exc, CallerStop):
+        if isinstance(exc, CallerStop) and not isinstance(exc, ProviderStop):
             # The caller's answer to a finding the walk delivered: it holds for every
             # later pull, in random access too. A walk started over would replay the
             # logged diagnostic without delivering it, and so list past the stop.
             self._walk_stop = KeptError.of(exc)
+        if self._walk_done and not self._streaming and self._walk_stop is None:
+            # The policy refused the walk's end (``_end_walk``), and nothing is left to
+            # walk: the listing stands, with the damage it ended on.
+            return
         if self._streaming or self._walk_stop is not None:
             # The pass has already yielded the prefix, so it cannot be walked again
             # without handing the caller a second object for the same member.
@@ -3215,8 +3720,11 @@ class BaseArchiveReader(ArchiveReader):
         overlap raises, as materialization does. The election is handed back unpublished
         afterwards, so ``members()`` can still resolve links and publish.
         """
-        # A walk published while we waited on the election has ended too.
-        if not self._walk_done and self._state.begin_materialization():
+        # A walk published while we waited on the election has ended too. One a caller's
+        # stop ended is pulled again, which raises the stop again.
+        if (
+            not self._walk_done or self._walk_stop is not None
+        ) and self._state.begin_materialization():
             try:
                 self._drain_walk()
             finally:
@@ -3277,10 +3785,8 @@ class BaseArchiveReader(ArchiveReader):
             return
         self._ensure_walked()
         yield from list(self._listed)
-        error = self._walk_error
-        self._finalize_pass_links(error=error)
-        if error is not None:
-            raise error
+        self._finalize_pass_links(error=self._walk_error)
+        self._raise_listing_error()
 
     def _materialize_members(self) -> _Materialized:
         """Materialize members into one report plus name index.
@@ -3798,9 +4304,9 @@ class BaseArchiveReader(ArchiveReader):
     ) -> None:
         """Report one ``MEMBER_NAME_FALLBACK_ENCODING`` finding, attached to ``member``:
         its name declares no encoding usable for its bytes and is not valid UTF-8, so
-        ``codec`` (the caller's ``fallback_encoding``, the format's own fallback, or
-        ``"surrogateescape"``) decoded it, and a different fallback could change it.
-        ``why`` says why the name reached the fallback, for the message.
+        ``codec`` (the caller's ``fallback_encoding``, a guess, the format's own
+        fallback, or ``"surrogateescape"``) decoded it, and a different fallback could
+        change it. ``why`` says why the name reached the fallback, for the message.
         ``member_id`` is the walk position, as for :meth:`_emit_timestamp_invalid`.
         """
         how = (
@@ -3963,7 +4469,7 @@ class BaseArchiveReader(ArchiveReader):
             # A target stored as member data (ZIP, 7z) of zero bytes. Cleared
             # before the emit, the reverse of `_register_member`: if a strict policy
             # raises here, the memo below stays unset and a later lookup reads the
-            # member again and reports it again.
+            # member again and raises again (`_record_once`).
             member.link_target = None
             self._emit_empty_link_target(member)
         try:
@@ -3975,9 +4481,11 @@ class BaseArchiveReader(ArchiveReader):
         except BaseException:
             # A strict policy raised on a control character. Neither caller has
             # weighed the target yet, so it is not kept: a member left holding it
-            # would be published uncounted. A later lookup reads it and reports it
-            # again, as for the empty target above.
+            # would be published uncounted. A later lookup reads it and raises
+            # again, as for the empty target above. The memo goes too: a reparse
+            # buffer sets it with the target.
             member.link_target = None
+            member._link_target_resolved = False
             raise
         # After, not before: a hook that raised did not look and come back empty, it
         # never finished. `_finalize_links` reports an unreadable target (damage, an
@@ -4014,13 +4522,19 @@ class BaseArchiveReader(ArchiveReader):
         # Under the walk lock, as _resolve_link_target is: the check, the read and the
         # weighing happen once for two threads following the same link.
         with self._walk_lock:
-            if member.link_target is not None or member._link_target_resolved:
-                return
-            self._resolve_link_target_locked(member)
-            if member.link_target is not None:
-                self._listing_tracker.account_link_target(
-                    member.link_target, enforce=False
+            if member.link_target is None and not member._link_target_resolved:
+                self._record_once(
+                    member._member_id, partial(self._fill_link_target_locked, member)
                 )
+
+    def _fill_link_target_locked(self, member: ArchiveMember) -> None:
+        """:meth:`_read_link_target_on_request` under its lock, for a caller that runs
+        it in its own :meth:`_record_once`."""
+        if member.link_target is not None or member._link_target_resolved:
+            return
+        self._resolve_link_target_locked(member)
+        if member.link_target is not None:
+            self._listing_tracker.account_link_target(member.link_target, enforce=False)
 
     def _emit_link_target_unavailable(
         self,
@@ -4034,10 +4548,10 @@ class BaseArchiveReader(ArchiveReader):
         """Report that a link's target could not be read, and why.
 
         Every path that *looks* for a link's target and leaves ``link_target`` unset
-        goes through here. That is the whole guarantee `safe-extraction` and
-        ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome: it says
-        only that extraction wrote nothing, so the *reason* has to reach the caller on
-        the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
+        goes through here. That is the whole guarantee ``dev-docs/topics/extraction.md``
+        and ``docs/extracting.md`` make about the ``LINK_TARGET_UNAVAILABLE`` outcome:
+        it says only that extraction wrote nothing, so the *reason* has to reach the
+        caller on the diagnostics channel, and ``SYMLINK_TARGET_UNAVAILABLE`` is in
         ``ARCHIVE_INTEGRITY_CODES`` so a strict policy refuses the archive outright.
         A backend that returns quietly instead makes that guarantee false.
 
@@ -4274,7 +4788,9 @@ class BaseArchiveReader(ArchiveReader):
         the hook again later. That matters wherever the hook runs late: at EOF in a
         RAR pass, or under ``read_link_targets=False`` only when the link is read, after
         extraction has decided what to do with the member. A ZIP or 7z pass under the
-        default runs it when it reaches the member.
+        default runs it when it reaches the member. When a report raises, the lookup is
+        not done and the member keeps the type it was listed with, so a later lookup
+        answers the same and raises again.
 
         The reparse tag that separates a junction from a symlink is the first field of
         that buffer, and the buffer is the member's *data*, so this is the same
@@ -4304,7 +4820,26 @@ class BaseArchiveReader(ArchiveReader):
         the target and the tag are both simply gone, and a member whose target we
         invented would be worse than one that says it has none.
         """
+        listed_as = member.type
+        try:
+            self._apply_parsed_reparse_data(
+                member, data, fallback_type=fallback_type, member_id=member_id
+            )
+        except BaseException:
+            member.type = listed_as
+            raise
         member._link_target_resolved = True
+
+    def _apply_parsed_reparse_data(
+        self,
+        member: ArchiveMember,
+        data: bytes,
+        *,
+        fallback_type: MemberType,
+        member_id: int | None,
+    ) -> None:
+        """What :meth:`_apply_reparse_data` sets and reports, before the lookup is
+        marked done."""
         parsed = parse_reparse_data(data)
         if parsed is not None and parsed.is_junction:
             # The tag is the buffer's first field, so a junction is established as soon
@@ -4336,7 +4871,7 @@ class BaseArchiveReader(ArchiveReader):
                 # The entry's mode named a device, FIFO or socket and it was typed a
                 # link provisionally, so the backend's own emit (gated on FILE while
                 # the member is typed) did not run. It is a data-bearing FILE from
-                # here, and the data-model spec asks for the advisory with the key.
+                # here, and every one of those reports the advisory with the key.
                 self._emit_special_file_has_data(
                     member,
                     member_id if member_id is not None else member._member_id,
@@ -4524,9 +5059,11 @@ class BaseArchiveReader(ArchiveReader):
         terminal. Recording it for all of them makes finalizing N chained links O(N)
         instead of O(N²).
 
-        A cycle or dead end does not set ``link_target_member``; it does not clear it
-        either, so a value a streaming pass already stamped (resolved against the members
-        before this one only) survives. That is bookkeeping, not an error:
+        A cycle or dead end leaves ``link_target_member`` unset. A pass may have stamped
+        a member before this one (:meth:`_link_progressive_member`). In random access
+        that value is cleared here, since a later member of the same name replaced what
+        it was resolved through. A streaming reader keeps it: its links resolve to the
+        latest member seen so far. None of this is an error:
         :meth:`_open_with_link_follow` is where a read of an unresolved link raises.
         """
         path: list[int] = []
@@ -4560,6 +5097,8 @@ class BaseArchiveReader(ArchiveReader):
             terminals[member_id] = terminal
         if terminal is not None and terminal is not member:
             member.link_target_member = terminal
+        elif terminal is None and not self._streaming:
+            member.link_target_member = None
 
     def _finalize_pass_links(self, *, error: ArchiveyError | None = None) -> None:
         """Resolve all links after a forward pass reaches EOF or terminal damage."""
@@ -4803,14 +5342,15 @@ class BaseArchiveReader(ArchiveReader):
         """Byte size of the archive's source when cheaply knowable, else ``None``.
 
         The denominator for extraction's archive-wide decompression-ratio guard (see
-        ``safe-extraction``): for zip/7z/rar/compressed-tar the source size *is* the
-        compressed size, and for a plain tar or other uncompressed container the
-        resulting ~1:1 ratio simply never trips the guard. Cheap only — see
-        ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable source
-        or on an archivey member stream (enabling nested archives), a ``try_get_size()``
-        index scan, or a ``SEEK_END`` probe restricted to provably O(1) types (never a
-        decompressor). Backends record their source in ``self._source``; readers
-        without one (directory) or with an unknowable source report ``None``.
+        ``dev-docs/topics/extraction.md`` §6): for zip/7z/rar/compressed-tar the source
+        size *is* the compressed size, and for a plain tar or other uncompressed
+        container the resulting ~1:1 ratio simply never trips the guard. Cheap only —
+        see ``source_byte_size``: path ``stat``, a ``size`` attribute on a seekable
+        source or on an archivey member stream (enabling nested archives), a
+        ``try_get_size()`` index scan, or a ``SEEK_END`` probe restricted to provably
+        O(1) types (never a decompressor). Backends record their source in
+        ``self._source``; readers without one (directory) or with an unknowable source
+        report ``None``.
 
         A caller's **non-seekable** stream reports ``None`` even when it has a ``size``
         attribute: that is the caller's claim, and a pipe has no end to check it
@@ -4855,18 +5395,19 @@ class BaseArchiveReader(ArchiveReader):
         or ``None`` when nothing is being counted.
 
         The **live** denominator for extraction's archive-wide decompression-ratio guard
-        (see ``safe-extraction``), used when ``compressed_source_size`` is ``None`` — a
-        compressed archive whose source size is not cheaply knowable (a non-seekable pipe,
-        with or without a ``size`` attribute, or a seekable stream that is neither a
-        whitelisted O(1)-seek type nor ``.size``-advertising). A backend that
-        decompresses a *stream* source wraps it in a ``CountingReader`` and records it
-        here; readers with a knowable source size (a path, a sizable stream) leave it
-        ``None`` and rely on the cheaper static ratio instead. An uncompressed container
-        read straight from a pipe (a plain TAR, a ZIP, a sequential format such as CPIO
-        or ar) has no such counter: the bytes its source has taken from the pipe stand in
-        (:attr:`ArchiveSource.bytes_pulled`), so its reads and its extraction are held
-        to the ratio as well. Read from a seekable stream of unknown size, the furthest
-        offset the source has reached stands in (:attr:`ArchiveSource.bytes_reached`).
+        (see ``dev-docs/topics/extraction.md`` §6), used when ``compressed_source_size``
+        is ``None`` — a compressed archive whose source size is not cheaply knowable (a
+        non-seekable pipe, with or without a ``size`` attribute, or a seekable stream
+        that is neither a whitelisted O(1)-seek type nor ``.size``-advertising). A
+        backend that decompresses a *stream* source wraps it in a ``CountingReader`` and
+        records it here; readers with a knowable source size (a path, a sizable stream)
+        leave it ``None`` and rely on the cheaper static ratio instead. An uncompressed
+        container read straight from a pipe (a plain TAR, a ZIP, a sequential format
+        such as CPIO or ar) has no such counter: the bytes its source has taken from the
+        pipe stand in (:attr:`ArchiveSource.bytes_pulled`), so its reads and its
+        extraction are held to the ratio as well. Read from a seekable stream of unknown
+        size, the furthest offset the source has reached stands in
+        (:attr:`ArchiveSource.bytes_reached`).
         """
         self._state.require_open("compressed_bytes_consumed")
         consumed = self._live_consumed()
@@ -4958,7 +5499,7 @@ class BaseArchiveReader(ArchiveReader):
     def _open_outer_codec_stream(
         self,
         source: ArchiveSource,
-        stream_format: StreamFormat | PluginStream,
+        stream_format: StreamFormat,
         streaming: bool,
         *,
         member_streams: MemberStreams,
@@ -5052,7 +5593,7 @@ class BaseArchiveReader(ArchiveReader):
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return decoded
-        return DecodeRatioGuard(
+        guard = DecodeRatioGuard(
             decoded,
             limits=limits,
             static_size=self._trusted_source_size(),
@@ -5061,31 +5602,41 @@ class BaseArchiveReader(ArchiveReader):
             tally=tally,
             key=key,
         )
+        self._codec_guard = weakref.ref(guard)
+        return guard
 
-    def _draw_stage_bytes(self, count: int, tally: ReadRatioTally, key: int) -> None:
+    def _draw_stage_bytes(
+        self, count: int, tally: ReadRatioTally, key: int, *, position: int
+    ) -> None:
         """Count ``count`` bytes a listing decode produced outside any stream (a
         salvage search's trial decode) as :meth:`_codec_stage` counts a stream's:
         toward ``ListingLimits.max_decoded_bytes`` and, under ``tally`` and ``key``,
-        the archive-wide ratio."""
+        which they bring to ``position``, the archive-wide ratio."""
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
 
-        budget = self._stage_draws
-        if budget is not None and not (
-            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
-        ):
-            budget._check_bytes_left()
-            budget._draw_bytes(count)
+        self._draw_listing_bytes(count)
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return
         refuse_past_archive_ratio(
-            tally.advance(key, count),
+            tally.advance(key, position),
             limits=limits,
             static_size=self._trusted_source_size(),
             consumed=self._live_consumed(),
             counted="the archive decoded",
             owner=self._nest.refusal_stamp,
         )
+
+    def _draw_listing_bytes(self, count: int) -> None:
+        """Count ``count`` bytes a listing decode produced toward
+        ``ListingLimits.max_decoded_bytes`` alone: a salvage search decoded again what
+        the archive-wide ratio counted before."""
+        budget = self._stage_draws
+        if budget is not None and not (
+            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
+        ):
+            budget._check_bytes_left()
+            budget._draw_bytes(count)
 
     # --- Public API: listing ----------------------------------------------------------
 
@@ -5139,8 +5690,7 @@ class BaseArchiveReader(ArchiveReader):
             finally:
                 self._state.release_pass(token)
         yield from report.members
-        if report.error is not None:
-            raise report.error
+        self._raise_listing_error()
 
     @override
     def members(self) -> list[ArchiveMember]:
@@ -5152,8 +5702,7 @@ class BaseArchiveReader(ArchiveReader):
             token = self._state.acquire_worker("members")
             try:
                 report = self._materialize_members().report
-                if report.error is not None:
-                    raise report.error
+                self._raise_listing_error()
                 return list(report.members)
             finally:
                 self._state.release_worker(token)
@@ -5161,15 +5710,14 @@ class BaseArchiveReader(ArchiveReader):
         try:
             # Return a shallow copy so callers cannot mutate the published cache container.
             report = self._materialize_members().report
-            if report.error is not None:
-                raise report.error
+            self._raise_listing_error()
             return list(report.members)
         finally:
             self._state.release_pass(token)
 
     @override
     def members_report(self) -> MemberListReport:
-        return self._members_report()
+        return self._report_to_return(self._members_report())
 
     def _members_report(
         self, *, parent: OperationToken | None = None
@@ -5255,12 +5803,12 @@ class BaseArchiveReader(ArchiveReader):
         """
         token, pinned = self._state.acquire_peek("members_report_if_available()")
         if token is None:
-            return pinned
+            return self._report_to_return(pinned)
         # A worker token, as members() takes: it holds teardown back, so a close()
         # during the drain (from another thread, or from a callback of this call)
         # stops the drain at its next batch and never tears the walk down under it.
         try:
-            return self._members_report_if_available()
+            return self._report_to_return(self._members_report_if_available())
         finally:
             self._state.release_worker(token)
 
@@ -5317,12 +5865,12 @@ class BaseArchiveReader(ArchiveReader):
             )
         token = self._state.acquire_worker("get")
         try:
-            materialized = self._materialize_members()
+            self._materialize_members()
             found = self._last_by_exact_name(name)
             if found is not None:
+                self._judge_found_by_name(found)
                 return found
-            if materialized.report.error is not None:
-                raise materialized.report.error
+            self._raise_listing_error()
             return default
         finally:
             self._state.release_worker(token)
@@ -5353,13 +5901,13 @@ class BaseArchiveReader(ArchiveReader):
         self._require_random_access(op)
         token = self._state.acquire_worker("open")
         try:
-            materialized = self._materialize_members()
+            self._materialize_members()
             if isinstance(member, str):
                 found = self._last_by_exact_name(member)
                 if found is None:
-                    if materialized.report.error is not None:
-                        raise materialized.report.error
+                    self._raise_listing_error()
                     raise KeyError(f"Member {member!r} not found")
+                self._judge_found_by_name(found)
                 member = found
             else:
                 # Checked before the identity comparison below, which reads a private
@@ -5387,6 +5935,9 @@ class BaseArchiveReader(ArchiveReader):
             # A ``replace()`` copy opens as the member it stands for
             # (``_open_with_link_follow``): its read reports and errors name that one.
             own = self._level_member(member)
+            if member._raw is None:
+                # A copy, or one that was pickled, comes without the backend's handle.
+                member._raw = own._raw
             if self._reports_member_read(own):
                 # Before anything opens: under a policy that raises, this member's
                 # open is refused and nothing was spawned for it.
@@ -5423,7 +5974,8 @@ class BaseArchiveReader(ArchiveReader):
                     opened=opened,
                     before_open=before_open,
                 )
-                # The open succeeded: its run is now decoded through the member's end.
+                # The open succeeded: its run counts as decoded through the member's
+                # end, or until the stream closes and says how far it got.
                 if judged:
                     self._settle_solid_open(judged[0], decoded=True)
                     judged.clear()
@@ -5512,7 +6064,6 @@ class BaseArchiveReader(ArchiveReader):
             on_source_read=on_source_read,
             source_read_step=source_read_step,
             parent=self,
-            encoding=None,
             password=password,
         )
         if (
@@ -5674,9 +6225,10 @@ class BaseArchiveReader(ArchiveReader):
         ``None`` (the default) when the open does not decode bytes of other members:
         a member of its own, or a backend that keeps one decoder position across opens
         (compressed TAR, whose backward seeks ``STREAM_REWIND_REDECOMPRESSES``
-        reports). A backend whose every open decodes the member's solid run from its
-        start (7z folders, solid RAR) returns that run. Must not raise or decode: it
-        reads the member's listed position only.
+        reports). A backend whose open decodes the member's solid run (7z folders,
+        solid RAR) returns that run. Must not decode: it reads the member's listed
+        position, where a kept decoder stands, and at most the headers that show a
+        restart point, whose read raises what the open's own reads would.
         """
         del member
         return None
@@ -5694,27 +6246,52 @@ class BaseArchiveReader(ArchiveReader):
         unreported. That miss is accepted: it loses an advisory, where recording it
         could refuse an open.
         """
-        end = run.offset + run.size
         with self._solid_decoded_lock:
             entries = self._solid_inflight[run.key]
-            entries.remove((run.offset, end))
+            entries.remove(run)
             if not entries:
                 del self._solid_inflight[run.key]
             if decoded:
-                decoded_to, discarded_to = self._solid_decoded.get(run.key, (0, 0))
-                self._solid_decoded[run.key] = (
-                    max(decoded_to, end),
-                    max(discarded_to, run.offset),
-                )
+                if run.reports_stop:
+                    # The member's own bytes are not decoded yet, and may never be.
+                    claim = (run.offset, run.offset + run.size)
+                    self._solid_claims.setdefault(run.key, []).append(claim)
+                    run = run._replace(size=0)
+                self._solid_decoded.setdefault(run.key, _SolidDecoded()).add(run)
+
+    def _solid_starts(self, key: Hashable, offset: int) -> set[int]:
+        """Where the opens in flight of the member at ``offset`` in the run ``key`` were
+        judged to start decoding (``SolidRun.start``)."""
+        with self._solid_decoded_lock:
+            runs = self._solid_inflight.get(key, ())
+            return {run.start for run in runs if run.offset == offset}
+
+    def _solid_open_stopped(
+        self, key: Hashable, offset: int, end: int, position: int
+    ) -> None:
+        """A stream of the member at ``offset`` to ``end`` in the run ``key`` closed,
+        with the member decoded through ``position``.
+
+        Does nothing for a stream whose open was not settled as decoded: it failed, or
+        nothing judged it.
+        """
+        with self._solid_decoded_lock:
+            claims = self._solid_claims.get(key)
+            if claims is None or (offset, end) not in claims:
+                return
+            claims.remove((offset, end))
+            if not claims:
+                del self._solid_claims[key]
+            self._solid_decoded[key].decoded.add(offset, position)
 
     def _note_solid_open(self, member: ArchiveMember, run: SolidRun) -> None:
         """Report when an ``open()`` decodes again what an earlier open decoded.
 
-        ``run`` is ``member``'s :meth:`_solid_run`. The open decodes the run from its
-        start through ``run.offset + run.size``. Per run the reader keeps how far opens
-        have decoded and how far they discarded (the largest ``offset``). This open
-        decodes again the part of its discarded prefix that an earlier open decoded,
-        plus the part of its own member an earlier open decoded and discarded. A
+        ``run`` is ``member``'s :meth:`_solid_run`. The open decodes the run from
+        ``run.start`` through ``run.offset + run.size``. Per run the reader keeps what
+        opens have decoded and what they skipped (:class:`_SolidDecoded`). This open
+        decodes again the part of its skipped prefix that an earlier open decoded, plus
+        the part of its own member an earlier open decoded and skipped. A
         member's own bytes do not count when the same member is read again, since a
         non-solid archive pays that too; the prefix it decodes again does.
 
@@ -5725,24 +6302,20 @@ class BaseArchiveReader(ArchiveReader):
         (``escalate_only``), so ``raise_on`` stops each such open. Called before the
         member is opened, so a refused open decodes nothing.
 
-        The judgement counts the opens still in flight on the run as decoded, and
+        The judgement counts the opens still in flight on the run, and the members of
+        streams still open (``_solid_claims``), as decoded to the member's end, and
         puts this one among them in the same locked step, so two opens judged while
         neither has finished see each other, as they would see a finished one. The
         caller then settles it with :meth:`_settle_solid_open`: into the run's record
         once the open succeeded, dropped when it failed, or here when the policy
         refuses it.
         """
-        end = run.offset + run.size
         with self._solid_decoded_lock:
-            decoded_to, discarded_to = self._solid_decoded.get(run.key, (0, 0))
+            known = self._solid_decoded.get(run.key) or _SolidDecoded()
             inflight = self._solid_inflight.setdefault(run.key, [])
-            for other_offset, other_end in inflight:
-                decoded_to = max(decoded_to, other_end)
-                discarded_to = max(discarded_to, other_offset)
-            inflight.append((run.offset, end))
-            again = min(run.offset, decoded_to) + max(
-                0, min(end, discarded_to) - run.offset
-            )
+            claims = self._solid_claims.get(run.key, ())
+            again = known.bytes_again(run, inflight, claims)
+            inflight.append(run)
             if again <= 0:
                 return
             first = not self._solid_redecode_reported
@@ -5750,10 +6323,9 @@ class BaseArchiveReader(ArchiveReader):
         archive = self._archive_name or "(unnamed source)"
         message = (
             f"Archive {archive!r} is solid: opening {member.name!r} decoded again "
-            f"{again} bytes an earlier open() on this reader had decoded, because each "
-            "open() or read() decodes its member's solid block from the start. Reading "
-            "many members this way is quadratic in the block size; stream_members() "
-            "decodes each block once."
+            f"{again} bytes an earlier open() on this reader had decoded, because it "
+            "started its member's solid block over. Reading many members this way is "
+            "quadratic in the block size; stream_members() decodes each block once."
         )
         context = SolidReopenContext(
             archive_name=self._archive_name,
@@ -5926,12 +6498,12 @@ class BaseArchiveReader(ArchiveReader):
             listed_before = self._listing_scope.summary()
             with self._diagnostics_collector.scoped() as scope:
                 failures = self._verify_all_failures(token)
-                structure_error = self._members_report(parent=token).error
+                self._members_report(parent=token)
         finally:
             self._state.release_pass(token)
         return VerifyReport(
             failures=failures,
-            structure_error=structure_error,
+            structure_error=self._listing_error(),
             diagnostics=joined_summaries(listed_before, scope.summary()),
         )
 
@@ -5939,6 +6511,8 @@ class BaseArchiveReader(ArchiveReader):
         self, parent: OperationToken
     ) -> tuple[tuple[ArchiveMember, ArchiveyError], ...]:
         """Read every member that has something left to prove; the ones that failed."""
+        if not self._streaming:
+            self._run_outer_codec_check(parent)
         failures: list[tuple[ArchiveMember, ArchiveyError]] = []
         spanning: list[SpanningCheckError] = []
         retry_next: set[int] = set()
@@ -6052,6 +6626,96 @@ class BaseArchiveReader(ArchiveReader):
         (``_spanning_check_ran``) or keeps its failure for every later call
         (``_spanning_unreachable``). The default has none."""
 
+    def _outer_codec(self) -> BinaryIO | None:
+        """The codec stream the whole archive is read from (a ``.tar.gz``'s), or
+        ``None``. A backend that returns one calls
+        :meth:`_raise_members_the_codec_checked` at the end of its walk and overrides
+        :meth:`_codec_covers`."""
+        return None
+
+    def _codec_covers(self, member: ArchiveMember) -> bool:
+        """Whether ``member`` is a file whose data is a slice of the outer codec's
+        decoded bytes, which that codec's whole-stream checksum covers."""
+        raise NotImplementedError
+
+    def _raise_members_the_codec_checked(self) -> None:
+        """Raise every listed file to ``CHECKSUM`` when the outer codec's checksum
+        covered it.
+
+        Runs when a walk has ended, at the codec's end, where its whole-stream checksum
+        (a gzip trailer, a bzip2 stream CRC) is checked. When the codec stream proves it
+        matched over a decode from its start with no gap, every member's bytes passed
+        it, read or not (``verification-level-redesign``, the spanning checks). A walk
+        cut short raises nothing. When the walk ended without that proof because a frame
+        has no check, the members marked as covered fall to what their own reads reach
+        (``drop_spanning_ceiling``). When the check exists and did not cover this
+        decode, the archive ends early or a pass went back for a member behind the walk
+        (:meth:`_open_member_in_walk`). Both are treated as damage: the members keep the
+        ceiling and are failures of every later ``verify_all()``
+        (``_note_spanning_unreachable``), which first decodes the stream once more to
+        tell the two apart (:meth:`_run_outer_codec_check`).
+        """
+        codec = self._outer_codec()
+        if codec is None:
+            return
+        self._codec_unchecked_to = None
+        proofs = ask_verification_proofs(codec)
+        if not (proofs.ended and proofs.content):
+            if proofs.frame_unchecked or not proofs.content_possible:
+                # A frame with no check: no read of this archive can check every
+                # byte. That is the format, not damage.
+                for member in self._listed:
+                    drop_spanning_ceiling(member, Verification.LENGTH)
+            else:
+                self._codec_unchecked_to = codec.tell()
+                self._note_spanning_unreachable("codec", self._listed, None)
+            return
+        self._spanning_check_ran("codec")
+        for member in self._listed:
+            if self._codec_covers(member):
+                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
+
+    def _run_outer_codec_check(self, parent: OperationToken) -> None:
+        """Let the outer codec's checksum run before ``verify_all()`` reads a member.
+
+        It counts only over one decode from start to end. A pass that starts while the
+        walk is part-way (the caller left an earlier pass) goes back for the members
+        behind the walk, which breaks that decode. So:
+
+        - A walk that is part-way is finished first, forward from where it stands.
+        - A walk that ended after such a pass has the codec decode its stream again, as
+          far as the walk read it.
+
+        Either way the members the checksum then proves have nothing left to read, so
+        this replaces the decode their reads would take. A decode that fails, or that
+        ends without the check, leaves the members as failures.
+        """
+        codec = self._outer_codec()
+        if codec is None or not ask_verification_proofs(codec).content_possible:
+            return
+        if self._listed and not self._walk_done:
+            self._members_report(parent=parent)
+        left = self._codec_unchecked_to
+        if left is None:
+            return
+        try:
+            with self._translated_errors():
+                codec.seek(0)
+                while left:
+                    self._state.check_open("verify_all()")
+                    chunk = codec.read(min(left, _VERIFY_ALL_CHUNK))
+                    if not chunk:
+                        return
+                    left -= len(chunk)
+                # The codec's end checks run on the read that finds nothing more.
+                codec.read(1)
+        except CorruptionError as exc:
+            if from_source_callback(exc):
+                raise
+            self._note_spanning_unreachable("codec", self._listed, exc)
+            return
+        self._raise_members_the_codec_checked()
+
     def _awaiting_spanning_checks(self) -> set[int]:
         """The ids of the members of each check that spans members and has not passed.
 
@@ -6126,7 +6790,8 @@ class BaseArchiveReader(ArchiveReader):
             f"of {names}: {why}",
             covers=covers,
         )
-        error.__cause__ = cause
+        # Kept for later calls, so without the frames of this one.
+        error.__cause__ = None if cause is None else without_frames(cause)
         error.archive_name = self._archive_name
         self._spanning_unreachable[key] = error
 
@@ -6397,9 +7062,6 @@ class BaseArchiveReader(ArchiveReader):
         on_progress: Callable[[ExtractionProgress], None] | None = None,
         limits: ExtractionLimits | None = None,
         dry_run: bool = False,
-        on_error: OnError | OnErrorStr | None = None,
-        on_blocked: OnBlocked | OnBlockedStr | None = None,
-        abort_on: Collection[AbortOn | AbortOnStr] | None = None,
     ) -> ExtractionReport:
         """Extract members to dest via the shared ``ExtractionCoordinator``."""
         # At the boundary, not on use: the coordinator tests these with ``is``, so an
@@ -6410,8 +7072,11 @@ class BaseArchiveReader(ArchiveReader):
         overwrite = coerce_enum(
             overwrite, OverwritePolicy, call="extract_all()", param="overwrite="
         )
-        on_error, on_blocked, abort_on, raise_at_end = _problem_handling(
-            on_problem, on_error, on_blocked, abort_on
+        on_problem = coerce_enum(
+            OnProblem.FINISH if on_problem is None else on_problem,
+            OnProblem,
+            call="extract_all()",
+            param="on_problem=",
         )
         check_bool(dry_run, call="extract_all(dry_run=…)")
         self._state.require_open("extract_all()")
@@ -6440,7 +7105,7 @@ class BaseArchiveReader(ArchiveReader):
         from archivey.internal.extraction import ExtractionCoordinator
 
         # The reader's open config applies to the whole reader lifetime; only the
-        # extraction limits have a per-call override (see archive-reading).
+        # extraction limits have a per-call override (`dev-docs/topics/limits.md`).
         effective_limits = (
             limits if limits is not None else self._config.extraction_limits
         )
@@ -6448,8 +7113,7 @@ class BaseArchiveReader(ArchiveReader):
         coordinator = ExtractionCoordinator(
             policy=policy,
             overwrite=overwrite,
-            on_error=on_error,
-            abort_on=abort_on,
+            on_problem=on_problem,
             on_progress=on_progress,
             selector=selector,
             filter=filter,
@@ -6481,10 +7145,8 @@ class BaseArchiveReader(ArchiveReader):
             _dry_run_entries=coordinator.dry_run_entries,
             _resource_usage=self._resource_usage(),
         )
-        if raise_at_end:
+        if on_problem is OnProblem.FINISH:
             _raise_first_problem(report, self._archive_name)
-        elif on_blocked is OnBlocked.RAISE:
-            _raise_if_blocked(report, self._archive_name)
         return report
 
     # --- Public API: close() and the context manager ----------------------------------
@@ -6740,9 +7402,8 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
         if member is None:
             # The cursor stepped past the last member of an ended walk.
             self._finished = True
-            error = reader._walk_error
             try:
-                reader._finalize_pass_links(error=error)
+                reader._finalize_pass_links(error=reader._walk_error)
             except BaseException as exc:
                 # Listing-limit refusal (or link finalize failure) must not leave a
                 # half-published cache retryable as success via a second StopIteration.
@@ -6751,8 +7412,7 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
                 # prefix stays published.
                 self._error = exc
                 raise
-            if error is not None:
-                raise error
+            reader._raise_listing_error()
             raise StopIteration
         return member
 

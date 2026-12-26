@@ -8,8 +8,8 @@ probe again, and a binary replaced on disk is probed afresh.
 
 This is the policy :func:`archivey.internal.backends.rar.unrar.find_rarlab_unrar`
 applies to RARLAB ``unrar``, written once for any program. That finder shares
-:func:`stat_identity` with this module, but it still runs its own loop and cache;
-moving it onto :class:`CliToolFinder` is recorded in ``dev-docs/IDEAS.md``.
+:func:`stat_identity` with this module, but it still runs its own loop and cache,
+so a fix to the policy belongs in both.
 
 Once found, a program runs with its output on a pipe: :func:`spawn_for_stdout` starts
 it, and a :class:`ProcessOutputStream` subclass owns it until close. Both the ``unrar``

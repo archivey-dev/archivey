@@ -42,14 +42,20 @@ def test_companion_pins_recommended_at_the_same_version() -> None:
 
 
 def test_companion_adds_the_other_extras_where_they_have_wheels() -> None:
-    """bzip3 and rapidgzip come with the same floors as the root's [bzip3] and
+    """Archivey's own packages come with ``[recommended]``; bzip3 and rapidgzip come
+    with the same floors as the root's [bzip3] and
     [seekable], each behind a marker that keeps it to platforms with wheels."""
     extras = ROOT["optional-dependencies"]
     added = {
         req.split(";")[0].strip(): req.split(";")[1]
         for req in COMPANION["dependencies"][3:]
     }
-    assert set(added) == {*extras["bzip3"], *extras["seekable"]}
+    others = {
+        req
+        for req in (*extras["bzip3"], *extras["seekable"])
+        if not req.startswith("archivey-")
+    }
+    assert set(added) == others
     for marker in added.values():
         assert "platform_python_implementation == 'CPython'" in marker
 

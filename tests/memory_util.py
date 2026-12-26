@@ -1,6 +1,7 @@
-"""Measure the memory a piece of test code allocates, without the collector's own.
+"""Measure what a piece of test code costs, without the garbage collector's share.
 
-Use :func:`traced_peak` for any ``tracemalloc`` peak a test bounds. Starting and
+Use :func:`collector_paused` around any count of lines or calls, and
+:func:`traced_peak` for any ``tracemalloc`` peak a test bounds. Starting and
 stopping ``tracemalloc`` by hand leaves the garbage collector free to run inside the
 window, and on free-threaded CPython 3.13 a collection allocates working memory in
 proportion to every live object in the process, which tracemalloc counts. With
@@ -18,8 +19,44 @@ an automatic collection over the same 300 000 objects added about 110 KB (a bare
 from __future__ import annotations
 
 import gc
+import time
 import tracemalloc
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+
+@contextmanager
+def collector_paused() -> Iterator[None]:
+    """Keep the garbage collector, and the finalizers it runs, out of a measured block.
+
+    For a test that counts lines or calls with ``sys.settrace`` or ``sys.setprofile``:
+    those also see the finalizers of objects that other tests left behind, which run on
+    whichever thread is busy when a collection comes due. On PyPy, where every dropped
+    object waits for a collection, that once added about 100 000 lines to a parse
+    that runs 23 000. This collects first, so that the block starts with none waiting.
+    """
+    for _ in range(3):  # PyPy can need more than one
+        gc.collect()
+    was_enabled = gc.isenabled()
+    gc.disable()  # on PyPy this holds back finalizers too
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+def wait_for_finalizer(done: Callable[[], bool], timeout: float = 10.0) -> None:
+    """Wait until ``done()`` holds, or for ``timeout`` seconds, after a ``gc.collect()``
+    whose finalizers a test is about to check. The test still asserts the result.
+
+    PyPy runs the finalizers that a collection found on whichever thread runs Python
+    code next. When that is not the thread that collected, ``gc.collect()`` returns
+    before they have finished.
+    """
+    deadline = time.monotonic() + timeout
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.001)
 
 
 def traced_peak(action: Callable[[], object]) -> int:

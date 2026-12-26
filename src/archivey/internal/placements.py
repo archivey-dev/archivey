@@ -1,10 +1,7 @@
 """Which result of an extraction run owns each file the run put on disk.
 
 The run's report says what happened to each member. This record answers a different
-question: which write owns the directory entry at a destination now. The two differ
-under ``ExtractionPolicy.TRUSTED``, where an earlier result keeps its path after a
-later member replaced its file, so the report cannot tell the coordinator who owns
-a file.
+question: which write owns the directory entry at a destination now.
 
 Claims are kept by collision key (the coordinator's ``_collision_key``: the parent
 resolved, the name folded unless TRUSTED) and by the claimed file's identity on disk
@@ -22,7 +19,6 @@ from __future__ import annotations
 import ntpath
 import os
 import sys
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,39 +30,6 @@ _FileId = tuple[int, int]
 _FoldedEntryKey = tuple[str, int, int]
 
 
-@dataclass(eq=False)
-class Tenants:
-    """The results of earlier members that share one directory entry with a claim's
-    file (``Claim.tenants``).
-
-    Held as a tree: a claim that takes over a dead claim's entry adopts its whole
-    group in O(1), however many results it holds, so an archive that kills the
-    same entry's claim once per member costs linear work. Every result in it shares
-    the entry, so one look at the entry settles all of them.
-    """
-
-    indices: list[int] = field(default_factory=list)
-    adopted: list[Tenants] = field(default_factory=list)
-
-    def add(self, index: int) -> None:
-        self.indices.append(index)
-
-    def adopt(self, other: Tenants) -> None:
-        if other is not self and (other.indices or other.adopted):
-            self.adopted.append(other)
-
-    def __iter__(self) -> Iterator[int]:
-        seen: set[int] = set()
-        stack: list[Tenants] = [self]
-        while stack:
-            group = stack.pop()
-            if id(group) in seen:
-                continue
-            seen.add(id(group))
-            yield from group.indices
-            stack.extend(group.adopted)
-
-
 @dataclass(frozen=True)
 class Claim:
     """A destination claimed by a member written this run, with the index of that
@@ -75,20 +38,13 @@ class Claim:
     ``physical`` is where the claimed file was when it was claimed, with every parent
     resolved. The key is taken from it, and a collision is routed to it. ``path`` can
     run through a caller's symlink that a later member replaces, so it can stop naming
-    that file. ``key`` is the collision key it was claimed under. ``tenants`` are the
-    results of earlier members whose file this one replaced under another key (a
-    case variant under TRUSTED): they keep their EXTRACTED result while the entry
-    holds this file. When the claim dies it becomes an orphan
-    (``Placements.orphans``), for the caller to settle its result and its tenants
-    against what is on disk. A later landing takes the group over rather than
-    copying it.
+    that file. ``key`` is the collision key it was claimed under.
     """
 
     path: Path
     result_index: int
     physical: Path
     key: str
-    tenants: Tenants = field(default_factory=Tenants, compare=False)
 
 
 def _same_spelling(a: Path, b: Path) -> bool:
@@ -125,11 +81,6 @@ class Placements:
     # Where each indexed claim sits in ``_by_id``, by ``id``, so retiring it is cheap.
     _slot: dict[int, tuple[_FileId, _FoldedEntryKey, str]] = field(default_factory=dict)
     _unindexed: list[Claim] = field(default_factory=list)
-    # Claims that died without a new claim taking their results over: their own
-    # result and their tenants' may still report EXTRACTED for an entry that nothing
-    # records any more. The caller takes them (``take_orphans``) and settles each,
-    # with one look at its entry, against what is on disk.
-    orphans: list[Claim] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.by_key)
@@ -153,28 +104,13 @@ class Placements:
     def is_live(self, claim: Claim) -> bool:
         return self.by_key.get(claim.key) is claim
 
-    def claim(
-        self,
-        path: Path,
-        key: str,
-        physical: Path,
-        index: int,
-        tenants: Tenants | None = None,
-        *,
-        carried: Claim | None = None,
-    ) -> Claim:
+    def claim(self, path: Path, key: str, physical: Path, index: int) -> Claim:
         """Claim ``path`` under ``key`` for result ``index``. Claiming a key someone
-        else holds transfers it: a third member colliding revises the second. The
-        superseded claim becomes an orphan unless it is ``carried``, whose tenants
-        the caller passed on in ``tenants``."""
-        claim = Claim(
-            path, index, physical, key, tenants if tenants is not None else Tenants()
-        )
+        else holds transfers it: a third member colliding revises the second."""
+        claim = Claim(path, index, physical, key)
         superseded = self.by_key.get(key)
         if superseded is not None:
             self._unindex(superseded)
-            if superseded is not carried:
-                self.orphans.append(superseded)
         self.by_key[key] = claim
         self._key_of[os.fspath(path)] = key
         self._unindexed.append(claim)
@@ -192,38 +128,16 @@ class Placements:
         """Record that result ``index`` landed a file at ``path``, over the file of
         ``replaced`` (its owner before the write, from :meth:`owner`), if any.
 
-        The replaced claim is retired, even when it was made under another key (a
-        case variant under TRUSTED, whose key does not fold it), so it can never
-        answer for the new file; its result, which stays EXTRACTED, joins the new
-        claim's ``tenants``. A replaced claim under ``key`` itself is superseded by
-        the new claim, which keeps its tenants and takes its result as one more."""
-        if replaced is None or not self.is_live(replaced):
-            # A dead claim's results were made orphans when it died.
-            return self.claim(path, key, physical, index)
-        tenants = replaced.tenants
-        # Its result joins the tenants under either key: under TRUSTED a landing on
-        # the same key (``/a`` re-rooted, then ``a``) revises nothing, so the result
-        # stays EXTRACTED; one a collision already revised is skipped when settled.
-        tenants.add(replaced.result_index)
-        if replaced.key != key:
-            self._drop(replaced)
-        return self.claim(path, key, physical, index, tenants, carried=replaced)
-
-    def take_orphans(self) -> list[Claim]:
-        """The orphans (``orphans``) gathered so far, which are cleared."""
-        orphans, self.orphans = self.orphans, []
-        return orphans
+        The replaced claim is retired, even when it was made under another key (the
+        long name of an 8.3 short name under TRUSTED), so it can never answer for the
+        new file."""
+        if replaced is not None:
+            self.retire(replaced)
+        return self.claim(path, key, physical, index)
 
     def retire(self, claim: Claim) -> bool:
         """Drop ``claim`` once its file is gone (replaced, or removed by a write that
-        then failed), under whatever key it was made. Whether it was live. It becomes
-        an orphan (``orphans``)."""
-        if not self._drop(claim):
-            return False
-        self.orphans.append(claim)
-        return True
-
-    def _drop(self, claim: Claim) -> bool:
+        then failed), under whatever key it was made. Whether it was live."""
         if not self.is_live(claim):
             return False
         del self.by_key[claim.key]

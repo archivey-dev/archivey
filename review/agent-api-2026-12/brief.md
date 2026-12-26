@@ -10,7 +10,7 @@ This brief departs from the [review layout](../README.md) so each proposal
 can circulate with its evidence. Section 7 contains the experiment brief.
 The rest records the maintainer's initial preferences and
 proposes choices for review. The current
-[reading contract](../../openspec/specs/archive-reading/spec.md)
+[reading contract](../../dev-docs/topics/reading-members.md)
 still applies. Proposed spellings below are illustrative. This review covers correctness,
 resource ownership, cost and upgrades. It excludes security.
 
@@ -349,7 +349,7 @@ changes. Never run both operations to obtain that report on a one-pass source.
 
 ## 6. Make upgrades diagnose themselves
 
-The [published compatibility policy](../../docs/how-it-is-built.md) allows
+The [published compatibility policy](../../docs/versioning.md) allows
 pre-1.0 changes in minor releases and keeps a removed or renamed name for one
 more minor release with a warning. Verification levels are experimental.
 Mark a changed result that cannot be phased in with **Breaking:** in the

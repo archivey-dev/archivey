@@ -41,7 +41,8 @@ from archivey.internal.streams.streamtools.slice import SlicingStream
 # ``SpoolLimits.max_bytes``, which callers set. A source the file has no room for is not
 # kept, and its copies decode it again with a named open. A caller reading from a path
 # who wants no kept file sets ``max_bytes=0``; on a stream source that also refuses the
-# archive copy ``unrar`` needs. ``format-rar``'s spec states the value.
+# archive copy ``unrar`` needs. The value is a promise: ``dev-docs/formats/rar.md``,
+# "File copy rules".
 _MEMORY_LIMIT = 8 << 20
 
 _State = Literal["memory", "file", "dropped", "released"]

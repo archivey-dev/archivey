@@ -221,8 +221,9 @@ def _vint_in(window: bytes, pos: int, end: int) -> tuple[int, int] | None:
 
 def rar5_header_end(window: bytes, pos: int) -> int | None:
     """Where the RAR5 header at ``pos`` ends in ``window``, when every check before
-    its CRC passes (checks 1 to 5 of ``openspec/changes/salvage-rar-search``
-    design §3); ``None`` otherwise.
+    its CRC passes (checks 1 to 5 of
+    ``openspec/changes/archive/2026-12-22-salvage-rar-search`` design §3); ``None``
+    otherwise.
 
     The size vint is 1 to ``RAR5_HEADER_SIZE_VINT_MAX_BYTES`` (3) bytes, as for the
     walk (the RAR5 note caps a header at 2 MiB), and its value at least 3, the

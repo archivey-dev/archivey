@@ -21,7 +21,6 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
     OptionalLibrary,
-    PluginStream,
     StreamFormat,
 )
 
@@ -114,11 +113,9 @@ def test_a_plugin_codec_starts_a_further_stream_by_the_same_rule() -> None:
     # The plugin entry inherits stream_start. No caller opens a plugin codec as a
     # one-stream coder today (``single_stream`` is set for bzip2 only), but if one
     # does, the plugin reads one stream as a built-in would.
-    class Stream(PluginStream):
-        DEFAULTS = "defaultsx"
 
     class Handler(CodecHandler):
-        stream_format = Stream.DEFAULTS
+        stream_format = StreamFormat("defaultsx")
         magic = (Magic(0, b"AB"),)
 
         def decompressor(self, call: CodecCall) -> Decompressor:

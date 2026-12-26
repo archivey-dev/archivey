@@ -6,8 +6,11 @@ methods (``getstate``, ``from_state``, and ``copy`` where no call site needs it)
 left out. The twins raise archivey's errors, as the package's kernels do through
 :mod:`archivey.internal.kernels.rust`.
 
-Two kernels have no twin here: ``crc16_arc`` and ``lzw``. Each one's Python decoder
-lives with its format, which leaves core with it
-(:func:`archivey.internal.backends.lha_reader.crc16_arc`,
-:mod:`archivey.internal.streams.codecs.unix_compress_decoder`).
+Eleven kernels have no twin here: ``adc``, ``crc16_arc``, ``crc32c``, ``lzfse``,
+``lzh``, ``lzo1x``, ``lzvn``, ``lzw``, ``lzx``, ``snappy`` and ``zip_legacy``. Each
+one's Python version lives with its format: ``lha.crc16_arc``, ``lzh_decoder``,
+``unix_compress_decoder`` and ``zip_methods_decoder`` in the package
+``archivey-legacy-formats``, ``lzx_decoder`` in ``archivey-package-formats``,
+``adc_decoder`` and ``lzfse_decoder`` in ``archivey-dmg``, ``lzo_decoder`` and
+``snappy_framed`` in ``archivey-compressors``. PPMd and Brotli have none at all.
 """

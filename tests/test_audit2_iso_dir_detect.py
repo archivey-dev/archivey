@@ -60,6 +60,7 @@ def _replace_tf(data: bytes, name: bytes, entries: bytes) -> bytes:
 # ---------------------------------------------------------------------------------
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_long_form_tf_date_at_year_one_does_not_break_modified_utc() -> None:
     def populate(iso: Any) -> None:
@@ -103,6 +104,7 @@ def _peak_at_open(data: bytes, config: ArchiveyConfig) -> int:
 # ---------------------------------------------------------------------------------
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_listing_limits_bound_the_memory_spent_at_open() -> None:
     count = 3000
@@ -172,6 +174,7 @@ def _shared_continuation_image(count: int) -> bytes:
     return bytes(data)
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_shared_continuation_area_does_not_multiply_memory_at_open() -> None:
     data = _shared_continuation_image(1000)
@@ -201,6 +204,7 @@ def _count_record_parses(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return calls
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_max_members_refuses_before_pycdlib_parses_the_tree(
     monkeypatch: pytest.MonkeyPatch,
@@ -219,6 +223,7 @@ def test_iso_max_members_refuses_before_pycdlib_parses_the_tree(
     assert len(calls) < 20, len(calls)
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_max_metadata_bytes_counts_a_shared_continuation_each_time(
     monkeypatch: pytest.MonkeyPatch,
@@ -233,6 +238,7 @@ def test_iso_max_metadata_bytes_counts_a_shared_continuation_each_time(
     assert len(calls) < 40, len(calls)
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_parse_budget_leaves_unlimited_and_default_opens_alone() -> None:
     def populate(iso: Any) -> None:
@@ -321,6 +327,7 @@ def _iso_image() -> bytes:
     return _build_iso(populate, rock_ridge="1.09")
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 @pytest.mark.skipif(
     sys.platform != "linux"
@@ -344,7 +351,7 @@ def test_iso_on_a_block_device_opens(tmp_path: Path) -> None:
     try:
         # The ArchiveSource shape table lists "path (block device)" as a seekable
         # source; /dev/sr0 and loop devices are where ISO images live.
-        assert detect_format(device).format == ArchiveFormat.ISO
+        assert detect_format(device).format == ArchiveFormat("iso")
         with open_archive(device) as archive:
             assert archive.read("f") == b"on a device"
     finally:

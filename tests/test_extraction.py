@@ -1,8 +1,8 @@
 """Safe-extraction tests: universal filters, policy transforms, BombTracker, and the
 ExtractionCoordinator across ZIP / TAR / directory backends.
 
-Covers the ``safe-extraction`` capability and the ``testing-contract`` adversarial
-scenarios (path traversal, symlink escape, zip bomb, entry-count bomb).
+Covers ``dev-docs/topics/extraction.md`` and the hostile archives of
+``topics/testing.md`` (path traversal, symlink escape, zip bomb, entry-count bomb).
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -27,7 +28,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -39,53 +40,50 @@ from archivey.exceptions import (
     ExtractionError,
     FilterRejectionError,
     LinkTargetNotFoundError,
-    NameCollisionError,
-    NameRewrittenError,
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal import extraction as extraction_module
+from archivey.internal import (
+    extraction as extraction_module,
+    filters as filters_module,
+    spellings,
+)
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError, BombTracker
 from archivey.internal.extraction import _CHUNK, ExtractionCoordinator
 from archivey.internal.filters import (
     POLICY_TRANSFORMS,
+    _names_passed_on_windows,
     _resolve_with_pathlib,
     apply_name_policy,
     check_universal,
     parent_resolves_within_root,
     resolve_or_raise_on_loop,
+    resolves_through_itself,
     transform_standard,
     transform_strict,
 )
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.types import (
-    AbortOn,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
     ExtractionResult,
     ExtractionStatus,
     MemberType,
-    OnError,
+    OnProblem,
     OverwritePolicy,
 )
 from tests.conftest import binary_refusal, case_sensitive
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.extract_util import open_and_extract
+from tests.memory_util import collector_paused
 from tests.streams_util import NonSeekableBytesIO, SizedNonSeekable, open_mode
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------
-
-
-# abort_on= is deprecated (0.6.0); its name events, which on_problem= has no value
-# for, keep working until 0.7.0. These tests pin them until then.
-_ABORT_ON_DEPRECATED = (
-    r"ignore:extract_all\((on_error|on_blocked|abort_on)=:DeprecationWarning"
-)
 
 
 def _member(
@@ -153,7 +151,7 @@ def _write_zip(path: Path, entries: dict[str, bytes], mode: int | None = None) -
 
 
 # ---------------------------------------------------------------------------
-# check_universal — universal path-safety (task 1.4 / testing-contract)
+# check_universal — universal path-safety (task 1.4 / topics/testing.md)
 # ---------------------------------------------------------------------------
 
 
@@ -219,6 +217,96 @@ def test_check_universal_rejects_root_named_file(tmp_path: Path) -> None:
         check_universal(_member("."), tmp_path)
     with pytest.raises(FilterRejectionError, match="extraction root"):
         check_universal(_member(""), tmp_path)
+
+
+@pytest.mark.parametrize("name", ["./.", "././", ".//."])
+def test_check_universal_rejects_a_file_named_as_the_root_in_several_segments(
+    tmp_path: Path, name: str
+) -> None:
+    for kind in (MemberType.FILE, MemberType.SYMLINK, MemberType.HARDLINK):
+        with pytest.raises(FilterRejectionError, match="extraction root"):
+            check_universal(_member(name, type=kind, link_target="x"), tmp_path)
+
+
+@pytest.mark.parametrize("name", [".\\.", ".\\"])
+def test_a_backslash_name_is_the_root_only_where_a_backslash_separates(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(filters_module, "_BACKSLASH_SEPARATES", False)
+    filters_module.check_name_shape(_member(name))
+    monkeypatch.setattr(filters_module, "_BACKSLASH_SEPARATES", True)
+    with pytest.raises(FilterRejectionError, match="extraction root"):
+        filters_module.check_name_shape(_member(name))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
+@pytest.mark.parametrize("name", [".\\.", ".\\"])
+def test_trusted_writes_a_file_named_with_dots_and_a_backslash(
+    tmp_path: Path, name: str
+) -> None:
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", name, b"x")])),
+        tmp_path,
+        policy=ExtractionPolicy.TRUSTED,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED]
+    assert (tmp_path / name).read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
+def test_a_hard_link_to_an_unselected_file_refused_as_the_root_is_refused(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``.\\.`` is the root only once the policy writes its ``\\`` as ``/``, so the
+    source is refused on the rewritten name."""
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", ".\\.", b"x"), ("hard", "h", ".\\.")])),
+        tmp_path,
+        policy=policy,
+        streaming=streaming,
+        members=["h"],
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.BLOCKED]
+    assert isinstance(report.results[0].error, FilterRejectionError)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_check_universal_rejects_a_file_win32_trims_to_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Win32 drops a trailing run of dots and spaces, so ``out\\...`` is ``out``.
+    Elsewhere ``...`` is a name like any other."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", False)
+    check_universal(_member("..."), tmp_path)
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", True)
+    for name in ("...", " ", "./.. ", ". /..."):
+        with pytest.raises(FilterRejectionError):
+            check_universal(_member(name), tmp_path)
+    check_universal(_member(".../x"), tmp_path)
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+def test_a_file_never_takes_the_place_of_the_destination(
+    tmp_path: Path, policy: ExtractionPolicy, overwrite: OverwritePolicy
+) -> None:
+    """The caller's empty destination was removed for the file ``.\\.`` under
+    ``REPLACE``, and ``RENAME`` aimed at ``out (1)`` beside it. ``TRUSTED`` on POSIX
+    writes that name as a file of its own, so there it is ``./.``."""
+    name = "./." if policy is ExtractionPolicy.TRUSTED else ".\\."
+    dest = tmp_path / "out"
+    dest.mkdir()
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", name, b"x")])),
+        dest,
+        policy=policy,
+        overwrite=overwrite,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.BLOCKED]
+    assert isinstance(report.results[0].error, FilterRejectionError)
+    assert [p.name for p in tmp_path.iterdir()] == ["out"]
+    assert list(dest.iterdir()) == []
 
 
 def test_check_universal_allows_root_directory(tmp_path: Path) -> None:
@@ -929,6 +1017,31 @@ class _NoInode:
 
 
 @_posix_perms
+def test_the_destinations_own_mode_is_applied_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``tar -c .`` stores ``./`` first. Its mode went on before that of a top-level
+    folder, and one without search permission kept a user who is not root from the
+    folder. The order is recorded, as root is never refused."""
+    order: list[Path] = []
+    real = os.chmod
+
+    # Replaced, ``os.chmod`` is not in ``os.supports_fd``, so the run passes paths.
+    def chmod(path: str | Path, mode: int, **kwargs: bool) -> None:
+        if os.path.isdir(path):
+            order.append(Path(path))
+        real(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    dest = tmp_path / "out"
+    specs = [("dir", "./", None), ("dir", "./a", None), ("dir", "./a/b", None)]
+    open_and_extract(
+        io.BytesIO(_tar_bytes(specs)), dest, policy=ExtractionPolicy.STANDARD
+    )
+    assert order == [dest / "a" / "b", dest / "a", dest]
+
+
+@_posix_perms
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
 def test_directory_metadata_is_applied_where_inodes_are_zero(
     tmp_path: Path, streaming: bool, monkeypatch: pytest.MonkeyPatch
@@ -963,7 +1076,7 @@ def test_directory_metadata_is_applied_where_inodes_are_zero(
 
 @_posix_perms
 def test_directory_metadata_is_applied_when_the_run_stops(tmp_path: Path) -> None:
-    """A refused member stops the run (``AbortOn.BLOCKED_MEMBER``), and the
+    """A refused member stops the run (``OnProblem.STOP``), and the
     directories written before it still end with their stored mode and mtime."""
     archive = _tar_with_dir_modes(
         [("d/", 0o555, _DIR_MTIME), ("d/f", 0o644, 0), ("../x", 0o644, 0)]
@@ -1107,26 +1220,19 @@ def test_deferred_metadata_of_a_directory_removed_by_another_spelling_is_dropped
 @_posix_perms
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize(
-    ("policy", "removed_status"),
-    [
-        (ExtractionPolicy.STANDARD, ExtractionStatus.OVERWRITTEN),
-        # TRUSTED keys results on the exact name and finds a case variant's directory
-        # by its identity, which inode 0 hides: ``D/``'s result is not revised. With
-        # real inodes it is (``test_a_refused_link_that_cleared_...``). Its pending
-        # metadata is still dropped.
-        (ExtractionPolicy.TRUSTED, ExtractionStatus.EXTRACTED),
-    ],
+    "policy",
+    [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED],
     ids=["standard", "trusted"],
 )
 def test_deferred_metadata_of_a_directory_removed_by_a_case_variant_is_dropped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     policy: ExtractionPolicy,
-    removed_status: ExtractionStatus,
 ) -> None:
     """On a case-insensitive filesystem ``D/`` and ``d`` are one entry. REPLACE removes
-    the empty ``D/`` for the refused symlink ``d``, and ``d/x`` creates ``d`` again as a
-    plain parent, which must not get ``D/``'s mode and mtime."""
+    the empty ``D/`` for the refused symlink ``d``, and ``d/x`` creates it again as a
+    plain parent, which must not get ``D/``'s mode and mtime. The filesystem reports
+    inode 0, so it is asked whether it joins the two names."""
     dest = tmp_path / "out"
     dest.mkdir()
     if case_sensitive(dest):
@@ -1138,7 +1244,7 @@ def test_deferred_metadata_of_a_directory_removed_by_a_case_variant_is_dropped(
         policy,
     )
     assert statuses == [
-        removed_status,
+        ExtractionStatus.OVERWRITTEN,
         ExtractionStatus.BLOCKED,
         ExtractionStatus.EXTRACTED,
     ]
@@ -1424,6 +1530,63 @@ def test_error_when_dest_is_a_dangling_symlink_never_deletes_it(
     assert not target.exists()  # never created behind the link
 
 
+def test_dest_created_by_another_writer_during_the_check_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readers extracting into one new folder: the second one uses it.
+
+    The other writer creates the folder after this run saw no directory there and
+    before it asks whether anything else is, which used to be reported as a dest that
+    is not a directory.
+    """
+    src = tmp_path / "a.zip"
+    _write_zip(src, {"a.txt": b"new"})
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_meanwhile(path: str | os.PathLike[str]) -> bool:
+        dest.mkdir(exist_ok=True)
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", created_meanwhile)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows folders have no POSIX mode")
+def test_dest_created_by_another_writer_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dest another writer creates just before this run would is not this run's.
+
+    The archive's ``./`` member gives its mode only to a folder the run created, as
+    with any folder of the caller's.
+    """
+    src = tmp_path / "a.zip"
+    root = zipfile.ZipInfo("./")
+    root.create_system = 3
+    root.external_attr = (stat.S_IFDIR | 0o700) << 16
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr(root, b"")
+        zf.writestr("a.txt", b"new")
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_after_the_check(path: str | os.PathLike[str]) -> bool:
+        found = real_lexists(path)
+        if not found and not dest.exists():
+            dest.mkdir()
+            dest.chmod(0o751)
+        return found
+
+    monkeypatch.setattr(os.path, "lexists", created_after_the_check)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o751
+
+
 def test_dest_symlink_to_dir_is_followed_into_target(tmp_path: Path) -> None:
     """A dest symlink pointing at a real directory is followed (tar -C / unzip -d).
 
@@ -1496,7 +1659,7 @@ def test_no_temp_files_after_success(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# OnError policy (failures-only; blocks always continue)
+# OnProblem policy
 # ---------------------------------------------------------------------------
 
 
@@ -1513,28 +1676,6 @@ def test_on_error_continue_records_rejected(tmp_path: Path) -> None:
     assert (dest / "good.txt").read_bytes() == b"good"
 
 
-def test_on_error_stop_continues_on_policy_block(tmp_path: Path) -> None:
-    # STOP governs failures only: a path-safety block is recorded and extraction
-    # continues to later members; the old on_blocked default then raises at the end.
-    src = tmp_path / "a.zip"
-    with zipfile.ZipFile(src, "w") as z:
-        z.writestr("../evil.txt", b"bad")
-        z.writestr("good.txt", b"good")
-    dest = tmp_path / "out"
-    with (
-        pytest.raises(FilterRejectionError) as caught,
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        open_and_extract(src, dest, on_error="stop")
-    report = caught.value.report
-    assert report is not None
-    statuses = {r.member.name: r.status for r in report.results}
-    assert ExtractionStatus.BLOCKED in statuses.values()
-    assert statuses["good.txt"] is ExtractionStatus.EXTRACTED
-    assert (dest / "good.txt").read_bytes() == b"good"
-    assert not any(p.name == "evil.txt" for p in dest.rglob("*"))
-
-
 def test_on_error_stop_raises_on_member_failure(tmp_path: Path) -> None:
     # Genuine member failure (CRC mismatch) still raises immediately under STOP.
     from tests.zip_corrupt import zip_with_flipped_cd_crc
@@ -1545,40 +1686,11 @@ def test_on_error_stop_raises_on_member_failure(tmp_path: Path) -> None:
         corrupt_name="b.txt",
     )
     dest = tmp_path / "out"
-    with (
-        raises_corruption_not_truncation(),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        open_and_extract(src, dest, on_error="stop")
+    with raises_corruption_not_truncation():
+        open_and_extract(src, dest, on_problem="stop")
     assert (dest / "a.txt").read_bytes() == b"hello"
     assert not (dest / "b.txt").exists()
     assert not (dest / "c.txt").exists()
-
-
-def test_on_error_stop_blocks_then_raises_on_failure(tmp_path: Path) -> None:
-    # Mixed archive under STOP: policy blocks continue; first real failure raises.
-    from tests.zip_corrupt import zip_with_flipped_cd_crc
-
-    src = zip_with_flipped_cd_crc(
-        tmp_path / "mixed.zip",
-        {
-            "../evil.txt": b"bad",
-            "good.txt": b"good",
-            "corrupt.txt": b"payload",
-            "after.txt": b"after",
-        },
-        corrupt_name="corrupt.txt",
-    )
-    dest = tmp_path / "out"
-    with (
-        raises_corruption_not_truncation(),
-        pytest.warns(DeprecationWarning, match="on_problem"),
-    ):
-        open_and_extract(src, dest, on_error="stop")
-    assert (dest / "good.txt").read_bytes() == b"good"
-    assert not (dest / "corrupt.txt").exists()
-    assert not (dest / "after.txt").exists()
-    assert not any(p.name == "evil.txt" for p in dest.rglob("*"))
 
 
 # ---------------------------------------------------------------------------
@@ -1631,7 +1743,7 @@ _TIGHT_RATIO = ArchiveyConfig(
 
 def test_zip_bomb_member_is_refused_before_any_byte_is_written(tmp_path: Path) -> None:
     # Its recorded size decides the verdict, so nothing of it is decoded or written;
-    # under on_error="continue" it fails alone and the other member is extracted.
+    # under on_problem="continue" it fails alone and the other member is extracted.
     dest = tmp_path / "out"
     written: list[int] = []
     report = open_and_extract(
@@ -1876,6 +1988,495 @@ def test_rejected_members_do_not_count_toward_max_entries(tmp_path: Path) -> Non
     assert ExtractionStatus.BLOCKED in statuses.values()
 
 
+@pytest.mark.parametrize("overwrite", [OverwritePolicy.SKIP, OverwritePolicy.ERROR])
+@pytest.mark.parametrize("order", ["held-first", "held-last"])
+@pytest.mark.parametrize("kind", ["file", "dir-parent", "sym", "hard"])
+def test_a_member_an_existing_entry_keeps_out_does_not_count_toward_max_entries(
+    tmp_path: Path, overwrite: OverwritePolicy, order: str, kind: str
+) -> None:
+    """A second extraction into the same folder writes only what is missing, so only
+    that counts, wherever the members already there come in the archive."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    held = {
+        "file": ("file", "held", b"1"),
+        "dir-parent": ("file", "held/x", b"1"),
+        "sym": ("sym", "held", "b"),
+        "hard": ("hard", "held", "b"),
+    }[kind]
+    (dest / "held").write_bytes(b"kept")
+    new = ("file", "b", b"2")
+    # A hard link names an earlier member, so it cannot come first.
+    first = order == "held-first" and kind != "hard"
+    specs = [held, new] if first else [new, held]
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        overwrite=overwrite,
+        limits=ExtractionLimits(max_entries=1),
+        on_problem="continue",
+    )
+    kept_out = (
+        ExtractionStatus.NOT_OVERWRITTEN
+        if overwrite is OverwritePolicy.SKIP
+        else ExtractionStatus.FAILED
+    )
+    assert {r.member.name: r.status for r in report.results} == {
+        held[1]: kept_out,
+        "b": ExtractionStatus.EXTRACTED,
+    }
+    assert (dest / "held").read_bytes() == b"kept"
+
+
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+def test_a_link_whose_source_streamed_past_does_not_count_toward_max_entries(
+    tmp_path: Path, overwrite: OverwritePolicy
+) -> None:
+    """A streaming pass cannot make a hard link to a member that was left out. The
+    link writes nothing, neither an entry nor its parent folder."""
+    dest = tmp_path / "out"
+    specs = [("file", "left-out", b"1"), ("hard", "d/h", "left-out")]
+    specs.append(("file", "ok", b"2"))
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        streaming=True,
+        filter=lambda m: None if m.name == "left-out" else m,
+        overwrite=overwrite,
+        limits=ExtractionLimits(max_entries=1),
+        on_problem="continue",
+    )
+    assert {r.member.name: r.status for r in report.results} == {
+        "d/h": ExtractionStatus.FAILED,
+        "ok": ExtractionStatus.EXTRACTED,
+    }
+    assert [path.name for path in dest.iterdir()] == ["ok"]
+
+
+def test_a_skipped_copy_taken_back_gives_no_entry_back(tmp_path: Path) -> None:
+    """The first ``a`` was skipped, so it never counted. Taking it back when the
+    second ``a`` arrives must not lower the count, or each pair would let one more
+    entry through."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"kept")
+    specs = [("file", "a", b"1")] * 6 + [("file", f"f{n}", b"2") for n in range(3)]
+    for streaming in (False, True):
+        with pytest.raises(ResourceLimitError, match="max_entries=2"):
+            open_and_extract(
+                io.BytesIO(_tar_bytes(specs)),
+                dest,
+                streaming=streaming,
+                overwrite=OverwritePolicy.SKIP,
+                limits=ExtractionLimits(max_entries=2),
+            )
+        assert sorted(p.name for p in dest.iterdir()) == ["a", "f0", "f1"]
+        (dest / "f0").unlink()
+        (dest / "f1").unlink()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_parent_folders_the_run_creates_count_toward_max_entries(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """``max_entries`` counts what the run creates: files, folders and links. A
+    folder that no member names, made for a file under it, is one of them, or a small
+    archive of deep paths could use up the disk's inodes under any limit."""
+    deep = "/".join(f"d{i}" for i in range(40))
+    archive = _tar_bytes([("file", f"{deep}/f", b"1")])
+    dest = tmp_path / "out"
+    with pytest.raises(ResourceLimitError, match="max_entries=10"):
+        open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            dry_run=dry_run,
+            limits=ExtractionLimits(max_entries=10),
+        )
+    # Refused before the first of them is made.
+    made = sum(len(dirs) + len(files) for _, dirs, files in os.walk(dest))
+    assert made == 0
+
+
+def test_max_entries_counts_each_created_folder_once(tmp_path: Path) -> None:
+    """Two folders and four files are six entries, however the members are ordered:
+    a folder made as a parent is not counted again when its own member arrives, and a
+    folder that is already there is not counted for the files under it."""
+    specs = [
+        ("file", "a/b/f1", b"1"),
+        ("dir", "a/b", None),
+        ("dir", "a", None),
+        ("file", "a/b/f2", b"2"),
+        ("file", "a/f3", b"3"),
+        ("file", "f4", b"4"),
+    ]
+    for limit, fits in ((6, True), (5, False)):
+        dest = tmp_path / f"out{limit}"
+        limits = ExtractionLimits(max_entries=limit)
+        if fits:
+            open_and_extract(io.BytesIO(_tar_bytes(specs)), dest, limits=limits)
+            assert (dest / "f4").read_bytes() == b"4"
+        else:
+            with pytest.raises(ResourceLimitError, match="max_entries=5"):
+                open_and_extract(io.BytesIO(_tar_bytes(specs)), dest, limits=limits)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink to a directory")
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("through", ["dest", "inner"])
+def test_a_folder_reached_through_a_link_is_not_counted_for_the_files_under_it(
+    tmp_path: Path, dry_run: bool, through: str
+) -> None:
+    """A parent that is a symlink to a directory is already there, so the three files
+    under it are three entries: the destination itself given as a link, or the
+    caller's ``l -> d`` inside it. The dry run counts the same."""
+    real = tmp_path / "real"
+    (real / "d").mkdir(parents=True)
+    if through == "dest":
+        dest = tmp_path / "out"
+        os.symlink(real, dest)
+        names = ["f1", "f2", "f3"]
+    else:
+        dest = real
+        os.symlink("d", dest / "l")
+        names = ["l/x", "l/y", "l/z"]
+    archive = _tar_bytes([("file", name, b"1") for name in names])
+    report = open_and_extract(
+        io.BytesIO(archive),
+        dest,
+        dry_run=dry_run,
+        limits=ExtractionLimits(max_entries=3),
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+
+
+def test_a_folder_two_directory_members_name_is_counted_once(tmp_path: Path) -> None:
+    """An appended tar names one folder twice. After a file made the folder as its
+    parent, both directory members merge into it: ``a``, ``a/b``, ``a/b/c`` and the
+    two files are five entries."""
+    specs = [
+        ("file", "a/b/c/f", b"1"),
+        ("dir", "a/b/c", None),
+        ("dir", "a/b/c", None),
+        ("file", "a/b/c/g", b"2"),
+    ]
+    dest = tmp_path / "out"
+    open_and_extract(
+        io.BytesIO(_tar_bytes(specs)), dest, limits=ExtractionLimits(max_entries=5)
+    )
+    assert (dest / "a/b/c/g").read_bytes() == b"2"
+    with pytest.raises(ResourceLimitError, match="max_entries=4"):
+        open_and_extract(
+            io.BytesIO(_tar_bytes(specs)),
+            tmp_path / "out4",
+            limits=ExtractionLimits(max_entries=4),
+        )
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_folders_under_a_file_in_the_way_are_not_counted(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """``d`` is a file of this run, so nothing can be made under it: the member
+    ``d/a/b/c/e/f`` fails alone, its four folders use none of the limit, and the
+    members after it are written."""
+    specs = [
+        ("file", "d", b"1"),
+        ("file", "d/a/b/c/e/f", b"2"),
+        ("file", "ok1", b"3"),
+        ("file", "ok2", b"4"),
+    ]
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        dry_run=dry_run,
+        on_problem="continue",
+        limits=ExtractionLimits(max_entries=5),
+    )
+    assert [r.status for r in report.results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.FAILED,
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert isinstance(report.results[1].error, ExtractionError)
+
+
+def test_the_entry_limit_trips_before_replace_removes_anything(tmp_path: Path) -> None:
+    """The member past the limit is not written, so what it would replace stays."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "d").write_bytes(b"kept")
+    (dest / "e").mkdir()
+    for last in (("dir", "d", None), ("file", "e", b"2"), ("file", "d/x", b"2")):
+        with pytest.raises(ResourceLimitError, match="max_entries=1"):
+            open_and_extract(
+                io.BytesIO(_tar_bytes([("file", "a", b"1"), last])),
+                dest,
+                overwrite=OverwritePolicy.REPLACE,
+                limits=ExtractionLimits(max_entries=1),
+            )
+        assert (dest / "d").read_bytes() == b"kept"
+        assert (dest / "e").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("spec", "needed"),
+    [(("file", "block/child/f", b"2"), 3), (("dir", "block/child", None), 2)],
+    ids=["file", "directory"],
+)
+def test_the_entry_limit_counts_parents_before_replace_removes_anything(
+    tmp_path: Path, spec: tuple[str, str, bytes | None], needed: int
+) -> None:
+    """The member fits, but the folders its path needs do not: the caller's file that
+    one of them would replace is still there after the refusal."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "block").write_bytes(b"kept")
+    with pytest.raises(ResourceLimitError, match=f"max_entries={needed - 1}"):
+        open_and_extract(
+            io.BytesIO(_tar_bytes([spec])),
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            limits=ExtractionLimits(max_entries=needed - 1),
+        )
+    assert (dest / "block").read_bytes() == b"kept"
+    # With room for every entry the file is replaced.
+    open_and_extract(
+        io.BytesIO(_tar_bytes([spec])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        limits=ExtractionLimits(max_entries=needed),
+    )
+    assert (dest / "block/child").is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink in the folder")
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "names",
+    [("alias/sub/x", "real/sub"), ("real/sub/x", "alias/sub")],
+    ids=["made-through-link", "named-through-link"],
+)
+def test_a_folder_made_as_a_parent_is_counted_once_by_any_path(
+    tmp_path: Path, dry_run: bool, names: tuple[str, str]
+) -> None:
+    """The caller's ``alias -> real``: the folder ``real/sub`` that a file made as its
+    parent and a directory member then names by the other path is one entry, so
+    ``sub``, the file and ``tail`` fit in three."""
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    (dest / "alias").symlink_to("real")
+    specs = [("file", names[0], b"1"), ("dir", names[1], None), ("file", "tail", b"2")]
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        limits=ExtractionLimits(max_entries=3),
+        dry_run=dry_run,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert (dest / "tail").exists() is not dry_run
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_folder_at_the_path_of_a_replaced_link_is_counted_again(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """The caller's ``alias -> real``: two files make ``real/s1`` and ``real/s2`` through
+    it. A directory member then replaces the link, so ``alias/s1`` and ``alias/s2``
+    are new folders at paths the run already spelled, and each is an entry: the run
+    would make nine, which seven do not hold."""
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    (dest / "alias").symlink_to("real")
+    specs = [
+        ("file", "alias/s1/x", b"1"),
+        ("file", "alias/s2/x", b"2"),
+        ("dir", "alias", None),
+        ("dir", "alias/s1", None),
+        ("dir", "alias/s2", None),
+        ("file", "t1", b"3"),
+        ("file", "t2", b"4"),
+    ]
+    with pytest.raises(ResourceLimitError):
+        open_and_extract(
+            io.BytesIO(_tar_bytes(specs)),
+            dest,
+            overwrite="replace",
+            limits=ExtractionLimits(max_entries=7),
+            dry_run=dry_run,
+        )
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_folder_at_the_path_of_a_replaced_parent_is_counted_again(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """``sub/x`` fails after the run made ``sub`` for it, and a file named ``sub``
+    then replaces the empty folder. A directory member ``sub/`` would put a new folder
+    there, a fourth entry: the limit of three stops it before the file is removed."""
+    from tests.zip_corrupt import zip_with_flipped_cd_crc
+
+    src = zip_with_flipped_cd_crc(
+        tmp_path / "badcrc.zip",
+        {"sub/x": b"broken", "sub": b"a file", "sub/": b""},
+        corrupt_name="sub/x",
+    )
+    dest = tmp_path / "out"
+    with pytest.raises(ResourceLimitError):
+        open_and_extract(
+            src,
+            dest,
+            overwrite="replace",
+            on_problem="continue",
+            limits=ExtractionLimits(max_entries=3),
+            dry_run=dry_run,
+        )
+    if not dry_run:
+        assert (dest / "sub").read_bytes() == b"a file"
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("overwrite", ["skip", "error"])
+def test_a_rerun_from_a_pipe_counts_a_case_twin_as_a_file_does(
+    tmp_path: Path, pipe: bool, overwrite: str
+) -> None:
+    """``README`` is there from an earlier run, so it and its case twin are kept out
+    and only the two other files are entries: the staging pass over a pipe must not
+    charge the twin before placement keeps it out. It leaves at most ``max_entries``
+    staged members uncounted, which the two here stay within."""
+    from tests.streams_util import NonSeekableBytesIO
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for name in ("README", "readme", "more", "tail"):
+            zf.writestr(name, name.encode())
+    raw = buffer.getvalue()
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "README").write_bytes(b"old")
+    report = open_and_extract(
+        NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw),
+        dest,
+        overwrite=overwrite,
+        on_problem="continue",
+        limits=ExtractionLimits(max_entries=2),
+    )
+    assert (dest / "README").read_bytes() == b"old"
+    assert (dest / "tail").read_bytes() == b"tail"
+    assert not (dest / "readme").exists() or (dest / "readme").samefile(dest / "README")
+    assert report.results[-1].status is ExtractionStatus.EXTRACTED
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize(
+    "group",
+    [
+        # The link adopts the superseded file it names.
+        [("file", "c{}", b"x" * 1000), ("hard", "c{}", "c{}")],
+        # The same through a second link, and taken back once more.
+        [
+            ("file", "c{}", b"x" * 1000),
+            ("hard", "c{}", "c{}"),
+            ("hard", "c{}", "c{}"),
+        ],
+        # A case variant replaces the file, whose bytes its other link keeps, and
+        # the next copy of the name supersedes it.
+        [
+            ("file", "c{}", b"x" * 1000),
+            ("hard", "h{}", "c{}"),
+            ("file", "C{}", b""),
+            ("file", "c{}", b""),
+        ],
+        # The last link of a superseded file is replaced by a link to that file.
+        [
+            ("file", "c{}", b"x" * 1000),
+            ("hard", "h{}", "c{}"),
+            ("file", "c{}", b""),
+            ("hard", "h{}", "h{}"),
+        ],
+    ],
+    ids=["own-name", "own-name-twice", "case-variant", "last-link"],
+)
+def test_bytes_a_hard_link_keeps_on_disk_count_toward_the_byte_limit(
+    tmp_path: Path, streaming: bool, group: list[tuple]
+) -> None:
+    """Each group leaves 1000 bytes on disk under a hard link, though the member that
+    wrote them was superseded. None of them may leave the count, or a small limit
+    lets any number of bytes through."""
+    specs = [
+        (kind, name.format(n), extra.format(n) if isinstance(extra, str) else extra)
+        for n in range(6)
+        for kind, name, extra in group
+    ]
+    dest = tmp_path / "out"
+    with pytest.raises(ResourceLimitError, match="max_extracted_bytes=2500"):
+        open_and_extract(
+            io.BytesIO(_tar_bytes(specs)),
+            dest,
+            streaming=streaming,
+            overwrite=OverwritePolicy.REPLACE,
+            limits=ExtractionLimits(max_extracted_bytes=2500),
+        )
+    files = {os.lstat(p).st_ino: p.stat().st_size for p in dest.iterdir()}
+    assert sum(files.values()) <= 2500
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+def test_a_superseded_file_stops_counting_when_its_last_hard_link_goes(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """``tar -r`` appends a newer copy of a file and of the hard link to it: the old
+    1000 bytes are gone once the link is replaced too, so 1300 bytes are written in
+    the end, and fit a limit of 1400."""
+    archive = _tar_bytes(
+        [
+            ("file", "c", b"1" * 1000),
+            ("hard", "h", "c"),
+            ("hard", "i", "c"),
+            ("file", "c", b"2" * 300),
+            ("hard", "h", "c"),
+            ("hard", "i", "c"),
+            ("file", "d", b"3" * 1000),
+        ]
+    )
+    dest = tmp_path / "out"
+    limits = ExtractionLimits(max_extracted_bytes=1400)
+    open_and_extract(io.BytesIO(archive), dest, streaming=streaming, limits=limits)
+    assert (dest / "h").read_bytes() == (dest / "i").read_bytes() == b"2" * 300
+    assert (dest / "d").stat().st_size == 1000
+    with pytest.raises(ResourceLimitError):
+        open_and_extract(
+            io.BytesIO(archive),
+            tmp_path / "less",
+            streaming=streaming,
+            limits=ExtractionLimits(max_extracted_bytes=1299),
+        )
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+def test_bytes_stay_counted_while_one_hard_link_of_several_is_left(
+    tmp_path: Path, streaming: bool
+) -> None:
+    archive = _tar_bytes(
+        [
+            ("file", "c", b"1" * 1000),
+            ("hard", "h", "c"),
+            ("hard", "i", "c"),
+            ("file", "c", b"2" * 300),
+            ("hard", "h", "c"),
+            ("file", "d", b"3" * 1000),
+        ]
+    )
+    with pytest.raises(ResourceLimitError, match="written 1300 bytes"):
+        open_and_extract(
+            io.BytesIO(archive),
+            tmp_path / "out",
+            streaming=streaming,
+            limits=ExtractionLimits(max_extracted_bytes=2299),
+        )
+
+
 # ---------------------------------------------------------------------------
 # Progress callback
 # ---------------------------------------------------------------------------
@@ -1888,6 +2489,39 @@ def test_on_progress_called_per_member(tmp_path: Path) -> None:
     seen: list[str] = []
     open_and_extract(src, dest, on_progress=lambda p: seen.append(p.member.name))
     assert set(seen) == {"a.txt", "b.txt"}
+
+
+@pytest.mark.parametrize("chunks", [1, 2])
+def test_one_report_says_that_all_of_a_member_is_written(
+    tmp_path: Path, chunks: int
+) -> None:
+    """A size that is a multiple of the copy chunk: the report after the last chunk
+    said the whole size was written while ``members_done`` left the member out."""
+    size = chunks * _CHUNK
+    archive = _tar_bytes([("file", "a", bytes(size))])
+    seen: list[tuple[int, int]] = []
+    open_and_extract(
+        io.BytesIO(archive),
+        tmp_path / "out",
+        on_progress=lambda p: seen.append((p.member_bytes_written, p.members_done)),
+    )
+    assert seen == [(_CHUNK, 0)] * (chunks - 1) + [(size, 1)]
+
+
+def test_one_report_says_that_all_of_a_staged_member_is_written(tmp_path: Path) -> None:
+    """The same for a member a ZIP from a pipe stages."""
+    source = tmp_path / "a.zip"
+    _write_zip(source, {"a": bytes(_CHUNK), "b": b"b"})
+    seen: list[tuple[str, int, int]] = []
+    open_and_extract(
+        NonSeekableBytesIO(source.read_bytes()),
+        tmp_path / "out",
+        streaming=True,
+        on_progress=lambda p: seen.append(
+            (p.member.name, p.member_bytes_written, p.members_done)
+        ),
+    )
+    assert [s for s in seen if s[0] == "a"] == [("a", _CHUNK, 1)]
 
 
 def test_progress_totals_respect_selector(tmp_path: Path) -> None:
@@ -3277,7 +3911,7 @@ def test_orphan_link_refused_by_the_policy_fails_alone(
 
 
 def test_orphan_link_refused_by_the_policy_stops_under_stop(tmp_path: Path) -> None:
-    # Under OnError.STOP the first link's own failure ends the run, as any other
+    # Under OnProblem.STOP the first link's own failure ends the run, as any other
     # link's would.
     src = _orphan_tar(tmp_path, ["L1.txt", "L2.txt"])
     dest = tmp_path / "out"
@@ -3776,12 +4410,11 @@ def test_a_link_landing_under_another_form_keeps_its_file(
     "specs",
     [
         pytest.param([("file", "a", b"1"), ("sym", "A", "a")], id="owner"),
-        # Under TRUSTED ``B`` lands on ``b``'s entry and both stay EXTRACTED; the
-        # symlink takes ``B`` back and is refused, and the taken-back copy, which is
-        # ``b``'s entry too, is removed.
+        # ``B`` replaces ``b``'s file, so ``b`` is OVERWRITTEN; the symlink takes ``B``
+        # back and is refused, and the taken-back copy is removed.
         pytest.param(
             [("file", "b", b"1"), ("file", "B", b"2"), ("sym", "B", "b")],
-            id="tenant",
+            id="file-replaced",
         ),
         # A directory this run wrote, removed by the variant as it was empty.
         pytest.param([("dir", "a", None), ("sym", "A", "a")], id="directory"),
@@ -3789,8 +4422,8 @@ def test_a_link_landing_under_another_form_keeps_its_file(
             [("dir", "a/x", None), ("file", "a", b"1"), ("sym", "A/X", "x")],
             id="inner-directory",
         ),
-        # A directory that landed over a case variant's file under TRUSTED: the
-        # file's result stays EXTRACTED while the directory holds the entry.
+        # A directory that replaced a case variant's file, whose result is then
+        # OVERWRITTEN.
         pytest.param(
             [("file", "ab", b"1"), ("dir", "AB", None), ("sym", "Ab", "ab")],
             id="directory-over-file",
@@ -3802,19 +4435,19 @@ def test_a_link_landing_under_another_form_keeps_its_file(
                 ("dir", "ab", None),
                 ("sym", "Ab", "ab"),
             ],
-            id="directory-over-tenant",
+            id="directory-over-replaced",
         ),
         pytest.param(
             [("file", "a", b"1"), ("file", "A", b"2"), ("dir", "a", None)]
             + [("sym", "A", "a")],
             id="directory-over-own-name",
         ),
-        # The tenant moves to the claim of each later copy that keeps the entry.
+        # Each copy of ``B`` replaces the one before it in the same entry.
         pytest.param(
             [("file", "b", b"1")]
             + [("file", "B", bytes([n])) for n in range(3)]
             + [("sym", "B", "b")],
-            id="tenant-moved",
+            id="replaced-again",
         ),
     ],
 )
@@ -3957,13 +4590,12 @@ def test_a_link_refused_over_a_case_variant_keeps_its_file(
 
 
 @pytest.mark.parametrize("streaming", [False, True])
-def test_a_case_variant_copy_taken_back_keeps_the_earlier_member_extracted(
+def test_a_case_variant_copy_taken_back_leaves_the_earlier_member_overwritten(
     tmp_path: Path, streaming: bool
 ) -> None:
     """On a case-insensitive filesystem under REPLACE + TRUSTED: ``b``, ``B``, ``B``.
-    The second ``B`` takes the first one back and lands on the entry ``b`` shares,
-    which is still there: ``b`` stays EXTRACTED, as a case variant landing over it
-    leaves it."""
+    The first ``B`` replaced ``b``'s file, and the second takes that copy back and
+    lands in its place, so ``b`` has nothing on disk."""
     dest = tmp_path / "out"
     dest.mkdir()
     if case_sensitive(dest):
@@ -3979,11 +4611,11 @@ def test_a_case_variant_copy_taken_back_keeps_the_earlier_member_extracted(
             on_problem="continue",
         ).results
     assert [r.status for r in results] == [
-        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.OVERWRITTEN,
         ExtractionStatus.SUPERSEDED,
         ExtractionStatus.EXTRACTED,
     ]
-    assert results[0].path is not None and results[0].path.read_bytes() == b"3"
+    assert results[2].path is not None and results[2].path.read_bytes() == b"3"
 
 
 def test_taking_back_copies_of_a_shared_entry_costs_linear_lookups(
@@ -4108,8 +4740,8 @@ def test_a_same_key_file_replaced_under_trusted_is_settled_with_its_entry(
 ) -> None:
     """Under REPLACE + TRUSTED, on any filesystem: ``/a`` is re-rooted to ``a``, the
     member ``a`` lands over it under the same key, and ``sym a -> a`` clears the
-    entry and is refused as a loop. ``/a`` stayed EXTRACTED as the landing's tenant
-    only if the landing recorded it; it has nothing on disk."""
+    entry and is refused as a loop. ``/a`` has nothing on disk, so it must be
+    OVERWRITTEN, by the ``a`` that replaced it."""
     archive = _tar_bytes([("file", "/a", b"1"), ("file", "a", b"2"), ("sym", "a", "a")])
     with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
         results = reader.extract_all(
@@ -4239,14 +4871,352 @@ def test_a_link_landing_through_a_folder_alias_keeps_its_file(
     assert (dest / "real" / "f").read_bytes() == b"two"
 
 
+# --- one spelling for each entry a case-insensitive filesystem keeps ---------------
+
+
+def _joining_dest(tmp_path: Path) -> Path:
+    """An empty destination where ``a`` and ``A`` are one entry, or a skip."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
+    return dest
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_members_in_two_spellings_of_a_folder_report_the_first(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    dest = _joining_dest(tmp_path)
+    archive = _tar_bytes(
+        [("dir", "Docs", None), ("file", "docs/a", b"1"), ("file", "DOCS/b", b"2")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(dest, policy=policy).results
+    assert [str(r.path) for r in results] == [
+        str(dest / "Docs"),
+        str(dest / "Docs" / "a"),
+        str(dest / "Docs" / "b"),
+    ]
+    # Another spelling of the folder is not a rename.
+    assert [str(r.requested_path) for r in results] == [str(r.path) for r in results]
+    assert os.listdir(dest) == ["Docs"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_renamed_case_variant_is_numbered_under_its_own_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    dest = _joining_dest(tmp_path)
+    archive = _tar_bytes(
+        [
+            ("file", "README", b"1"),
+            ("file", "readme", b"2"),
+            ("file", "Readme (1)", b"3"),
+        ]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, overwrite=OverwritePolicy.RENAME
+        ).results
+    assert [r.path.name for r in results if r.path is not None] == [
+        "README",
+        "readme (1)",
+        "Readme (1) (1)",
+    ]
+    assert str(results[1].requested_path) == str(dest / "readme")
+    assert sorted(p.read_bytes() for p in dest.iterdir()) == [b"1", b"2", b"3"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_renamed_folder_is_followed_from_any_spelling_of_its_name(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """The caller has a file ``A``, so ``a/`` is written as ``a (1)/``."""
+    dest = _joining_dest(tmp_path)
+    (dest / "A").write_bytes(b"caller")
+    archive = _tar_bytes(
+        [("dir", "a", None), ("file", "a/x", b"1"), ("file", "A/y", b"2")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, overwrite=OverwritePolicy.RENAME
+        ).results
+    assert [str(r.path) for r in results] == [
+        str(dest / "a (1)"),
+        str(dest / "a (1)" / "x"),
+        str(dest / "a (1)" / "y"),
+    ]
+    assert (dest / "A").read_bytes() == b"caller"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_case_variant_in_a_renamed_folder_is_numbered_under_its_own_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """The caller has a file ``Docs``, so ``Docs/`` is written as ``Docs (1)/``."""
+    dest = _joining_dest(tmp_path)
+    (dest / "Docs").write_bytes(b"caller")
+    archive = _tar_bytes(
+        [("dir", "Docs", None)]
+        + [("file", "Docs/README", b"1"), ("file", "Docs/readme", b"2")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        reader.extract_all(dest, policy=policy, overwrite=OverwritePolicy.RENAME)
+    assert sorted(os.listdir(dest / "Docs (1)")) == ["README", "readme (1)"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_folder_in_a_renamed_parent_keeps_its_first_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """The caller has a file ``A``, so the parent of ``a/X/`` is written as ``a (1)/``,
+    with no member for the parent itself."""
+    dest = _joining_dest(tmp_path)
+    (dest / "A").write_bytes(b"caller")
+    archive = _tar_bytes([("dir", "a/X", None), ("dir", "A/x/f", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, overwrite=OverwritePolicy.RENAME
+        ).results
+    assert os.listdir(dest / "a (1)") == ["X"]
+    assert results[1].path is not None
+    assert results[1].path.relative_to(dest).as_posix() == "a (1)/X/f"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_folder_made_again_after_its_removal_has_the_spelling_that_makes_it(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``A/`` and ``a/x`` are taken back as the filter refuses their later copies, and
+    the folder goes with them. ``a/y`` then makes it again, as ``a``."""
+    dest = _joining_dest(tmp_path)
+    archive = _tar_bytes(
+        [("dir", "A", None), ("file", "a/x", b"1")]
+        + [("file", "a/x", b"2"), ("dir", "A", None), ("file", "a/y", b"3")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, filter=lambda m: None if m.member_id in (2, 3) else m
+        ).results
+    assert results[-1].path == dest / "a" / "y"
+    assert os.listdir(dest) == ["a"]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_folder_is_not_written_through_a_link_under_another_spelling(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The caller has a file ``A`` and a folder ``B/``. Under RENAME the link ``A`` is
+    written as ``A (1)``, and what is in ``a/`` goes to ``a (1)/``, the same entry: the
+    archive's own link, which nothing is written through."""
+    dest = _joining_dest(tmp_path)
+    (dest / "A").write_bytes(b"caller")
+    (dest / "B").mkdir()
+    archive = _tar_bytes(
+        [
+            ("sym", "A", "b"),
+            ("sym", "a/x", "."),
+            ("dir", "a/x/y", None),
+            ("sym", "a/x", "B/x"),
+        ]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, overwrite=OverwritePolicy.RENAME, on_problem="continue"
+        ).results
+    by_name = {r.member.name.rstrip("/"): r for r in results}
+    assert by_name["a/x/y"].status is ExtractionStatus.BLOCKED
+    for result in results:
+        if result.status is ExtractionStatus.EXTRACTED:
+            assert result.path is not None and os.path.lexists(result.path), result
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_folder_two_members_report_is_not_taken_back_for_one(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``a/``, ``A/``, then ``a/`` again, which the filter refuses. A one-pass read
+    takes the first ``a/`` back when it meets the last; ``A/`` still reports the
+    folder, as in random access, which never writes the first one."""
+    dest = _joining_dest(tmp_path)
+    archive = _tar_bytes([("dir", "a", None), ("dir", "A", None), ("dir", "a", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            policy=policy,
+            filter=lambda m: None if m.member_id == 2 else m,
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert results[1].path is not None and results[1].path.is_dir()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    "names", [["a/", "A/", "a/"], ["A/", "a/", "a/"]], ids=["kept-last", "kept-first"]
+)
+def test_a_folder_taken_back_for_one_member_gets_the_metadata_of_the_other(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool, names: list[str]
+) -> None:
+    """Two members report one folder and the filter refuses the last copy of ``a/``, so
+    the folder has the times that ``A/`` stores, whichever of them wrote it last."""
+    dest = _joining_dest(tmp_path)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.mtime = 1_200_000_000 if name == "A/" else 1_000_000_000
+            tar.addfile(info)
+    with open_archive(io.BytesIO(buf.getvalue()), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, filter=lambda m: None if m.member_id == 2 else m
+        ).results
+    kept = [r for r in results if r.status is ExtractionStatus.EXTRACTED]
+    assert [r.member.name for r in kept] == ["A/"]
+    assert (dest / "a").stat().st_mtime == 1_200_000_000
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    ("names", "refused", "kept"),
+    [
+        (["s/a/", "a/", "a/"], {2}, "s/a/"),
+        (["a/", "s/a/", "a/"], {2}, "s/a/"),
+        (["s/a/", "a/", "s/a/", "a/"], {2, 3}, None),
+    ],
+)
+def test_a_folder_reported_through_the_callers_link_is_taken_back_for_each_member(
+    tmp_path: Path,
+    policy: ExtractionPolicy,
+    streaming: bool,
+    names: list[str],
+    refused: set[int],
+    kept: str | None,
+) -> None:
+    """The caller's ``s -> .`` makes ``s/a/`` and ``a/`` one folder. A member taken back
+    leaves it to the other one, with that one's times, whichever of them made it; with
+    none left the folder goes."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "s").symlink_to(".", target_is_directory=True)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.mtime = 1_200_000_000 if name == kept else 1_000_000_000
+            tar.addfile(info)
+    with open_archive(io.BytesIO(buf.getvalue()), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            policy=policy,
+            filter=lambda m: None if m.member_id in refused else m,
+        ).results
+    extracted = [
+        r.member.name for r in results if r.status is ExtractionStatus.EXTRACTED
+    ]
+    if kept is None:
+        assert extracted == []
+        assert not (dest / "a").exists()
+    else:
+        assert extracted == [kept]
+        assert (dest / "a").stat().st_mtime == 1_200_000_000
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_folder_taken_back_from_every_member_leaves_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's record of what it has on disk follows the folder: to the member that
+    still reports it, and away with the folder, whichever member made it."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "s").symlink_to(".", target_is_directory=True)
+    archive = _tar_bytes([("dir", n, None) for n in ("s/a", "a", "s/a", "a")])
+    records: list[set[str]] = []
+    take_back = ExtractionCoordinator._take_back_directory
+
+    def recording(self: ExtractionCoordinator, index: int, path: Path) -> None:
+        take_back(self, index, path)
+        written = self._state.written_paths
+        records.append({p.relative_to(self._state.dest).as_posix() for p in written})
+
+    monkeypatch.setattr(ExtractionCoordinator, "_take_back_directory", recording)
+    with open_archive(io.BytesIO(archive), streaming=True) as reader:
+        reader.extract_all(dest, filter=lambda m: None if m.member_id >= 2 else m)
+    assert records == [{"a"}, set()]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_folder_reached_by_the_callers_link_is_the_one_the_archive_names(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The caller's ``s`` leads to ``B/``, which the archive spells ``b/``. The folder
+    ``x`` made there is replaced by a file, so its result no longer says EXTRACTED."""
+    dest = _joining_dest(tmp_path)
+    (dest / "B").mkdir()
+    os.symlink("B", dest / "s", target_is_directory=True)
+    archive = _tar_bytes([("dir", "b/x", None), ("file", "s/X", b"1")])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=ExtractionPolicy.TRUSTED, overwrite=OverwritePolicy.REPLACE
+        ).results
+    assert [r.status for r in results] == [
+        ExtractionStatus.OVERWRITTEN,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert (dest / "B" / "x").read_bytes() == b"1"
+
+
+def test_accents_composed_and_decomposed_are_one_file_beside_a_capital(
+    tmp_path: Path,
+) -> None:
+    """TRUSTED and REPLACE, on whatever disk this is: each file on disk has one result
+    that says EXTRACTED, with its content. A Mac volume that tells case apart keeps
+    the capital apart, and makes the two others one."""
+    acute = "\N{LATIN CAPITAL LETTER E WITH ACUTE}"
+    small = "\N{LATIN SMALL LETTER E WITH ACUTE}"
+    names = [acute, small, unicodedata.normalize("NFD", small)]
+    dest = tmp_path / "out"
+    results = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", n, n.encode()) for n in names])),
+        dest,
+        policy=ExtractionPolicy.TRUSTED,
+        overwrite=OverwritePolicy.REPLACE,
+    ).results
+    written = [r for r in results if r.status is ExtractionStatus.EXTRACTED]
+    assert len(written) == len(list(dest.iterdir()))
+    for result in written:
+        assert result.path is not None
+        assert result.path.read_bytes() == result.member.name.encode()
+
+
 def test_the_join_probe_tells_a_case_sensitive_folder_and_leaves_nothing(
     tmp_path: Path,
 ) -> None:
     folder = tmp_path / "f"
     folder.mkdir()
     joined = not case_sensitive(folder)
-    assert extraction_module._folder_joins(folder, "b", "B") is joined
-    assert extraction_module._folder_joins(folder, "b", "b") is True
+    assert spellings.folder_joins(folder, "b", "B") is joined
+    assert spellings.folder_joins(folder, "b", "b") is True
     assert list(folder.iterdir()) == []
 
 
@@ -4290,15 +5260,11 @@ def test_the_join_probe_answers_for_the_disk_in_a_deep_folder(
     # The probe folder (``/.archivey-tmp-`` and 32 hex digits) and ``/other`` pass
     # PATH_MAX by one byte.
     length = (
-        path_max
-        - len("/" + extraction_module._TMP_PREFIX)
-        - 32
-        - 1
-        - len(os.fsencode(other))
+        path_max - len("/" + spellings.TMP_PREFIX) - 32 - 1 - len(os.fsencode(other))
     )
     (tmp_path / "deep").mkdir()
     folder = _folder_this_deep(tmp_path / "deep", length)
-    assert extraction_module._folder_joins(folder, name, other) is joined
+    assert spellings.folder_joins(folder, name, other) is joined
     assert list(folder.iterdir()) == []
 
 
@@ -4306,7 +5272,7 @@ def test_a_probe_whose_close_fails_answers_joined(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An error the probe did not expect (a deferred ``close`` error on a network or
-    FUSE disk) must not leave ``_is_entry_at``: its caller runs in a ``finally``, where
+    FUSE disk) must not leave ``is_entry_at``: its caller runs in a ``finally``, where
     it would replace the member's own result. The unanswered probe keeps the file."""
     folder = tmp_path / "f"
     folder.mkdir()
@@ -4324,8 +5290,8 @@ def test_a_probe_whose_close_fails_answers_joined(
             failed.append(fd)
             raise OSError(errno.EIO, "deferred write error")
 
-    monkeypatch.setattr(extraction_module.os, "close", close_then_fail)
-    assert extraction_module._is_entry_at(folder / "b", folder / "B") is True
+    monkeypatch.setattr(spellings.os, "close", close_then_fail)
+    assert spellings.is_entry_at(folder / "b", folder / "B") is True
     monkeypatch.undo()
     assert failed
 
@@ -4337,7 +5303,7 @@ def test_the_join_probe_says_joined_when_it_cannot_make_its_scratch(
     file where the folder should be fails the probe's ``mkdir`` even as root."""
     not_a_folder = tmp_path / "f"
     not_a_folder.write_bytes(b"")
-    assert extraction_module._folder_joins(not_a_folder, "b", "B") is True
+    assert spellings.folder_joins(not_a_folder, "b", "B") is True
 
 
 def test_a_probe_folder_left_behind_is_logged(
@@ -4351,9 +5317,9 @@ def test_a_probe_folder_left_behind_is_logged(
 
     folder = tmp_path / "f"
     folder.mkdir()
-    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    monkeypatch.setattr(spellings.os, "rmdir", refuse)
     with caplog.at_level(logging.WARNING):
-        extraction_module._folder_joins(folder, "b", "B")
+        spellings.folder_joins(folder, "b", "B")
     monkeypatch.undo()
     assert any(
         "Could not remove probe folder" in r.getMessage() for r in caplog.records
@@ -4371,9 +5337,9 @@ def test_the_path_probe_logs_its_folder_without_the_extended_prefix(
 
     folder = tmp_path / "f"
     folder.mkdir()
-    monkeypatch.setattr(extraction_module.os, "rmdir", refuse)
+    monkeypatch.setattr(spellings.os, "rmdir", refuse)
     with caplog.at_level(logging.WARNING):
-        extraction_module._folder_joins_by_path(folder, "b", "B")
+        spellings._folder_joins_by_path(folder, "b", "B")
     monkeypatch.undo()
     messages = [r.getMessage() for r in caplog.records]
     assert any("Could not remove probe folder" in m for m in messages), messages
@@ -4391,7 +5357,7 @@ def test_the_join_probe_says_joined_in_a_folder_it_cannot_write(
     folder.mkdir()
     folder.chmod(0o500)
     try:
-        assert extraction_module._folder_joins(folder, "b", "B") is True
+        assert spellings.folder_joins(folder, "b", "B") is True
     finally:
         folder.chmod(0o700)
 
@@ -4695,8 +5661,71 @@ def test_streaming_duplicate_name_anti_item_removes_the_written_copy(
     assert outcomes[True] == outcomes[False]
 
 
+class _FileThenAntiInAnotherSpellingReader(_FileThenAntiReader):
+    def _iter_members(self) -> Iterator[ArchiveMember]:
+        yield ArchiveMember(type=MemberType.FILE, name="README", size=5)
+        yield ArchiveMember(type=MemberType.ANTI, name="readme")
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_an_anti_item_under_trusted_deletes_the_file_the_disk_finds_by_its_name(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """``TRUSTED`` compares names as the disk does: anti-item ``readme`` deletes the
+    ``README`` this run wrote only where the two are one file."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    one_file = not case_sensitive(dest)
+    with _FileThenAntiInAnotherSpellingReader(
+        ArchiveFormat.SEVEN_Z, streaming, "x.7z"
+    ) as reader:
+        results = reader.extract_all(dest, policy=ExtractionPolicy.TRUSTED).results
+    assert [r.status for r in results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.listdir(dest) == ([] if one_file else ["README"])
+    assert results[1].path == dest / ("README" if one_file else "readme")
+
+
+class _RemovedThenAnotherSpellingReader(_FileThenAntiReader):
+    """Yields ``names`` in order: ``-x`` is an anti-item for ``x``."""
+
+    names: tuple[str, ...] = ()
+
+    def _iter_members(self) -> Iterator[ArchiveMember]:
+        for name in self.names:
+            if name.startswith("-"):
+                yield ArchiveMember(type=MemberType.ANTI, name=name[1:])
+            elif name.endswith("/"):
+                yield ArchiveMember(type=MemberType.DIRECTORY, name=name)
+            else:
+                yield ArchiveMember(type=MemberType.FILE, name=name, size=5)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("A/", "a/x", "-a/x", "-A", "a/y"),
+        # ``a/x`` is refused, as ``A`` is a file; its folder was looked up by then.
+        ("A", "a/x", "-A", "a/y"),
+    ],
+    ids=["folder", "file"],
+)
+def test_a_folder_named_after_an_anti_item_has_its_own_spelling(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    dest = _joining_dest(tmp_path)
+    with _RemovedThenAnotherSpellingReader(
+        ArchiveFormat.SEVEN_Z, True, "x.7z"
+    ) as reader:
+        reader.names = names
+        results = reader.extract_all(
+            dest, policy=ExtractionPolicy.TRUSTED, on_problem="continue"
+        ).results
+    assert results[-1].path == dest / "a" / "y"
+    assert os.listdir(dest) == ["a"]
+
+
 def test_streaming_duplicate_name_known_differences(tmp_path: Path) -> None:
-    """The two cases ``safe-extraction`` records as differing, pinned so a change shows.
+    """The two cases ``dev-docs/topics/extraction.md`` §5 records as differing, pinned.
 
     Both need the future: a one-pass extraction never sees a later copy the selector
     excludes, and the caller's own file was replaced by the earlier copy before the
@@ -4796,8 +5825,8 @@ def test_hardlink_before_source_is_not_linked_forward(tmp_path: Path) -> None:
 
 
 def test_selector_archivemember_entry_matches_by_identity(tmp_path: Path) -> None:
-    # The collection selector's ArchiveMember entries match by object identity (the Phase 5
-    # semantics, now specced in safe-extraction): with duplicate names, passing one member
+    # The collection selector's ArchiveMember entries match by object identity (the
+    # `MemberSelector` docstring): with duplicate names, passing one member
     # object selects only that occurrence — while a str entry matches every duplicate.
     # Non-current duplicates are reported as SUPERSEDED (no write).
     src = tmp_path / "a.tar"
@@ -4859,7 +5888,7 @@ def test_opaque_seekable_compressed_source_gets_live_ratio(tmp_path: Path) -> No
 
 
 # ---------------------------------------------------------------------------
-# Cross-platform name safety (safe-extraction O2/O3/O4/O7) — asserted
+# Cross-platform name safety (dev-docs/topics/extraction.md) — asserted
 # deterministically on every platform, not gated on the runner OS.
 # See dev-docs/decisions/0013-cross-platform-name-safety-policies.md.
 # ---------------------------------------------------------------------------
@@ -4911,6 +5940,63 @@ def test_o2_casefold_collision_strict_error_is_deterministic(tmp_path: Path) -> 
     assert not _overwritten(report)  # ERROR never clobbers, so nothing is OVERWRITTEN
 
 
+@pytest.mark.parametrize("overwrite", [OverwritePolicy.SKIP, OverwritePolicy.ERROR])
+@pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
+def test_o2_casefold_twin_of_a_member_kept_out_is_kept_out_too(
+    tmp_path: Path, overwrite: OverwritePolicy, policy: ExtractionPolicy
+) -> None:
+    """A second run into the same folder leaves the tree of the first. In the first,
+    ``readme`` collides with the ``README`` the run wrote. In the second, ``README`` is
+    kept out by the file on disk, and it still holds its name against ``readme``: the
+    two count as one file on every system, whichever run wrote it."""
+    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
+    dest = tmp_path / "out"
+
+    def run() -> Any:
+        return open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            policy=policy,
+            overwrite=overwrite,
+            on_problem="continue",
+        )
+
+    first = run()
+    assert sorted(p.name for p in dest.iterdir()) == ["README"]
+    second = run()
+    assert sorted(p.name for p in dest.iterdir()) == ["README"]
+    assert (dest / "README").read_bytes() == b"A"
+
+    kept_out = (
+        ExtractionStatus.NOT_OVERWRITTEN
+        if overwrite is OverwritePolicy.SKIP
+        else ExtractionStatus.FAILED
+    )
+    assert [r.status for r in first.results] == [ExtractionStatus.EXTRACTED, kept_out]
+    assert [r.status for r in second.results] == [kept_out, kept_out]
+    # The twin's result is the first run's: the same collision, with the same entry.
+    assert second.results[1].collided_with == first.results[1].collided_with
+    assert second.results[1].requested_path == dest / "readme"
+    assert second.results[1].path is None
+
+
+def test_o2_twin_of_a_member_kept_out_is_written_under_trusted(tmp_path: Path) -> None:
+    """TRUSTED keys on the exact name and leaves the rest to the disk, in a second
+    run too."""
+    if not case_sensitive(tmp_path):
+        pytest.skip("the disk folds case")
+    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
+    dest = tmp_path / "out"
+    for _ in range(2):
+        open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            policy=ExtractionPolicy.TRUSTED,
+            overwrite=OverwritePolicy.SKIP,
+        )
+        assert sorted(p.name for p in dest.iterdir()) == ["README", "readme"]
+
+
 def test_o2_casefold_collision_strict_replace_no_silent_merge(tmp_path: Path) -> None:
     # REPLACE must not silently merge into two files on a case-sensitive FS: the second
     # member deterministically overwrites the first at one path, and it is recorded.
@@ -4935,7 +6021,8 @@ def test_o2_casefold_collision_strict_replace_no_silent_merge(tmp_path: Path) ->
 
 def test_o2_collision_trusted_defers_to_local_os(tmp_path: Path) -> None:
     # TRUSTED keys on the exact path and never raises a collision event (it defers to the
-    # OS). The deterministic, OS-independent assertion is "no member was clobbered".
+    # OS). Where the disk makes the two names one file, the second replaced the first,
+    # and the first one's result says so.
     archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
     dest = tmp_path / "out"
     report = open_and_extract(
@@ -4944,8 +6031,91 @@ def test_o2_collision_trusted_defers_to_local_os(tmp_path: Path) -> None:
         policy=ExtractionPolicy.TRUSTED,
         overwrite=OverwritePolicy.REPLACE,
     )
-    assert not _overwritten(report)
-    assert all(r.status is ExtractionStatus.EXTRACTED for r in report.results)
+    first, second = report.results
+    assert [first.collided_with, second.collided_with] == [None, None]
+    assert second.status is ExtractionStatus.EXTRACTED
+    if case_sensitive(dest):
+        assert first.status is ExtractionStatus.EXTRACTED
+        assert first.path == dest / "README"
+        assert second.path == dest / "readme"
+    else:
+        assert first.status is ExtractionStatus.OVERWRITTEN
+        # One file, under the spelling the run used first. Not a rename.
+        assert str(second.path) == str(second.requested_path) == str(dest / "README")
+        assert (dest / "README").read_bytes() == b"B"
+        assert len(list(dest.iterdir())) == 1
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("second", ["file", "sym", "dir"])
+def test_a_file_replaced_at_its_exact_path_under_trusted_is_overwritten(
+    tmp_path: Path, streaming: bool, second: str
+) -> None:
+    """``/a`` is re-rooted to ``a``, so ``a`` takes the same path. That is no case
+    variant left to the OS: two results never both say ``EXTRACTED`` there. ``TRUSTED``
+    still reports no collision."""
+    last = {
+        "file": ("file", "a", b"2"),
+        "sym": ("sym", "a", "b"),
+        "dir": ("dir", "a", None),
+    }[second]
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", "/a", b"1"), last])),
+        dest,
+        streaming=streaming,
+        policy=ExtractionPolicy.TRUSTED,
+        overwrite=OverwritePolicy.REPLACE,
+    )
+    first, landed = report.results
+    assert (first.status, first.path) == (ExtractionStatus.OVERWRITTEN, None)
+    assert first.requested_path == dest / "a"
+    assert (landed.status, landed.path) == (ExtractionStatus.EXTRACTED, dest / "a")
+    assert landed.collided_with is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+def test_trusted_keeps_a_backslash_name_apart_from_the_slash_name(
+    tmp_path: Path, overwrite: OverwritePolicy, streaming: bool
+) -> None:
+    """On POSIX ``a\\x`` is one name and ``a/x`` two, so ``TRUSTED`` writes both, and
+    a second copy of one replaces that one only."""
+    dest = tmp_path / "out"
+    specs = [("file", "a\\x", b"1"), ("file", "a/x", b"2"), ("file", "a\\x", b"3")]
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        streaming=streaming,
+        policy=ExtractionPolicy.TRUSTED,
+        overwrite=overwrite,
+    )
+    assert [r.status for r in report.results] == [
+        ExtractionStatus.SUPERSEDED,
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert sorted(p.name for p in dest.iterdir()) == ["a", "a\\x"]
+    assert (dest / "a\\x").read_bytes() == b"3"
+    assert (dest / "a" / "x").read_bytes() == b"2"
+
+
+# U+0390 has no upper-case character of its own: its upper case is three, which
+# compose to two. Case-folding after composing gave the two spellings different keys.
+_IOTA = "\u0390"
+_IOTA_UPPER = "\u0399\u0308\u0301"
+
+
+def test_o2_case_variants_of_a_letter_with_two_accents_collide(tmp_path: Path) -> None:
+    archive = _tar_bytes([("file", _IOTA, b"1"), ("file", _IOTA_UPPER, b"2")])
+    report = open_and_extract(
+        io.BytesIO(archive), tmp_path / "out", overwrite=OverwritePolicy.SKIP
+    )
+    assert [r.status for r in report.results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.NOT_OVERWRITTEN,
+    ]
 
 
 def test_o2_nfc_nfd_collision_strict(tmp_path: Path) -> None:
@@ -5203,6 +6373,60 @@ def test_strict_blocks_a_name_other_readers_take_differently(
     assert stored not in caught.value.message
     assert apply_name_policy(member, ExtractionPolicy.STANDARD).name != stored
     assert apply_name_policy(member, ExtractionPolicy.TRUSTED).name == stored
+
+
+@pytest.mark.parametrize(
+    "stored,what",
+    [
+        ("del\x7f", "U+007F"),
+        ("pad\x80", "U+0080"),
+        ("csi\x9b2Kname", "U+009B"),
+        ("apc\x9f", "U+009F"),
+    ],
+)
+def test_strict_blocks_a_name_with_del_or_a_c1_control(stored: str, what: str) -> None:
+    """STRICT refuses DEL and the C1 controls as it refuses the C0 ones.
+
+    U+009B is a one-character CSI to a terminal. STANDARD and TRUSTED keep the name:
+    every file system takes these characters, so there is no spelling to rewrite to.
+    """
+    member = _member(stored, raw=stored.encode("utf-8"))
+    with pytest.raises(FilterRejectionError, match=re.escape(what)) as caught:
+        apply_name_policy(member, ExtractionPolicy.STRICT)
+    assert "STANDARD keeps it" in caught.value.message
+    assert "portable spelling" not in caught.value.message
+    assert caught.value.member_name == stored
+    assert stored not in caught.value.message
+    assert apply_name_policy(member, ExtractionPolicy.STANDARD).name == stored
+    assert apply_name_policy(member, ExtractionPolicy.TRUSTED).name == stored
+
+
+@pytest.mark.parametrize("stored", ["nbsp\xa0x", "caf\xe9.txt", "tilde~"])
+def test_strict_keeps_the_characters_beside_the_c1_controls(stored: str) -> None:
+    member = _member(stored, raw=stored.encode("utf-8"))
+    assert apply_name_policy(member, ExtractionPolicy.STRICT).name == stored
+
+
+def test_strict_blocks_only_the_member_with_a_c1_control(tmp_path: Path) -> None:
+    archive = _tar_bytes([("file", "a\x9b2K.txt", b"x"), ("file", "ok.txt", b"y")])
+    for dry_run in (True, False):
+        dest = tmp_path / f"out{dry_run}"
+        report = open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            policy=ExtractionPolicy.STRICT,
+            on_problem="continue",
+            dry_run=dry_run,
+        )
+        assert [r.status for r in report.results] == [
+            ExtractionStatus.BLOCKED,
+            ExtractionStatus.EXTRACTED,
+        ]
+        if not dry_run:
+            assert sorted(p.name for p in dest.iterdir()) == ["ok.txt"]
+    standard = tmp_path / "standard"
+    open_and_extract(io.BytesIO(archive), standard, policy=ExtractionPolicy.STANDARD)
+    assert sorted(p.name for p in standard.iterdir()) == ["a\x9b2K.txt", "ok.txt"]
 
 
 def test_strict_blocks_only_the_member_with_an_unportable_name(tmp_path: Path) -> None:
@@ -5473,7 +6697,8 @@ def test_a_directory_taken_back_for_another_copy_keeps_the_file_it_landed_on(
     """Under REPLACE + TRUSTED: ``a``, ``a/``, ``a/``. The last ``a/`` lands over ``a``
     in random access; a one-pass read writes the first ``a/`` and takes it back for
     the second. Both give the same results: the take-back's removal is settled after
-    the second ``a/`` is written, which holds the entry again."""
+    the second ``a/`` is written, which holds the entry again. The file at that exact
+    path is gone."""
     archive = build([("file", "a", b"1"), ("dir", "a", None), ("dir", "a", None)])
     with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
         results = reader.extract_all(
@@ -5483,7 +6708,7 @@ def test_a_directory_taken_back_for_another_copy_keeps_the_file_it_landed_on(
             on_problem="continue",
         ).results
     assert [r.status for r in results] == [
-        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.OVERWRITTEN,
         ExtractionStatus.SUPERSEDED,
         ExtractionStatus.EXTRACTED,
     ]
@@ -5726,20 +6951,19 @@ def test_file_over_a_directory_already_there_is_no_collision(tmp_path: Path) -> 
     assert member.collided_with is None
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
 def test_file_over_a_directory_already_there_is_no_collision_after_a_merge(
     tmp_path: Path,
 ) -> None:
     """A directory member that merges into a directory already in ``dest`` reports
     it, but the directory is still the caller's: a file landing on it afterwards
-    gets ``collided_with`` ``None``, and ``NAME_COLLISION`` does not fire."""
+    gets ``collided_with`` ``None``."""
     dest = tmp_path / "out"
     (dest / "x").mkdir(parents=True)
     report = open_and_extract(
         io.BytesIO(_tar_bytes([("dir", "x/", None), ("file", "x", b"file")])),
         dest,
         overwrite=OverwritePolicy.SKIP,
-        abort_on={AbortOn.NAME_COLLISION},
+        on_problem="continue",
     )
     directory, member = report.results
     assert directory.status is ExtractionStatus.EXTRACTED
@@ -5918,7 +7142,7 @@ def test_o2_orphan_hardlink_honours_collision_map(tmp_path: Path) -> None:
             overwrite=OverwritePolicy.REPLACE,
             members=lambda m: (
                 m.name != "src.bin"
-            ),  # exclude the source -> readme orphans, on_blocked="skip"
+            ),  # exclude the source -> readme orphans
         )
     # One casefold-equivalent file, not README + readme. The deferred link holds its
     # name from its place in archive order, so the later README replaces it there, as
@@ -6947,7 +8171,7 @@ def _held_and_made(
 def test_a_held_back_link_stops_where_a_made_one_does(
     tmp_path: Path, entries: list
 ) -> None:
-    # Under OnError.STOP the run stops at the same member as the made run, and the
+    # Under OnProblem.STOP the run stops at the same member as the made run, and the
     # links that interact with it are made as in archive order, whatever order
     # their sources come in. A later link that does not interact with that member
     # can already be made when the run stops, so each shape here holds only links
@@ -7008,8 +8232,8 @@ def test_a_held_back_link_that_fails_gives_its_name_back(tmp_path: Path) -> None
 
 def test_o2_orphan_hardlink_collision_split_under_trusted(tmp_path: Path) -> None:
     # TRUSTED defers: readme and README are distinct on a case-sensitive FS, so the orphan
-    # recovery writes both (no collision event). Asserts the OS-independent invariant that
-    # TRUSTED raises no collision diagnostic.
+    # recovery writes both. Elsewhere README replaced the link. No collision event
+    # either way.
     archive = _tar_bytes(
         [
             ("file", "src.bin", b"data"),
@@ -7026,7 +8250,10 @@ def test_o2_orphan_hardlink_collision_split_under_trusted(tmp_path: Path) -> Non
             members=lambda m: m.name != "src.bin",
             on_problem="continue",
         )
-    assert not _overwritten(report)
+    assert [r.collided_with for r in report.results] == [None, None]
+    assert [r.member.name for r in _overwritten(report)] == (
+        [] if case_sensitive(dest) else ["readme"]
+    )
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
@@ -7138,8 +8365,8 @@ def test_bidi_override_name_is_refused_by_default(
     """The reordering controls make a name display as something it is not.
 
     Refused at the default policy and at `STANDARD`. Like every other name rejection it
-    surfaces as a `BLOCKED` result rather than a raised error at the `extract_all()` level —
-    `OnError` governs failures, not blocks.
+    is a `BLOCKED` result in the report, which `open_and_extract` returns because it runs
+    with `OnProblem.CONTINUE`.
     """
     src = _tar_with_member(tmp_path / "a.tar", name)
     dest = tmp_path / "out"
@@ -7256,8 +8483,7 @@ def test_bidi_override_is_a_blocked_result_under_continue(tmp_path: Path) -> Non
 
 
 # ---------------------------------------------------------------------------
-# extraction-results-authoritative: results are the sole record, and abort_on
-# is the named replacement for the escalation that left with the diagnostics.
+# extraction-results-authoritative: results are the sole record.
 # ---------------------------------------------------------------------------
 
 
@@ -7274,9 +8500,7 @@ def test_three_spellings_filter_rename_then_portable_rewrite(tmp_path: Path) -> 
         report = reader.extract_all(
             dest,
             policy=ExtractionPolicy.STRICT,
-            filter=lambda m: m.replace(
-                name="renamed."
-            ),  # trailing dot -> rewritten, on_blocked="skip"
+            filter=lambda m: m.replace(name="renamed."),  # trailing dot -> rewritten
         )
     (result,) = report.results
     assert result.member.name == "orig.txt"
@@ -7288,114 +8512,7 @@ def test_three_spellings_filter_rename_then_portable_rewrite(tmp_path: Path) -> 
     assert result.requested_path == result.path
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_collision_replace(tmp_path: Path) -> None:
-    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
-    dest = tmp_path / "out"
-    with pytest.raises(NameCollisionError):
-        open_and_extract(
-            io.BytesIO(archive),
-            dest,
-            overwrite=OverwritePolicy.REPLACE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-    # Abort stops the run, it does not roll it back: the first member's bytes remain.
-    assert (dest / "README").read_bytes() == b"A"
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "overwrite",
-    [
-        OverwritePolicy.REPLACE,
-        OverwritePolicy.SKIP,
-        OverwritePolicy.ERROR,
-        OverwritePolicy.RENAME,
-    ],
-)
-def test_abort_on_name_collision_fires_on_every_resolution(
-    tmp_path: Path, overwrite: OverwritePolicy
-) -> None:
-    """The trigger is the collision, not its outcome — parity with the escalation this
-    replaces, which fired on all four resolutions."""
-    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
-    with pytest.raises(NameCollisionError):
-        open_and_extract(
-            io.BytesIO(archive),
-            tmp_path / "out",
-            overwrite=overwrite,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "overwrite",
-    [
-        OverwritePolicy.REPLACE,
-        OverwritePolicy.SKIP,
-        OverwritePolicy.ERROR,
-        OverwritePolicy.RENAME,
-    ],
-)
-def test_abort_on_name_collision_fires_for_a_directory_member(
-    tmp_path: Path, overwrite: OverwritePolicy
-) -> None:
-    """A directory member landing on a file this run wrote is a collision too, under
-    every resolution: the abort follows the collision, not the policy."""
-    archive = _tar_bytes([("file", "x", b"A"), ("dir", "x/", None)])
-    dest = tmp_path / "out"
-    with pytest.raises(NameCollisionError) as excinfo:
-        open_and_extract(
-            io.BytesIO(archive),
-            dest,
-            overwrite=overwrite,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-    assert excinfo.value.member_name == "x/"
-    assert (dest / "x").read_bytes() == b"A"
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-@pytest.mark.parametrize(
-    "overwrite",
-    [
-        OverwritePolicy.REPLACE,
-        OverwritePolicy.SKIP,
-        OverwritePolicy.ERROR,
-        OverwritePolicy.RENAME,
-    ],
-)
-@pytest.mark.parametrize("parent", ["explicit", "implicit"])
-def test_abort_on_name_collision_fires_for_a_file_over_a_run_directory(
-    tmp_path: Path, overwrite: OverwritePolicy, parent: str
-) -> None:
-    """A file member landing on a directory this run wrote, or created as a parent,
-    is a collision too, under every resolution. The abort comes before the policy
-    touches the directory, so an empty one is not removed under REPLACE."""
-    entries = [("file", "x", b"B")]
-    if parent == "explicit":
-        entries.insert(0, ("dir", "x/", None))
-    else:
-        entries.insert(0, ("file", "x/f", b"A"))
-    dest = tmp_path / "out"
-    with pytest.raises(NameCollisionError) as excinfo:
-        open_and_extract(
-            io.BytesIO(_tar_bytes(entries)),
-            dest,
-            overwrite=overwrite,
-            on_error=OnError.CONTINUE,
-            abort_on={AbortOn.NAME_COLLISION},
-        )
-    assert excinfo.value.member_name == "x"
-    assert "with a directory this run created at" in str(excinfo.value)
-    assert (dest / "x").is_dir()
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_collision_not_triggered_by_a_directory_under_trusted(
+def test_trusted_records_no_collision_for_a_directory(
     tmp_path: Path,
 ) -> None:
     """TRUSTED has no collision events, for a directory member as for a file."""
@@ -7406,16 +8523,16 @@ def test_abort_on_name_collision_not_triggered_by_a_directory_under_trusted(
         dest,
         policy=ExtractionPolicy.TRUSTED,
         overwrite=OverwritePolicy.RENAME,
-        abort_on={AbortOn.NAME_COLLISION},
+        on_problem="continue",
     )
     directory = report.results[1]
     assert directory.path == dest / "x (1)"
     assert directory.collided_with is None
 
 
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_collision_not_triggered_under_trusted(tmp_path: Path) -> None:
-    """TRUSTED keys on the exact path, so there is no collision event to abort on."""
+def test_trusted_records_no_collision_for_a_file(tmp_path: Path) -> None:
+    """TRUSTED keys on the exact path, so there is no collision event to abort on, not
+    even where the filesystem makes both names one file."""
     archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
     dest = tmp_path / "out"
     report = open_and_extract(
@@ -7423,23 +8540,10 @@ def test_abort_on_name_collision_not_triggered_under_trusted(tmp_path: Path) -> 
         dest,
         policy=ExtractionPolicy.TRUSTED,
         overwrite=OverwritePolicy.REPLACE,
-        abort_on={AbortOn.NAME_COLLISION},
+        on_problem="continue",
     )
-    assert all(r.status is ExtractionStatus.EXTRACTED for r in report.results)
-
-
-@pytest.mark.filterwarnings(_ABORT_ON_DEPRECATED)
-def test_abort_on_name_sanitized(tmp_path: Path) -> None:
-    archive = _tar_bytes([("file", "foo.", b"x"), ("file", "later.txt", b"y")])
-    dest = tmp_path / "out"
-    with pytest.raises(NameRewrittenError):
-        open_and_extract(
-            io.BytesIO(archive),
-            dest,
-            policy=ExtractionPolicy.STRICT,
-            abort_on={AbortOn.NAME_SANITIZED},
-        )
-    assert not (dest / "later.txt").exists()  # no later member processed
+    assert report.results[-1].status is ExtractionStatus.EXTRACTED
+    assert [r.collided_with for r in report.results] == [None, None]
 
 
 def test_name_sanitized_without_opt_in_is_a_success(tmp_path: Path) -> None:
@@ -7497,9 +8601,7 @@ def test_hardlink_failure_group_is_recorded_on_results(
         report = reader.extract_all(
             dest,
             on_problem="continue",
-            members=lambda m: (
-                m.name != "src.bin"
-            ),  # orphan both links, on_blocked="skip"
+            members=lambda m: m.name != "src.bin",  # orphan both links
         )
     failed = [r for r in report.results if r.status is ExtractionStatus.FAILED]
     assert len(failed) == 2
@@ -7665,6 +8767,94 @@ def test_hardlink_write_is_atomic_over_an_existing_destination(
     assert not [p for p in dest.iterdir() if p.name.startswith(".archivey-tmp-")]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("kind", ["file", "hardlink"])
+def test_a_failed_replace_keeps_the_junction_it_would_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    dest = tmp_path / "out"
+    (dest / "full").mkdir(parents=True)
+    (dest / "full" / "keep.txt").write_bytes(b"mine")
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(dest / "ln"), str(dest / "full")],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    buf = io.BytesIO()
+    if kind == "file":
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("ln", b"PAYLOAD")
+        buf = io.BytesIO(buf.getvalue().replace(b"PAYLOAD", b"PAYLOAX", 1))
+    else:
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            tf.addfile(tarfile.TarInfo("f"))
+            link = tarfile.TarInfo("ln")
+            link.type, link.linkname = tarfile.LNKTYPE, "f"
+            tf.addfile(link)
+        buf.seek(0)
+
+        def no_space(*_args: object, **_kwargs: object) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(os, "link", no_space)
+    with open_archive(buf) as reader:
+        report = reader.extract_all(dest, overwrite="replace", on_problem="continue")
+    assert report.results[-1].status is ExtractionStatus.FAILED
+    assert (dest / "ln" / "keep.txt").read_bytes() == b"mine"
+    assert os.readlink(dest / "ln").endswith("full")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("target", ["full", "empty"])
+@pytest.mark.parametrize("kind", ["file", "dir", "symlink", "hardlink"])
+def test_replace_removes_a_junction_and_keeps_what_it_points_to(
+    tmp_path: Path, kind: str, target: str
+) -> None:
+    # ``lstat`` calls a junction a directory. A member that lands on one replaced it
+    # only when its target was empty, and a directory member merged into the target.
+    dest = tmp_path / "out"
+    (dest / "full").mkdir(parents=True)
+    (dest / "full" / "keep.txt").write_bytes(b"mine")
+    (dest / "empty").mkdir()
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(dest / "ln"), str(dest / target)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        source = tarfile.TarInfo("f")
+        source.size = 1
+        tf.addfile(source, io.BytesIO(b"f"))
+        link = tarfile.TarInfo("ln")
+        if kind == "file":
+            link.size = 1
+            tf.addfile(link, io.BytesIO(b"f"))
+        else:
+            link.type, link.linkname = {
+                "dir": (tarfile.DIRTYPE, ""),
+                "symlink": (tarfile.SYMTYPE, "f"),
+                "hardlink": (tarfile.LNKTYPE, "f"),
+            }[kind]
+            tf.addfile(link)
+        if kind == "dir":
+            inside = tarfile.TarInfo("ln/new")
+            inside.size = 1
+            tf.addfile(inside, io.BytesIO(b"n"))
+    buf.seek(0)
+    with open_archive(buf) as reader:
+        report = reader.extract_all(dest, overwrite="replace")
+    assert all(r.status is ExtractionStatus.EXTRACTED for r in report.results)
+    if kind == "dir":
+        assert (dest / "ln" / "new").read_bytes() == b"n"
+    else:
+        assert (dest / "ln").read_bytes() == b"f"
+    # What the junction led to is as it was, with nothing written into it.
+    assert (dest / "full" / "keep.txt").read_bytes() == b"mine"
+    assert os.listdir(dest / "full") == ["keep.txt"]
+    assert os.listdir(dest / "empty") == []
+
+
 def test_hardlink_replaces_a_destination_symlink_without_following_it(
     tmp_path: Path,
 ) -> None:
@@ -7691,7 +8881,7 @@ def test_anti_delete_releases_the_collision_claim(tmp_path: Path) -> None:
 
     Both track what this run put on disk. Leaving a claim behind means a later member
     resolving to the same key collides against content that no longer exists — a
-    spurious ``NameCollisionError`` under ``abort_on``, or an ``OVERWRITTEN`` revision
+    spurious collision, or an ``OVERWRITTEN`` revision
     of a member that was already deleted.
 
     Exercised at the coordinator level: reaching it through a backend needs two members
@@ -7730,19 +8920,17 @@ def test_anti_delete_releases_the_collision_claim(tmp_path: Path) -> None:
     assert collision_map == {}  # the claim went with the content
 
 
-def test_an_anti_item_removing_a_directory_forgets_its_identity(
+def test_an_anti_item_removing_a_directory_forgets_its_results(
     tmp_path: Path,
 ) -> None:
-    """An anti-item that removes a run directory drops what was recorded under the
-    directory's identity, unrevised: a directory written later at a reused inode
-    must not inherit the removed one's result (``d/``, anti-item ``d``, ``e/``,
-    file ``e`` would otherwise revise ``d/`` once ``e/`` goes, on a filesystem that
-    hands the inode out again)."""
+    """An anti-item that removes a run directory forgets which results reported it,
+    unrevised: a directory written there later must not inherit them (``d/``,
+    anti-item ``d``, ``d/``, file ``d`` would otherwise revise the first ``d/``)."""
     from archivey.internal.extraction import _RunState
     from archivey.internal.placements import Placements
 
     dest = tmp_path / "out"
-    dest.mkdir()
+    (dest / "d").mkdir(parents=True)
     coordinator = ExtractionCoordinator(policy=ExtractionPolicy.TRUSTED)
     member = ArchiveMember(type=MemberType.DIRECTORY, name="d")
     coordinator._state = _RunState(
@@ -7751,18 +8939,19 @@ def test_an_anti_item_removing_a_directory_forgets_its_identity(
         tracker=BombTracker(None, None),
         reader=cast("BaseArchiveReader", SimpleNamespace()),
         links=LinkWatch(dest.resolve(), None),
-        written_paths=set(),
+        written_paths={dest / "d"},
         placements=Placements(),
     )
     coordinator._state.results.append(
         ExtractionResult(member, dest / "d", ExtractionStatus.EXTRACTED, None)
     )
-    coordinator._state.dirs_by_id[(1, 2)] = [0]
-    removed = cast("os.stat_result", SimpleNamespace(st_dev=1, st_ino=2))
+    coordinator._state.written_dirs[str(dest / "d")] = {0: None}
+    anti = ArchiveMember(type=MemberType.ANTI, name="d")
 
-    coordinator._settle_removed_directory(removed, groups_only=True)
+    coordinator._apply_anti_item(anti, dest / "d")
 
-    assert coordinator._state.dirs_by_id == {}
+    assert not (dest / "d").exists()
+    assert coordinator._state.written_dirs == {}
     assert coordinator._state.results[0].status is ExtractionStatus.EXTRACTED
 
 
@@ -7840,18 +9029,16 @@ def test_anti_item_finds_a_case_variant_through_the_collision_map(
     assert collision_map == {}
 
 
-@pytest.mark.skipif(
-    os.name == "nt",
-    reason="TRUSTED defers to the local OS, and on Windows both the filesystem and "
-    "Path equality fold case, so there `readme` is the `README` this run wrote",
-)
 def test_anti_item_is_exact_under_trusted(tmp_path: Path) -> None:
-    """TRUSTED keys on the exact name, so ``readme`` leaves ``README`` alone."""
+    """TRUSTED keys on the exact name, so ``readme`` leaves ``README`` alone where the
+    disk keeps the two apart."""
     from archivey.internal.extraction import _Claim, _RunState
     from archivey.internal.placements import Placements
 
     dest = tmp_path / "out"
     dest.mkdir()
+    if not case_sensitive(dest):
+        pytest.skip("case-insensitive filesystem: readme and README are one file")
     written = dest / "README"
     written.write_bytes(b"A")
 
@@ -7871,32 +9058,28 @@ def test_anti_item_is_exact_under_trusted(tmp_path: Path) -> None:
         written_paths=written_paths,
         placements=Placements(by_key=collision_map),
     )
-    coordinator._apply_anti_item(anti, dest / "readme")
+    coordinator._apply_anti_item(anti, coordinator._settle_spelling(dest / "readme"))
 
     assert written.read_bytes() == b"A"
     assert written_paths == {written}
     assert collision_map == {"README": _Claim(written, 0, written, "README")}
 
 
-@pytest.mark.skipif(
-    os.name != "nt",
-    reason="only on Windows do the filesystem and Path equality both fold case",
-)
-def test_anti_item_under_trusted_on_windows_releases_the_claim(tmp_path: Path) -> None:
-    """On Windows ``readme`` is the ``README`` this run wrote, under TRUSTED too: the
-    anti-item deletes it, and its claim, made under the exact key ``README``, goes
-    with it."""
+def test_anti_item_under_trusted_releases_the_claim_of_the_first_spelling(
+    tmp_path: Path,
+) -> None:
+    """Where the disk makes ``readme`` the ``README`` this run wrote, the anti-item
+    deletes it under TRUSTED too, and its claim, made under the exact key ``README``,
+    goes with it."""
     from archivey.internal.extraction import _RunState
     from archivey.internal.placements import Placements
 
-    dest = tmp_path / "out"
-    dest.mkdir()
+    dest = _joining_dest(tmp_path)
     written = dest / "README"
     written.write_bytes(b"A")
 
     coordinator = ExtractionCoordinator(policy=ExtractionPolicy.TRUSTED)
     written_paths = {written}
-    # Claimed the way a run claims, so the claim is found by its file too.
     placements = Placements()
     placements.claim(written, "README", written, 0)
     anti = ArchiveMember(type=MemberType.ANTI, name="readme")
@@ -7910,7 +9093,10 @@ def test_anti_item_under_trusted_on_windows_releases_the_claim(tmp_path: Path) -
         written_paths=written_paths,
         placements=placements,
     )
-    coordinator._apply_anti_item(anti, dest / "readme")
+    # As a run does: each member's path is settled before anything looks it up.
+    assert coordinator._settle_spelling(written) == written
+    settled = coordinator._settle_spelling(dest / "readme")
+    coordinator._apply_anti_item(anti, settled)
 
     assert not written.exists()
     assert written_paths == set()
@@ -8108,19 +9294,11 @@ def test_unknown_overwrite_policy_raises_instead_of_unlinking(
     assert existing.read_bytes() == b"keep me"
 
 
-@pytest.mark.parametrize("on_error", list(OnError))
-def test_stops_on_failure_names_every_on_error_member(on_error: OnError) -> None:
-    """Every declared ``OnError`` member has an explicit answer."""
-    coordinator = ExtractionCoordinator(on_error=on_error)
-    assert coordinator._stops_on_failure() is (on_error is OnError.STOP)
-
-
-def test_unknown_on_error_raises_instead_of_continuing() -> None:
-    """An ``OnError`` member the chain does not name is not treated as CONTINUE."""
-    future = cast(OnError, SimpleNamespace(name="FUTURE"))
-    coordinator = ExtractionCoordinator(on_error=future)
+def test_unknown_on_problem_raises_instead_of_continuing() -> None:
+    """An ``OnProblem`` member the coordinator does not name is not run as CONTINUE."""
+    future = cast(OnProblem, SimpleNamespace(name="FUTURE"))
     with pytest.raises(AssertionError, match="unreachable"):
-        coordinator._stops_on_failure()
+        ExtractionCoordinator(on_problem=future)
 
 
 # ---------------------------------------------------------------------------
@@ -8155,7 +9333,7 @@ def _extract_over_callers_file(
     overwrite: OverwritePolicy,
     obstacle: str = "file",
 ) -> tuple[list[tuple[str, ExtractionStatus, str | None, str | None]], list[str]]:
-    """Extract ``data`` with ``on_error=CONTINUE`` into ``dest``, where the caller
+    """Extract ``data`` with ``on_problem=CONTINUE`` into ``dest``, where the caller
     has ``foo`` (a file holding ``MINE``, or a dangling symlink); return each result
     as ``(name, status, path, requested_path)`` with errors checked to be typed, and
     the tree."""
@@ -8285,7 +9463,7 @@ def test_implied_parent_over_callers_dangling_symlink(
 def test_implied_parent_over_callers_file_under_stop(
     tmp_path: Path, overwrite: OverwritePolicy
 ) -> None:
-    """Under the default ``OnError.STOP``, ``ERROR`` raises its ``ExtractionError``,
+    """Under ``OnProblem.STOP``, ``ERROR`` raises its ``ExtractionError``,
     not the ``FileExistsError`` ``mkdir`` gives; the other policies finish."""
     dest = tmp_path / "out"
     dest.mkdir()
@@ -8293,10 +9471,14 @@ def test_implied_parent_over_callers_file_under_stop(
     data = _implied_parent_archive("tar", ["foo/x.txt"])
     if overwrite is OverwritePolicy.ERROR:
         with pytest.raises(ExtractionError, match="Destination already exists"):
-            open_and_extract(io.BytesIO(data), dest, overwrite=overwrite)
+            open_and_extract(
+                io.BytesIO(data), dest, overwrite=overwrite, on_problem="stop"
+            )
         assert (dest / "foo").read_bytes() == b"MINE"
     else:
-        report = open_and_extract(io.BytesIO(data), dest, overwrite=overwrite)
+        report = open_and_extract(
+            io.BytesIO(data), dest, overwrite=overwrite, on_problem="stop"
+        )
         assert len(report.results) == 1
 
 
@@ -8791,3 +9973,392 @@ def test_a_directory_that_replaces_a_file_retires_the_file_s_claim(
         )
     assert not (dest / "x").is_file()
     assert not coordinators[0]._state.placements
+
+
+def _extraction_lstats(
+    archive: bytes, dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> int:
+    calls = 0
+    real_lstat = os.lstat
+
+    def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+        nonlocal calls
+        calls += 1
+        return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+    with open_archive(io.BytesIO(archive)) as reader, monkeypatch.context() as m:
+        m.setattr(os, "lstat", counting_lstat)
+        reader.extract_all(dest)
+    return calls
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows resolves each directory itself")
+def test_a_new_directory_costs_the_same_lookups_at_any_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One file in each of 40 new sibling directories, with no member at the top of
+    the archive. Resolving a new directory's place and looking for an entry of the
+    caller's in its way start from the directory above it, not from the destination,
+    so what is left per level is the path-safety check of the member's own parent
+    (one ``lstat`` a level, never cached)."""
+
+    def lstats(depth: int) -> int:
+        above = "/".join("abcdefghijklmnop"[:depth])
+        names = [f"{above}/d{n}/f" for n in range(40)]
+        archive = _tar_bytes([("file", name, b"x") for name in names])
+        return _extraction_lstats(archive, tmp_path / f"out{depth}", monkeypatch)
+
+    shallow, deep = lstats(2), lstats(12)
+    # 40 members, 10 more levels each, one check a level, and the levels themselves.
+    assert deep - shallow <= 40 * 10 + 60, (shallow, deep)
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2])
+@pytest.mark.parametrize("above", [0, 1])
+@pytest.mark.parametrize(
+    "kind", ["file", "dangling", "link-to-file", "link-to-dir", "dir"]
+)
+@pytest.mark.parametrize(
+    "overwrite",
+    [
+        OverwritePolicy.ERROR,
+        OverwritePolicy.SKIP,
+        OverwritePolicy.REPLACE,
+        OverwritePolicy.RENAME,
+    ],
+)
+def test_a_callers_entry_on_the_way_is_found_under_missing_directories(
+    tmp_path: Path, overwrite: OverwritePolicy, kind: str, above: int, missing: int
+) -> None:
+    """The caller holds an entry where the archive needs a directory, ``missing``
+    levels above the member's own parent and ``above`` real directories deep. A
+    non-directory meets the overwrite policy; a directory, or a symlink to one inside
+    the destination, is used."""
+    dest = tmp_path / "out"
+    base = dest.joinpath(*["up"] * above)
+    base.mkdir(parents=True)
+    real = dest / "real"
+    real.mkdir()
+    (dest / "kept").write_bytes(b"kept")
+    entry = base / "e"
+    if kind == "file":
+        entry.write_bytes(b"old")
+    elif kind == "dir":
+        entry.mkdir()
+    else:
+        if os.name == "nt":
+            pytest.skip("needs POSIX symlinks")
+        target = {"dangling": "gone", "link-to-file": "kept", "link-to-dir": "real"}
+        entry.symlink_to(dest / target[kind], target_is_directory=kind == "link-to-dir")
+    name = "/".join([*["up"] * above, "e", *["m"] * missing, "f"])
+    with open_archive(io.BytesIO(_tar_bytes([("file", name, b"new")]))) as reader:
+        (result,) = reader.extract_all(
+            dest, overwrite=overwrite, on_problem="continue"
+        ).results
+    assert (dest / "kept").read_bytes() == b"kept"
+    inside = ["m"] * missing + ["f"]
+    if kind in ("dir", "link-to-dir"):
+        assert result.status is ExtractionStatus.EXTRACTED
+        holder = real if kind == "link-to-dir" else entry
+        assert holder.joinpath(*inside).read_bytes() == b"new"
+        assert entry.is_symlink() == (kind == "link-to-dir")
+    elif overwrite is OverwritePolicy.ERROR:
+        assert result.status is ExtractionStatus.FAILED
+        assert "already exists" in str(result.error)
+        assert os.path.lexists(entry)
+        assert not entry.is_dir()
+    elif overwrite is OverwritePolicy.SKIP:
+        assert result.status is ExtractionStatus.NOT_OVERWRITTEN
+        assert os.path.lexists(entry)
+        assert not entry.is_dir()
+    else:
+        assert result.status is ExtractionStatus.EXTRACTED
+        renamed = overwrite is OverwritePolicy.RENAME
+        folder = base / "e (1)" if renamed else entry
+        assert folder.joinpath(*inside).read_bytes() == b"new"
+        assert os.path.lexists(entry)
+        assert entry.is_dir() is not renamed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_destination_spelled_through_an_entry_it_replaces_stays_usable(
+    tmp_path: Path,
+) -> None:
+    """The destination is spelled through a directory inside it (``out/a/..``), and the
+    member ``a`` replaces that directory under REPLACE. The next member still reaches
+    the destination."""
+    out = tmp_path / "out"
+    (out / "a").mkdir(parents=True)
+    (out / "b").write_bytes(b"old")
+    archive = _tar_bytes([("file", "a", b"1"), ("file", "b/c", b"2")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        results = reader.extract_all(
+            out / "a" / "..", overwrite=OverwritePolicy.REPLACE, on_problem="continue"
+        ).results
+    assert results[1].status is ExtractionStatus.EXTRACTED
+    assert (out / "b" / "c").read_bytes() == b"2"
+
+
+def _files_and_links(root: Path) -> dict[str, str]:
+    """Each file and symlink under ``root``: its text, or ``-> target``."""
+    return {
+        p.relative_to(root).as_posix(): (
+            f"-> {os.readlink(p)}" if p.is_symlink() else p.read_text()
+        )
+        for p in root.rglob("*")
+        if p.is_symlink() or p.is_file()
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("spelling", ["dotdot", "symlink"])
+@pytest.mark.parametrize(
+    "names", [("x", "L", "X"), ("L", "y", "Y"), ("L", "y", "N/y"), ("x", "L", "N/x")]
+)
+def test_a_link_member_cannot_move_the_destination(
+    tmp_path: Path, names: tuple[str, ...], spelling: str, streaming: bool
+) -> None:
+    """The destination is spelled through the caller's symlink ``out/L``, which the
+    member ``L`` replaces with a link elsewhere. Every member still lands in ``out``, as
+    it does for the plain spelling, and the caller's files in the directories the old
+    spelling would reach stay as they were. ``N`` is the caller's link to ``out``."""
+
+    def make(base: Path) -> Path:
+        out = base / "out"
+        for folder in ("initial", "sub/deep", "sub/sub"):
+            (out / folder).mkdir(parents=True)
+        (out / "L").symlink_to("initial")
+        (out / "N").symlink_to(".")
+        for place in ("sub", "sub/sub"):
+            for name in ("x", "y"):
+                (out / place / name).write_text("caller")
+        return out
+
+    entries = [
+        ("sym", name, "sub/deep") if name == "L" else ("file", name, name.encode())
+        for name in names
+    ]
+    trees = []
+    statuses = []
+    for spelled in (False, True):
+        out = make(tmp_path / str(spelled))
+        dest = out
+        if spelled:
+            dest = out / "L" / ".."
+            if spelling == "symlink":
+                dest = tmp_path / "link"
+                dest.symlink_to(out / "L" / "..")
+        previews = []
+        for dry_run in (True, False):
+            with open_archive(
+                io.BytesIO(_tar_bytes(entries)), streaming=streaming
+            ) as reader:
+                results = reader.extract_all(
+                    dest, overwrite=OverwritePolicy.REPLACE, dry_run=dry_run
+                ).results
+            previews.append([(r.status, r.path) for r in results])
+        assert previews[0] == previews[1]
+        statuses.append([r.status for r in results])
+        trees.append(_files_and_links(out))
+    assert trees[0] == trees[1]
+    assert statuses[0] == statuses[1]
+    assert trees[1]["L"] == "-> sub/deep"
+    assert trees[1]["sub/x"] == trees[1]["sub/sub/y"] == "caller"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("chained", [False, True])
+def test_a_destination_that_is_its_own_link_inside_itself_stays_put(
+    tmp_path: Path, chained: bool
+) -> None:
+    """The destination is given as ``out/L``, a link back to ``out``, or as a link
+    outside ``out`` to that one, and the member ``L`` replaces it."""
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    (out / "sub" / "x").write_bytes(b"caller")
+    (out / "L").symlink_to(".", target_is_directory=True)
+    dest = out / "L"
+    if chained:
+        dest = tmp_path / "link"
+        dest.symlink_to(out / "L", target_is_directory=True)
+    archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        reader.extract_all(dest, overwrite=OverwritePolicy.REPLACE)
+    assert (out / "x").read_bytes() == b"1"
+    assert (out / "sub" / "x").read_bytes() == b"caller"
+
+
+@pytest.mark.parametrize("given", ["plain", "link", "relative", "dotdot"])
+def test_a_destination_not_spelled_through_itself_keeps_its_spelling(
+    tmp_path: Path, given: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    (tmp_path / "other").mkdir()
+    out.mkdir()
+    dest = {"plain": out, "relative": Path("out"), "link": tmp_path / "link"}.get(
+        given, tmp_path / "other" / ".." / "out"
+    )
+    if given == "link":
+        dest.symlink_to("out", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    with open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader:
+        (result,) = reader.extract_all(dest).results
+    assert str(result.path) == str(dest / "x")
+
+
+@pytest.mark.parametrize("spelled", ["o2/a/..", "o2/../o3", "o2", "O2/a/../../o2"])
+def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does(
+    tmp_path: Path, spelled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both runs settle the spelling before the real one creates the destination."""
+    monkeypatch.chdir(tmp_path)
+    archive = _tar_bytes([("file", "x", b"1")])
+    paths = []
+    for dry_run in (True, False):
+        with open_archive(io.BytesIO(archive)) as reader:
+            (result,) = reader.extract_all(spelled, dry_run=dry_run).results
+        paths.append(str(result.path))
+    assert paths[0] == paths[1]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+@pytest.mark.parametrize("kind", ["file", "dangling", "loop", "file-above"])
+def test_a_dry_run_refuses_a_destination_spelled_through_an_unusable_entry(
+    tmp_path: Path, kind: str
+) -> None:
+    """``out/a/..`` where ``a`` cannot be entered: the real run cannot reach ``out``
+    that way, so the dry run must not report that it can."""
+    entry = tmp_path / "out" / "a"
+    entry.parent.mkdir()
+    if kind.startswith("file"):
+        entry.write_bytes(b"")
+    else:
+        entry.symlink_to("missing" if kind == "dangling" else "a")
+    dest = entry / "n" / ".." / ".." if kind == "file-above" else entry / ".."
+    raised = []
+    for dry_run in (True, False):
+        with (
+            open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader,
+            pytest.raises(OSError) as info,
+        ):
+            reader.extract_all(dest, dry_run=dry_run)
+        raised.append(info.value.errno)
+    if kind == "dangling":
+        # Refused by both; the dry run's prediction names it as an existing entry.
+        assert raised == [errno.EEXIST, errno.ENOENT]
+    else:
+        assert raised[0] == raised[1]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_the_windows_walk_sees_the_names_inside_link_targets(tmp_path: Path) -> None:
+    """The walk used on Windows, run here for spellings that both systems read alike."""
+    root = tmp_path.resolve()
+    out = root / "out"
+    out.mkdir()
+    (out / "L").symlink_to(".", target_is_directory=True)
+    (root / "one").symlink_to(out / "L", target_is_directory=True)
+    (root / "two").symlink_to("one", target_is_directory=True)
+    (root / "plain").symlink_to("out", target_is_directory=True)
+    walk = _names_passed_on_windows
+    inside = os.fspath(out / "L")
+    assert inside in walk(root / "two")
+    assert inside in walk(out / "L")
+    assert inside not in walk(root / "plain")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("dotdot", [False, True])
+def test_a_destination_spelled_in_another_case_stays_put(
+    tmp_path: Path, dotdot: bool
+) -> None:
+    """On a case-insensitive volume ``OUT/L`` passes through ``out``, so the member
+    ``L`` must not move the destination."""
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    if not (tmp_path / "OUT").exists():
+        pytest.skip("the filesystem is case-sensitive")
+    (out / "sub" / "x").write_bytes(b"caller")
+    (out / "L").symlink_to(out, target_is_directory=True)
+    dest = tmp_path / "OUT" / "L"
+    if dotdot:
+        dest = dest / "sub" / ".."
+    archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        reader.extract_all(dest, overwrite=OverwritePolicy.REPLACE)
+    assert (out / "x").read_bytes() == b"1"
+    assert (out / "sub" / "x").read_bytes() == b"caller"
+
+
+def _model_case_folding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every lookup of ``OUT`` finds ``out``, as on a case-insensitive volume."""
+    for name in ("lstat", "stat", "readlink", "mkdir", "open"):
+        real = getattr(os, name)
+
+        def folded(path: Any, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            if isinstance(path, (str, os.PathLike)):
+                path = os.fspath(path).replace("OUT", "out")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, folded)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does_in_another_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only once ``out`` exists can the disk say that ``OUT`` is the same folder."""
+    monkeypatch.chdir(tmp_path)
+    _model_case_folding(monkeypatch)
+    archive = _tar_bytes([("file", "x", b"1")])
+    paths = []
+    for dry_run in (True, False):
+        with open_archive(io.BytesIO(archive)) as reader:
+            (result,) = reader.extract_all("OUT/a/../../out", dry_run=dry_run).results
+        paths.append(str(result.path))
+    assert paths == [str(tmp_path.resolve() / "out" / "x")] * 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
+def test_the_destination_check_costs_the_same_per_folder_on_a_deep_path(
+    tmp_path: Path,
+) -> None:
+    deep = tmp_path.resolve().joinpath(*"d" * 200)
+    deep.mkdir(parents=True)
+    calls = 0
+
+    def count(_frame: Any, event: str, _arg: Any) -> None:
+        nonlocal calls
+        calls += event in ("call", "c_call")
+
+    with collector_paused():
+        profiler = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            assert not resolves_through_itself(deep)
+        finally:
+            sys.setprofile(profiler)
+    assert calls < 60 * len(deep.parts)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
+@pytest.mark.parametrize("folds", [False, True])
+def test_the_destination_check_compares_directories_not_spellings(
+    tmp_path: Path, folds: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``OUT/L`` is a link to ``out``. Where the volume folds case, ``OUT`` is ``out``
+    and the link is inside the destination; elsewhere they are two directories. The
+    folding is modeled, so both run on any system."""
+    root = tmp_path.resolve() / "case"
+    (root / "out").mkdir(parents=True)
+    holder = root / "out"
+    if not folds:
+        if (root / "OUT").exists():
+            pytest.skip("the filesystem folds case")
+        holder = root / "OUT"
+        holder.mkdir()
+    (holder / "L").symlink_to(root / "out", target_is_directory=True)
+    if folds:
+        _model_case_folding(monkeypatch)
+    assert resolves_through_itself(root / "OUT" / "L") is folds

@@ -21,12 +21,19 @@ must be named to be installed.
 
 If you use a free-threaded Python build, [Free-threaded Python](#free-threaded-python) has the extra
 to use instead. There's no extra per format, because ZIP, 7z and TAR share their compression
-methods.
+methods. Some formats are read by a package of archivey's own, which `[recommended]` brings and
+which you can also install by its name: `pip install archivey-package-formats` for RPM, Debian and
+macOS packages, CPIO, ar, CAB, XAR and makeself, `pip install archivey-disk-images` for ISO, CD
+and SquashFS images, `pip install archivey-dmg` for macOS disk images,
+`pip install archivey-legacy-formats` for LHA, ARJ and `.Z` files and the methods of old ZIP
+archives, and `pip install archivey-compressors` for lzop and Snappy files. LZ4, Brotli and bzip3
+files need `archivey-compressors` and the library that decodes them, for example
+`pip install archivey-compressors lz4`. Each has archivey's version number.
 
 | You install | It reads |
 | --- | --- |
-| `archivey` | ZIP, TAR and 7z with their common compression methods, ISO images, and directories. gzip, bzip2, xz, LZMA, zlib, lzip and `.Z` files, alone or inside a TAR, and Zstandard too on Python 3.14 and later. RAR archives can be listed, and their uncompressed, unencrypted files read. |
-| `[recommended]` adds | LZ4, Brotli and Zstandard files (Zstandard only before Python 3.14). PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster LZO decoding for `.lzo` files and SquashFS images, and faster Snappy `.sz` reads, on CPython except on Intel macOS (on Intel macOS, only Snappy's faster CRC check). Progress bars in the command-line tool. |
+| `archivey` | ZIP, TAR and 7z with their common compression methods, and directories. gzip, bzip2, xz, LZMA, zlib and lzip files, alone or inside a TAR, and Zstandard too on Python 3.14 and later. RAR archives can be listed, and their uncompressed, unencrypted files read. |
+| `[recommended]` adds | RPM, Debian and macOS installer packages, CPIO, ar, CAB, XAR and makeself files, through the package `archivey-package-formats`. ISO, CD and SquashFS images, through the package `archivey-disk-images`. macOS disk images (`.dmg`), through the package `archivey-dmg`. LHA and ARJ archives, `.Z` files, alone or inside a TAR, and ZIP members compressed with Shrink, Reduce, Implode or DCL Implode, through the package `archivey-legacy-formats`. lzop, Snappy, LZ4, mozlz4 and Brotli files, through the package `archivey-compressors`. Zstandard files before Python 3.14. PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster decoding of many methods, through [archivey-speedups](#faster-decoders-archivey-speedups) where it has a wheel. Progress bars in the command-line tool. |
 | `[bzip3]` adds | `.bz3` files, alone or inside a TAR ([bzip3](#bzip3)). |
 | `[seekable]` adds | No new format. Large gzip, zlib and bzip2 data, and large DEFLATE members in ZIP and 7z, decoded in parallel. Seeking works without it, and is faster with it when you open with `seekable_members=True`. Without that option, reading is faster with it for large bzip2 data on two or more CPUs, and on Linux and macOS for large DEFLATE data that compresses 3:1 or less. |
 
@@ -35,24 +42,59 @@ install. The next section covers it.
 
 ### bzip3
 
-`.bz3` files need `pip install "archivey[bzip3]"`, which installs the `bzip3` package. It is
-kept out of `[recommended]` and `[all]` for two reasons. The `bzip3` package publishes wheels
-only for CPython 3.11 to 3.14 on Linux and Windows, and no source package, so the extra
-doesn't install on macOS, on PyPy or on Python 3.15. And libbzip3 is young: its 2023 releases
-fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child process unless you
-set `process_isolation=ProcessIsolation.NONE`
-([Decoders in a child process](security.md#decoders-in-a-child-process)).
+`.bz3` files need `pip install "archivey[bzip3]"`, which installs `archivey-compressors` and the
+`bzip3` package. `bzip3` is kept out of `[recommended]` and `[all]` for two reasons. The `bzip3`
+package publishes wheels only for CPython 3.11 to 3.14 on Linux and Windows, and no source package,
+so the extra doesn't install on macOS, on PyPy or on Python 3.15. And libbzip3 is young: its 2023
+releases fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child process unless
+you set `process_isolation=ProcessIsolation.NONE` ([Decoders in a child
+process](security.md#decoders-in-a-child-process)).
 
 ### Faster decoders: archivey-speedups
 
-`pip install archivey-speedups` installs archivey's own Rust versions of decoders that archivey
-otherwise runs in Python: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
-compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images. archivey
-uses it whenever it is installed, with the same results and the same errors as without it. It is
-a separate package with its own version, not an extra, and has wheels for CPython 3.11 and later
-and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and ARM64.
-There is no wheel for free-threaded 3.13t, and its source package does not build there: archivey
-runs without it.
+archivey-speedups holds archivey's own Rust decoders. They make some of what archivey decodes faster
+and safer, with the same results either way. `[recommended]`, `[all]` and `archivey-cli` install it
+where it has a wheel, and so does `[free-threaded]` from Python 3.14; you can also install it alone,
+with `pip install archivey-speedups`.
+
+- In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
+  compress (`.Z`), LZO, the compressed methods of LHA and ARJ and LHA's CRC-16, the old ZIP methods
+  Shrink, Reduce, Implode and DCL Implode, ZipCrypto, and LZFSE, LZVN and ADC in macOS disk images.
+- In place of pyppmd: PPMd in 7z and ZIP. pyppmd is C code that has crashed on damaged files, so
+  archivey runs it in a child process. The Rust decoder doesn't need one, which about halves the
+  time for an archive of many small PPMd members, and it reads PPMd without pyppmd installed.
+- In place of the `brotli` package: Brotli files, and Brotli in 7z. The Rust decoder can tell where
+  the Brotli data ends, so a file with other bytes after it also reads from a pipe, and
+  `archivey-compressors` then reads Brotli without `brotli` installed.
+- Snappy (`.sz`) files, where compress-utils and google-crc32c aren't installed.
+
+archivey uses the package whenever it is installed. Version 0.1.0 lacks the decoders for PPMd,
+Brotli, Snappy, LHA and ARJ methods, the old ZIP methods and ADC. If you have it, run
+`pip install -U archivey-speedups` to get them.
+
+It is a separate package with its own version, not an extra, and has wheels for CPython 3.11 and
+later and for free-threaded 3.14t and 3.15t, on Linux (glibc and musl), macOS and Windows, on
+x86-64 and ARM64. There is no wheel for free-threaded 3.13t, and its source package does not build
+there: archivey runs without it.
+
+These packages do the same jobs, and archivey still uses them when they are installed:
+
+| Package | It decodes | When archivey uses it |
+| --- | --- | --- |
+| `pyppmd` | PPMd in 7z and ZIP | Without archivey-speedups |
+| `brotli` | Brotli files, and Brotli in 7z | Without archivey-speedups |
+| `compress-utils` | LZO, and Snappy | For LZO, without archivey-speedups. For Snappy, always, because it's faster |
+| `google-crc32c` | The checksums of Snappy files | Always, because it's faster |
+
+Where archivey-speedups has no wheel, such as on PyPy, 32-bit Windows or RISC-V, the extras install
+`brotli` in its place, and `pyppmd` too except on PyPy, where archivey doesn't use it. No extra
+installs the other two: without them and without archivey-speedups, archivey decodes LZO and Snappy
+in Python. Two kinds of system match the extras' rule and have no wheel, so installing there needs a
+Rust compiler: Linux with glibc older than 2.28, and a 32-bit Python on 64-bit Windows. To choose
+the packages yourself, install `archivey` with the ones you want, without the extra.
+
+If you turn archivey-speedups off with `exclude_libraries={"archivey_speedups"}`, install `pyppmd`
+and `brotli` to keep reading PPMd and Brotli.
 
 ## RAR needs an outside program
 
@@ -124,7 +166,7 @@ or build `unar` 1.10.8 from [The Unarchiver's source](https://github.com/MacPaw/
 
 If your program needs to know at run time which formats work with what's installed,
 [`format_availability()`](api.md#archivey.format_availability) says whether a format is fully
-supported, partly supported (it opens, but some members need a missing package) or not available,
+supported, partly supported (some archives or members need a missing package) or not available,
 and which packages would add the rest. RAR counts as partly supported without RARLAB's `unrar`, even
 when `unar` is installed. To find out, it runs each `unrar` or `rar` on your `PATH` once to read its
 version, whatever `RarOptions.decompressor` says; pass `check_programs=False` to run nothing.
@@ -132,12 +174,13 @@ version, whatever `RarOptions.decompressor` says; pass `check_programs=False` to
 with to count the packages its `FormatPolicy(exclude_libraries=)` or `only_libraries=` turns off as
 missing.
 
-Its `faster_with` lists the packages that would only make reading faster: without compress-utils,
-archivey decodes LZO and Snappy in Python, and without rapidgzip it decodes gzip, zlib, DEFLATE
-and bzip2 without parallel decoding. `archivey --version -v` prints the same answers for the whole
-install, with the command that installs each missing package. It also imports each optional
-package it finds, which `format_availability()` doesn't, so a package that is installed but
-fails to import (a broken wheel, say) shows up there as missing, with the import error.
+Its `faster_with` lists the packages that would only make reading faster: without
+archivey-speedups or compress-utils, archivey decodes LZO and Snappy in Python, and without
+rapidgzip it decodes gzip, zlib, DEFLATE and bzip2 without parallel decoding. `archivey --version
+-v` prints the same answers for the whole install, with the command that installs each missing
+package. It also imports each optional package it finds, which `format_availability()` doesn't, so a
+package that is installed but fails to import (a broken wheel, say) shows up there as missing, with
+the import error.
 
 ## Python versions and platforms
 
@@ -152,12 +195,14 @@ setup.
 On a free-threaded build (3.13t and later), importing a compiled package that doesn't declare
 free-threading support turns the GIL back on for the rest of the process. If you use `pip install
 "archivey[free-threaded]"`, you get only the optional packages that keep it off: LZ4 and
-Zstandard support, and CLI progress bars, plus AES decryption and faster LZO decoding from 3.14t. On
-3.13t, `[recommended]` doesn't install at all, because `cryptography` can't be installed there yet,
-and neither does `archivey-cli`, which depends on it. Use `[free-threaded]` there instead.
+Zstandard support, and CLI progress bars, plus AES decryption and archivey-speedups, which
+reads PPMd and Brotli, from 3.14t. On 3.13t, `[recommended]` doesn't install at all, because
+`cryptography` can't be installed there yet, and neither does `archivey-cli`, which depends on it.
+Use `[free-threaded]` there instead.
 
 Other optional packages can still be installed. Archivey imports each one only when a file needs it,
-so the GIL comes back the first time you read PPMd, Deflate64 or Brotli data.
+so the GIL comes back the first time you read Deflate64 data, or PPMd or Brotli data without
+archivey-speedups.
 `archivey --version -v` imports all of them, to check that each one loads. Free-threaded builds
 are tested on Linux only.
 

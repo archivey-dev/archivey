@@ -308,7 +308,7 @@ def test_an_error_from_the_source_reads_the_same(
     monkeypatch: pytest.MonkeyPatch, error: Callable[[], Exception]
 ) -> None:
     """The source raises once a read reaches the payload: the error comes out as the
-    general path gives it, translated and stamped with the member."""
+    general path gives it: archivey's own stamped with the member, any other as is."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("x.txt", _TEXT, compress_type=zipfile.ZIP_DEFLATED)
@@ -344,7 +344,10 @@ def test_an_error_from_the_source_reads_the_same(
         _general_path(m)
         general = outcome()
     assert fast == general
-    assert general[2] == "x.txt"
+    if isinstance(error(), SourceChangedError):
+        assert general[2] == "x.txt"
+    else:
+        assert general == ("ValueError", "boom", None)
 
 
 def test_a_small_deflate_member_honours_rapidgzip_on(

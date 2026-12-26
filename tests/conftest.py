@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import gc
 import importlib.util
 import os
 import re
@@ -20,7 +21,7 @@ import pytest
 
 if TYPE_CHECKING:
     from archivey.reader import ForwardArchiveReader
-    from archivey.types import ArchiveMember
+    from archivey.types import ArchiveMember, OptionalLibrary
 
 
 # Whether this is CPython. Tests that pin CPython's exact wording or object lifetimes
@@ -75,15 +76,25 @@ def assert_raised_again(again: BaseException, first: BaseException) -> None:
     assert isinstance(again.__cause__, EarlierRaise)
 
 
+# Libraries that only archivey-compressors uses: archivey itself has no use for them.
+COMPRESSORS_LIBRARIES = frozenset({"brotli", "brotlicffi", "bz3", "lz4"})
+
+
 def has_package(name: str) -> bool:
     """Whether optional package ``name`` is installed and archivey uses it here."""
-    return name not in UNUSED_UNDER_PYPY and importlib.util.find_spec(name) is not None
+    if name in UNUSED_UNDER_PYPY or importlib.util.find_spec(name) is None:
+        return False
+    return name not in COMPRESSORS_LIBRARIES or has_package("archivey_compressors")
 
 
 def importorskip(name: str) -> types.ModuleType:
-    """``pytest.importorskip``, also skipping a package archivey does not use here."""
-    if name in UNUSED_UNDER_PYPY:
-        pytest.skip(f"archivey does not use {name} under PyPy")
+    """``pytest.importorskip``, also skipping a package archivey does not use here.
+    ``name`` may be a module of the package."""
+    package = name.partition(".")[0]
+    if package in UNUSED_UNDER_PYPY:
+        pytest.skip(f"archivey does not use {package} under PyPy")
+    if package in COMPRESSORS_LIBRARIES:
+        pytest.importorskip("archivey_compressors")
     return pytest.importorskip(name)
 
 
@@ -166,6 +177,23 @@ def requires(*packages: str) -> pytest.MarkDecorator:
     if unused:
         reasons.append(f"archivey does not use {', '.join(unused)} under PyPy")
     return pytest.mark.skipif(bool(reasons), reason="; ".join(reasons))
+
+
+def requires_for(package: str, *names: str) -> pytest.MarkDecorator:
+    """:func:`requires` for some parameters of a test: skip those with one of ``names``
+    in their id, a whole word between ``-`` and ``/`` (``deb`` is in ``small-deb-xz``
+    and in ``deb/hello-xz.deb``), where ``package`` is not importable."""
+    return pytest.mark.requires_for(package, names)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        for mark in item.iter_markers("requires_for"):
+            package, names = mark.args
+            assert callspec is not None, f"{item.nodeid} has no parameters"
+            if not set(names).isdisjoint(re.split("[-/]", callspec.id)):
+                item.add_marker(requires(package))
 
 
 def unar_refusal() -> str | None:
@@ -254,13 +282,13 @@ def has_binary(name: str) -> bool:
 def requires_binary(*names: str) -> pytest.MarkDecorator:
     """Skip a test when an external tool (e.g. the ``7z`` or ``unrar`` CLI) is not on PATH.
 
-    The oracle-availability rule (``testing-contract`` spec): a test that shells out to an external
-    binary must *skip*, not fail, where that binary is absent, so CI legs and dev
-    machines without it stay green. ``unar`` also skips where archivey refuses the one
-    on ``PATH`` (:func:`unar_refusal`). ``unrar`` means archivey's RARLAB data program
-    (:func:`unrar_refusal`) rather than the command: ``rar`` 6.0+ alone runs the test,
-    and so does a lookalike ``unrar`` beside it. A test that runs the ``unrar`` command
-    itself is marked :func:`requires_unrar_cli` instead.
+    The oracle-availability rule (``topics/testing.md``): a test that shells out to an
+    external binary must *skip*, not fail, where that binary is absent, so CI legs and
+    dev machines without it stay green. ``unar`` also skips where archivey refuses the
+    one on ``PATH`` (:func:`unar_refusal`). ``unrar`` means archivey's RARLAB data
+    program (:func:`unrar_refusal`) rather than the command: ``rar`` 6.0+ alone runs the
+    test, and so does a lookalike ``unrar`` beside it. A test that runs the ``unrar``
+    command itself is marked :func:`requires_unrar_cli` instead.
     """
     missing = [n for n in names if n != "unrar" and shutil.which(n) is None]
     reason = f"requires external binary(ies): {', '.join(missing)}"
@@ -570,6 +598,45 @@ def pytest_configure(config: pytest.Config) -> None:
     settings.load_profile("archivey")
 
 
+def _hide_speedup_from_listings(monkeypatch: pytest.MonkeyPatch, kernel: str) -> None:
+    """Make a codec's ``available()``, which does not ask ``kernels``, miss ``kernel``."""
+    from archivey.internal.streams.codecs import speedups
+
+    find = speedups.speedups_can_decode
+
+    def without(module: str, excluded: frozenset[OptionalLibrary]) -> bool:
+        return module != kernel and find(module, excluded)
+
+    monkeypatch.setattr(speedups, "speedups_can_decode", without)
+
+
+@pytest.fixture
+def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode PPMd with pyppmd (or refuse it, where that is absent or turned off) also
+    where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    monkeypatch.setattr(kernels, "ppmd", lambda excluded, *, isolated: None)
+    _hide_speedup_from_listings(monkeypatch, "ppmd")
+
+
+@pytest.fixture
+def brotli_through_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode Brotli with the ``brotli`` package (or refuse it, where that is absent or
+    turned off) also where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    find = kernels.decoding_kernels
+
+    def without_brotli(
+        name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+    ) -> object | None:
+        return None if name == "brotli" else find(name, excluded, isolated=isolated)
+
+    monkeypatch.setattr(kernels, "decoding_kernels", without_brotli)
+    _hide_speedup_from_listings(monkeypatch, "brotli")
+
+
 @pytest.fixture
 def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open every ZIP member through the codec layer: no small member is read whole at
@@ -660,3 +727,15 @@ def no_rolling_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
     from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_rolling_ok", lambda self: False)
+
+
+@pytest.fixture
+def no_old_garbage() -> None:
+    """Collect what earlier tests left, before a test that checks an object is freed.
+
+    An old object whose finalizer raises, collected while this test runs, gives pytest
+    a traceback to report. Its frame refers to the frame that was running (seen on
+    CPython 3.15), so the test's own locals stay alive until pytest drops it.
+    """
+    for _ in range(3):  # PyPy can need more than one
+        gc.collect()

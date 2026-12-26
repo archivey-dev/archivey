@@ -158,14 +158,16 @@ def _sparse_0_0(entries: int) -> bytes:
 
 def _old_gnu_sparse(extension_blocks: int) -> bytes:
     """An old GNU ``S`` member followed by ``extension_blocks`` blocks of 21 map
-    entries each, every block but the last flagged as extended."""
+    entries each, every block but the last flagged as extended. The header's own four
+    slots are full: an empty one would end the map there."""
     info = tarfile.TarInfo("f")
     info.type = tarfile.GNUTYPE_SPARSE
     header = bytearray(info.tobuf(format=tarfile.GNU_FORMAT))
+    entry = b"%011o\0" % 1 + b"%011o\0" % 1
+    header[386:482] = entry * 4
     header[482] = 1  # isextended
     header[148:156] = b" " * 8
     header[148:155] = b"%06o\0" % sum(header)
-    entry = b"%011o\0" % 1 + b"%011o\0" % 1
     blocks = b""
     for i in range(extension_blocks):
         block = bytearray(entry * 21 + b"\0" * 8)

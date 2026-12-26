@@ -37,6 +37,7 @@ from archivey.internal.timestamps import unix32_to_datetime
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    GzipExtra,
     MagicSignature,
     StreamFormat,
 )
@@ -47,7 +48,9 @@ def _gzip_isize_and_length(source: CodecSource) -> tuple[int | None, int | None]
 
     - ``(length, isize)`` — a readable seekable source ≥ 18 bytes.
     - ``(length, None)`` with ``length < 18`` — too short for a complete gzip member.
-    - ``(None, None)`` — non-seekable / unreadable.
+    - ``(None, None)`` — a source that cannot seek, or whose seek to the end fails.
+
+    A read of the trailer that fails raises.
 
     ISIZE is uncompressed size mod 2**32 and covers only the *last* member of a multi-member
     file; callers needing a hard bound still prefer a container-declared size. Restores the
@@ -253,7 +256,7 @@ class GzipCodec(_DeflateFamilyCodec):
         # A file shorter than header + trailer has no trailer to read.
         trailer = ctx.peek_trailer(_GZIP_MIN_MEMBER)
         if trailer is not None:
-            member.extra["gzip.isize"] = int.from_bytes(trailer[-4:], "little")
+            member.extra[GzipExtra.ISIZE] = int.from_bytes(trailer[-4:], "little")
         flg = header[3]
         mtime = int.from_bytes(header[4:8], "little")
         if mtime != 0:
@@ -272,4 +275,4 @@ class GzipCodec(_DeflateFamilyCodec):
             if end != -1:
                 name_bytes = header[pos:end]
                 member.raw_name = name_bytes
-                member.extra["gzip.original_filename"] = name_bytes.decode("latin-1")
+                member.extra[GzipExtra.ORIGINAL_FILENAME] = name_bytes.decode("latin-1")

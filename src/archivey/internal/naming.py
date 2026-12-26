@@ -1,11 +1,12 @@
 """Member-name normalization and link-target name resolution.
 
-Implements the ``ArchiveMember.name`` normalization rules from the
-``archive-data-model`` spec. Format backends call :func:`normalize_member_name`
-when decoding a stored name so that every backend produces names under the same
-deterministic rules, while keeping the verbatim bytes in ``ArchiveMember.raw_name``.
-:func:`resolve_link_target_name` maps a link member's stored target string to the
-archive-namespace name it refers to (see ``archive-reading``: link following).
+Implements the ``ArchiveMember.name`` normalization rules of
+``dev-docs/topics/member-model.md`` §1. Format backends call
+:func:`normalize_member_name` when decoding a stored name so that every backend produces
+names under the same deterministic rules, while keeping the verbatim bytes in
+``ArchiveMember.raw_name``. :func:`resolve_link_target_name` maps a link member's stored
+target string to the archive-namespace name it refers to (see
+``dev-docs/topics/reading-members.md``, "Links").
 """
 
 from __future__ import annotations
@@ -258,7 +259,7 @@ COMPRESSED_TAR_SHORT_SUFFIXES: dict[str, StreamFormat] = {
     ".txz": StreamFormat.XZ,
     ".tzst": StreamFormat.ZSTD,
     ".tlz": StreamFormat.LZIP,
-    ".tzo": StreamFormat.LZOP,
+    ".tzo": StreamFormat("lzo"),
 }
 
 
@@ -272,7 +273,8 @@ def infer_member_name_from_archive(
     """Infer a presented member name from the archive source path.
 
     Shared by single-file compressors and nameless 7z members (see
-    ``format-single-file-compressors`` / ``format-7z``):
+    ``dev-docs/formats/single-file.md``, Member name rules, and
+    ``dev-docs/formats/7z.md``):
 
     - No usable archive filename → ``\"data\"``.
     - Basename matches ``strip_suffix_re`` or ends with a ``strip_suffixes`` entry
@@ -331,7 +333,8 @@ def normalize_member_name(
 
     ``member.name`` is a faithful presentation of the stored path: a leading ``/`` and any
     ``..`` component are **retained** (they are rejected at extraction time — see
-    ``safe-extraction`` — not silently re-rooted here). Rules, applied in order:
+    ``dev-docs/topics/extraction.md`` — not silently re-rooted here). Rules, applied in
+    order:
 
       1. Replace ``\\`` with ``/`` **only when** ``backslash_is_separator`` is true — the
          backend supplies this per the source format/entry (Windows-origin entries convert;
@@ -539,9 +542,11 @@ def resolve_link_target_name(
     if member_type == MemberType.SYMLINK:
         if target.startswith("/"):
             return None  # absolute: outside the archive namespace
-        base_dir = posixpath.dirname(link_name.rstrip("/"))
+        # The link's own name can start with "/" too (``tar -P``). Its target then
+        # names a member that does, and the ".." rule below runs on the rest.
+        root = "/" if link_name.startswith("/") else ""
+        base_dir = posixpath.dirname(link_name.strip("/"))
         joined = posixpath.join(base_dir, target)
-        root = ""
     else:
         # A hardlink's leading "/" is part of the member name it refers to.
         root = "/" if target.startswith("/") else ""
@@ -557,7 +562,7 @@ def resolve_link_target_name(
     if resolved in (".", "/") or resolved.startswith(("../", "/")) or resolved == "..":
         return None  # escapes the archive root (or names the root itself)
     if member_type == MemberType.SYMLINK:
-        return resolved
+        return root + resolved
     return root + "/".join(seg for seg in joined.split("/") if seg not in ("", "."))
 
 

@@ -11,6 +11,7 @@ pytest.importorskip("fsspec")
 
 from benchmarks.remote import (
     GATED_FORMATS,
+    OPERATIONS,
     PLANNER_MODE,
     PLANNER_TEST_CONSTANTS,
     REMOTE_BASELINE,
@@ -47,6 +48,19 @@ def test_remote_requests_match_the_baseline():
     results = run_cases()
     assert {r.format for r in results} >= GATED_FORMATS
     assert check_against_baseline(results, baseline) == []
+
+
+def test_http_asks_for_the_ranges_the_planner_asks_for():
+    """The counts above come from an in-process file system. Through fsspec's real
+    HTTP file system, a server sees the same ranges in the same order."""
+    pytest.importorskip("aiohttp")
+    from benchmarks.remote_http import compare_cases
+
+    # One format shows a range split or widened on the way; the script runs the rest,
+    # too slow here under coverage.
+    ran, failures = compare_cases(formats={"zip_stored"})
+    assert failures == []
+    assert ran == len(OPERATIONS) - 1  # all but ``threads``
 
 
 def _result(
@@ -105,9 +119,8 @@ def test_gate_catches_moved_counts_and_dropped_cases():
     ) == ["zip_stored_list_nocache: in the baseline but not measured"]
 
 
-# The ceilings table in openspec/changes/fsspec-integration/specs/fsspec-integration/
-# spec.md, §"ceilings that follow from the format", for the formats the planner cases
-# run on. ``F`` is the maximum fetch the planner cases run with.
+# The ceilings table in dev-docs/topics/remote-archives.md §1, for the formats the
+# planner cases run on. ``F`` is the maximum fetch the planner cases run with.
 _F = PLANNER_TEST_CONSTANTS.max_fetch
 _LIST_OPS = frozenset({"list"})
 _READ_ONE_OPS = frozenset({"read_first", "read_middle", "read_last", "file_system"})
@@ -142,10 +155,10 @@ def _ceiling_failures(case: dict[str, Any]) -> list[str]:
     return [] if fetched <= bound else [f"{fetched} bytes > {bound}"]
 
 
-def test_planner_baseline_stays_inside_the_spec_ceilings():
-    """Each planner case in the committed baseline is inside its row of the spec's
-    ceilings table, gated or not. The baseline gate holds a case to its own numbers;
-    this holds the numbers to the spec."""
+def test_planner_baseline_stays_inside_the_ceilings():
+    """Each planner case in the committed baseline is inside its row of the ceilings
+    table, gated or not. The baseline gate holds a case to its own numbers;
+    this holds the numbers to what the format needs."""
     cases = json.loads(REMOTE_BASELINE.read_text())["cases"]
     planner = {name: c for name, c in cases.items() if c["cache"] == PLANNER_MODE}
     # A new fixture format needs its row here, or this test checks nothing for it.

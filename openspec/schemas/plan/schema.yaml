@@ -1,0 +1,126 @@
+name: plan
+version: 1
+description: >
+  Compact workflow for developer-facing library work: proposal → design → tasks,
+  with no delta specs. The rules a change adds or moves go to the handbook page and
+  the tests, in the pull request that ships them. design.md holds technical
+  investigations and decisions; for a trivial change it may be a short stub.
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Short why/what/impact proposal for the change
+    template: proposal.md
+    instruction: |
+      Create a concise proposal (aim for well under one page).
+
+      Sections:
+      - **Why**: 1–3 sentences on the problem or opportunity.
+      - **What Changes**: Bullet list. Mark breaking changes with **BREAKING**.
+      - **Rules That Change**: the handbook pages (`dev-docs/formats/`,
+        `dev-docs/topics/`) and user docs (`docs/`) whose guarantees this change adds,
+        rewords or removes, with one line per rule. Say "None" for a pure refactor.
+      - **Impact**: Affected modules, public API, extras/deps, tests.
+
+      Focus on why/what. HOW belongs in design.md (investigations, alternatives,
+      decisions). Read the handbook page before filling Rules That Change.
+    requires: []
+
+  - id: design
+    generates: design.md
+    description: Technical investigations, alternatives, and decisions
+    template: design.md
+    instruction: |
+      Create design.md for HOW this change will be implemented.
+
+      **When to write a full design** (usual for Archivey — prefer this):
+      - Format parsers, codecs, streaming/concurrency, crypto, extraction safety
+      - Non-obvious algorithms, performance trade-offs, or oracle/fixture strategy
+      - New modules, cross-cutting internals, or several viable approaches
+      - Spike/investigation results that must not be lost in chat history
+
+      **When a stub is enough** (simple changes only):
+      - Pure rename, docs, packaging tweak, or a one-line API clarification
+      - Then write a short design.md: Context one-liner + Decisions stating
+        "No deeper design — straightforward change; see the proposal."
+
+      Do NOT skip the file. OpenSpec tracks design as a required artifact;
+      stubs keep status complete without forcing essays on trivial work.
+
+      Sections (omit empty ones only in stubs; keep them for full designs):
+      - **Context**: Current code and handbook state, constraints, provenance
+        (e.g. archivey-dev notes, prior spikes)
+      - **Goals / Non-Goals**: What this design settles vs explicitly defers
+      - **Investigations**: Spikes, measurements, format/oracle findings
+        (tables OK). Capture evidence that drove decisions.
+      - **Decisions**: Numbered choices with rationale and **Rejected:**
+        alternatives. This is the heart of the doc.
+      - **Risks / Trade-offs**: [Risk] → Mitigation
+      - **Open Questions**: Only unresolved items; remove as they close
+
+      Keep design about architecture and approach, not line-by-line code.
+      A rule callers rely on goes to the handbook page's Guarantees; design explains
+      why the implementation looks the way it does.
+    requires:
+      - proposal
+
+  - id: tasks
+    generates: tasks.md
+    description: Implementation checklist with trackable tasks
+    template: tasks.md
+    instruction: |
+      Create the task list. **Follow the checkbox template exactly** — apply
+      tracks `- [ ] X.Y` items only.
+
+      Guidelines:
+      - Group under ## numbered headings
+      - Each task: `- [ ] X.Y <description>`
+      - Small, dependency-ordered, verifiable
+      - Mirror design decisions (module layout, spikes → implement/verify tasks)
+      - Include a task that updates the handbook page and the user docs for each rule in
+        the proposal's Rules That Change, and one that adds the tests
+      - Include a final verify group: targeted tests + `openspec validate --strict <change>`
+    requires:
+      - design
+
+  - id: brief
+    generates: brief.md
+    description: A spoken-word-friendly "coffee brief" summarizing the change in under a minute
+    template: brief.md
+    instruction: |
+      Write a short brief that the maintainer can read — or have read aloud by
+      text-to-speech — in under a minute, instead of opening the full proposal
+      and design. Derive it entirely from proposal.md, design.md, and tasks.md;
+      do NOT introduce decisions that are not already in those files.
+
+      Hard format rules (this is consumed by ear):
+      - Prose only. NO tables, NO code blocks/fences, NO scenario matrices.
+      - Minimal symbols; spell things out (say "about 1.3 times stdlib", not
+        "≤1.3×") where a symbol would read badly aloud. Format names are fine.
+      - Aim for ~200–280 words. Skimmable via the bold lead-ins below.
+
+      Sections (keep the bold lead-ins; fill each in a sentence or two):
+      - **Title line**: `# <change-name> — <one-line what it does>`
+      - **Status**: one of "Ready to implement" / "Exploration (spike)" /
+        "Blocked on a decision"; then dependencies (Depends on … / Blocks …),
+        whether it is breaking, and a rough effort (small/medium/large).
+      - **Why it matters**: the gap, tied to VISION or the threat model if relevant.
+      - **What it does**: plain-language summary.
+      - **Decided**: the settled decisions worth knowing (the things otherwise
+        buried in design.md), in prose.
+      - **Your call later**: open questions needing a decision during
+        implementation — or "None — the design is settled."
+      - **Bottom line**: one sentence on where it sits and how urgent.
+
+      Keep it honest: if the change is a spike with an unresolved core decision,
+      say so up front in Status.
+    requires:
+      - proposal
+      - design
+      - tasks
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    Read context files, work through pending tasks, mark complete as you go.
+    Pause if you hit blockers or need clarification.

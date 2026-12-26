@@ -42,7 +42,7 @@ The module also holds the tables that registration extends. A plugin format or c
 (``format_adapter.register_plugin``, ``codec_adapter.register_plugin_codec``) adds its
 spellings with :func:`add_plugin_spellings`, after checking them with
 :func:`plugin_spelling_clash`. A built-in sequential format
-(``format_adapter.register_builtin_format``) adds its compressed pairs' spellings the
+(``format_adapter.register_entry``) adds its compressed pairs' spellings the
 same way (``ar.gz``). Its container is in ``SEQUENTIAL_CONTAINERS``, which
 :func:`outer_stream_format` reads, and ``PAIR_SPELLED_CONTAINERS``, which
 ``codec_adapter`` reads so that a codec registered later spells its pair too; both
@@ -52,26 +52,50 @@ are read from core's format table, so they hold before any reader is imported.
 from __future__ import annotations
 
 import functools
+from collections.abc import Iterable
 from enum import Enum
-from typing import Literal, NoReturn, overload
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, overload
 
 from archivey.exceptions import (
     ArchiveyUsageError,
     _UsageTypeError,
     _UsageValueError,
 )
-from archivey.internal.enum_args import _lookup, normalize_spelling, spelling_table
-from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from archivey.internal.enum_args import normalize_spelling, spelling_table
+from archivey.internal.excluded_libraries import is_stdlib
+from archivey.internal.format_table import CORE_FORMATS, HandlerEntry, packaged_methods
+from archivey.internal.open_names import (
+    OpenName,
+    _MovedConstant,
+    _Named,
+    core_names,
+    core_spellings,
+    is_core_name,
+    is_plugin_name,
+)
+from archivey.internal.warning_site import caller_stacklevel
 from archivey.types import (
     _FORMAT_NAMES,
     ArchiveFormat,
+    CompressionAlgorithm,
     ContainerFormat,
-    PluginContainer,
-    PluginStream,
+    OptionalLibrary,
     StreamFormat,
 )
 
+if TYPE_CHECKING:
+    from archivey.formats import FormatHandler
+
 __all__ = ["coerce_archive_format", "coerce_stream_or_archive_format"]
+
+
+# The formats core's table spells, with their names. ``tar.lz4`` stays among them
+# although archivey-compressors decodes it: the constant left, the file extension did
+# not change.
+_SPELLED_FORMATS: dict[ArchiveFormat, str] = {
+    **_FORMAT_NAMES,
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")): "TAR_LZ4",
+}
 
 
 @functools.cache
@@ -83,11 +107,46 @@ def _archive_format_spellings() -> dict[str, ArchiveFormat]:
     spelling, so it is the one to prefer if one ever appears.
     """
     return spelling_table(
-        fallback=((name, fmt) for fmt, name in _FORMAT_NAMES.items()),
+        fallback=((name, fmt) for fmt, name in _SPELLED_FORMATS.items()),
         preferred=(
-            (fmt.file_extension(), fmt) for fmt in _FORMAT_NAMES if fmt.file_extension()
+            (fmt.file_extension(), fmt)
+            for fmt in _SPELLED_FORMATS
+            if fmt.file_extension()
         ),
     )
+
+
+def _moved_constant(
+    cls: type[ArchiveFormat | StreamFormat], key: str
+) -> _MovedConstant | None:
+    """The deprecated constant of ``cls`` whose name ``key`` spells."""
+    for name, attribute in vars(cls).items():
+        if isinstance(attribute, _MovedConstant) and normalize_spelling(name) == key:
+            return attribute
+    return None
+
+
+def _moved_spelling(cls: type[ArchiveFormat | StreamFormat], key: str) -> Any:
+    """What the name of a deprecated constant of ``cls`` spells (``"BROTLI"``, whose
+    format is now ``"br"``), with the constant's own warning; ``None`` for another
+    ``key``. It goes when the constants do."""
+    constant = _moved_constant(cls, key)
+    if constant is None:
+        return None
+    constant.warn(stacklevel=caller_stacklevel())
+    return constant.value
+
+
+def _moved_owner(key: str) -> ArchiveFormat | None:
+    """The format that ``key`` spells as the name of a deprecated constant, without the
+    warning."""
+    constant = _moved_constant(ArchiveFormat, key)
+    if constant is not None:
+        return constant.value
+    constant = _moved_constant(StreamFormat, key)
+    if constant is not None:
+        return ArchiveFormat(ContainerFormat.RAW_STREAM, constant.value)
+    return None
 
 
 # Spellings of plugin formats (``archivey.formats.register_format``), looked up after
@@ -102,11 +161,9 @@ _plugin_spellings: dict[str, ArchiveFormat] = {}
 # named constants, and the three without one (``(TAR, LZIP)`` and the rest) are
 # unspelled on purpose. ``register_codec`` spells a later codec's pair for them too.
 PAIR_SPELLED_CONTAINERS: set[ContainerFormat] = {
-    container
+    entry.format.container
     for entry in CORE_FORMATS
     if isinstance(entry, HandlerEntry) and entry.sequential
-    for container in (entry.format.container,)
-    if isinstance(container, ContainerFormat)
 }
 
 # The built-in containers read in one forward pass, so also inside any single-file
@@ -116,6 +173,125 @@ SEQUENTIAL_CONTAINERS: set[ContainerFormat] = {
     ContainerFormat.TAR,
     *PAIR_SPELLED_CONTAINERS,
 }
+
+
+def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
+    """What is wrong with ``name`` when no format goes by it, or ``None``.
+
+    Building a name checks its spelling only; the calls that use one ask this before
+    they read anything.
+    """
+    # Before the registry is asked: a constant needs no lookup.
+    if is_core_name(name):
+        return None
+    from archivey.internal.registry import get_registry
+
+    registry = get_registry()
+    if registry.knows_name(name) or registry.knows_unusable_name(name):
+        return None
+    text = str(name)
+    if isinstance(name, ContainerFormat):
+        stream = StreamFormat(text)
+        if registry.knows_name(stream):
+            raw = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
+            return (
+                f"{name!r}, but {text!r} is a compression, not a container: use "
+                f"{raw!r} or {stream!r}."
+            )
+        kind, constants = "container", core_names(ContainerFormat)
+    else:
+        container = ContainerFormat(text)
+        if registry.knows_name(container):
+            return (
+                f"{name!r}, but {text!r} is a container, not a compression: use "
+                f"{container!r}."
+            )
+        kind, constants = "compression", core_names(StreamFormat)
+    key = normalize_spelling(text)
+    for known in (*constants, *registry.plugin_names(type(name))):
+        if key in (normalize_spelling(known), normalize_spelling(known.name)):
+            return f"{name!r}, which no format goes by; did you mean {known!r}?"
+    return (
+        f"{name!r}, which is no {kind} archivey has and none a registered plugin adds: "
+        "register the plugin first, or check the spelling."
+    )
+
+
+def unknown_library(
+    name: OptionalLibrary,
+    replacements: Iterable[type[FormatHandler]] = (),
+    *,
+    excluded: bool,
+) -> str | None:
+    """What is wrong with ``name`` as a package to turn on or off, or ``None`` when
+    something may decode with it: archivey, a registered plugin, or one of
+    ``replacements`` (``FormatPolicy.replace``).
+
+    A plugin may use a package it does not declare (``require_library``), so a policy
+    may allow any installed one (``excluded`` false). It may not exclude one: that would
+    turn nothing off for a caller who has the wrong name for what archivey uses.
+    """
+    if is_core_name(name):
+        return None
+    from archivey.internal.native_codec import module_installed
+    from archivey.internal.registry import get_registry
+
+    known = [
+        *core_names(OptionalLibrary),
+        *get_registry().plugin_libraries(),
+        *(module for handler in replacements for module in handler.requires),
+    ]
+    # First: ``compression`` holds ``compression.zstd``, and is not a package itself.
+    if is_stdlib(name):
+        what = "archivey itself" if name == "archivey" else "a standard library module"
+        return f"{name!r}, {what}, which cannot be turned off."
+    if any(module == name or module.startswith(f"{name}.") for module in known):
+        return None
+    for module in known:
+        if name.startswith(f"{module}."):
+            return f"{name!r}, a module inside {module!r}: list the package."
+        if module.lower() == name.lower():
+            return f"{name!r}, which nothing decodes with; did you mean {module!r}?"
+    package = name.partition(".")[0]
+    installed = module_installed(package)
+    if installed and not excluded:
+        if package == name:
+            return None
+        return f"{name!r}, a module inside {package!r}: list the package."
+    constant = core_spellings(OptionalLibrary).get(normalize_spelling(name))
+    if constant is not None:
+        return f"{name!r}, which nothing decodes with; did you mean {constant!r}?"
+    accepted = ", ".join(repr(lib.value) for lib in core_names(OptionalLibrary))
+    advice = (
+        "excluding it would turn nothing off. To keep a plugin from a package it does "
+        "not declare, set only_libraries= without it."
+        if installed
+        else "it is not installed."
+    )
+    return (
+        f"{name!r}, a package that neither archivey nor a registered plugin declares; "
+        f"{advice} archivey's own: {accepted}."
+    )
+
+
+def unknown_method(name: CompressionAlgorithm) -> str | None:
+    """What is wrong with ``name`` as a method to turn off, or ``None``. The methods are
+    archivey's and those of its packages, installed or not."""
+    if is_core_name(name) or name in packaged_methods():
+        return None
+    for known in (*core_names(CompressionAlgorithm), *packaged_methods()):
+        if known.value == normalize_spelling(name.value):
+            return f"{name!r}, which nothing decodes; did you mean {known!r}?"
+    return f"{name!r}, a method no decoder of archivey's or a plugin's goes by."
+
+
+def checked_names(fmt: ArchiveFormat, *, call: str) -> ArchiveFormat:
+    """``fmt``, once both its names are known to belong to a format."""
+    for name in (fmt.container, fmt.stream):
+        problem = unknown_name(name)
+        if problem is not None:
+            raise _UsageValueError(f"{call} got {problem}")
+    return fmt
 
 
 def _registered_spellings() -> dict[str, ArchiveFormat]:
@@ -131,6 +307,58 @@ def _registered_spellings() -> dict[str, ArchiveFormat]:
     return _plugin_spellings
 
 
+def _unusable_format(value: str) -> ArchiveFormat | None:
+    """The format ``value`` spells in an installed package that cannot be used, so that
+    the call names what is wrong with the package."""
+    from archivey.internal.autoload import why_unusable
+
+    why = why_unusable(value)
+    if why is None:
+        return _unusable_pair(value)
+    name = why[0]
+    return (
+        ArchiveFormat(name)
+        if isinstance(name, ContainerFormat)
+        else ArchiveFormat(ContainerFormat.RAW_STREAM, name)
+    )
+
+
+def _unusable_pair(value: str) -> ArchiveFormat | None:
+    """The compressed pair ``value`` spells (``zoo.gz``, ``ZOO_GZIP``) when one of its
+    halves, or both, is a name of an installed package that cannot be used: such a
+    package registered no spellings. ``None`` when no package that cannot be used is
+    involved."""
+    from archivey.internal.autoload import unusable_names
+    from archivey.internal.registry import get_registry
+    from archivey.internal.streams.codecs.registry import single_file_codecs
+
+    unusable = unusable_names()
+    if not unusable:
+        return None
+    containers = [base.container for base in get_registry().stream_pair_bases()]
+    containers += [name for name in unusable if isinstance(name, ContainerFormat)]
+    streams = [codec.stream_format for codec in single_file_codecs()]
+    streams += [name for name in unusable if isinstance(name, StreamFormat)]
+    key = normalize_spelling(value)
+    for container in filter(pair_takes_spelling, containers):
+        for stream in streams:
+            if stream is None or not (container in unusable or stream in unusable):
+                continue
+            pair = ArchiveFormat(container, stream)
+            if key in map(normalize_spelling, _plugin_format_spellings(pair)):
+                # An indexed format is never inside a compression stream, so it spells
+                # no pair.
+                return pair if outer_stream_format(pair) is not None else None
+    return None
+
+
+def pair_takes_spelling(container: ContainerFormat) -> bool:
+    """Whether a plugin codec's pair with ``container`` takes a spelling (``zoo.toy``,
+    ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
+    spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
+    return is_plugin_name(container) or container in PAIR_SPELLED_CONTAINERS
+
+
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
     """The two ``format=`` spellings a registered format takes: its file extension and
     its display name."""
@@ -142,12 +370,17 @@ def plugin_spelling_clash(fmt: ArchiveFormat) -> tuple[str, ArchiveFormat] | Non
     format, if any.
 
     A spelling a built-in format or an earlier plugin holds would resolve to that
-    format, so registration refuses it rather than leave ``fmt`` unspellable.
+    format, so registration refuses it rather than leave ``fmt`` unspellable. The name
+    of a deprecated constant (``"BROTLI"``) stays its format's: only that format takes
+    it.
     """
     for spelling in _plugin_format_spellings(fmt):
         key = normalize_spelling(spelling)
         owner = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if owner is not None:
+            return spelling, owner
+        owner = _moved_owner(key)
+        if owner is not None and owner != fmt:
             return spelling, owner
     return None
 
@@ -170,13 +403,17 @@ def _accepted_archive_formats() -> str:
     of its name is not answered with a list that leaves it out.
     """
     spellings = sorted(
-        {fmt.file_extension().lower() for fmt in _FORMAT_NAMES if fmt.file_extension()}
+        {
+            fmt.file_extension().lower()
+            for fmt in _SPELLED_FORMATS
+            if fmt.file_extension()
+        }
         | {fmt.file_extension().lower() for fmt in _registered_spellings().values()}
     )
     return ", ".join(repr(s) for s in spellings)
 
 
-def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | PluginStream | None:
+def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | None:
     """The codec ``open_stream`` decodes for ``fmt``, or ``None`` when it has none.
 
     A raw stream is its codec. A compressed tar is a tar inside a single-file
@@ -184,21 +421,37 @@ def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | PluginStream | Non
     builds the pair from it): ``open_stream`` peels that layer only and returns the
     tar bytes, as ``gzip.open`` does for a ``.tar.gz``. The compressed pair of every
     other container read in one pass (``.a.gz``, ``.cpio.gz``, a sequential plugin's
-    ``.zoo.gz``) is the same. One rule for an explicit ``format=``, a detected format
-    and the accepted-spellings message, so the three cannot disagree. Every other
-    container, an uncompressed tar included, has no compression layer to remove.
-    ``(RAW_STREAM, UNCOMPRESSED)`` comes back as ``UNCOMPRESSED``, which ``open_stream``
-    does not decode: it refuses it at the open, where the message that names
-    ``open_archive`` belongs.
+    ``.zoo.gz``) is the same. A container no registered format goes by is taken at its
+    word: only its package could say that it is read in one pass. One rule for an
+    explicit ``format=``, a detected format and the accepted-spellings message, so the
+    three cannot disagree. Every other container, an uncompressed tar included, has no
+    compression layer to remove. ``(RAW_STREAM, UNCOMPRESSED)`` comes back as
+    ``UNCOMPRESSED``, which ``open_stream`` does not decode: it refuses it at the open,
+    where the message that names ``open_archive`` belongs.
     """
     if fmt.container is ContainerFormat.RAW_STREAM:
         return fmt.stream
-    if (
-        fmt.container in SEQUENTIAL_CONTAINERS
-        or isinstance(fmt.container, PluginContainer)
-    ) and fmt.stream is not StreamFormat.UNCOMPRESSED:
+    # First: asking about a plugin's container lists the installed packages.
+    if fmt.stream is StreamFormat.UNCOMPRESSED:
+        return None
+    if fmt.container in SEQUENTIAL_CONTAINERS or _pairs_with_streams(fmt.container):
         return fmt.stream
     return None
+
+
+def _pairs_with_streams(container: ContainerFormat) -> bool:
+    """Whether ``container``, one archivey has no constant for, can be inside a
+    compression stream: a registered one when its format is read in one pass, an
+    unusable package's unless its manifest says it is not."""
+    if not is_plugin_name(container):
+        return False
+    from archivey.internal.autoload import unusable_format_sequential
+    from archivey.internal.registry import get_registry
+
+    registry = get_registry()
+    if registry.knows_name(container):
+        return ArchiveFormat(container) in registry.stream_pair_bases()
+    return unusable_format_sequential(container) is not False
 
 
 def _accepted_stream_formats() -> str:
@@ -210,7 +463,7 @@ def _accepted_stream_formats() -> str:
     formats ``outer_stream_format`` gives a codec for open here.
     ``uncompressed`` coerces but is refused by ``open_stream``, which needs a
     compressed stream, so it is left out for the same reason ``DIRECTORY`` and
-    ``UNKNOWN`` are left out above. The list is built from ``_FORMAT_NAMES``, so the
+    ``UNKNOWN`` are left out above. The list is built from ``_SPELLED_FORMATS``, so the
     three compressed tars with no named constant — ``(TAR, LZIP)``, ``(TAR, ZLIB)``,
     ``(TAR, BROTLI)`` — are not in it: they have no spelling, and ``open_stream``
     takes them only as the ``ArchiveFormat`` object. A registered codec's spellings
@@ -219,7 +472,7 @@ def _accepted_stream_formats() -> str:
     spellings = sorted(
         {
             fmt.file_extension().lower()
-            for fmt in (*_FORMAT_NAMES, *_registered_spellings().values())
+            for fmt in (*_SPELLED_FORMATS, *_registered_spellings().values())
             if outer_stream_format(fmt) is not None and fmt.file_extension()
         }
     )
@@ -249,9 +502,9 @@ def coerce_archive_format(
     if value is None and allow_none:
         return None
     if isinstance(value, ArchiveFormat):
-        return value
-    # Before the string branch, and this ordering is the point: several of our enums
-    # are ``StrEnum``, so a member of one is *also* a ``str`` whose value is often
+        return checked_names(value, call=call)
+    # Before the string branch, and this ordering is the point: the open name types are
+    # strings, and so are the members of several of our enums, whose value is often
     # exactly an extension spelling. Read as a string, ``ContainerFormat.TAR`` would
     # coerce to ``ArchiveFormat.TAR``: the caller's half-specified assertion silently
     # completed with an ``UNCOMPRESSED`` stream, so ``open_archive("a.tar.gz",
@@ -262,11 +515,13 @@ def coerce_archive_format(
     if isinstance(value, StreamFormat):
         # Earns its own message: it is half of the pair, so naming the pairs ends it.
         _reject_stream_format(value, call=call)
-    if isinstance(value, Enum):
-        _reject_wrong_enum(value, call=call, expected="an ArchiveFormat")
+    if isinstance(value, (Enum, OpenName)):
+        _reject_wrong_type(value, call=call, expected="an ArchiveFormat")
     if isinstance(value, str):
         key = normalize_spelling(value)
         fmt = _archive_format_spellings().get(key) or _registered_spellings().get(key)
+        if fmt is None:
+            fmt = _moved_spelling(ArchiveFormat, key) or _unusable_format(value)
         if fmt is not None:
             return fmt
     raise _usage_error_for(value)(
@@ -277,7 +532,7 @@ def coerce_archive_format(
 
 def coerce_stream_or_archive_format(
     value: object, *, call: str
-) -> ArchiveFormat | StreamFormat | PluginStream | None:
+) -> ArchiveFormat | StreamFormat | None:
     """Return ``value`` as one of the two format types, or raise ``ArchiveyUsageError``.
 
     ``open_stream``'s wider argument is deliberate, not an inconsistency to iron out:
@@ -285,14 +540,19 @@ def coerce_stream_or_archive_format(
     """
     if value is None:
         return None
-    if isinstance(value, (ArchiveFormat, StreamFormat, PluginStream)):
+    if isinstance(value, ArchiveFormat):
+        return checked_names(value, call=call)
+    if isinstance(value, StreamFormat):
+        problem = unknown_name(value)
+        if problem is not None:
+            raise _UsageValueError(f"{call} got {problem}")
         return value
-    # As in ``coerce_archive_format``: a ``StrEnum`` member of a third enum would
-    # otherwise be read as a spelling. ``ContainerFormat.ZIP`` would then coerce to
+    # As in ``coerce_archive_format``: a name of a third type would otherwise be read
+    # as a spelling. ``ContainerFormat.ZIP`` would then coerce to
     # ``ArchiveFormat.ZIP``, refused only later by ``_resolve_stream_format``, for an
     # unrelated reason and with an unrelated message.
-    if isinstance(value, Enum):
-        _reject_wrong_enum(
+    if isinstance(value, (Enum, OpenName)):
+        _reject_wrong_type(
             value, call=call, expected="a StreamFormat or an ArchiveFormat"
         )
     if isinstance(value, str):
@@ -300,13 +560,17 @@ def coerce_stream_or_archive_format(
         fmt = _archive_format_spellings().get(spelling)
         if fmt is not None:
             return fmt
-        # The same cached table ``coerce_enum`` reads.
-        stream = _lookup(StreamFormat).get(spelling)
+        stream = core_spellings(StreamFormat).get(spelling)
         if stream is not None:
             return stream
         # A registered codec, or a compressed pair a sequential format reads through
         # (``ar.gz``): the same rule as the accepted list below.
         plugin = _registered_spellings().get(spelling)
+        if plugin is None:
+            moved = _moved_spelling(StreamFormat, spelling)
+            if moved is not None:
+                return moved
+            plugin = _unusable_format(value)
         if plugin is not None and outer_stream_format(plugin) is not None:
             return plugin
     raise _usage_error_for(value)(
@@ -321,8 +585,8 @@ def _usage_error_for(value: object) -> type[ArchiveyUsageError]:
     return _UsageValueError if isinstance(value, str) else _UsageTypeError
 
 
-def _reject_wrong_enum(value: Enum, *, call: str, expected: str) -> NoReturn:
-    """Refuse a member of an enum that is not a format type, as a *type* error.
+def _reject_wrong_type(value: Enum | OpenName, *, call: str, expected: str) -> NoReturn:
+    """Refuse an enum member, or an open name of another type, as a *type* error.
 
     Reported as the wrong type rather than as an unrecognised spelling, which is what it
     is: ``ContainerFormat.TAR`` is not a misspelling of anything, it is half of the pair
@@ -335,9 +599,7 @@ def _reject_wrong_enum(value: Enum, *, call: str, expected: str) -> NoReturn:
             "(container, stream) pair; pass the pair instead"
             + _container_pair_hint(value)
         )
-    raise _UsageTypeError(
-        f"{call} takes {expected}, but got {type(value).__name__}.{value.name}.{hint}"
-    )
+    raise _UsageTypeError(f"{call} takes {expected}, but got {_describe(value)}.{hint}")
 
 
 def _container_pair_hint(container: ContainerFormat) -> str:
@@ -360,9 +622,11 @@ def _reject_stream_format(value: StreamFormat, *, call: str) -> NoReturn:
 
 
 def _describe(value: object) -> str:
-    if isinstance(value, StreamFormat):
-        # Not repr(): `<StreamFormat.ZSTD: 'zst'>` buries the name the caller typed.
-        return f"StreamFormat.{value.name}"
+    if isinstance(value, _Named):
+        return repr(value)
+    if isinstance(value, Enum):
+        # Not repr(): `<HashAlgorithm.CRC32: 'crc32'>` buries the name typed.
+        return f"{type(value).__name__}.{value.name}"
     if value is None:
         return "None"
     return f"{value!r} ({type(value).__name__})"

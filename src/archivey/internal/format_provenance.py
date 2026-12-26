@@ -252,35 +252,13 @@ def _emit_unconfirmed_failure(
     #
     # A reader claims the emit before it happens (``claim_diagnostic``): under RAISE
     # the emit does not return, and a flag set afterwards would never be reached, so
-    # every retried read would record the diagnostic again. `diagnostics` splits those
-    # concerns ("deduplication is a presentation concern; escalation is not"), and
-    # normally a deduplicated code still escalates on later occurrences via
+    # every retried read would record the diagnostic again.
+    # dev-docs/topics/diagnostics.md splits those concerns ("recorded once, judged each
+    # time"), and normally a deduplicated code still escalates on later occurrences via
     # `escalate_only`. This code needs no such re-escalation: the caller re-raises the
     # stamped `exc` (same type, same `format_unconfirmed=True`) on every occurrence, so
     # a caller who asked to be stopped is stopped whether or not the diagnostic fires a
     # second time.
-    escalate_as: type[BaseException] | None = None
-    escalate_message: str | None = None
-    escalate_kwargs: dict[str, object] | None = None
-    if code in collector.policy.raise_on:
-        # The nearest class outside archivey's internals: an internal subclass
-        # (``SpanningCheckError``) takes other constructor arguments, and callers see
-        # the public one anyway. A plugin's own subclass is kept, so a caller that
-        # catches it still does.
-        escalate_as = next(
-            cls
-            for cls in type(exc).__mro__
-            if issubclass(cls, BaseException)
-            and not f"{cls.__module__}.".startswith("archivey.internal.")
-        )
-        escalate_message = exc.raw_message
-        escalate_kwargs = {
-            "source_format": exc.source_format,
-            "archive_name": exc.archive_name,
-            "member_name": exc.member_name,
-            "link_target": exc.link_target,
-            "format_unconfirmed": True,
-        }
     reader_format = archive_format.display_name
     collector.emit(
         code=code,
@@ -295,7 +273,9 @@ def _emit_unconfirmed_failure(
             # bytes, so it has no content answer to restate.
             reader_format if evidence == "content_probe" else None,
         ),
-        escalate_as=escalate_as,
-        escalate_message=escalate_message,
-        escalate_kwargs=escalate_kwargs,
+        # ``exc`` itself, not a new one: a plugin's own subclass may take other
+        # constructor arguments.
+        escalate_as=(lambda _message: exc)
+        if code in collector.policy.raise_on
+        else None,
     )

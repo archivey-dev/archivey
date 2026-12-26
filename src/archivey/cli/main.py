@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import errno
 import functools
+import io
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -33,7 +34,7 @@ from typing import (
 )
 
 import archivey
-from archivey import ArchiveyConfig, ExtractionPolicy, FormatDetectionError
+from archivey import ArchiveyConfig, ExtractionPolicy
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
@@ -50,7 +51,9 @@ from archivey.cli.extract_cmd import run_extract
 from archivey.cli.format import (
     escape_member_name,
     format_error_detail,
+    probe_content_hint,
 )
+from archivey.cli.hash_cmd import ALGORITHMS, run_hash
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
 from archivey.cli.logging_config import cli_logging
@@ -58,9 +61,9 @@ from archivey.cli.sources import redact
 from archivey.cli.test_cmd import run_test
 from archivey.cli.version_report import print_version_report
 from archivey.config import SalvageLimits
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, PluginError
 from archivey.terminal import display_path, quoted
-from archivey.types import AbortOn, OverwritePolicy
+from archivey.types import OverwritePolicy
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
@@ -72,6 +75,7 @@ examples:
   archivey x archive.zip -d out '*.py'  extract *.py into out/
   archivey t archive.zip                verify integrity
   archivey cat archive.zip notes.txt    write a member's contents to stdout
+  archivey hash archive.zip             SHA-256 of each file, as sha256sum prints it
 """
 
 _CAT_EPILOG = """\
@@ -80,6 +84,14 @@ examples:
   archivey cat archive.tar.zst '*.log'  write every top-level .log, in archive order
   archivey cat data.tar.zst --outer     decompress only: write the tar bytes
   curl -s URL | archivey cat - --outer | tar t
+"""
+
+_HASH_EPILOG = """\
+examples:
+  archivey hash a.zip > SUMS            SHA-256 of each file
+  (cd extracted && sha256sum -c ../SUMS)
+  archivey hash a.zip -a sha1           the lines sha1sum prints
+  archivey hash folder/ | sort          a folder, to compare with an archive of it
 """
 
 _EXTRACT_EPILOG = """\
@@ -125,7 +137,7 @@ def _inject_default_list(argv: list[str]) -> list[str]:
             # Everything after ``--`` is a positional, so no verb can follow it: the
             # default verb goes ahead of the separator (``list -- -weird.zip``).
             return argv[:i] + ["list"] + argv[i:]
-        # Bare "-" is the stdin positional (read by cat, reserved for the other
+        # Bare "-" is the stdin positional (read by cat and hash, reserved for the other
         # verbs), not an option.
         if tok.startswith("-") and tok != "-":
             key = tok.split("=", 1)[0]
@@ -179,7 +191,7 @@ def _grammar() -> _Grammar:
 
 
 class _ArchiveyArgumentParser(argparse.ArgumentParser):
-    """argparse tweaks for product-facing error messages (P12 / P13)."""
+    """argparse tweaks for product-facing error messages."""
 
     def error(self, message: str) -> NoReturn:
         # bpo-26240: nargs='*' positionals are wrongly listed as required. argparse
@@ -314,7 +326,7 @@ def _cli_spelling(enum_cls: type[Enum]) -> Callable[[str], str]:
     """Build the ``type=`` fold that lets this CLI accept the library's spellings.
 
     argparse applies ``type=`` before checking ``choices=``, so this is what lets
-    ``--abort-on blocked_member`` through: the library takes either separator and any
+    ``--policy Standard`` through: the library takes either separator and any
     case, and the CLI should not be the narrower of the two.
 
     The fold applies **only when it lands on a real choice**. argparse quotes the
@@ -353,6 +365,15 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
             "wins over include)"
         ),
     )
+    parser.add_argument(
+        "--exact",
+        action="store_true",
+        help=(
+            "take the patterns and --exclude as names: *, ? and [ mean themselves "
+            "(for a script that passes on names from list --json; a folder's name ends "
+            "in / and brings its contents)"
+        ),
+    )
 
 
 class _Common(TypedDict):
@@ -377,20 +398,32 @@ class _Selection(TypedDict):
 
     patterns: list[str]
     exclude: list[str]
+    exact: bool
 
 
 def _selection(args: argparse.Namespace) -> _Selection:
-    return _Selection(patterns=list(args.patterns), exclude=list(args.exclude))
+    return _Selection(
+        patterns=list(args.patterns),
+        exclude=list(args.exclude),
+        exact=bool(args.exact),
+    )
 
 
 # The runners look their run_* up by name when called, so tests can patch it.
 def _run_list(args: argparse.Namespace, common: _Common) -> int:
+    if args.json and args.digests:
+        raise CliError(
+            "--digests adds to the plain listing; --json always has the digests, "
+            "under 'hashes'",
+            code=EXIT_USAGE,
+        )
     return run_list(
         **common,
         **_selection(args),
         digests=bool(args.digests),
         long=bool(args.long),
         details=bool(args.details),
+        json_lines=bool(args.json),
     )
 
 
@@ -410,21 +443,21 @@ def _run_extract(args: argparse.Namespace, common: _Common) -> int:
         policy=args.policy,
         overwrite=args.overwrite,
         stop_on_error=bool(args.stop_on_error),
-        abort_on=list(args.abort_on or ()),
         dry_run=bool(args.dry_run),
         outer=bool(args.outer),
     )
 
 
 def _run_info(args: argparse.Namespace, common: _Common) -> int:
-    return run_info(**common)
+    return run_info(**common, json_line=bool(args.json))
 
 
 def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     out = common["out"]
     buffer = getattr(out, "buffer", None)
     if buffer is None:
-        # An in-process caller's text-only stream (a StringIO): no bytes can go there.
+        # An in-process caller's text-only stream (a StringIO), or no stdout at all
+        # (`>&-`, `_MissingStdout`): no bytes can go there.
         raise CliError("cat needs a binary standard output", code=EXIT_USAGE)
     # Nothing is written to the text layer first, but flush it anyway so its bytes
     # could never land after the binary ones.
@@ -443,6 +476,23 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
         # The same closed-pipe translation as the text streams (see _DeadPipeWriter).
         sink=cast(BinaryIO, _DeadPipeWriter(buffer)),
         stdin=stdin,
+    )
+
+
+def _run_hash(args: argparse.Namespace, common: _Common) -> int:
+    out = common["out"]
+    # On a terminal the names are escaped text; a file or a pipe gets exact bytes.
+    buffer = None if out.isatty() else getattr(out, "buffer", None)
+    if buffer is not None:
+        out.flush()  # as in _run_cat
+    return run_hash(
+        **common,
+        **_selection(args),
+        algorithms=args.algorithm or ["sha256"],
+        tag=bool(args.tag),
+        json_lines=bool(args.json),
+        sink=None if buffer is None else cast(BinaryIO, _DeadPipeWriter(buffer)),
+        stdin=getattr(sys.stdin, "buffer", None),
     )
 
 
@@ -500,6 +550,11 @@ def _add_list_verb(
         "--details",
         action="store_true",
         help="print every stored field of each member as key: value lines",
+    )
+    layout.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object per member, one per line, for scripts",
     )
 
 
@@ -579,20 +634,6 @@ def _add_extract_verb(
         ),
     )
     p_extract.add_argument(
-        "--abort-on",
-        action="append",
-        choices=cli_choices(AbortOn),
-        type=_cli_spelling(AbortOn),
-        default=None,
-        metavar="EVENT",
-        dest="abort_on",
-        help=(
-            "deprecated, removed in 0.7.0: blocked-member is now --stop-on-error. "
-            "name-collision and name-sanitized still abort the extraction the first "
-            "time EVENT occurs; repeatable"
-        ),
-    )
-    p_extract.add_argument(
         "--dry-run",
         action="store_true",
         help=(
@@ -625,6 +666,11 @@ def _add_info_verb(
         help="format detection + archive identity",
     )
     p_info.add_argument("archive", help="archive path")
+    p_info.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object, for scripts",
+    )
 
 
 def _add_cat_verb(
@@ -653,13 +699,56 @@ def _add_cat_verb(
     _add_filter_args(p_cat)
 
 
+def _add_hash_verb(
+    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
+    common_sub: _ArchiveyArgumentParser,
+) -> None:
+    """Define ``hash``."""
+    p_hash = _add_verb(
+        sub,
+        "hash",
+        common_sub=common_sub,
+        run=_run_hash,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_HASH_EPILOG,
+        help="print a checksum of each file's contents, as sha256sum does",
+    )
+    p_hash.add_argument("archive", help="archive path, or - to read it from stdin")
+    p_hash.add_argument(
+        "-a",
+        "--algorithm",
+        action="append",
+        type=str.lower,
+        choices=list(ALGORITHMS),
+        metavar="NAME",
+        help=(
+            f"{', '.join(ALGORITHMS)} (default: sha256; repeatable, and several "
+            "print --tag lines)"
+        ),
+    )
+    layout = p_hash.add_mutually_exclusive_group()
+    layout.add_argument(
+        "--tag",
+        action="store_true",
+        help="print 'SHA256 (name) = ...' lines, as sha256sum --tag does",
+    )
+    layout.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "print one JSON object per file, one per line: that of list --json, with "
+            "the checksums under 'computed' and a damaged file's 'error'"
+        ),
+    )
+    _add_filter_args(p_hash)
+
+
 def _add_reserved_verbs(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
 ) -> None:
     """Define the verbs reserved for later, which refuse to run (``_refuse_reserved``)."""
     for name, hint in (
-        ("hash", "hash emission is not implemented yet"),
         ("create", "archive creation is not implemented yet"),
         ("convert", "archive conversion is not implemented yet"),
     ):
@@ -685,7 +774,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Inspect, verify, and safely extract archives. "
             "Bare invocation defaults to list. "
-            "Forthcoming: hash, create, convert."
+            "Forthcoming: create, convert."
         ),
         epilog=_TOP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -710,6 +799,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_extract_verb(sub, common_sub)
     _add_info_verb(sub, common_sub)
     _add_cat_verb(sub, common_sub)
+    _add_hash_verb(sub, common_sub)
     _add_reserved_verbs(sub, common_sub)
 
     return parser
@@ -755,7 +845,7 @@ def _config(*, probe_content: bool, salvage: bool) -> ArchiveyConfig | None:
 
 
 def _format_os_error(exc: OSError) -> str:
-    """Human prose for missing paths / I/O errors (cli-product P6).
+    """Human prose for missing paths / I/O errors.
 
     Returned **unescaped**: the caller escapes it once, at the print site. The filename
     is therefore delimited with :func:`~archivey.terminal.quoted`, not ``!r`` — ``repr``
@@ -813,6 +903,10 @@ def _parse_cli_args(
             setattr(args, name, stand_ins[value])
         elif isinstance(value, list):
             setattr(args, name, [stand_ins.get(v, v) for v in value])
+    if hasattr(args, "_reserved_message"):
+        # The verb is refused as not there yet (``_refuse_reserved``), whatever follows
+        # it: "unrecognized arguments" would send the user looking for its syntax.
+        return args
     # A ``--`` left in ``rest`` is the one passed above; tail tokens are positionals.
     rest = [tok for tok in rest if tok != "--"]
     unknown_opts = [
@@ -848,11 +942,13 @@ def main(
     # what it cannot encode; stdout raises, so it gets the same errors handler here.
     # Both streams also go through _DeadPipeWriter, so a closed pipe is a
     # BrokenPipeError on Windows too.
-    escaping = cast(
-        TextIO, _BackslashReplacingWriter(out if out is not None else sys.stdout)
-    )
+    if out is None:
+        out = sys.stdout if sys.stdout is not None else cast(TextIO, _MissingStdout())
+    if err is None:
+        err = sys.stderr if sys.stderr is not None else cast(TextIO, _MissingStderr())
+    escaping = cast(TextIO, _BackslashReplacingWriter(out))
     out_stream = cast(TextIO, _DeadPipeWriter(escaping))
-    err_stream = cast(TextIO, _DeadPipeWriter(err if err is not None else sys.stderr))
+    err_stream = cast(TextIO, _DeadPipeWriter(err))
     # The OSError messages _parse_and_dispatch already printed: a write that failed
     # inside the verb leaves its bytes buffered, so the final flush below fails again
     # on them with the same error, which needs no second line.
@@ -957,9 +1053,13 @@ def _parse_and_dispatch(
         return exc.code
     except ArchiveyError as exc:
         print(f"archivey: {format_error_detail(exc)}", file=err)
-        if isinstance(exc, FormatDetectionError) and "always_probe_content" in str(exc):
-            # The library's message names the config field; say what the CLI spells it.
-            print("archivey: on the command line, pass --probe-content", file=err)
+        hint = probe_content_hint(exc)
+        if hint is not None:
+            print(hint, file=err)
+        return EXIT_FAIL
+    except PluginError as exc:
+        # No ArchiveyError, since the archive may be fine; the message names the plugin.
+        print(f"archivey: {format_error_detail(exc)}", file=err)
         return EXIT_FAIL
     except BrokenPipeError:
         # BrokenPipeError ⊂ OSError — must precede the OSError handler, which
@@ -981,6 +1081,23 @@ def _parse_and_dispatch(
         return EXIT_FAIL
     finally:
         sources.reset()
+
+
+class _MissingStdout(io.TextIOBase):
+    """Stands in for a ``sys.stdout`` that is ``None``, as CPython leaves it when fd 1
+    is closed (``>&-``). Output cannot be delivered, so a write fails the run; a verb
+    that writes nothing there (``test``, ``extract``) does not notice."""
+
+    def write(self, text: str, /) -> int:
+        raise OSError(errno.EBADF, "there is no standard output to write to")
+
+
+class _MissingStderr(io.TextIOBase):
+    """Stands in for a ``sys.stderr`` that is ``None`` (``2>&-``), and drops what it is
+    given, as ``print`` and ``argparse`` do: the exit code still says what happened."""
+
+    def write(self, text: str, /) -> int:
+        return len(text)
 
 
 class _BackslashReplacingWriter:

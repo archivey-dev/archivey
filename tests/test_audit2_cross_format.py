@@ -540,18 +540,18 @@ def test_rar4_header_encrypted_damage_with_a_wrong_password_is_a_wrong_password(
     [
         pytest.param(
             _HP_PASSWORD,
-            CorruptionError,
+            None,
             "Invalid RAR3 header size: 3",
             id="right-password",
         ),
         _WRONG_PASSWORD_CASE,
     ],
 )
-def test_rar4_header_encrypted_bad_size_after_a_proven_key_is_corruption(
-    password: str, error: type[Exception], message: str
+def test_rar4_header_encrypted_bad_size_after_a_proven_key_is_damage(
+    password: str, error: type[Exception] | None, message: str
 ) -> None:
     """A proven password and a header size below the 7-byte minimum that does not
-    run to the end of the file: the structural error, not a wrong password."""
+    run to the end of the file: a damaged header, not a wrong password."""
 
     def shrink(plain: bytearray) -> None:
         struct.pack_into("<H", plain, 5, 3)
@@ -562,6 +562,11 @@ def test_rar4_header_encrypted_bad_size_after_a_proven_key_is_corruption(
         64,
         shrink,
     )
+    if error is None:
+        archive = parse_rar_archive(io.BytesIO(data), password=password)
+        assert [m.filename for m in archive.members] == ["file1.txt"]
+        assert message in str(archive.damaged)
+        return
     with pytest.raises(error, match=message):
         parse_rar_archive(io.BytesIO(data), password=password)
 
@@ -1891,7 +1896,8 @@ def test_cli_test_fails_when_the_stream_digest_went_unchecked(tmp_path: Path) ->
         info = tarfile.TarInfo("a.txt")
         info.size = len(payload)
         tf.addfile(info, io.BytesIO(payload))
-    raw = buf.getvalue() + b"\0" * (2 << 20)
+    # Past the 4 MiB of padding the listing reads through.
+    raw = buf.getvalue() + b"\0" * (5 << 20)
     # Stored DEFLATE blocks, so a flipped content byte still decodes; only the
     # gzip trailer's CRC-32 can see it.
     data = bytearray(gzip.compress(raw, compresslevel=0))
@@ -1914,9 +1920,10 @@ def test_cli_test_fails_when_the_stream_digest_went_unchecked(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("stream", ["LZIP", "ZLIB", "BROTLI"])
+@pytest.mark.parametrize("stream", ["lz", "zz", "br"])
 def test_every_readable_tar_combination_has_a_display_name(stream: str) -> None:
     from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
-    fmt = ArchiveFormat(ContainerFormat.TAR, StreamFormat[stream])
-    assert fmt.display_name == f"TAR_{stream}"
+    fmt = ArchiveFormat(ContainerFormat.TAR, StreamFormat(stream))
+    name = {"lz": "LZIP", "zz": "ZLIB", "br": "BR"}[stream]
+    assert fmt.display_name == f"TAR_{name}"

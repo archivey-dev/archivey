@@ -13,145 +13,263 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+A minor release: installed packages can now add formats, and most formats beyond the
+common ones have moved to five packages of archivey's own. `archivey[recommended]` and
+`archivey-cli` install all five; a plain `pip install archivey` no longer reads those
+formats. The names 0.6.0 deprecated are gone.
+
+What may need a change in your code comes first: the move to packages, then the other
+breaking changes. Each one is marked **Breaking**. Changes to the formats a package reads
+are under the name of the package, at the end.
+
+### Formats in separate packages
+
+- **Breaking:** these formats are read by separate packages, which `[recommended]`,
+  `[all]`, `[free-threaded]` and `archivey-cli` install. After a plain
+  `pip install archivey`, such a file is still recognised, and opening it raises
+  `PackageNotInstalledError` naming the package to install. A ZIP or 7z that uses one of
+  these compression methods opens, and reading the member raises; so
+  `format_availability("zip")` says `PARTIAL`. There is nothing to import.
+
+  | Package | Reads |
+  |---|---|
+  | `archivey-package-formats` | RPM, Debian packages, CPIO, ar, XAR, macOS `.pkg` and `.xip`, CAB, makeself `.run` |
+  | `archivey-disk-images` | ISO and CD images, SquashFS |
+  | `archivey-dmg` | macOS `.dmg` |
+  | `archivey-legacy-formats` | LHA, ARJ, `.Z`, and the old ZIP methods Shrink, Reduce, Implode and DCL Implode |
+  | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, bzip3, Snappy |
+
+  `archivey-compressors` does not install the libraries that decode LZ4, Brotli and bzip3.
+  `archivey[recommended]` brings the ones for LZ4 and Brotli. If you install the package by
+  itself, add the one you need: `lz4`, `archivey-speedups` or `brotli` for Brotli, or
+  `bzip3`, as in `pip install archivey-compressors lz4`. bzip3 is not in `[recommended]`:
+  `archivey[bzip3]` installs `archivey-compressors` and `bzip3`.
+- An installed package can add formats and compression methods with no call in your
+  program. `archivey --version -v` and `archivey.formats.list_providers()` show what was
+  found. `ARCHIVEY_PLUGIN_AUTOLOAD=0` turns this off, and
+  `FormatPolicy(providers={"archivey"})` keeps other packages' code out of one call.
+- **Breaking:** the `display_name` of a `.tar.Z` is `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
+
+#### Format names and policies
+
+- **Breaking:** `ContainerFormat`, `StreamFormat`, `OptionalLibrary` and
+  `CompressionAlgorithm` are open types, no longer enums, so that a package can add
+  names. The constants work as before with `is`, `==` and `match`. A misspelled name is
+  refused by the call that uses it, not when it is built. `OptionalLibraryStr` is gone;
+  the parameters take `str`.
+- **Breaking:** `format=` or a policy naming an unknown format raises
+  `ArchiveyUsageError` when the call starts. `format=` raised `UnsupportedFeatureError`,
+  and the policy was accepted.
+- **Breaking:** a string in `exclude_libraries=` or `only_libraries=` is an import name.
+  `"bzip3"`, `"backports_zstd"` and `"compression_zstd"`, which are names of constants,
+  are refused; the error names the constant to use, such as `OptionalLibrary.BZIP3`.
+- **Breaking:** `FormatPolicy.COMMON` runs no other package's code. To add a format of
+  another package to it, archivey's five included, add the package to `providers=` too.
+  `only=` and `exclude=` no longer take a plugin's format out of detection.
+- **Breaking:** `FormatPolicy(only_libraries=)` turns off every package it does not list,
+  a plugin's own included.
+- A package that `exclude_libraries=` or `only_libraries=` turns off is never imported.
+- `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
+
+#### Plugin API (experimental)
+
+- The plugin API (`archivey.formats`) grew: codecs, volume sets, one-block decoding,
+  listing limits, probes that read further, and the manifest file that declares a
+  package's formats. `archivey.testing` checks a reader against damaged, cut and hostile
+  archives. See [Adding a format](docs/adding-a-format.md).
+- **Breaking:** `PluginContainer` and `PluginStream` are gone: write
+  `ArchiveFormat("zoo")` and `StreamFormat("lzham")`. `FormatInfo.from_plugin` is gone:
+  use `info.provider != "archivey"`.
+- **Breaking:** an `IndexedReader` sets `listing_cost`, a `ListingCost`, in place of
+  `member_list_upfront`.
+- **Breaking:** a format whose extension has a `/` or `\` in it is refused, as a codec's
+  already was. More dots, as in `.toya.old`, and spaces stay legal.
+- A package's signature that ends past the first 32,774 bytes, which is all detection
+  reads for one by default, is listed in the `problems` of `list_providers()`. The
+  format stays.
+- **Breaking:** a plugin that breaks the interface while an archive is read raises
+  `archivey.exceptions.PluginError`, which names the plugin, and no longer
+  `ArchiveyUsageError`, `TypeError` or `ValueError`.
+
+#### Deprecated by the move
+
+These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
+
+- The constants of the formats that moved, such as `ArchiveFormat.CAB` or
+  `StreamFormat.LZ4`: use `archivey_package_formats.CAB`, or the name as a string,
+  `"cab"`.
+- The `CompressionAlgorithm` constants of the methods that only a package decodes: `LZ4`,
+  `BROTLI`, `LZO`, `BZIP3`, `SNAPPY`, `SHRINK`, `IMPLODE`, `REDUCE`, `DCL_IMPLODE`,
+  `LZH`, `ARJ_FAST`, `LZW`, `LZX`, `QUANTUM`, `LZFSE`, `LZVN` and `ADC`. Use the
+  lowercase name, `CompressionAlgorithm("lz4")`, which equals the constant.
+- `FormatPolicy(plugins=)` and `FormatPolicy.plugins`: `plugins=False` is
+  `providers={"archivey"}`.
+- Iterating over `ContainerFormat` and the other types that were enums, `len()`,
+  `X["NAME"]` and `__members__`: use `archivey.core.list_known_formats()` or
+  `list_known_libraries()`.
+
+### Other breaking changes
+
+- **Breaking:** `ArchiveyConfig` takes keyword arguments only: a positional one raises
+  `TypeError`.
+- **Breaking:** what 0.6.0 deprecated is gone:
+  - the names that had left the package root; import them from their submodule, such as
+    `archivey.config.DecoderLimits`;
+  - `extract_all(on_error=, on_blocked=, abort_on=)` with their enums,
+    `NameCollisionError`, `NameRewrittenError` and `archivey extract --abort-on`: use
+    `on_problem=` and `--stop-on-error`;
+  - `encoding=` of `open_archive` and `ArchiveyFileSystem` (with the
+    `ENCODING_ARGUMENT_UNUSED` diagnostic), and
+    `ArchiveyConfig(zip_unflagged_fallback_encoding=)`: use
+    `ArchiveyConfig(fallback_encoding=)`;
+  - `ArchiveyConfig(rar_decompressor=, unrar_path=, unar_path=)`: use
+    `format_options=[RarOptions(...)]`;
+  - `ArchiveyConfig(use_indexed_bzip2=)`: use `use_rapidgzip`;
+  - `ArchiveyConfig(on_diagnostic=)`: pass `on_diagnostic=` to the call;
+  - the old names of the merged diagnostic codes, and `OptionalLibrary.PYCDLIB`.
+- **Breaking:** `[recommended]`, `[all]` and `archivey-cli` install archivey-speedups, and
+  `[free-threaded]` does from Python 3.14. It takes the place of pyppmd, brotli,
+  compress-utils and google-crc32c, which they no longer install. Where it has no wheel, such
+  as on PyPy or RISC-V, they still install brotli, and pyppmd except on PyPy. If your
+  program imports one of the four, or turns archivey-speedups off, install that package
+  yourself. archivey still uses each one it finds. [Install](docs/install.md) has the details.
+- **Breaking:** with archivey-speedups 0.2.0 or later installed,
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd, nor `{"brotli"}` Brotli,
+  because its Rust decoders read them. List `"archivey_speedups"` too.
+- **Breaking:** archivey no longer reads `.sz` files with `cramjam`, and
+  `OptionalLibrary.CRAMJAM` is gone. `archivey-speedups` or `compress-utils` decodes them
+  fast; without either, archivey decodes them in Python. A policy that names `cramjam` in
+  `exclude_libraries=` or `only_libraries=` now raises, so drop it there.
+- **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
+  encrypted. For encrypted data, use
+  `any(member.is_encrypted for member in archive.members())`. The line of `archivey info`
+  that shows it is now `enc_headers`.
+- **Breaking:** `ArchiveMember.member_state_final` stays `False` for a member whose
+  details were not all read: the reader closed, the pass stopped early, a read failed, or
+  the listing ended on damage.
+- **Breaking:** on a disk that ignores letter case or the two Unicode forms of an accent,
+  as on Windows and macOS, extraction writes and reports each path under the first
+  spelling the archive used. With `policy="trusted"` and `overwrite="replace"`, the first
+  of two files such a disk holds as one is reported as `overwritten`.
+- **Breaking:** `SEEK_INDEX_DEGRADED` now means only a damaged index. An index archivey
+  thinned to save memory is `SEEK_TABLE_THINNED`, which `STRICT` accepts.
+- **Breaking:** for type checkers, `extra["zip.compress_type"]` is an `object`; use the
+  key's constant for the value's type.
+- **Breaking:** `ExtractionPolicy.STRICT`, the default, refuses a member name with DEL
+  or one of the controls U+0080 to U+009F, as it refuses the controls below U+0020. No
+  listing shows these characters, and some terminals run U+009B as the start of a
+  command. `STANDARD` and `TRUSTED` write such a name as stored.
+
 ### Added
 
-- `open_pipe(source)` reads an archive from a pipe, a socket or an HTTP response, in one
-  pass. It does what `open_archive(source, pipe=True)` did in 0.6.
-- `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
-  (the totals of `parent=`), with no `seekable_members` at any level and no copy up
-  front. When the inner archive seeks back in a member that has to be decoded (a
-  compressed or encrypted member, or a member of a compressed TAR), the decoded bytes
-  are kept, up to `max_seek_bytes`, so the member is decoded once.
-- `SpoolLimits.max_seek_bytes` (1 GiB): the most decoded bytes the member streams of one
-  archive, and of the archives opened inside it with `parent=`, keep for seeking.
-- An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
-  site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
-  from a list of them, as the file it was cut from, in any format. A missing part raises
-  `TruncatedError` naming it; missing last parts, which the names cannot show, raise it
-  when the archive is read, wherever the format shows the cut (always for a TAR). A
-  first part found alone (`x.tar.gz.part01`, and now `x.zip.001` or `x.7z.001` too,
-  which were refused) is read as the start of the file that was cut: the files it holds
-  are listed, then the error comes where it ends (a 7z one fails at open, its index
-  being at the end). Numbered 7-Zip slices of a
-  self-extractor (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR
-  one included.
-- Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
-  from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
-  wrote. A missing volume raises `TruncatedError` naming it, except where GNU tar does
-  not see it either, in a set without `-V` labels: it both started and ended between
-  files or among the headers before a file's data, or it ended inside a stored TAR and
-  the next volume opens on a long name in it.
-- `DiagnosticCode.group` says what each code tells you, from
-  `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
-  archive is damaged or possibly incomplete, such as a TAR cut between two members,
-  which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
-  leaves out names that only display oddly.
-- `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` decodes
-  one block a format plugin holds whole, such as a SquashFS block, to at most
-  `max_size` bytes under the caller's limits and settings. `LZ4` there is one raw LZ4
-  block. `ReaderContext.check_compression_allowed(method)` refuses a method the policy
-  turns off, or whose library is missing or turned off, before any of its data is
-  read: SquashFS asks it at open for the compressor its superblock names.
-- `ReaderSource` helpers for a format plugin that addresses the archive by offset:
-  `view_spans()` reads a file kept in several places as one stream, `first_nonzero()`
-  finds bytes after an archive's end (within `archivey.formats.DEFAULT_TRAILING_SCAN`,
-  1 MiB), `will_read()` and `max_read_hints` let a listing tell a remote source what it
-  reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
-  `.cue` sheet's tracks) to `on_source_read` through the new
-  `archivey.formats.ReadProgress`.
-- `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
-  own code: `charge_retained_metadata()` counts what the reader keeps for as long as it
-  is open, `charge_listing_decoded()` counts bytes decoded to list the archive,
-  `check_archive_ratio()` holds work the reader repeats to `max_ratio`, and
-  `register_spanning_pass()` registers a check `verify_all()` runs after reading the
-  members. `archivey.formats.is_callback_error()` tells the caller's own stop from
-  archivey's errors, and `archivey.formats.TimeField` names the `set_unix_time()` field
-  type.
-- A compression format registered with `register_codec()` and no signature can read past
-  the bytes its probe is handed, and try its decoder, under the detection budget: a
-  `CodecHandler.probe` with a keyword-only `context` parameter gets an
-  `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
-  input a second time, from its first byte, when the data can be read twice.
+- An archive cut into slices named `.part1`, `.part2` … opens from any one slice, in any
+  format. So do sets of GNU `tar -M` volumes.
+- `ArchiveReader.open_nested(member)` opens an archive inside an archive, sharing the
+  outer one's limits, with no `seekable_members=True` needed. What a seek back would
+  decode again is kept, up to `SpoolLimits.max_seek_bytes` (1 GiB).
+- Salvage mode reads damaged ZIP files, a 7z whose first bytes are lost, and damaged
+  `.bz2`, `.xz`, `.gz`, `.lz`, `.zst` and `.lz4` files made of several parts.
+  A ZIP member that an undamaged index leaves out carries `DiagnosticCode.MEMBER_HIDDEN`.
+- `archivey hash` prints the SHA-256 of each file in an archive, in the format of
+  `sha256sum`, so that `sha256sum -c` can check an extracted folder. It has other
+  algorithms, and `--json` too.
+- `archivey list --json` and `archivey info --json` print JSON for scripts and `jq`: one
+  line per member, or one object about the archive. With `--exact`, `list`, `test`,
+  `extract`, `cat` and `hash` take a name such as `a[1].txt` as it is, not as a pattern.
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of old member names
+  from the names in the archive. The default is unchanged.
+- `DiagnosticCode.group` says what kind of problem a code reports. Every code in
+  `DiagnosticGroup.DAMAGE` means the archive is damaged or may be incomplete.
+- Every key of `member.extra` and `info.extra` has a typed constant, such as
+  `archivey.types.ZipExtra.COMPRESS_TYPE`. For a format that a package reads, it is in
+  the package: `archivey_package_formats.DebExtra`. The constants are
+  `archivey.types.ExtraKey` values, and a type checker takes the value's type from them,
+  with `.get()` too.
+- `FormatDetectionError.unavailable_tiers` says which detection steps were skipped, and
+  why.
+- `archivey.core.list_known_libraries()` lists the packages archivey may decode with.
+  `ArchiveFormat.outer_stream` is the compression around a whole file.
 
 ### Changed
 
-- With `seekable_members=True`, a stream over a compressed or encrypted member keeps
-  what it decodes after its first backward seek that decodes again: the first 8 MiB in
-  memory, the rest in a temporary file, removed when the stream closes. Seeking back
-  into kept bytes decodes nothing; an inner ZIP read in reverse order through an LZMA
-  member went from 28 s to 0.5 s. A member of a compressed TAR keeps too: a seek back
-  in it decodes the TAR's stream again. A stream read forward only writes nothing.
-  `SpoolLimits(max_seek_bytes=0)` restores the old behaviour.
-- The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
-  0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
-  as it does without rapidgzip, and several zlib streams under a forged trailer read
-  back as the first stream only.
-- With rapidgzip installed, a gzip member after the first whose header sets a reserved
-  flag bit now reads like a normal member; without rapidgzip it raises
-  `UnsupportedFeatureError`. On macOS the same goes for a later member whose header
-  checksum does not match (`CorruptionError` without rapidgzip). archivey no longer
-  re-reads the end of each gzip file to check its size field, since rapidgzip 0.17.0
-  checks every member itself.
-- The `[recommended]` extra needs pyppmd 1.3.3 or later. pyppmd 1.3.2 fixes crashes on
-  damaged or crafted PPMd data, and 1.3.3 an abort while decoding. With an older pyppmd
-  installed, every 7z PPMd member now fails with `TruncatedError`; upgrade pyppmd.
-- A RAR5 member name in bytes no RAR writer produces now reports
-  `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
-  declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a
-  lone surrogate, a value above U+10FFFF) are still accepted.
-- **Breaking:** A compressed file's seek index thinned to the size archivey keeps is
-  reported as the new `SEEK_TABLE_THINNED`, logged at INFO, and
-  `DiagnosticPolicy.STRICT` no longer refuses it: the index is intact.
-  `SEEK_INDEX_DEGRADED` now means only an index that could not be read or that a decode
-  proved wrong, and `STRICT` still refuses it. A policy that raised on
-  `SEEK_INDEX_DEGRADED` to catch thinning needs `SEEK_TABLE_THINNED` instead.
-- **Breaking:** `ArchiveMember.member_state_final` turns `True` only once archivey has
-  finished resolving the member's metadata. Closing the reader, leaving a pass early, a
-  pass or read that fails, and a listing that ends on damage no longer make it `True`,
-  so such a member stays `False` for good. A `replace()` copy keeps its member's value.
-- An LHA member header that fails its checksum no longer ends the listing when the
-  header or end byte its size points at confirms it: the member is listed, each read of
-  it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
-  TAR and RAR.
-- A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
-  first command past its data, where it often raised `CorruptionError` from the CRC.
-  Valid members read the same.
-- A file in a Debian package whose `md5sums` line holds something other than an MD5,
-  such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
-  read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
-
-### Deprecated
-
-- `open_archive(pipe=)`: use `open_pipe()`. It still works in 0.7, with a
-  `DeprecationWarning`, and 0.8.0 removes it.
-
-### Removed
-
-- **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
-  needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
-  usage error instead of a `DeprecationWarning`.
+- `DiagnosticPolicy.STRICT` refuses more damaged files: a RAR5 name in broken UTF-8, and a
+  ZIP that two tools can read as two different archives. The sections of the packages list
+  theirs.
+- With `seekable_members=True`, a compressed member that is read backwards keeps what it
+  decodes, first in memory and then in a temporary file.
+- A file replaced on a web server, Amazon S3 or Google Cloud Storage while archivey reads
+  it raises `SourceChangedError` when the new one has the same length too, if the server
+  gives an `ETag` or a date.
+- `[seekable]` needs rapidgzip 0.17.0 or later, and `[recommended]` needs pyppmd 1.3.3
+  or later, which fixes crashes on damaged data. With an older pyppmd, every PPMd member
+  of a 7z fails with `TruncatedError`.
+- On Windows, extraction treats a junction in the destination as a symlink.
+- A wrong password on an old RAR (1.5 to 4) member raises `EncryptionError`, where it
+  could raise `CorruptionError` or `TruncatedError`.
+- A RAR5 archive with one damaged encryption record is listed; only that member fails.
 
 ### Fixed
 
-- A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
-  saying a sheet is read only from a local path (its track files are found beside it),
-  where it was read as an ISO image and failed as cut short.
-- With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
-  it would replace and then fail. Its checks run before anything is removed, so a link
-  refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
-  not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- With `overwrite="replace"`, a symlink member that cannot be created no longer deletes
+  the file it would have replaced.
+- Many other bugs, most found by sweeps of the new code, extraction and the Windows
+  paths.
 
 ### Performance
 
-- `import archivey` no longer imports any format's reader: they load on the first call
-  that needs the format list (an open, `detect_format`, `format_availability`). The
-  import loads about 90 fewer modules and takes about a third less time. A format
-  written against `archivey.formats` loads its reader on the first open of that
-  format, or earlier when detection first needs one of its probes or checks.
-- With archivey-speedups installed, LHA and ARJ members of every compressed method
-  archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
-  old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
-  `speedup("zip_legacy")` and `speedup("adc")`.
+Against 0.6.2, timed beside it on the same runner on 2026-12-25 at commit `e3cb3d9d`, the
+standard benchmark cases read and list in about the same time: most moved by less than 5%.
+Opening a small archive takes 0.1 to 0.2 ms longer, about 10% of the time to list a very
+small one. archivey takes 1.1 to 3.5 times as long as the standard library or reference
+reader to read, and 1.5 to 11.4 times as long to list; the listing ratios above 3 are
+archives that list in about 2 ms. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the
+full table.
+
+- `import archivey` takes about a third less time: each format's reader loads when a call
+  first needs it.
+- With archivey-speedups 0.2.0 or later, PPMd, Brotli, Snappy, LHA, ARJ and the old ZIP
+  methods decode in Rust. A 7z of many small PPMd members reads in about half the time, and
+  neither pyppmd nor brotli is needed. `archivey[recommended]` now installs it.
+- Snappy text decodes about 20% more slowly after a new install of `[recommended]`,
+  without compress-utils and google-crc32c, which archivey still uses first when they are
+  there.
+- Reading a solid 7z in order with `open()` or `read()` decompresses each block once, not
+  once per member.
+- Reading one file far into a large solid 7z starts at the last restart point before it:
+  the last file of a 262 MB block takes 1.4 s, down from 5.7 s.
+- Seeking back in a compressed member with `seekable_members=True` no longer decodes it
+  again: an inner ZIP read in reverse order went from 28 s to 0.5 s.
+- Seeking back in a ZIP member with the old ZIP encryption, a `.uu` or a `.b64` file starts
+  at the nearest kept place: ten jumps in a 20 MB encrypted file take 0.12 s, down from
+  16.9 s. After a jump forward in an uncompressed member, a wrong password that the
+  format's one-byte check missed now raises an error, where wrong bytes came back with a
+  warning.
+- A remote RAR that needs `unrar` is downloaded once, not twice.
+
+### archivey-package-formats
+
+- The cabinet inside a Windows installer (`.exe`) is found and read.
+- A set of CAB volumes opens from any one of them.
+- An initramfs made of several CPIO archives lists all of its files, not only those of the
+  first archive.
+- Reading files of a `.deb` in a random order no longer decodes the package again each
+  time: 20 files of a 100 MB package went from 4 s to 0.1 s.
+- `DiagnosticPolicy.STRICT` refuses bytes after the end of a CAB, XAR or `.pkg`, a XAR with
+  a repeated name, and a Debian package that lists something other than an MD5.
+
+### archivey-legacy-formats
+
+- A set of ARJ volumes opens from any one of them.
+- A damaged header in an LHA or ARJ archive no longer hides what follows it: the rest is
+  listed, then the listing raises `CorruptionError`.
+- A cut LHA or ARJ member raises `TruncatedError`, where it often raised
+  `CorruptionError`.
+
+### archivey-disk-images
+
+- A damaged directory in a SquashFS image no longer hides what follows it: the rest is
+  listed, then the listing raises `CorruptionError`.
+- `DiagnosticPolicy.STRICT` refuses a cut ISO image.
 
 ## [0.6.2] - 2026-12-15
 

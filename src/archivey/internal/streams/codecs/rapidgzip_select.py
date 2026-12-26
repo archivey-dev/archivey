@@ -40,6 +40,7 @@ from archivey.internal.config import (
 from archivey.internal.excluded_libraries import (
     EXCLUDED_REASON,
     NO_EXCLUSIONS,
+    LibrariesOff,
     as_reported,
 )
 from archivey.internal.overrides import override
@@ -77,7 +78,7 @@ from archivey.types import MissingComponent, OptionalLibrary
 # is an *accelerator* they only demand when random access was explicitly requested. It still
 # needs one install hint, shared with the rewind diagnostic that suggests the same package.
 def rapidgzip_requirement(
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> MissingComponent:
     """rapidgzip as a missing component, with the reason archivey does not use it on this
     interpreter (``deps.unused_reason``) read when the error is raised, not at import,
@@ -413,19 +414,13 @@ def _accelerator_field(label: str) -> str:
     return "use_indexed_bzip2" if label == "bzip2" else "use_rapidgzip"
 
 
-def _setting_name(label: str, config: StreamConfig) -> str:
-    """The caller's ``ArchiveyConfig`` setting that turns rapidgzip on for a ``label``
-    stream, for a message that tells the caller what to change."""
-    return config.bzip2_setting if label == "bzip2" else "use_rapidgzip"
-
-
-def _no_child_reason(label: str, field_name: str) -> str:
+def _no_child_reason(label: str) -> str:
     """The start of the ``ResourceUnavailableError`` message for a ``label`` stream whose
-    rapidgzip child cannot run; ``field_name`` is the setting to name."""
+    rapidgzip child cannot run."""
     return (
         f"the rapidgzip accelerator runs in a child process, and none can be started "
-        f"here to decode this {label} stream. Set {field_name}=AcceleratorMode.OFF to "
-        "decode it with the standard library"
+        f"here to decode this {label} stream. Set use_rapidgzip=AcceleratorMode.OFF "
+        "to decode it with the standard library"
     )
 
 
@@ -436,10 +431,7 @@ def _require_rapidgzip_child(label: str, config: StreamConfig) -> None:
     if unavailable is not None:
         # A child that cannot start is no verdict on the data (process-isolation §2.5).
         raise mark_no_verdict(
-            ResourceUnavailableError(
-                f"{_no_child_reason(label, _setting_name(label, config))} "
-                f"({unavailable})."
-            )
+            ResourceUnavailableError(f"{_no_child_reason(label)} ({unavailable}).")
         )
 
 
@@ -460,21 +452,24 @@ def _open_rapidgzip(
     the child here, so the caller's own exception from it still reaches the caller.
 
     Where no child can be started (the spawn or its temporary file refused: a process
-    cap, no writable temporary directory, too many open files, a child that cannot
-    import rapidgzip), ``AUTO`` returns ``None`` and the caller decodes with the
-    standard library, as ``AUTO`` does when rapidgzip is absent. Each of those fails
-    before the child reads any of ``source``, so the caller's source is where it was.
-    ``ON`` raises ``ResourceUnavailableError`` rather than decode in-process.
+    cap, no writable temporary directory, too many open files, a child that ends before
+    its first reply or cannot import rapidgzip), ``AUTO`` returns ``None`` and the
+    caller decodes with the standard library, as ``AUTO`` does when rapidgzip is absent.
+    Each of those fails before the child reads any of ``source``, so the caller's source
+    is where it was. ``ON`` raises ``ResourceUnavailableError`` rather than decode
+    in-process.
 
     The child's memory is capped at ``DecoderLimits.max_decoder_memory``: rapidgzip
     keeps decoded chunks, so a small file that decodes to gigabytes would otherwise
     take that much. A child over the cap is stopped, and the standard library reads
-    the rest of the stream (``_StdlibOnAcceleratorError``).
+    the rest of the stream (``_StdlibOnAcceleratorError``). One stopped while it opens
+    the source raises here, after it may have read some of it: the caller then opens a
+    fresh view with the standard library (``crashed_on_data``).
     """
     bzip2 = label == "bzip2"
     field_name = _accelerator_field(label)
-    setting = _setting_name(label, config)
-    reason = _no_child_reason(label, setting)
+    setting = "use_rapidgzip"
+    reason = _no_child_reason(label)
     _require_rapidgzip_child(label, config)
     try:
         child = RapidgzipChildStream(
