@@ -912,9 +912,9 @@ class ReadRatioTally:
     member's data count N times, as their output is N times those bytes. A member that
     gets no guard because its data is the archive stream's own bytes
     (``_hold_to_ratio``) counts at its recorded size instead, read or not, so the total
-    can pass what was decoded but never what reading each member once hands out. In a
-    listing that ends early such a member gets a guard after all: the member the
-    archive ends inside records more bytes than it has.
+    can pass what was decoded but never what reading each member once hands out. The
+    last member of a listing that ended on damage can record more bytes than it has: it
+    is not counted, and loses what was counted for it (:meth:`forget`).
     Shared by every member stream of one reader, from any thread.
     """
 
@@ -937,6 +937,14 @@ class ReadRatioTally:
                 self._furthest[key] = position
                 self._total += position - before
             return self._total
+
+    def forget(self, key: int) -> None:
+        """Drop what member ``key`` counted at its recorded size, which turned out to
+        be more than the archive may hold (``BaseArchiveReader._end_walk``). The total
+        is then short by the bytes of it that a read returns: no more than the archive
+        stream holds, which that stream's own guard has judged."""
+        with self._lock:
+            self._total -= self._furthest.pop(key, 0)
 
     def move(self, count: int, old: int, new: int) -> None:
         """Make ``count`` bytes counted as ``old``'s the first bytes of ``new``, which

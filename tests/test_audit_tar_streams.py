@@ -889,11 +889,84 @@ def test_by_name_access_after_other_stream_damage_is_refused_under_strict() -> N
     damaged[len(damaged) - 80] ^= 0x08
     config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     source = io.BytesIO(bytes(damaged))
-    with (
-        open_archive(source, format="tar.xz", config=config) as ar,
-        pytest.raises(DiagnosticRaisedError),
-    ):
-        ar.read("a")
+    with open_archive(source, format="tar.xz", config=config) as ar:
+        # Every lookup, not the first only: a refused report is refused again.
+        for call, name in (
+            (ar.read, "a"),
+            (ar.read, "a"),
+            (ar.get, "b"),
+            (ar.open, "a"),
+        ):
+            with pytest.raises(DiagnosticRaisedError):
+                call(name)
+
+
+def test_by_name_access_after_other_stream_damage_keeps_a_callbacks_refusal() -> None:
+    """A callback that raises on the report refuses every by-name lookup, with its own
+    exception, and is called once."""
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    damaged = bytearray(lzma.compress(_tar_of(files)))
+    damaged[len(damaged) - 80] ^= 0x08
+    calls = 0
+
+    class Refused(Exception):
+        pass
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        nonlocal calls
+        if diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+            calls += 1
+            raise Refused
+
+    source = io.BytesIO(bytes(damaged))
+    with open_archive(source, format="tar.xz", on_diagnostic=refuse) as ar:
+        for call, name in ((ar.read, "a"), (ar.read, "a"), (ar.get, "b")):
+            with pytest.raises(Refused):
+                call(name)
+    assert calls == 1
+
+
+@requires("archivey_package_formats")
+def test_by_name_access_after_other_stream_damage_reports_for_a_cpio() -> None:
+    """The report is not TAR's alone: a CPIO inside a compressed stream is a run of
+    that stream's bytes too. No by-name read returns wrong bytes with nothing said."""
+    import lzma
+
+    from tests import cpio_samples
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    raw, _offsets = cpio_samples.cpio("newc", list(files.items()))
+    sound = lzma.compress(raw)
+    reported = 0
+    for at in range(24, len(sound) - 32, 8):
+        damaged = bytearray(sound)
+        damaged[at] ^= 0x08
+        seen: list[Diagnostic] = []
+        try:
+            ar = open_archive(
+                io.BytesIO(bytes(damaged)), format="cpio.xz", on_diagnostic=seen.append
+            )
+        except CorruptionError:
+            continue
+        with ar:
+            for name, stored in files.items():
+                try:
+                    got = ar.read(name)
+                except (CorruptionError, KeyError):
+                    continue
+                unverified = [
+                    d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+                ]
+                assert got == stored or unverified, (at, name)
+                if ar.members_report().error is not None:
+                    assert len(unverified) == 1, (at, name)
+                    context = unverified[0].context
+                    assert isinstance(context, DigestContext)
+                    assert context.reason == "listing_ended_early"
+                    reported += 1
+    assert reported, "fixture premise: some damage ends the listing after a member"
 
 
 @requires("archivey_package_formats")

@@ -112,9 +112,10 @@ find them by name. The exception is a failed checksum over the whole compressed 
 the gzip trailer of a `.tar.gz`: it covers the files that were listed, so those three calls raise
 it for every name. To take the bytes anyway, open a member from the report.
 
-When a compressed archive's listing ends on other damage, a file found by name before the damage
-still reads, but its bytes came out of a stream whose checksum was never reached. The first such
-lookup reports `DIGEST_UNVERIFIABLE`, which `STRICT` refuses.
+When the listing of a TAR, CPIO, ar or RPM inside a compressed stream (`.tar.xz`, `.cpio.gz`) ends
+on other damage, a file found by name before the damage still reads, but its bytes came out of a
+stream whose checksum was never reached. The first such lookup reports `DIGEST_UNVERIFIABLE`.
+`STRICT` refuses that report, on every lookup by name.
 
 `report.ok` is `True` when the list is complete, and `report.raise_for_failure()` raises the
 error that stopped it. Test `ok`, not the report itself: `if report:` always raises `TypeError`. As

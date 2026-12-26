@@ -2980,6 +2980,12 @@ class SequentialReaderAdapter(_PluginAdapter):
         self._segment_done: list[bool] = []
         self._segment_levels_lock = threading.Lock()
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
+        # The compression streams the listing walk decodes its members through: the
+        # outer codec, then each ``ForwardStream.decompress`` layer (an RPM's payload),
+        # in the order met (``_found_in_damaged_listing``).
+        self._walk_codecs: list[StreamFormat] = (
+            [self._format.stream] if self._compressed else []
+        )
         # A streaming walk over a source that can seek and is not compressed: where
         # the walk's first byte is on the source (``_decompress_layer``).
         self._walk_start: int | None = None
@@ -3418,6 +3424,15 @@ class SequentialReaderAdapter(_PluginAdapter):
                 layer.forward._seek_fn = stream.seek
         return layer
 
+    @override
+    def _found_in_damaged_listing(self) -> None:
+        """Report that a compressed stream the members sit in was never read to its
+        check, as a compressed TAR does (``TarReader._found_in_damaged_listing``): a
+        damaged byte can decode to wrong bytes before the decoder or the format's own
+        header checks notice, so the members listed before the damage may hold them."""
+        for stream in self._walk_codecs:
+            self._emit_stream_check_unreached(stream, archive="archive")
+
     def _decompress_layer(
         self,
         walk: _Walk,
@@ -3436,6 +3451,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 f"got {stream_format!r}"
             )
         self._refuse_codec_off_by_policy(stream_format)
+        if walk is self._listing_walk and stream_format not in self._walk_codecs:
+            self._walk_codecs.append(stream_format)
         # The member decoder's config (same limits), except that the stream runs to
         # the end of the archive, as a .gz file's does: bytes after its end are
         # reported, as bytes after an archive's end are, not refused. The decoded
