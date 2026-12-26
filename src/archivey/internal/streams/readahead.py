@@ -199,6 +199,10 @@ class ReadAheadStream(DelegatingStream):
                 room = self._ahead_limit() - self._inner.tell()
                 if room < want:
                     want = max(need, int(room))
+            # Where the inner stands just past ``held``. An interrupt (Ctrl-C) inside
+            # the fill can land after a layer below took bytes and before it returned
+            # them: ``held`` is then no longer the bytes just before the inner.
+            before = _position_or_none(self._inner) if held else None
             try:
                 if self._read_ahead is not None and n > buffered:
                     data = self._read_ahead(n - buffered, want)
@@ -211,6 +215,17 @@ class ReadAheadStream(DelegatingStream):
                 if not held:
                     raise
                 settled = True
+                if (
+                    is_interrupt(err)
+                    and before is not None
+                    and _position_or_none(self._inner) != before
+                    and not _seek_to(self._inner, before)
+                ):
+                    # The inner moved and cannot go back: with ``held`` buffered,
+                    # ``tell()`` and the next read would name two places. Nothing is
+                    # buffered, so the next read returns the inner's bytes from
+                    # where it stands, which ``tell()`` then says too.
+                    raise
                 self._hold_behind(held, err, n)
                 return held
             if n < 0 or len(data) <= n - buffered:

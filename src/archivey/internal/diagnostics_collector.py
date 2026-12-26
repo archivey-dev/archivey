@@ -186,15 +186,32 @@ class _ScopeBlock:
     def __enter__(self) -> DiagnosticScope:
         scope = self._scope
         self._stack = stack = scope._collector.scope_stack()
-        stack.append(scope)
-        return scope
+        try:
+            stack.append(scope)
+            return scope
+        except BaseException:
+            # An interrupt before ``with`` took over: ``__exit__`` will not run.
+            leave_scope(stack, scope)
+            raise
 
     def __exit__(self, *exc_info: object) -> None:
         leave_scope(self._stack, self._scope)
 
 
 def leave_scope(stack: list[DiagnosticScope], scope: DiagnosticScope) -> None:
-    """Take ``scope`` off this thread's ``stack``, the last time it was entered."""
+    """Take ``scope`` off this thread's ``stack``, the last time it was entered.
+
+    An interrupt (Ctrl-C) that lands in here is answered by one more try: a scope
+    left on the stack makes every later ``close()`` of its stream look like one made
+    from a callback."""
+    try:
+        _leave_scope(stack, scope)
+    except BaseException:
+        _leave_scope(stack, scope)
+        raise
+
+
+def _leave_scope(stack: list[DiagnosticScope], scope: DiagnosticScope) -> None:
     if stack and stack[-1] is scope:
         stack.pop()
         return

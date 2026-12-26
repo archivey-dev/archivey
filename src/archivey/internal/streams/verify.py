@@ -592,7 +592,9 @@ class MemberVerifier:
         if owed is None:
             return inner.tell()
         if owed.read_through is not None:
-            return self._pos
+            # The record's own target, not ``_pos``: ``seek`` commits the record
+            # first, and an interrupt (Ctrl-C) can land before ``_pos`` follows.
+            return owed.read_through[0]
         if owed.resume is not None:
             return owed.resume
         held = len(owed.held)
@@ -605,7 +607,7 @@ class MemberVerifier:
         """The caller's position with the inner at ``inner_at``: see :meth:`tell`."""
         owed = self._owing()
         if owed.read_through is not None:
-            return self._pos
+            return owed.read_through[0]
         if owed.resume is not None:
             return owed.resume
         if owed.deferred is not None:
@@ -1254,6 +1256,9 @@ class MemberVerifier:
         self._raised_seek_noted = False
         owed = self._owing()
         due = owed.read_through
+        if due is not None:
+            # The record is what an interrupted ``seek`` committed: ``_pos`` follows.
+            self._pos = due[0]
         caller_behind = (
             bool(owed.held) or owed.resume is not None or owed.deferred is not None
         )
@@ -1288,18 +1293,23 @@ class MemberVerifier:
             resume, planned = ask_seek_resume_offset(inner, target)
             if resume is not None and resume <= self._hashed_to:
                 left_at = due[1] if due is not None else self._pos
-                self._pos = target
                 # ``read`` serves held bytes before it settles a read-through: they go.
-                kept = self._owing().kept
+                # The record is committed in one assignment and ``_pos`` follows it:
+                # an interrupt (Ctrl-C) between the two leaves the read-through due,
+                # and ``tell`` and the next read go by the record. The other order
+                # would leave ``_pos`` at the target with the inner still behind it.
+                owing = self._owing()
                 self._leave(
-                    self._owing()._replace(
+                    owing._replace(
                         held=b"",
                         held_before_verdict=False,
                         resume=None,
                         read_through=(target, left_at),
-                        rewound=kept is not None,
+                        rewound=owing.kept is not None,
                     )
                 )
+                del owing
+                self._pos = target
                 if planned is not None:
                     raise planned
                 return target
@@ -1388,10 +1398,23 @@ class MemberVerifier:
                 self._hash_span(at, piece)
                 at += len(piece)
             result = inner.seek(target)
-        except BaseException:
+        except BaseException as exc:
             # Still due: a retry reads the rest of the gap through the hashers, from
             # where this one stopped, then lands on the caller's target (also when
             # only the last seek failed). ``tell()`` reports the target meanwhile.
+            if is_interrupt(exc):
+                # An interrupt (Ctrl-C) can land after the inner gave a piece and
+                # before ``at`` counted it. The retry must read on from where the
+                # inner is: a piece recorded at the old ``at`` would be hashed as
+                # other bytes, a digest verdict on sound data. Past the frontier
+                # nothing is hashed (``_hash_span``), so the digest waits for a seek
+                # back; where the inner cannot say, the hashers take no more.
+                try:
+                    at = inner.tell()
+                except Exception:  # noqa: BLE001 - the interrupt propagates
+                    self._hash_torn = True
+                else:
+                    self._furthest_read_pos = max(self._furthest_read_pos, at)
             self._leave(self._owing()._replace(read_through=(target, at)))
             raise
         self._pos = result

@@ -7,6 +7,7 @@ After a failed source read or seek, or an interrupt, the next read returns the b
 
 from __future__ import annotations
 
+import bz2
 import contextlib
 import functools
 import gzip
@@ -30,7 +31,7 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
-from archivey.internal import bomb_tracker
+from archivey.internal import bomb_tracker, diagnostics_collector, walk_handoff
 from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.zip import (
     forward_reader as zip_forward_reader,
@@ -40,6 +41,7 @@ from archivey.internal.caller_stop import raised_in_call_of
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import (
     archive_stream,
+    checked_spans,
     counting,
     decompressor_stream,
     kept_ranges,
@@ -50,7 +52,7 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStr
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
-from archivey.internal.streams.streamtools import binaryio
+from archivey.internal.streams.streamtools import binaryio, kept, slice as slice_stream
 from tests.conftest import requires
 from tests.streams_util import (
     FailsAfter,
@@ -780,6 +782,16 @@ def _member_opened(raw: bytes) -> Iterator[BinaryIO]:
         yield stream
 
 
+@contextmanager
+def _member_opened_forward(raw: bytes) -> Iterator[BinaryIO]:
+    """``open("b.bin")`` of a reader with no ``seekable_members``."""
+    with (
+        open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader,
+        reader.open("b.bin") as stream,
+    ):
+        yield stream
+
+
 def _size_then_back(stream: BinaryIO) -> object:
     stream.seek(0, io.SEEK_END)
     return stream.seek(5)
@@ -886,6 +898,39 @@ _LAYERS: dict[
             lambda s: s.read(),
         ],
     ),
+    # A seek forward in a deflated member is deferred: the next read decodes the
+    # gap through the hashers first. The stored member above plans no such read.
+    "verifier read-through of a deferred seek": (
+        verify,
+        lambda: _member_opened(_layer_zip(zipfile.ZIP_DEFLATED)),
+        [
+            lambda s: (
+                s.read(9_000),
+                s.seek(100),
+                s.read(15_000),
+                s.seek(20_000),
+                s.read(50),
+            )
+        ],
+    ),
+    # A whole read() keeps the chunks it has when a later one raises.
+    "kept chunks of a whole read of a ZIP on a pipe": (
+        kept,
+        lambda: _member_of_pass(_layer_zip(), pipe=True),
+        [lambda s: s.read()],
+    ),
+    # The read buffer above a source that seeks: the layers under it lose the bytes
+    # of an interrupted fill unless the buffer puts the source back.
+    "walk handoff under the read buffer of a compressed TAR": (
+        walk_handoff,
+        lambda: _member_opened_forward(_layer_tar("w:gz")),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+    "slice under the read buffer of a compressed TAR": (
+        slice_stream,
+        lambda: _member_opened_forward(_layer_tar("w:gz")),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
 }
 
 
@@ -933,6 +978,80 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                     wrong.append(f"line {line}: wrong bytes after a seek to 0")
         assert line > 5, "the call never ran the module"
     assert not wrong, wrong
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("compress", [bz2.compress, lzma.compress], ids=["bz2", "xz"])
+def test_an_interrupt_between_the_two_lists_of_checked_spans_keeps_them_in_step(
+    compress: Callable[[bytes], bytes],
+) -> None:
+    """The checked spans are two lists, starts and ends. An interrupt between the two
+    assignments left one longer than the other, and the next read raised
+    ``IndexError``: not an archivey error. The lists stay in step now."""
+    raw = compress(_LAYER_DATA)
+    for line in range(1, 100_000):
+        with open_stream(io.BytesIO(raw), config=_NO_ACCELERATOR) as stream:
+            interrupted = False
+            with _interrupt_in(checked_spans, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+                rest = stream.read()
+            except ArchiveyUsageError:
+                continue
+            assert rest == _LAYER_DATA[at:], f"line {line}"
+    assert line > 5, "the read never ran the module"
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("module", [archive_stream, diagnostics_collector])
+def test_an_interrupt_as_a_call_enters_its_scope_leaves_close_working(
+    module: ModuleType,
+) -> None:
+    """A call on a member stream puts its scope on the thread's stack and takes it
+    off as it returns. The scope went on before the ``try`` that takes it off: an
+    interrupt between the two left it there for good, and every later ``close()`` of
+    the stream was refused as one made from a callback inside a call. Only the line
+    that takes the scope off can still leave it: an interrupt there has no later
+    line to answer it."""
+    raw = _layer_tar("w")
+    refused: list[str] = []
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(raw), config=_NO_ACCELERATOR) as reader:
+            stream = reader.open("b.bin")
+            interrupted, where = False, ""
+            with _interrupt_in(module, line) as ran:
+                try:
+                    stream.read(10)
+                except _Interrupt as e:
+                    interrupted = True
+                    tb = e.__traceback__
+                    while tb is not None:
+                        if tb.tb_frame.f_code.co_filename == module.__file__:
+                            # With the line after: the ``try:`` above the call that
+                            # takes the scope off is that same last step.
+                            where = "".join(
+                                linecache.getline(module.__file__, tb.tb_lineno + i)
+                                for i in (0, 1)
+                            )
+                        tb = tb.tb_next
+            if ran[0] < line:
+                break
+            if not interrupted or "leave_scope(" in where:
+                continue
+            try:
+                stream.close()
+            except ArchiveyUsageError as e:
+                refused.append(f"{where.splitlines()[0].strip()!r}: {e}")
+    assert line > 5, "the read never ran the module"
+    assert not refused, refused
 
 
 @_in_its_own_thread

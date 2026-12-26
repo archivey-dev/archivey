@@ -2321,8 +2321,11 @@ class ArchiveStreamImpl(ArchiveStream):
         if scope is None:
             return fn(*args)
         stack = scope._collector.scope_stack()
-        stack.append(scope)
+        # The push is inside the ``try``: an interrupt (Ctrl-C) between the two would
+        # leave the scope on the thread's stack for good, and ``close()`` would then
+        # take every later call for one made from a callback.
         try:
+            stack.append(scope)
             return fn(*args)
         finally:
             leave_scope(stack, scope)
@@ -2334,8 +2337,8 @@ class ArchiveStreamImpl(ArchiveStream):
             self._close()
             return
         stack = scope._collector.scope_stack()
-        stack.append(scope)
         try:
+            stack.append(scope)
             self._close()
         finally:
             leave_scope(stack, scope)

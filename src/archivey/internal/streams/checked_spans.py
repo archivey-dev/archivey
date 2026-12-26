@@ -70,17 +70,40 @@ class CheckedSpans:
                 if len(new) > MAX_SPANS:
                     # A reader that stopped asking: the oldest range loses its raise.
                     del new[0]
-            starts, ends = self._starts, self._ends
-            # The spans that touch or overlap [start, end) merge with it.
-            lo = bisect.bisect_left(ends, start)
-            hi = bisect.bisect_right(starts, end)
-            if lo < hi:
-                start = min(start, starts[lo])
-                end = max(end, ends[hi - 1])
+            self._merge(start, end)
+
+    def _merge(self, start: int, end: int) -> None:
+        """Put ``[start, end)`` in the two sorted lists. Its own function: a ``try``
+        straight under ``with`` has a line that the ``with`` does not cover."""
+        starts, ends = self._starts, self._ends
+        # The spans that touch or overlap [start, end) merge with it.
+        lo = bisect.bisect_left(ends, start)
+        hi = bisect.bisect_right(starts, end)
+        if lo < hi:
+            start = min(start, starts[lo])
+            end = max(end, ends[hi - 1])
+        # An interrupt (Ctrl-C) between the two assignments is undone, so the
+        # lists stay one index. Undoing an add that had finished only forgets a
+        # checked span.
+        old_starts, old_ends = starts[lo:hi], ends[lo:hi]
+        one, count = hi - lo == 1, len(starts)
+        try:
             starts[lo:hi] = [start]
             ends[lo:hi] = [end]
-            if len(starts) > MAX_SPANS:
-                del starts[0], ends[0]
+        except BaseException:
+            if one or len(starts) != count:
+                starts[lo : lo + 1] = old_starts
+            if one or len(ends) != count:
+                ends[lo : lo + 1] = old_ends
+            raise
+        if len(starts) > MAX_SPANS:
+            try:
+                del starts[0]
+                del ends[0]
+            except BaseException:
+                if len(ends) > len(starts):
+                    del ends[0]
+                raise
 
     def covers(self, start: int, end: int) -> bool:
         """Whether every byte of ``[start, end)`` lies in one checked span."""

@@ -79,10 +79,15 @@ def read_keeping(
     else:
         parts = []
         want = n
+    # The chunk a read below returned, until it is in ``parts``: an interrupt (Ctrl-C)
+    # between the two must not drop it, because the layer below counted it as given.
+    part = b""
     try:
         if want >= 0:
             try:
-                parts.append(read(want))
+                part = read(want)
+                parts.append(part)
+                part = b""
             except Exception as exc:
                 if not held:
                     raise
@@ -92,16 +97,22 @@ def read_keeping(
                 del held
                 return parts.pop()
         else:
-            while part := read(step):
+            while True:
+                part = read(step)
+                if not part:
+                    break
                 parts.append(part)
+                part = b""
+        # Inside the guard: an interrupt after the last read keeps what was taken.
+        return parts[0] if len(parts) == 1 else b"".join(parts)
     except BaseException:
+        if part and not (parts and parts[-1] is part):
+            parts.append(part)
         kept.data = b"".join(parts)
         # The frame's own list goes first: the raise's traceback keeps the frame.
         parts.clear()
+        del part
         raise
-    if len(parts) == 1:
-        return parts[0]
-    return b"".join(parts)
 
 
 def read_exact_keeping(kept: KeptBytes, stream: ReadableStream, n: int) -> bytes:
