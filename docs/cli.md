@@ -16,6 +16,7 @@ archivey test photos.zip            # read every member and check its checksum
 archivey extract photos.zip         # extract safely, into ./photos/
 archivey info photos.zip            # the format, and what reading it costs
 archivey cat photos.zip notes.txt   # write one member to stdout
+archivey hash photos.zip            # print the SHA-256 of each file
 ```
 
 `list`, `test`, `extract` and `info` also answer to `l`, `t`, `x` and `i`, and `info` to `detect`.
@@ -131,6 +132,41 @@ to their library.
 `--outer` removes only the compression layer: `archivey extract data.tgz --outer` writes
 `data.tar` and keeps the original, as `gunzip -k` does.
 
+## Checksums of the files
+
+`archivey hash` reads every file in the archive and prints its SHA-256, in the lines `sha256sum`
+prints. `sha256sum -c` can then check a folder the archive was extracted to, and `diff` can compare
+two archives, or an archive with a folder:
+
+```bash
+archivey hash photos.7z > SUMS
+(cd photos && sha256sum -c ../SUMS)
+diff <(archivey hash old.7z | sort) <(archivey hash new.zip | sort)
+diff <(archivey hash photos/ | sort) <(archivey hash photos.7z | sort)
+curl -s URL | archivey hash -          # - reads the archive from stdin
+```
+
+`-a sha1` or `-a md5` prints what `sha1sum` or `md5sum` would. The others are `sha224`, `sha384`,
+`sha512`, `blake2b` and `crc32`. Give `-a` more than once to get several from one read. The lines
+then name the algorithm, as `SHA256 (beach.jpg) = 2a21fe…`, and `--tag` asks for that form with one.
+
+- A file whose data is damaged gets no line. Its error goes to stderr, the other files are still
+  read, and `hash` exits with `1`.
+- Folders, symlinks and special files have no line; `-v` names them. A hard link has the checksum of
+  the file it points to, and one to a symlink counts as a symlink. From a pipe, a hard link needs
+  the patterns to select its file too, because the file can't be read a second time.
+- When an archive holds several copies of a path, only the one that extracting leaves gets a line.
+  In a TAR, or an archive read from a pipe, that's known only at the end, so the lines come all at
+  once there.
+- A backslash or a line break in a name is written as `\\` or `\n` with a `\` at the start of the
+  line, as `sha256sum` does. A file called `-` is written as `./-`, because `sha256sum -c` takes
+  `-` for its standard input. On a terminal other control characters are escaped too, but in a file
+  or a pipe they're exact.
+
+`extract` can rename or refuse a file for safety, and `sha256sum -c` then reports that file as
+missing. To see the checksums the archive itself stores, without reading the data, use
+`archivey list --digests`.
+
 ## Writing members to stdout
 
 `archivey cat` writes the selected members to stdout, one after another in archive order, as
@@ -153,8 +189,8 @@ code before you trust the output.
 
 ## Choosing members
 
-`list`, `test`, `extract` and `cat` take patterns after the archive name, and work on the members
-that match:
+`list`, `test`, `extract`, `hash` and `cat` take patterns after the archive name, and work on the
+members that match:
 
 - `*` matches within one folder: `'*.md'` matches `README.md` at the top level, not
   `docs/guide.md`.
@@ -179,9 +215,9 @@ selects a different file if one really has `�` there. And no command can be gi
 a NUL character (`\u0000` in the JSON).
 
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
-matches or `--exclude` leaves nothing, `test`, `extract` and `cat` exit with `1`; `list` exits with
-`0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)` from
-`archivey.paths`.
+matches or `--exclude` leaves nothing, `test`, `extract`, `hash` and `cat` exit with `1`; `list`
+exits with `0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)`
+from `archivey.paths`.
 
 ## JSON for scripts
 
@@ -224,6 +260,17 @@ the format.
   stored. Keys in `extra` that become the same this way get a number, such as `user.a� (2)`.
 - **`diagnostics`** lists the warnings about the member, each with a `code` and a `message`.
 - **`found_by_salvage`** says how [`--salvage`](#reading-a-damaged-archive) found the member.
+
+`archivey hash --json` prints the same object for each file, with two more keys: `computed` holds
+the checksums it calculated, while `hashes` has the ones the archive stores, and `error` is `null`
+or says why the file couldn't be read. A damaged file has an object here, with `computed` set to
+`null`:
+
+```bash
+archivey hash a.zip --json | jq -r 'select(.error) | .name'          # the damaged files
+archivey hash a.zip --json | jq -s 'group_by(.computed.sha256)[]
+  | select(.[0].computed and length > 1) | map(.name)'               # files with the same contents
+```
 
 Only JSON goes to stdout. Warnings and errors go to stderr as without `--json`, and the exit code is
 the same: a listing that ends on damage prints the members it found and exits with `1`. In a pipe

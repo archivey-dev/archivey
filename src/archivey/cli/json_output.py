@@ -1,4 +1,4 @@
-"""``--json``: the objects ``list`` and ``info`` print, one per line.
+"""``--json``: the objects ``list``, ``hash`` and ``info`` print, one per line.
 
 The keys are the field names of the library's own types
 (:class:`~archivey.ArchiveMember`, :class:`~archivey.types.ArchiveInfo`,
@@ -20,10 +20,15 @@ from datetime import datetime
 from enum import Enum
 from typing import TextIO
 
-from archivey.cli.format import SalvageFind, format_format_label
+from archivey.cli.format import (
+    SalvageFind,
+    format_error_detail,
+    format_format_label,
+)
 from archivey.cli.sources import redact, shown_archive
 from archivey.detection import FormatInfo
 from archivey.diagnostics import Diagnostic
+from archivey.exceptions import ArchiveyError
 from archivey.types import ArchiveFormat, ArchiveInfo, ArchiveMember
 
 _SURROGATE = re.compile("[\ud800-\udfff]")
@@ -104,6 +109,17 @@ def _diagnostics(diagnostics: Sequence[Diagnostic]) -> list[object]:
         {"code": d.code.value, "message": json_value(redact(d.message))}
         for d in diagnostics
     ]
+
+
+def error_record(error: BaseException) -> dict[str, object]:
+    """The ``error`` of a member that failed: the exception's class name and its
+    message, without the archive and member names that the object has already."""
+    message = (
+        redact(error.message)
+        if isinstance(error, ArchiveyError)
+        else format_error_detail(error)
+    )
+    return {"type": type(error).__name__, "message": json_value(message)}
 
 
 def member_record(
