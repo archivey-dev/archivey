@@ -142,13 +142,17 @@ def test_sha256sum_checks_the_extracted_files(
     escaped: list[tuple[str, bytes | str | None]] = (
         [("back\\slash", b"1"), ("new\nline", b"2")] if b"GNU" in version else []
     )
+    # APFS takes no name that is not valid UTF-8 (EILSEQ).
+    not_utf8: list[tuple[str, bytes | str | None]] = (
+        [] if sys.platform == "darwin" else [("bad\udcff", b"4")]
+    )
     path = _tar(
         tmp_path / "t.tar",
         [
             ("a.txt", b"old"),
             *escaped,
             ("esc\x1b[31m", b"3"),
-            ("bad\udcff", b"4"),
+            *not_utf8,
             ("dir/é (x) = y", b"5"),
             ("a.txt", b"new"),
             ("hard", "=a.txt"),
@@ -166,7 +170,7 @@ def test_sha256sum_checks_the_extracted_files(
             target.write_bytes(data.read())
     run = _Run(path, *options)
     assert run.code == EXIT_OK, run.err
-    assert run.out.count(b"\n") == 6 + len(escaped)
+    assert run.out.count(b"\n") == 5 + len(escaped) + len(not_utf8)
     check = subprocess.run(
         ["sha256sum", "--strict", "-c"],
         cwd=dest,
