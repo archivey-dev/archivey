@@ -242,7 +242,7 @@ def test_a_file_that_grew_makes_the_exit_code_1(
 
     monkeypatch.setattr(disk.DiskReader, "_open_listed_file", then_grow)
     assert main(["create", "x.zip", "a/skip.log"]) == EXIT_FAIL
-    assert "grew while it was read" in capsys.readouterr().err
+    assert "grew after it was listed" in capsys.readouterr().err
     with zipfile.ZipFile("x.zip") as z:
         assert z.read("a/skip.log") == b"a/skip.log"
 

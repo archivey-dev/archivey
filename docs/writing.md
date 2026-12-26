@@ -137,7 +137,7 @@ for diagnostic in archive.diagnostics.retained:
 | Code | What it says |
 |---|---|
 | `MEMBER_NOT_WRITTEN` | A member isn't in the archive: it couldn't be read, or the format can't hold it |
-| `MEMBER_SOURCE_GREW` | A file grew while it was read, and only its first part is in the archive |
+| `MEMBER_SOURCE_GREW` | A file grew after it was listed, and only its first part is in the archive |
 | `MEMBER_METADATA_DROPPED` | A member's data is there, but some of its details aren't |
 | `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part |
 | `MEMBER_NAME_DUPLICATE` | A converted member has a name that is already in the archive |

@@ -212,7 +212,7 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
   such as a damaged member over 1 MB, nothing is written either way. `--exclude` that file to
   convert the rest.
-- A file that grows while it's read, as a log does, is stored with the size it had when it was
+- A file that grows after it was listed, as a log does, is stored with the size it had when it was
   listed, with a warning, and the exit code is `1`, as with GNU `tar`.
 - `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
   `--max-size none` removes it. Archivey's other limits still apply.
