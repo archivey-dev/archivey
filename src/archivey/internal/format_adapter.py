@@ -3828,6 +3828,18 @@ class SequentialReaderAdapter(_PluginAdapter):
                 f"{name}.walk() yielded {quoted(member.name)} with checked=True and no "
                 "data: stored bytes are checked against the span's digests"
             )
+        taken = layer.forward._taken
+        if data is None and length and taken is not None:
+            left = taken.end - layer.forward.offset
+            if left > 0:
+                # The stored bytes would start inside the taken range, and the read of
+                # them would end the take and move past it first.
+                raise self._plugin_error(
+                    f"{name}.walk() yielded {quoted(member.name)} with data_length "
+                    f"{length} while the stream of its last take() still holds {left} "
+                    "bytes: read or skip them first, so that the data starts where the "
+                    "walk stands"
+                )
         # A directory's data is its declared size too: it stays a DIRECTORY, a read
         # delivers the bytes and the listing reports them (_report_listed). Decoded
         # data has no stored length to check the size against: its size is the one

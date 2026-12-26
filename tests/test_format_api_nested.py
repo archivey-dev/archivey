@@ -902,6 +902,47 @@ def test_a_zero_byte_read_or_skip_leaves_an_open_take_alone() -> None:
     assert forward.read(1) == b"4"
 
 
+@pytest.mark.parametrize("read_of_take", [0, 3, 10])
+@pytest.mark.parametrize("one_pass", [False, True], ids=["random", "pass"])
+def test_a_span_with_stored_data_inside_an_open_take_is_the_plugins_fault(
+    read_of_take: int, one_pass: bool
+) -> None:
+    """A walk that yields stored bytes while its last ``take()`` still has bytes left
+    has not said where the member's data is. Both ways to read refuse it alike."""
+    magic = b"TAKE\0\1"
+
+    class Reader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            taken = stream.take(10)
+            taken.read(read_of_take)
+            for name in "ab":
+                member = ArchiveMember(type=MemberType.FILE, name=name, size=5)
+                yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("openTake")
+        magic = (Magic(0, b"TAKE\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader()
+
+    def read() -> list[tuple[str, bytes]]:
+        with open_archive(io.BytesIO(magic + b"0123456789helloWORLD")) as archive:
+            if one_pass:
+                return [(m.name, s.read()) for m, s in archive.stream_members() if s]
+            return [(m.name, archive.read(m)) for m in archive.members()]
+
+    with registration_scope():
+        register_format(Handler)
+        if read_of_take == 10:
+            # The take was read to its end: the walk stands where the data starts.
+            assert read() == [("a", b"hello"), ("b", b"WORLD")]
+        else:
+            with pytest.raises(PluginError, match=r"take\(\) still holds"):
+                read()
+
+
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_damaged_member_of_a_nested_zip_does_not_end_the_pass(
     boxes: None, pipe: bool
