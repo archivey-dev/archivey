@@ -608,6 +608,19 @@ def test_a_root_component_after_a_name_restarts_the_symlink_target(
     assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE not in codes
 
 
+def test_a_root_the_writer_names_is_stepped_over_in_a_symlink_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A type-1 component with an identifier names a root that writer and reader
+    agreed on (ECMA-167 4/14.16.1.1). Linux skips it, and so the target keeps what
+    came before."""
+    ident = b"vendor-root"
+    components = _named("a") + _COMPONENT.pack(1, len(ident), 0) + ident + _named("b")
+    members, codes = _with_symlink(monkeypatch, components)
+    assert members["l"].link_target == "a/b"
+    assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE not in codes
+
+
 @pytest.mark.parametrize(
     "components",
     [

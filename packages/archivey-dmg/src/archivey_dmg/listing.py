@@ -551,12 +551,35 @@ class ApfsWalk:
         self._top = top
         self.failure: ArchiveyError | None = None
 
+    def _top_as_stored(self) -> tuple[bytes, str | None]:
+        """The volume's folder as bytes, and the fallback codec that decoded its name
+        (``None`` for UTF-8, and for a folder not named from the label).
+
+        A volume name is UTF-8 too, and one that is not was decoded as a member name
+        is. So the folder's text may hold surrogate escapes: its bytes are the stored
+        name where the folder is that name unchanged, and never a strict encoding of
+        the text."""
+        if not self._top:
+            return b"", None
+        raw = self._volume.raw_name
+        text, codec = self._context.decode_name_and_encoding(raw)
+        if self._top == text:
+            return raw, codec
+        named_from_label = codec is not None and self._top.startswith(
+            text.replace("/", ":")
+        )
+        return (
+            self._top.encode("utf-8", "surrogateescape"),
+            codec if named_from_label else None,
+        )
+
     def members(self) -> Iterator[MemberRecord[Locator]]:
         tree = self._tree
         name = self._volume.name
         lost = 0
         problems: list[str] = []
         root = tree.inodes.get(apfs.ROOT_DIRECTORY)
+        raw_top, top_codec = self._top_as_stored()
         if self._top:
             member = (
                 self._base(self._top, root)
@@ -564,6 +587,7 @@ class ApfsWalk:
                 else ArchiveMember(type=MemberType.FILE, name=self._top)
             )
             member.type = MemberType.DIRECTORY
+            member.raw_name, member.name_encoding = raw_top, top_codec
             yield MemberRecord(member, None)
         if root is None and not tree.damage:
             problems.append("its root directory has no inode")
@@ -572,9 +596,8 @@ class ApfsWalk:
         directories = {apfs.ROOT_DIRECTORY}
         # A directory to walk: its inode, its path with the "/" after it (as text and
         # as stored), and the fallback codec that decoded a name on that path.
-        top = f"{self._top}/".encode() if self._top else b""
         stack: list[tuple[int, str, bytes, str | None]] = [
-            (apfs.ROOT_DIRECTORY, "", top, None)
+            (apfs.ROOT_DIRECTORY, "", raw_top + b"/" if self._top else b"", top_codec)
         ]
         while stack:
             parent, prefix, raw_prefix, above = stack.pop()

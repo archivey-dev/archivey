@@ -127,7 +127,6 @@ _TYPES = {
     "block special": MemberType.OTHER,
     "socket": MemberType.OTHER,
 }
-# The shared ``extra["special_file_type"]`` name of each.
 _DIGITS = {8: re.compile("[0-7]+"), 10: re.compile("[0-9]+")}
 # What may stand around a number: the white space XML formatting adds.
 _XML_SPACE = " \t\r\n"
@@ -144,6 +143,7 @@ def _number(text: str, base: int = 10) -> int:
     return int(text, base)
 
 
+# The shared ``extra["special_file_type"]`` name of each.
 _SPECIAL = {
     "fifo": "fifo",
     "character special": "char_device",

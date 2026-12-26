@@ -300,6 +300,28 @@ def test_several_volumes_list_under_their_names() -> None:
     }
 
 
+def test_a_volume_name_that_is_not_utf8_says_how_it_was_decoded() -> None:
+    # The volume's folder is a directory on every path under it, so its fallback
+    # decoding is reported for them too, and its bytes are the ones stored.
+    container = a.write_apfs(
+        [d.Node("readme.txt", data=b"x\n")],
+        name="Dat\udcff",
+        more_volumes=[("Two", [d.Node("r.txt", data=b"y\n")])],
+    )
+    with _open(a.apfs_dmg(container.container)) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert reader.read(members["Dat\udcff/readme.txt"]) == b"x\n"
+    top, inside = members["Dat\udcff/"], members["Dat\udcff/readme.txt"]
+    assert (top.name_encoding, top.raw_name) == ("surrogateescape", b"Dat\xff")
+    assert (inside.name_encoding, inside.raw_name) == (
+        "surrogateescape",
+        b"Dat\xff/readme.txt",
+    )
+    other = members["Two/r.txt"]
+    assert (other.name_encoding, other.raw_name) == (None, b"Two/r.txt")
+    assert (members["Two/"].name_encoding, members["Two/"].raw_name) == (None, b"Two")
+
+
 def test_apfs_beside_hfs_lists_both_under_their_names() -> None:
     hfs = d.write_hfsplus([d.Node("old.txt", data=b"hfs")], name="Old")
     container = a.write_apfs([d.Node("new.txt", data=b"apfs")], name="New")

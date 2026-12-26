@@ -1015,8 +1015,9 @@ class UdfVolume:
         """A symlink's target from its path components (ECMA-167 4/14.16), or ``None``
         and what is wrong with the components when they do not parse.
 
-        A root component after other components restarts the target at ``/``, as in
-        Linux (``udf_pc_to_char``). A component of an unknown type or one cut short
+        A root component after other components restarts the target at ``/``, and a
+        type-1 component that carries an identifier is stepped over, both as in Linux
+        (``udf_pc_to_char``). A component of an unknown type or one cut short
         costs the link its target and nothing else: Linux skips the first and reads
         past the second, which gives a target the writer did not record."""
         data = self.read_data(entry, _MAX_SYMLINK_BYTES, "symbolic link")
@@ -1029,8 +1030,11 @@ class UdfVolume:
             if len(ident) < length:
                 return None, "a path component is cut short"
             offset += 4 + length
+            if kind == 1 and length:
+                # A root that the writer and its reader agreed on. Nothing here says
+                # where it is, so it is stepped over, as Linux does.
+                continue
             if kind in (1, 2):
-                # The root, or a root the implementation names.
                 parts.clear()
                 absolute = True
             elif kind == 3:
