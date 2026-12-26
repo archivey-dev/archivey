@@ -807,7 +807,18 @@ _LAYERS: dict[
     "kept ranges of a compressed TAR": (
         kept_ranges,
         lambda: _member_opened(_layer_tar("w:gz")),
-        [lambda s: s.read(), lambda s: s.read(9_000)],
+        [
+            lambda s: s.read(),
+            lambda s: s.read(9_000),
+            # A seek back starts keeping: the reads then fill and use the store.
+            lambda s: (
+                s.read(9_000),
+                s.seek(1_000),
+                s.read(15_000),
+                s.seek(500),
+                s.read(3_000),
+            ),
+        ],
     ),
     "verifier seek": (
         verify,
@@ -822,7 +833,8 @@ _LAYERS: dict[
 def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> None:
     """Each layer between the decoder and the caller counts the bytes it passed on. An
     interrupt between its read of the layer below and that count must not leave it
-    behind: the reads that follow return the bytes from ``tell()`` on, or raise."""
+    behind: the reads that follow return the bytes from ``tell()`` on, or raise. So
+    does a read after a seek back to the start."""
     module, opened, calls = _LAYERS[layer]
     wrong: list[str] = []
     for call in calls:
@@ -841,6 +853,10 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                 try:
                     at = stream.tell()
                     rest = stream.read()
+                    # A stream that seeks serves the same bytes again, also from
+                    # what a layer kept while the interrupted call ran.
+                    again = stream.seek(0) if stream.seekable() else None
+                    whole = _LAYER_DATA if again is None else stream.read()
                 except Exception:  # noqa: BLE001, S112 - raising again keeps the rule
                     continue
                 if rest != _LAYER_DATA[at:]:
@@ -848,5 +864,7 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                         f"line {line}: tell()={at}, then {len(rest)} bytes that are "
                         f"not the {len(_LAYER_DATA) - at} from there"
                     )
+                elif whole != _LAYER_DATA:
+                    wrong.append(f"line {line}: wrong bytes after a seek to 0")
         assert line > 5, "the call never ran the module"
     assert not wrong, wrong
