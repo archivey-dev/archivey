@@ -179,7 +179,7 @@ class MemberWriter:
                 )
             if (
                 member.type is MemberType.HARDLINK
-                and self._types.get(_key(member.link_target or ""))
+                and self._types.get(_key(member.link_target or "", what="link target"))
                 is not MemberType.FILE
             ):
                 raise _UsageValueError(
@@ -271,8 +271,8 @@ class MemberWriter:
             self.abort()
 
 
-def _key(name: str) -> bytes:
-    return encode_name(name.rstrip("/"), what="name")
+def _key(name: str, *, what: str = "name") -> bytes:
+    return encode_name(name.rstrip("/"), what=what)
 
 
 def _nul_refusal(member: ArchiveMember) -> str | None:

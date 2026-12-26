@@ -642,6 +642,10 @@ def test_errors_before_the_first_byte_leave_the_writer_usable() -> None:
             archive.add_stream("a", io.BytesIO(b""))
         with pytest.raises(UnsupportedFeatureError, match="UTF-16"):
             archive.add_bytes("\ud800", b"")
+        with pytest.raises(UnsupportedFeatureError, match="link target"):
+            archive.add_member(
+                ArchiveMember(type=MemberType.HARDLINK, name="h", link_target="\ud800")
+            )
         with pytest.raises(ArchiveyUsageError, match="hard link"):
             archive.add_member(
                 ArchiveMember(type=MemberType.HARDLINK, name="h", link_target="later")
