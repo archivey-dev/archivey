@@ -20,6 +20,7 @@ line. How to write the entry: see
   archives compressed with LZMA2, about three times faster on four cores. The order, the
   bytes and the errors are the same. `decode_threads="auto"` uses one thread for each CPU.
   Off by default.
+- The `archivey` command decompresses large ZIP members and 7z archives on all CPU cores.
 
 ## [0.7.0] - 2026-12-26
 
