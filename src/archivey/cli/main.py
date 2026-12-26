@@ -533,6 +533,7 @@ def _run_create(args: argparse.Namespace, common: _Common) -> int:
         exclude=list(args.exclude),
         options=_output_options(args),
         sink=_binary_out(common),
+        owners=not args.no_owners,
         config=common["config"],
     )
 
@@ -860,6 +861,11 @@ def _add_create_verb(
         default=[],
         metavar="PATTERN",
         help="leave out what matches, by its name in the archive (repeatable)",
+    )
+    p_create.add_argument(
+        "--no-owners",
+        action="store_true",
+        help="do not store who owns each file, which a TAR otherwise names",
     )
     _add_output_args(p_create)
 

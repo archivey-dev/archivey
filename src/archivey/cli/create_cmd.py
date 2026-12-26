@@ -174,6 +174,7 @@ def run_create(
     exclude: list[str],
     options: OutputOptions,
     sink: BinaryIO | None,
+    owners: bool = True,
     config: ArchiveyConfig | None = None,
 ) -> int:
     """Pack ``paths`` into a new archive, each under the path that was typed."""
@@ -194,6 +195,7 @@ def run_create(
                 path,
                 name=archive_name(path),
                 filter=keep,
+                owners=owners,
                 on_problem="stop" if options.stop_on_error else "continue",
             )
 

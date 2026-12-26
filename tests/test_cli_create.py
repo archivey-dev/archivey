@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+import archivey
 from archivey.cli import create_cmd
 from archivey.cli.create_cmd import archive_name, parse_max_size
 from archivey.cli.errors import CliError
@@ -55,6 +56,13 @@ def test_create_keeps_paths_as_typed(cwd: Path) -> None:
     assert main(argv) == EXIT_OK
     with zipfile.ZipFile("x.zip") as z:
         assert z.namelist() == ["a/README.md", "b/", "b/README.md", "a/skip.log"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX owners")
+def test_create_without_owners(cwd: Path) -> None:
+    assert main(["create", "o.tar", ".", "--no-owners"]) == EXIT_OK
+    with archivey.open_archive("o.tar") as reader:
+        assert not any(m.uid or m.uname for m in reader)
 
 
 def test_create_options(cwd: Path) -> None:

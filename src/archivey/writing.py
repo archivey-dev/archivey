@@ -512,6 +512,7 @@ class ArchiveWriter:
         *,
         name: str | None = None,
         filter: MemberFilter | None = None,
+        owners: bool = True,
         on_problem: Literal["stop", "continue"] = "stop",
     ) -> None:
         """Add a file or a folder of this machine, a folder with everything in it.
@@ -529,6 +530,9 @@ class ArchiveWriter:
         ``filter`` gets each member, named as in the archive, and returns it, a changed
         copy, or ``None`` to leave it out. A folder left out is not entered.
 
+        ``owners=False`` stores no user and group. A TAR has them by default, names
+        included, so one you publish shows your login name.
+
         ``on_problem`` says what a file or folder that cannot be read does. ``"stop"``
         raises its error. ``"continue"`` leaves it out and reports it in
         ``diagnostics``. An error in the middle of a file always ends the archive, and
@@ -540,9 +544,10 @@ class ArchiveWriter:
         if source is None:
             raise _UsageTypeError(f"{call} takes a path, not a stream.")
         go_on = _goes_on(on_problem, call)
+        check_bool(owners, call=f"{call} owners=")
         self._writer.check_open()
         folder, leaf = split_path(source)
-        reader = DiskReader(folder, self._config, self._collector)
+        reader = DiskReader(folder, self._config, self._collector, owners=owners)
         try:
             member = None if leaf is None else reader.single(leaf)
         except OSError as exc:
@@ -552,7 +557,7 @@ class ArchiveWriter:
             self._report_skipped(shown, str(exc))
             return
         if leaf is not None and member is None:
-            reader = DiskReader(source, self._config, self._collector)
+            reader = DiskReader(source, self._config, self._collector, owners=owners)
         if name is None:
             base = default_name(source)
         elif name == "" and member is None:
@@ -589,7 +594,7 @@ class ArchiveWriter:
     ) -> bool:
         named = _named(member, name)
         if identity_of(member) in self._writer.output.destination.identities:
-            self._report_skipped(named, "it is the archive being written", failed=False)
+            self._report_own_output(named)
             return True
 
         def grown(size: int) -> None:
@@ -678,18 +683,22 @@ class ArchiveWriter:
                 ):
                     late.append(member)
                     continue
+                if identity_of(member) in self._writer.output.destination.identities:
+                    self._report_own_output(member)
+                    continue
                 data = None
                 if stream is not None:
                     data = functools.partial(_stream_data, member, stream, call)
                 transfer.put(member.name, member, data)
             for member in late:
                 assert random is not None
-                with random.open(member) as stream:
-                    transfer.put(
-                        member.name,
-                        member,
-                        functools.partial(_stream_data, member, stream, call),
-                    )
+                # Opened only when the filter keeps it, and where a link to nothing is
+                # this member's problem alone.
+                transfer.put(
+                    member.name,
+                    member,
+                    functools.partial(_open_data, random, member, call),
+                )
 
     def _transfer(
         self,
@@ -710,6 +719,9 @@ class ArchiveWriter:
             report_dropped=self._report_dropped,
             limits=limits,
         )
+
+    def _report_own_output(self, member: ArchiveMember) -> None:
+        self._report_skipped(member, "it is the archive being written", failed=False)
 
     def _report_skipped(
         self, member: ArchiveMember, reason: str, *, failed: bool = True
@@ -762,12 +774,32 @@ def _named(member: ArchiveMember, name: str) -> ArchiveMember:
     return member.replace(name=name, raw_name=None)
 
 
+class _StreamPieces:
+    """An archive member's data, as :class:`Transfer` takes it."""
+
+    def __init__(self, stream: ArchiveStream, call: str) -> None:
+        self._stream = stream
+        self._call = call
+
+    def __iter__(self) -> Iterator[bytes]:
+        return stream_chunks(self._stream, call=self._call)
+
+    def close(self) -> None:
+        self._stream.close()
+
+
 def _stream_data(
     member: ArchiveMember, stream: ArchiveStream, call: str
-) -> tuple[int | None, Iterator[bytes]]:
+) -> tuple[int | None, _StreamPieces]:
     # The stream knows its size when the member is another name for the data.
     size = member.size if member.size is not None else stream.size
-    return size, stream_chunks(stream, call=call)
+    return size, _StreamPieces(stream, call)
+
+
+def _open_data(
+    reader: BaseArchiveReader, member: ArchiveMember, call: str
+) -> tuple[int | None, _StreamPieces]:
+    return _stream_data(member, reader.open(member), call)
 
 
 def _goes_on(on_problem: object, call: str) -> bool:

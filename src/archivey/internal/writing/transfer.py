@@ -15,6 +15,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
+from archivey.internal.writing.names import checked_name
 from archivey.terminal import quoted
 from archivey.types import MemberType
 
@@ -26,8 +27,15 @@ if TYPE_CHECKING:
     from archivey.internal.writing.writer import MemberWriter
     from archivey.types import ArchiveMember, MemberFilter
 
+    class Pieces(Protocol):
+        """A member's data. ``close`` is called whether or not any of it was read."""
+
+        def __iter__(self) -> Iterator[bytes]: ...
+
+        def close(self) -> None: ...
+
     #: Opens a member's data: its size, when known, and its pieces.
-    OpenData = Callable[[], tuple[int | None, Iterator[bytes]]]
+    OpenData = Callable[[], tuple[int | None, Pieces]]
 
     class ReportSkipped(Protocol):
         def __call__(
@@ -77,6 +85,8 @@ class Transfer:
             kept = self._filter(member)
             if kept is None:
                 return False
+            if kept.name != member.name:
+                kept = kept.replace(name=self._renamed(kept))
             member = kept
         backend = self._writer.backend
         if member.type is MemberType.OTHER:
@@ -95,6 +105,16 @@ class Transfer:
                 raise
             self._report_skipped(member, str(exc))
         return True
+
+    def _renamed(self, member: ArchiveMember) -> str:
+        """The name a filter chose. For the caller's own files it follows the rules of
+        a name that is typed; for another archive's it can be as unsafe as they are."""
+        is_dir = member.type is MemberType.DIRECTORY
+        if not self._keep_duplicates:
+            return checked_name(member.name, is_dir=is_dir, call=self._call)
+        if is_dir and not member.name.endswith("/"):
+            return member.name + "/"
+        return member.name
 
     def _put(self, key: str, member: ArchiveMember, data: OpenData | None) -> None:
         backend = self._writer.backend
@@ -128,14 +148,17 @@ class Transfer:
             raise UnsupportedFeatureError(
                 f"{quoted(member.name)} has no data to read", member_name=member.name
             )
-        size, chunks = data()
-        if size is None and not backend.unknown_size:
-            raise UnsupportedFeatureError(
-                f"The size of {quoted(member.name)} is not known before it is read, and "
-                f"a TAR stores it first. Write a ZIP, or extract the file.",
-                member_name=member.name,
-            )
-        self._add(member, self._counted(member, size, chunks), size)
+        size, pieces = data()
+        try:
+            if size is None and not backend.unknown_size:
+                raise UnsupportedFeatureError(
+                    f"The size of {quoted(member.name)} is not known before it is read, "
+                    f"and a TAR stores it first. Write a ZIP, or extract the file.",
+                    member_name=member.name,
+                )
+            self._add(member, self._counted(member, size, iter(pieces)), size)
+        finally:
+            pieces.close()
         self._written.setdefault(key, member.name)
 
     def _add(

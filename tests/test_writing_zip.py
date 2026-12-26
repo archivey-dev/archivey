@@ -20,6 +20,7 @@ from archivey import (
     ArchiveyError,
     ArchiveyUsageError,
     MemberType,
+    PackageNotInstalledError,
     UnsupportedFeatureError,
 )
 from archivey.diagnostics import DiagnosticCode
@@ -321,3 +322,28 @@ def test_failed_output_is_refused(extra: bytes, tmp_path: Path) -> None:
     if shutil.which("unzip"):
         run = subprocess.run(["unzip", "-t", path], check=False, capture_output=True)
         assert run.returncode != 0
+
+
+def test_an_owner_no_reader_takes_is_dropped() -> None:
+    member = ArchiveMember(type=MemberType.FILE, name="a", uid=2**32, gid=5)
+    out = io.BytesIO()
+    with create_archive(out, "zip") as archive:
+        archive.add_member(member, b"")
+    context = archive.diagnostics.retained[0].context
+    assert context.fields == ("uid", "gid")  # ty: ignore[unresolved-attribute]
+    with archivey.open_archive(io.BytesIO(out.getvalue())) as reader:
+        assert reader.members()[0].uid is None
+        assert not reader.diagnostics.retained
+
+
+def test_a_missing_compressor_costs_only_its_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = io.BytesIO()
+    with create_archive(out, "zip") as archive:
+        with monkeypatch.context() as patched:
+            patched.setattr(deps.zstd, "load", lambda: None)
+            with pytest.raises(PackageNotInstalledError):
+                archive.add_bytes("a", b"x", compression="zstd")
+        archive.add_bytes("b", b"x")
+    assert zipfile.ZipFile(io.BytesIO(out.getvalue())).namelist() == ["b"]

@@ -25,6 +25,7 @@ from archivey import (
 )
 from archivey.config import ExtractionLimits
 from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import LinkTargetNotFoundError
 from archivey.internal.writing import disk
 from archivey.writing import ArchiveWriter, create_archive
 from tests.conftest import run_7z
@@ -280,26 +281,47 @@ def test_a_file_that_changes_while_it_is_read(
     fmt: str, tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     big = tree / "sub/deep/d"
-    real = disk._pieces
+    real = disk._Pieces
 
     def change(size: int) -> Callable[..., Any]:
-        def pieces(fd: int, left: int | None, on_grown: Any) -> Any:
+        def pieces(file: Any, left: int | None, on_grown: Any) -> Any:
             os.truncate(big, size)
-            return real(fd, left, on_grown)
+            return real(file, left, on_grown)
 
         return pieces
 
-    monkeypatch.setattr(disk, "_pieces", change(5_000_000))
+    monkeypatch.setattr(disk, "_Pieces", change(5_000_000))
     data, _ = _build(fmt, lambda a: a.add_path(big))
     assert len(_read(data)["d"][1]) == 2_500_000  # ty: ignore[invalid-argument-type]
 
     big.write_bytes(b"d" * 2_500_000)
-    monkeypatch.setattr(disk, "_pieces", change(1_500_000))
+    monkeypatch.setattr(disk, "_Pieces", change(1_500_000))
     archive = create_archive(io.BytesIO(), fmt)
     with pytest.raises(OSError, match="ended after 1500000 of the 2500000"):
         archive.add_path(big, on_problem="continue")
     with pytest.raises(ArchiveyUsageError, match="failed while writing"):
         archive.close()
+
+
+@posix
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_owners_can_be_left_out(fmt: str, tree: Path) -> None:
+    os.link(tree / "a.txt", tree / "z.txt")
+    for owners in (True, False):
+        data, archive = _build(fmt, lambda a, o=owners: a.add_path(tree, owners=o))
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            members = reader.members()
+        assert len(members) == 8
+        if fmt == "tar":
+            uid = os.getuid() if owners else 0
+            assert {m.uid for m in members} == {uid}
+            assert any(m.uname for m in members) == owners
+        else:
+            assert {m.uid is not None for m in members} == {owners}
+            # A ZIP that is not given a user name has none to lose.
+            assert owners or not any(
+                "uname" in str(d.context) for d in archive.diagnostics.retained
+            )
 
 
 @pytest.mark.parametrize("fmt", ["tar.gz", "zip"])
@@ -477,3 +499,83 @@ def test_selection_and_duplicates(tmp_path: Path) -> None:
     data, _ = _convert(path, "tar", members=lambda m: m.name != "c")
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         assert tar.getnames() == ["a", "../up", "a"]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_hard_link_to_nothing_is_one_members_problem(
+    fmt: str, tmp_path: Path
+) -> None:
+    source = tmp_path / "s.tar"
+    with tarfile.open(source, "w") as tar:
+        link = tarfile.TarInfo("link")
+        link.type, link.linkname = tarfile.LNKTYPE, "gone"
+        tar.addfile(link)
+        tar.addfile(tarfile.TarInfo("file"))
+    data, archive = _convert(source, fmt, on_problem="continue")
+    assert list(_read(data)) == ["file"]
+    assert set(_skipped(archive)) == {"link"}
+    with pytest.raises(LinkTargetNotFoundError):
+        _convert(source, fmt)
+    # A filter that leaves it out never opens it.
+    data, archive = _convert(
+        source, fmt, filter=lambda m: None if m.name == "link" else m
+    )
+    assert list(_read(data)) == ["file"]
+    assert not archive.diagnostics.retained
+
+
+def test_converting_a_folder_into_itself(tree: Path) -> None:
+    out = tree / "out.tar"
+    with archivey.open_archive(tree) as reader, create_archive(out) as archive:
+        archive.add_members(reader)
+    assert not any("out.tar" in name for name in _read(out.read_bytes()))
+    assert len(_skipped(archive)) == 1
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_names_a_filter_chooses(fmt: str, tree: Path) -> None:
+    def rename(old: str, new: str) -> Callable[[ArchiveMember], ArchiveMember]:
+        return lambda m: m.replace(name=new) if m.name == old else m
+
+    data, _ = _build(fmt, lambda a: a.add_path(tree, filter=rename("proj/", "p")))
+    assert next(iter(_read(data))) == "p/"
+    for bad in ("../a", "/a", "a\0b"):
+        archive = create_archive(io.BytesIO(), fmt)
+        with pytest.raises(ArchiveyUsageError, match="refuses the name"):
+            archive.add_path(tree, filter=rename("proj/a.txt", bad))
+        archive.abort()
+
+    # A name from another archive may be unsafe, but not one that reads as another.
+    with archivey.open_archive(tree) as reader:
+        data, _ = _build(
+            fmt, lambda a: a.add_members(reader, filter=rename("sub/", "../sub"))
+        )
+        assert "../sub/" in _read(data)
+        archive = create_archive(io.BytesIO(), fmt)
+        with pytest.raises(UnsupportedFeatureError, match="NUL"):
+            archive.add_members(reader, filter=rename("a.txt", "a\0b"))
+        archive.abort()
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_a_refused_file_is_closed(tree: Path) -> None:
+    with create_archive(io.BytesIO(), "tar") as archive:
+        archive.add_path(tree)
+        before = len(os.listdir("/proc/self/fd"))
+        refusals = []
+        for _ in range(5):
+            with pytest.raises(ArchiveyUsageError) as caught:
+                archive.add_path(tree / "a.txt", name="proj/a.txt")
+            refusals.append(caught)
+        assert len(os.listdir("/proc/self/fd")) == before
+
+
+@posix
+def test_replacing_a_private_file_is_private_from_the_start(tmp_path: Path) -> None:
+    out = tmp_path / "a.tar"
+    out.touch()
+    out.chmod(0o600)
+    with create_archive(out, overwrite="replace"):
+        modes = {p.stat().st_mode & 0o777 for p in tmp_path.iterdir()}
+    assert modes == {0o600}
+    assert out.stat().st_mode & 0o777 == 0o600

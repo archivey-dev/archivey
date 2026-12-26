@@ -113,14 +113,19 @@ class PathDestination(Destination):
         self._path = os.path.realpath(path)
         folder, base = os.path.split(self._path)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        mode = 0o666
+        if replace:
+            # The file being replaced can be private, so the new one is from the start.
+            with contextlib.suppress(OSError):
+                mode &= os.stat(self._path).st_mode
         while True:
             # The base is cut so that a name near the file system's limit still fits.
             self._tmp = os.path.join(
                 folder, f".{base[:40]}.{secrets.token_hex(6)}.archivey-tmp"
             )
             try:
-                # 0o666 less the umask, the mode ``open()`` gives a new file.
-                fd = os.open(self._tmp, flags, 0o666)
+                # Less the umask, as ``open()`` does for a new file.
+                fd = os.open(self._tmp, flags, mode)
                 break
             except FileExistsError:
                 continue

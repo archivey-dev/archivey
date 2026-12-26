@@ -10,7 +10,7 @@ import dataclasses
 import os
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from archivey.config import ListingLimits
 from archivey.internal.backends.directory_reader import DirectoryReader, _Identity
@@ -22,6 +22,7 @@ from archivey.types import EXTRA_SPECIAL_FILE_TYPE, MemberType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from typing import BinaryIO
 
     from archivey.config import ArchiveyConfig
     from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -32,7 +33,12 @@ class DiskReader(DirectoryReader):
     """The folder reader, able to leave a folder out and to go past one it cannot read."""
 
     def __init__(
-        self, root: str, config: ArchiveyConfig, collector: DiagnosticCollector
+        self,
+        root: str,
+        config: ArchiveyConfig,
+        collector: DiagnosticCollector,
+        *,
+        owners: bool,
     ) -> None:
         super().__init__(
             Path(root),
@@ -42,9 +48,17 @@ class DiskReader(DirectoryReader):
             dataclasses.replace(config, listing_limits=ListingLimits.UNLIMITED),
             collector=collector,
         )
+        self._owners = owners
         #: Folders the walk must not enter, by the name it gave them.
         self.left_out: set[str] = set()
         self.on_unreadable: Callable[[str, OSError], None] | None = None
+
+    @override
+    def _make_member(self, *args: Any, **kwargs: Any) -> ArchiveMember:
+        member = super()._make_member(*args, **kwargs)
+        if self._owners:
+            return member
+        return member.replace(uid=None, gid=None, uname=None, gname=None)
 
     @override
     def _scan_level(self, directory, rel_prefix, expected, pending, first_names):
@@ -91,33 +105,49 @@ class DiskReader(DirectoryReader):
 
     def data(
         self, member: ArchiveMember, on_grown: Callable[[int], None]
-    ) -> tuple[int | None, Iterator[bytes]]:
+    ) -> tuple[int | None, _Pieces]:
         """Open a file, or a hard link's own name, and give its size and its pieces.
 
         A file that grows while it is read, as a log does, is cut at the size it had
         when it was listed, and ``on_grown`` gets that size."""
         identity = member._raw if isinstance(member._raw, _Identity) else None
         fd = self._open_listed_file(member.name, member.size, identity)
+        file = os.fdopen(fd, "rb", buffering=0)
         size = member.size
         if member.type is MemberType.HARDLINK:
             size = os.fstat(fd).st_size
-        return size, _pieces(fd, size, on_grown)
+        return size, _Pieces(file, size, on_grown)
 
 
-def _pieces(
-    fd: int, size: int | None, on_grown: Callable[[int], None]
-) -> Iterator[bytes]:
-    with os.fdopen(fd, "rb", buffering=0) as file:
+class _Pieces:
+    """What a file holds. ``close`` works before the first piece too, which a
+    generator's does not: a member the writer refuses is never read."""
+
+    def __init__(
+        self, file: BinaryIO, size: int | None, on_grown: Callable[[int], None]
+    ) -> None:
+        self._file = file
+        self._pieces = self._read(size, on_grown)
+
+    def _read(
+        self, size: int | None, on_grown: Callable[[int], None]
+    ) -> Iterator[bytes]:
         left = size
         while left is None or left:
-            data = file.read(CHUNK if left is None else min(CHUNK, left))
+            data = self._file.read(CHUNK if left is None else min(CHUNK, left))
             if not data:
                 return
             if left is not None:
                 left -= len(data)
             yield data
-        if size is not None and file.read(1):
+        if size is not None and self._file.read(1):
             on_grown(size)
+
+    def __iter__(self) -> Iterator[bytes]:
+        return self._pieces
+
+    def close(self) -> None:
+        self._file.close()
 
 
 def identity_of(member: ArchiveMember) -> tuple[int, int] | None:

@@ -140,6 +140,8 @@ class ZipWriteBackend(WriteBackend):
             for field in ("uname", "gname", "ctime")
             if getattr(member, field) is not None
         ]
+        if not self._owner_fits(member):
+            fields += [f for f in ("uid", "gid") if getattr(member, f) is not None]
         if self._dos_time(member.modified)[1]:
             fields.append("modified")
         if len((member.comment or "").encode("utf-8", "replace")) > _U16:
@@ -150,6 +152,11 @@ class ZipWriteBackend(WriteBackend):
         ):
             fields.append("extra")
         return tuple(fields)
+
+    @staticmethod
+    def _owner_fits(member: ArchiveMember) -> bool:
+        """Whether both ids are known and of the 32 bits that readers take."""
+        return all(i is not None and 0 <= i <= _U32 for i in (member.uid, member.gid))
 
     def _dos_time(self, moment: datetime | None) -> tuple[tuple[int, int], bool]:
         """The DOS date and time, and whether the moment is lost: out of the DOS range,
@@ -223,15 +230,9 @@ class ZipWriteBackend(WriteBackend):
             entry.flags |= _FLAG_LZMA_END_MARKER
         entry.dos = self._dos_time(member.modified)[0]
         entry.extra = self._time_extras(member)
-        if member.uid is not None and member.gid is not None:
-            ids = b"".join(
-                bytes([len(raw)]) + raw
-                for raw in (
-                    i.to_bytes(max(4, (i.bit_length() + 7) // 8), "little")
-                    for i in (max(member.uid, 0), max(member.gid, 0))
-                )
-            )
-            entry.extra += _extra(0x7875, b"\x01" + ids)
+        if self._owner_fits(member):
+            ids = struct.pack("<BBIBI", 1, 4, member.uid, 4, member.gid)
+            entry.extra += _extra(0x7875, ids)
         entry.attributes = self._attributes(member)
         entry.size = size
         self._encoder = make(resolve_level(method, level, call="ZIP"))

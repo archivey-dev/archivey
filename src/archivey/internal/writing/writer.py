@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 
 from archivey.exceptions import (
     ArchiveyUsageError,
+    PackageNotInstalledError,
     UnsupportedFeatureError,
     _UsageTypeError,
     _UsageValueError,
@@ -166,7 +167,7 @@ class MemberWriter:
                 raise _UsageValueError(
                     f"{call} got the name {quoted(member.name)} a second time."
                 )
-            refusal = self.backend.refusal(member)
+            refusal = _nul_refusal(member) or self.backend.refusal(member)
             if refusal is not None:
                 raise UnsupportedFeatureError(
                     f"Cannot write {quoted(member.name)}: {refusal}.",
@@ -216,7 +217,11 @@ class MemberWriter:
     ) -> None:
         try:
             self.backend.begin(member, size, compression=compression, level=level)
-        except (ArchiveyUsageError, UnsupportedFeatureError) as exc:
+        except (
+            ArchiveyUsageError,
+            PackageNotInstalledError,
+            UnsupportedFeatureError,
+        ) as exc:
             # A backend refuses only before its first byte.
             raise _NothingWritten(exc) from exc
         done = 0
@@ -280,6 +285,16 @@ class _NothingWritten(Exception):
     def __init__(self, error: Exception) -> None:
         super().__init__(error)
         self.error = error
+
+
+def _nul_refusal(member: ArchiveMember) -> str | None:
+    """Readers end a name at its first NUL, so one that holds it would be read as
+    another name. Only a crafted archive has one to pass on."""
+    if "\0" in member.name:
+        return "its name holds a NUL character"
+    if member.is_link and "\0" in (member.link_target or ""):
+        return "its link target holds a NUL character"
+    return None
 
 
 def _check_size(

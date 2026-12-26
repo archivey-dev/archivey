@@ -60,6 +60,9 @@ with create_archive("links.tar") as archive:
     )
 ```
 
+A TAR stores each file's user and group from disk, so one you publish shows your login name.
+`archive.add_path("project", owners=False)` leaves them out.
+
 Names use `/` on every system. An absolute name, a name with a `..` part, or one that is already in
 the archive raises `ArchiveyUsageError`.
 

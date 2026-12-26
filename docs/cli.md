@@ -213,6 +213,7 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
   `--max-size none` removes it. Archivey's other limits still apply.
 - `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
+- A TAR stores who owns each file, your login name included. `create --no-owners` leaves that out.
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.
 - `-` as the output writes to standard output, and needs `--format`.
