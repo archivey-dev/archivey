@@ -173,14 +173,17 @@ with open("log.txt", "rb") as source, create_stream("log.txt.gz") as out:
 ```
 
 A compressed file normally has to be read from its start to reach something in the middle. With
-`block_size`, which `create_archive` takes for a TAR too, the data is compressed in separate blocks,
-and a reader that supports it can start at the one it needs. Any tool still reads the file as usual.
-Smaller blocks make jumps cheaper and the file larger:
+`block_size`, the data is compressed in separate blocks, and a reader that supports it can start at
+the one it needs. Any tool still reads the file as usual. Smaller blocks make jumps cheaper and the
+file larger. bzip2 doesn't take it, because it always compresses in blocks:
 
 ```python
 with create_stream("log.txt.zst", block_size=2**20) as out:
     ...
 ```
+
+`create_archive` takes `block_size` for a compressed TAR. It helps when you read several members of
+a TAR you have already listed. The listing itself still reads the whole file.
 
 ## What it can't write yet
 
