@@ -62,6 +62,7 @@ from archivey.internal.providers import CORE_PROVIDER, check_new_provider
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams import decompressor_stream
+from archivey.internal.streams.callers_source import from_source_read
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecId,
@@ -476,7 +477,7 @@ def _call_index_hook(
     """``handler.seek_index(inner)`` when ``blocks`` is ``None``, else its next block
     or an :class:`_IndexEnd`. ``_INDEX_FAILED`` when the hook raised an ``ArchiveyError`` or an
     error its handler maps, reported as ``SEEK_INDEX_DEGRADED``: the index is dropped.
-    Any other error propagates, as a bug in the hook."""
+    Any other error propagates: one the caller's source raised, or a bug in the hook."""
     try:
         if blocks is None:
             return handler.seek_index(inner)
@@ -488,6 +489,8 @@ def _call_index_hook(
         _name_codec_error(exc, handler)
         raise
     except Exception as exc:
+        if from_source_read(exc):
+            raise  # says nothing about the index
         error = (
             exc if isinstance(exc, ArchiveyError) else handler.translate_exception(exc)
         )
