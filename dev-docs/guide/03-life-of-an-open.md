@@ -107,13 +107,13 @@ Before any backend code runs, `_open_resolved` checks, in this order
 
 1. **The caller's `FormatPolicy`.** A format the caller turned off is refused first, so
    the caller is not told to install a package for a format it does not want.
-2. **Volumes.** A multi-volume set is accepted for the formats that have one (7z, RAR,
+2. **What a replacement cannot read.** When `FormatPolicy(replace=)` names a plugin for
+   this format, a volume set or an archive behind a prefix is refused: only archivey's
+   own reader handles those. A raw CD image is refused too, just after the next check.
+3. **Volumes.** A multi-volume set is accepted for the formats that have one (7z, RAR,
    ZIP, ARJ, CAB). A set that is plain byte slices of one file (`x.tar.gz.part01`), or a
    GNU `tar -M` set, was already joined into one file, so it is read whatever its
    format.
-3. **What a replacement cannot read.** When `FormatPolicy(replace=)` names a plugin for
-   this format, a volume set, an archive behind a prefix or a raw CD image is refused:
-   only archivey's own reader handles those.
 4. **Read-once capability.** If the source cannot seek and the format needs seeking *in
    either mode* (such as 7z, ISO or CAB), it is refused with a message naming
    the only fix: buffer it. The backend's `NON_SEEKABLE_REASON` supplies the "because".
