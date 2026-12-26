@@ -2895,9 +2895,10 @@ class ExtractionCoordinator:
         if callers:
             # A directory the caller already had, the destination root included
             # (a `./` member): it keeps its own mode and times. Applying the
-            # member's would widen a private 0o700 directory to the policy's
-            # 0o755, or to a world-writable 0o777 under STANDARD. GNU tar has
-            # the same rule as --no-overwrite-dir.
+            # member's would widen a private 0o700 directory to the member's
+            # mode: 0o755 under STRICT when the member stores that or none,
+            # 0o777 under STANDARD. GNU tar has the same rule as
+            # --no-overwrite-dir.
             wanted = self._effective_mode(transformed)
             current = stat.S_IMODE(os.stat(long_path(dest_path)).st_mode)
             if wanted is not None and _dir_mode_as_stored(wanted) != current:
