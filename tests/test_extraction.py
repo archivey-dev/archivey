@@ -2308,6 +2308,34 @@ def test_a_folder_at_the_path_of_a_replaced_link_is_counted_again(
         )
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_folder_at_the_path_of_a_replaced_parent_is_counted_again(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """``sub/x`` fails after the run made ``sub`` for it, and a file named ``sub``
+    then replaces the empty folder. A directory member ``sub/`` would put a new folder
+    there, a fourth entry: the limit of three stops it before the file is removed."""
+    from tests.zip_corrupt import zip_with_flipped_cd_crc
+
+    src = zip_with_flipped_cd_crc(
+        tmp_path / "badcrc.zip",
+        {"sub/x": b"broken", "sub": b"a file", "sub/": b""},
+        corrupt_name="sub/x",
+    )
+    dest = tmp_path / "out"
+    with pytest.raises(ResourceLimitError):
+        open_and_extract(
+            src,
+            dest,
+            overwrite="replace",
+            on_problem="continue",
+            limits=ExtractionLimits(max_entries=3),
+            dry_run=dry_run,
+        )
+    if not dry_run:
+        assert (dest / "sub").read_bytes() == b"a file"
+
+
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize("overwrite", ["skip", "error"])
 def test_a_rerun_from_a_pipe_counts_a_case_twin_as_a_file_does(

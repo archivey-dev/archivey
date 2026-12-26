@@ -889,8 +889,9 @@ class _RunState:
     replaced_callers_links: list[Path] = field(default_factory=list)
     # The folders among them that counted toward ``max_entries`` as a parent of some
     # member (``_makedirs``): a directory member that names one is not counted again.
-    # Each is held as spelled and by where it is (``_physical_path``), so one named
-    # through the caller's link, or made through it, is the same folder.
+    # Each is held by where it is (``_physical_path``), so one named through the
+    # caller's link, or made through it, is the same folder. A directory member that
+    # finds something else there drops the record (``_write_directory``).
     parent_entries: set[Path] = field(default_factory=set)
     # The collision keys of the names a staging pass found taken under SKIP or ERROR
     # (``_looks_kept_out``): a later member with one of them is expected to be kept
@@ -2926,21 +2927,20 @@ class ExtractionCoordinator:
         existed = self._occupied(dest_path)
         callers = self._is_callers_directory(dest_path)
         parent_entries = self._state.parent_entries
-        # Only a folder that is there: one a member replaced with the caller's link it
-        # was made through is gone from this path, and a folder made here now is new.
-        if (
-            parent_entries
-            and existed
-            and (
-                dest_path in parent_entries
-                # By where it is, too: the caller's link can give one folder two paths.
-                or self._physical_path(dest_path) in parent_entries
-            )
-        ):
-            # The run made this folder for a member under it, and counted it then.
-            # Every directory member that names it merges into it: an appended tar
-            # names one folder twice.
-            self._current.entry_due = False
+        if parent_entries:
+            # By where it is: the caller's link can give one folder two paths, and a
+            # member that replaces that link gives one path two folders.
+            physical = self._physical_path(dest_path)
+            if physical in parent_entries:
+                if _is_real_directory(dest_path):
+                    # The run made this folder for a member under it, and counted it
+                    # then. Every directory member that names it merges into it: an
+                    # appended tar names one folder twice.
+                    self._current.entry_due = False
+                else:
+                    # A member replaced that folder, with a file or a link. One made
+                    # here now is a new entry, and is this member's from here on.
+                    parent_entries.discard(physical)
         parent = self._parent(dest_path)
         self._check_entry_room(
             dest_path, None if _is_real_directory(parent) else parent
@@ -5490,7 +5490,6 @@ class ExtractionCoordinator:
         if parents:
             parent_entries = self._state.parent_entries
             for component in parents:
-                parent_entries.add(component)
                 parent_entries.add(self._physical_path(component))
         # Nearest the root first, so each resolution extends its parent's
         # (``_extend_resolved_parent``).
