@@ -149,9 +149,9 @@ class ProcessIsolation(Enum):
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
     inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
-    including the trial decodes format detection runs. What archivey decodes in Python
-    stays in the caller's process: LZO and Snappy without a package for them, and 7z's
-    BCJ2, for which archivey-speedups is not used under this setting.
+    including the trial decodes format detection runs. archivey's own decoders written
+    in Python stay in the caller's process: the ones it uses where archivey-speedups is
+    not installed or not allowed, and always 7z's BCJ2.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine
