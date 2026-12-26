@@ -2,72 +2,67 @@
 
 [![CI](https://github.com/archivey-dev/archivey/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/archivey-dev/archivey/actions/workflows/ci.yml?query=branch%3Amain+event%3Aschedule)
 
-Python library for reading, streaming, and safely extracting archives (ZIP, TAR, RAR, 7z, ISO, and more) through a unified interface.
-It can't create or change archives yet.
-
-## Features
-
-- **One interface for every format:** ZIP, TAR (plain or compressed with any of the
-  single-file formats below), 7z, RAR, ISO 9660, SquashFS, CPIO, ar (static libraries,
-  `.deb`), RPM packages, makeself `.run` installers, Microsoft cabinets, XAR, macOS
-  `.pkg` installers and `.xip` files (with the files their payloads hold), macOS disk
-  images (`.dmg`), LHA (`.lzh`), ARJ, plain directories, and single-file streams (gzip,
-  bzip2, bzip3, xz, lzip, LZMA, zstd, lz4, Firefox's mozlz4, LZO, Snappy, zlib, Brotli,
-  Unix compress). List members, read one, or stream them all in one pass, the same way
-  for each.
-- **Automatic format detection** from the file's content, so a misnamed file still opens.
-- **Safe extraction by default:** path traversal, symlink and hardlink escapes, special
-  files and archive bombs are blocked unless you opt out.
-- **Resource limits** on listing size, decoder memory, password key-derivation work and
-  temporary files, so a hostile archive fails with `ResourceLimitError` instead of
-  exhausting the machine. Nothing limits how long an operation takes: for a hard time
-  limit, run archivey in a process you can stop ([where the guarantees
-  stop](https://archivey-dev.github.io/archivey/security/#where-the-guarantees-stop)).
-- **Verified reads:** a member whose stored checksum fails raises `CorruptionError`,
-  and the bad chunk is withheld. Reading past a truncation raises `TruncatedError`.
-  Integrity errors come from reads, never from `close()`.
-- **Built for streaming:** `stream_members()` hands out each member as a stream, in
-  archive order and in one pass, so a solid 7z or RAR is decoded once and a large member
-  is read in chunks rather than held in memory. TAR, ZIP, cpio, ar, deb, RPM, makeself
-  and the single-file formats can also be read straight from a pipe.
-- **Remote archives:** an archive on S3, an HTTP server or another store reached through
-  [fsspec](https://filesystem-spec.readthedocs.io/) opens without a download. Listing a ZIP or 7z
-  archive there, or reading a member of a ZIP, fetches little more than the bytes it needs. The
-  `archivey://` protocol shows an archive's members as files to any fsspec user, such as pandas.
-- **Encrypted archives:** ZipCrypto and WinZip AES in ZIP, AES in 7z, and RAR encryption.
-- **Native 7z and RAR metadata readers.** 7z data decodes in-process; RAR data needs
-  RARLAB `unrar` or `rar`, or `unar`.
-- **Zero-dependency core** for ZIP, TAR, 7z with the common codecs, RAR listing,
-  directories and the standard-library codecs,
-  plus an `archivey` command for listing, testing and extracting from the shell.
-- Tested on Python 3.11 to 3.15 on Linux, and on 3.11 and 3.15 on macOS and Windows.
-
-The API is not frozen until 1.0, but no large changes are expected. Until then, a removed or
-renamed name warns for one minor release before it goes ([versioning and
-stability](https://archivey-dev.github.io/archivey/versioning/)).
-
-## Install and use
-
-```bash
-pip install archivey                 # zero-dependency core
-pip install "archivey[recommended]"  # every format and codec that installs everywhere
-```
+Opening an archive in Python should be boring. archivey is a Python library that lists,
+reads and safely extracts archives through one interface, whatever the format: ZIP, TAR,
+7z, RAR, ISO and [many more](https://archivey-dev.github.io/archivey/formats/). It can't
+create or change archives yet.
 
 ```python
 import archivey
-
-# Extract safely: traversal, link escapes and bombs are blocked by default.
-# A refused member isn't written; once the rest are, FilterRejectionError is
-# raised with the full report. on_problem="stop" makes the first refusal raise at once.
-with archivey.open_archive("untrusted.zip") as reader:
-    reader.extract_all("out/", on_problem="stop")
 
 # List and read members, whatever the format.
 with archivey.open_archive("photos.tar.gz") as reader:
     for member, stream in reader.stream_members():
         if member.is_file:
             print(member.name, len(stream.read()))
+
+# Extract safely: traversal, link escapes and bombs are blocked by default.
+# A refused member isn't written; once the rest are, FilterRejectionError is
+# raised with the full report. on_problem="stop" makes the first refusal raise at once.
+with archivey.open_archive("untrusted.zip") as reader:
+    reader.extract_all("out/", on_problem="stop")
 ```
+
+## Install
+
+```bash
+pip install archivey                 # ZIP, TAR and common 7z, with no other packages
+pip install "archivey[recommended]"  # every format and codec that installs everywhere
+```
+
+Compressed RAR data also needs RARLAB's `unrar` or `rar`, or `unar`. archivey is tested
+on Python 3.11 to 3.15 on Linux, and on 3.11 and 3.15 on macOS and Windows.
+
+## What it does
+
+- **Reads many formats the same way.** Besides the ones above: disk images (DMG,
+  SquashFS), packages (RPM, `.deb`, macOS `.pkg`), CAB, CPIO, LHA, ARJ and single
+  compressed files such as `.gz`, `.xz` and `.zst`. The format is detected from the
+  contents, so a misnamed file still opens.
+- **Extracts safely by default.** Path traversal, links that lead outside the folder,
+  special files and archive bombs are refused by default. Limits on size and memory make
+  a hostile archive fail with an error. Nothing limits how long an operation takes
+  ([where the guarantees
+  stop](https://archivey-dev.github.io/archivey/security/#where-the-guarantees-stop)).
+- **Reports damage.** Reading a member that is cut short or fails its checksum raises an
+  error. Salvage mode searches past the damage for more members.
+- **Streams.** `stream_members()` goes through an archive in one pass, so a solid 7z or
+  RAR is decompressed once and large members don't have to fit in memory. Many formats
+  can also be read from a pipe.
+- **Reads encrypted archives:** ZIP (ZipCrypto and WinZip AES), 7z and RAR.
+- **Reads remote archives** on S3, HTTP or another
+  [fsspec](https://filesystem-spec.readthedocs.io/) store without a full download.
+  Listing a ZIP or 7z, or reading a member of a ZIP, fetches little more than the bytes
+  it needs.
+- **Has a command line.** `archivey` lists, tests and extracts from the shell, and can
+  print JSON for scripts.
+- **Can be extended.** A package can [add a
+  format](https://archivey-dev.github.io/archivey/adding-a-format/), which then works
+  with the same calls. This interface is experimental.
+
+The API is not frozen until 1.0, but no large changes are expected. Until then, a
+removed or renamed name warns for one minor release before it goes ([versioning and
+stability](https://archivey-dev.github.io/archivey/versioning/)).
 
 ## Documentation
 

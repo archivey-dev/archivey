@@ -1,13 +1,14 @@
 # Archivey
 
-Archivey reads ZIP, TAR, 7z, RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB, XAR, macOS installer
-packages and disk images (`.dmg`), LHA, ARJ and single compressed files from Python, with one simple
-API. Untrusted archives extract safely by default. Archive formats hide some slow and error-prone
-ways of reading, and archivey's defaults steer around them whenever possible. The [cheat
-sheet](cheat-sheet.md) has the main calls on one page, with the zipfile and tarfile equivalents.
-Coding agents can read these docs as Markdown, starting from
-[llms.txt](https://archivey-dev.github.io/archivey/llms.txt), or all in one file from
-[llms-full.txt](https://archivey-dev.github.io/archivey/llms-full.txt).
+Opening an archive in Python should be boring. Archivey lists, reads and extracts archives with one
+simple API, whatever the format: ZIP, TAR, 7z, RAR, ISO, SquashFS, CPIO, ar, RPM, makeself, CAB,
+XAR, macOS installer packages and disk images (`.dmg`), LHA, ARJ and single compressed files. By
+default, extraction refuses anything unsafe in the archive.
+
+The [cheat sheet](cheat-sheet.md) has the main calls on one page, with the zipfile and tarfile
+equivalents. [Why archivey](philosophy.md) says what it's for. Coding agents can read these docs as
+Markdown, starting from [llms.txt](https://archivey-dev.github.io/archivey/llms.txt), or all in one
+file from [llms-full.txt](https://archivey-dev.github.io/archivey/llms-full.txt).
 
 ## Install
 
@@ -122,6 +123,12 @@ the underlying library would stop quietly and hand back short data.
 
 If archivey reads, lists or extracts an archive wrongly, please
 [open a bug report](https://github.com/archivey-dev/archivey/issues/new/choose).
+
+## Building on archivey
+
+Archivey can be the part of a larger tool that reads archives: `archivey list --json` serves scripts
+in any language, and [fsspec](remote.md) users can open an archive's members as files. If archivey
+doesn't know a format, a package can [add it](adding-a-format.md). That interface is experimental.
 
 ## What archivey doesn't do
 
