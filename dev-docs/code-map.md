@@ -129,7 +129,7 @@ Three things about this path are worth knowing before you debug it:
 
 | If you are changing… | Start here |
 |---|---|
-| A format's parsing or metadata | `internal/backends/<fmt>_{reader,parser}.py`; spec `openspec/specs/format-<fmt>/` |
+| A format's parsing or metadata | `internal/backends/<fmt>_{reader,parser}.py`; handbook `dev-docs/formats/<fmt>.md` |
 | ZIP internals | `zip/parser.py` (native end record, central directory walk, local headers) · `zip/local_walk.py` (forward walk over local headers for a source read once; the reader uses it in stage 3b of `native-zip-reader`) · `zip/reader.py` (lists through `zip/parser.py`, reads member data) · `zip/detect.py` (scan-hit validator) · `zip/zipcrypto.py` · `zip/aes.py` · `zip/local_headers.py` (overlap guard bounds, local-header checks against the directory, members listed from their local headers; shared by both readers) · `zip/extras.py` (extra-field walk, times, owner, Unicode fields; imports nothing else from `zip/` at run time) · `zip/methods.py` (method ids, codec tables, general-purpose flag bits) · `zip/passwords.py` (encryption predicates, password-confirm plans and verdicts; both readers); handbook [`formats/zip.md`](formats/zip.md) |
 | 7z internals | `sevenzip/parser.py` (headers) · `sevenzip/pipeline.py` (coder graph) · `sevenzip/reader.py` · `sevenzip/methods.py` · `sevenzip/aes.py` (KDF, AES properties, key cache) · `sevenzip/detect.py` (scan-hit validator); handbook [`formats/7z.md`](formats/7z.md) |
 | RAR internals | `rar/parser.py` (drives the RAR3/RAR5 header walks in `rar/rar3.py` and `rar/rar5.py`; shared records in `rar/headers.py`) · `rar/crypto.py` (key derivation, header decryption) · `rar/diagnostics.py` (the reader's diagnostic emitters) · `rar/reader.py` · `rar/passwords.py` (the candidates and what trying them settled) · `rar/spool.py` (the volume set, the files `unrar` and `unar` read, and the spool budget) · `rar/synthetic_files.py` (the synthetic archives a reader keeps for `unrar`) · `rar/unrar.py` (the external binary, data only) · `rar/unar.py` + `internal/external/unar.py` (the opt-in `unar` data path) · `rar/copy_sources.py` (a solid pass keeps file-copy sources) · `rar/detect.py` (scan-hit validator); handbook [`formats/rar.md`](formats/rar.md) |
@@ -143,16 +143,16 @@ Three things about this path are worth knowing before you debug it:
 | Seeking inside a compressed stream | `streams/decompressor_stream.py`; [`topics/seeking.md`](topics/seeking.md) |
 | Decoding ahead of a pass on threads (`decode_threads`) | `streams/decode_ahead.py`; handbook [`topics/decode-ahead.md`](topics/decode-ahead.md) |
 | Stream wrapping / slicing / locking | `streams/streamtools/`; handbook [`topics/stream-ownership.md`](topics/stream-ownership.md); archived review `review/archive/2026-07-19-stream-layering/` |
-| Extraction safety, path traversal, symlinks | `internal/filters.py` + `internal/extraction.py`; a later member changing where an earlier link resolves: `internal/link_watch.py`; Windows paths past `MAX_PATH`: `internal/long_paths.py`; `dev-docs/threat-model.md` |
+| Extraction safety, path traversal, symlinks | `internal/filters.py` + `internal/extraction.py`; a later member changing where an earlier link resolves: `internal/link_watch.py`; Windows paths past `MAX_PATH`: `internal/long_paths.py`; handbook [`topics/extraction.md`](topics/extraction.md); `dev-docs/threat-model.md` |
 | Verification levels, `verify()`, `verify_all()` | `internal/streams/verification.py` (proofs, level lock) · `streams/archive_stream.py` (level and ceiling) · `reader.py` (`ArchiveStream.verify`) · `base_reader.py` (`verify_all`); handbook [`topics/verification.md`](topics/verification.md) |
-| Decompression-bomb limits | `internal/bomb_tracker.py`; listing-side caps in `internal/listing_limits.py` |
+| Decompression-bomb limits | `internal/bomb_tracker.py`; listing-side caps in `internal/listing_limits.py`; handbook [`topics/limits.md`](topics/limits.md) |
 | Member names, encoding, bidi, cross-platform safety | `internal/naming.py`; ADRs 0013, 0017 |
 | The error hierarchy or a translation | `exceptions.py` + the backend's translator; [`topics/errors.md`](topics/errors.md) |
-| Warnings-as-data | `diagnostics.py` (public types) + `internal/diagnostics_collector.py` (emission) |
+| Warnings-as-data | `diagnostics.py` (public types) + `internal/diagnostics_collector.py` (emission); handbook [`topics/diagnostics.md`](topics/diagnostics.md) |
 | Cost or IO accounting | `cost.py` · `internal/measurement.py` (not public: harness, tests, CLI `--track-io`) · `streams/counting.py` |
-| Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; spec `reader-concurrency` |
+| Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; handbook [`topics/concurrency.md`](topics/concurrency.md) |
 | Format detection or a magic number | `internal/detection.py`, handbook [`topics/detection.md`](topics/detection.md); UDIF `koly` trailer: declared in `internal/format_table.py`, parsed in `archivey_dmg/udif.py`, handbook [`formats/dmg.md`](formats/dmg.md); prefixed/SFX payloads: `internal/sfx.py` + `<fmt>_detect.py` validators, handbook [`topics/prefixed-archives.md`](topics/prefixed-archives.md) |
-| Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py` |
+| Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py`; one written on `archivey.formats`: handbook [`topics/plugin-interface.md`](topics/plugin-interface.md) |
 | The CLI | `cli/main.py` dispatches; one module per subcommand; `extract` also has `smart_dest.py` (where to write), `hoist.py` (lifting a sole root out of the wrapper) and `extract_report.py` (its output) |
 | Terminal-safe output of hostile text | `terminal.py`; threat-model O9 |
 | Hypothesis inputs that break name handling (Unicode digits, lookalikes, bidi, case folds, surrogates, risky components) | `tests/risky_text.py`; used by `tests/test_property_safety.py` |
@@ -182,7 +182,7 @@ often they turn out to be the right place:
 | Why is a review round running, or not running, on this PR? | `dev-docs/review-loop.md` |
 | Did a change to the review skill, prompt or model make reviews better or worse? | [`review-eval/README.md`](review-eval/README.md): rerun the bugs the loop missed |
 | What is true *here* for a format / topic? | `dev-docs/formats/<format>.md` / `dev-docs/topics/<topic>.md` when present; else code-map + threat model + ADRs/investigations — create the handbook page in the PR that needs it ([`formats/README.md`](formats/README.md)) |
-| What does archivey promise? | The Guarantees of the format and topic pages ([`formats/README.md`](formats/README.md) lists them), the user docs in `docs/`, and the tests. A rule that has not moved yet is in `openspec/specs/<capability>/spec.md` |
+| What does archivey promise? | The Guarantees of the format and topic pages ([`formats/README.md`](formats/README.md) lists them), the user docs in `docs/`, and the tests |
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
 | Something went red or broke (a scheduled job, a dependency, a new CPython), or a security report or issue arrived: what is the smallest next step? | `dev-docs/maintenance.md` |
 | How does the TAR reader do on crafted archives, next to GNU tar and tar-codec? | [`tar-minefield-results.md`](tar-minefield-results.md): 81 cases, per policy, with a reason per difference |

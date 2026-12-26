@@ -4609,7 +4609,7 @@ class BaseArchiveReader(ArchiveReader):
                 # The entry's mode named a device, FIFO or socket and it was typed a
                 # link provisionally, so the backend's own emit (gated on FILE while
                 # the member is typed) did not run. It is a data-bearing FILE from
-                # here, and the data-model spec asks for the advisory with the key.
+                # here, and every one of those reports the advisory with the key.
                 self._emit_special_file_has_data(
                     member,
                     member_id if member_id is not None else member._member_id,

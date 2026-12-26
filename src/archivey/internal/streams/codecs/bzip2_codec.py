@@ -663,8 +663,8 @@ def _bzip2_marker_at(view: BinaryIO, bit: int) -> tuple[int, int] | None:
 
 # The most bytes between two streams that :class:`_Bzip2Layout` reads to check they are
 # empty streams. A longer stretch counts as skipped, which only hands the read to the
-# standard library: it then decodes that stretch itself. The spec row on what may lie
-# between streams states this bound.
+# standard library: it then decodes that stretch itself. ``dev-docs/formats/bzip2.md``
+# states this bound.
 _BZIP2_LAYOUT_MAX_BETWEEN = 1 << 20
 
 

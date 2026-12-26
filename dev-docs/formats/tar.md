@@ -21,7 +21,7 @@ keep the status; this page states the behaviour and links the row.
 | Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
 | Encryption | None in the format. A password is accepted in every form and never consulted; a concrete one emits `PASSWORD_ARGUMENT_UNUSED` |
 | Refuses | Random access on a non-seekable source · a start offset, so no prefixed or self-extracting tar · writing. Device, FIFO and socket members list as `OTHER` and are blocked at extraction by the shared filter |
-| Contract | [Guarantees](#guarantees) below. TAR has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 
 **Four things a reader might expect and will not find.** `ArchiveInfo.member_count` is
 always `None`, because nothing short of the walk knows it (§1). Listing a `.tar.gz`
