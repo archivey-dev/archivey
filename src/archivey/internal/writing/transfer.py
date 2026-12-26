@@ -103,18 +103,23 @@ class Transfer:
         self._bytes = 0
         #: The name in the new archive of each file's data.
         self._written: dict[DataKey, str] = {}
+        #: The newest name of it, a hard link's included: used when the other is taken.
+        self._latest: dict[DataKey, str] = {}
         #: What a name in the new archive stands for, and the other way round: a later
         #: member can take the name, and a link to it would then give that one's data.
         self._holds: dict[str, DataKey] = {}
 
     def can_link(self, key: DataKey) -> bool:
         """Whether a hard link to this data can be one here."""
-        name = self._written.get(key)
-        return (
-            name is not None
-            and self._writer.backend.hard_links
-            and self._holds.get(name) == key
-        )
+        return self._link_name(key) is not None
+
+    def _link_name(self, key: DataKey) -> str | None:
+        if self._writer.backend.hard_links:
+            for names in (self._written, self._latest):
+                name = names.get(key)
+                if name is not None and self._holds.get(name) == key:
+                    return name
+        return None
 
     def put(self, key: DataKey, member: ArchiveMember, data: OpenData | None) -> bool:
         """Write ``member``, whose data in the source is ``key``. ``data`` is ``None``
@@ -158,11 +163,13 @@ class Transfer:
         backend = self._writer.backend
         self._count_entry()
         if member.type is MemberType.HARDLINK:
-            first = self._written.get(key)
-            if first is not None and self.can_link(key):
-                self._add(member.replace(link_target=first), iter(()), 0)
+            name = self._link_name(key)
+            if name is not None:
+                self._add(member.replace(link_target=name), iter(()), 0)
+                self._latest[key] = member.name
                 self._holds[member.name] = key
                 return
+            first = self._written.get(key)
             if data is None:
                 gone = "has gone by" if first is not None else "was left out"
                 raise UnsupportedFeatureError(
@@ -199,7 +206,7 @@ class Transfer:
             self._add(member, self._counted(member, size, iter(pieces)), size)
         finally:
             pieces.close()
-        self._written[key] = member.name
+        self._written[key] = self._latest[key] = member.name
         self._holds[member.name] = key
 
     def _add(

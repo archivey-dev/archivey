@@ -622,13 +622,23 @@ def test_a_hard_link_whose_first_name_is_taken_by_another_file(
     path = _linked_tar(
         tmp_path / "in.tar", ("f", b"v1"), ("h1", "f"), ("f", b"v2"), ("h2", "h1")
     )
-    data, archive = _convert(path, "tar", streaming, on_problem="continue")
-    got = {name: content for name, _, _, content in _contents(data)}
+    data, archive = _convert(path, "tar", streaming)
+    # A link to "f" would now give the second one's data.
+    assert _contents(data)[3] == ("h2", MemberType.HARDLINK, "h1", b"v1")
+    assert not _dropped(archive)
+    path = _linked_tar(path, ("f", b"v1"), ("x", "f"), ("f", b"v2"), ("h2", "x"))
+    data, archive = _convert(
+        path,
+        "tar",
+        streaming,
+        filter=lambda m: None if m.name == "x" else m,
+        on_problem="continue",
+    )
+    # No name holds the first one's data any more.
     if streaming:
         assert set(_skipped(archive)) == {"h2"}
     else:
-        # A link to "f" would now give the second one's data.
-        assert got["h2"] == b"v1"
+        assert _contents(data)[2] == ("h2", MemberType.FILE, None, b"v1")
         assert _dropped(archive) == ["h2"]
 
 

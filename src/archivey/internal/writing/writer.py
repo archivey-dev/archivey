@@ -186,7 +186,8 @@ class MemberWriter:
             if (
                 member.type is MemberType.HARDLINK
                 and self._types.get(_key(member.link_target or "", what="link target"))
-                is not MemberType.FILE
+                # An earlier hard link is one more name of a file.
+                not in (MemberType.FILE, MemberType.HARDLINK)
             ):
                 raise _UsageValueError(
                     f"The hard link {quoted(member.name)} must point at a file added "
