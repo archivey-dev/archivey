@@ -398,6 +398,45 @@ def test_source_closed_before_a_member_opens_is_a_usage_error(
                         stream.read()
 
 
+@requires_for("archivey_disk_images", "iso")
+@pytest.mark.parametrize("build", _CLOSED_SOURCE_BUILDERS)
+@pytest.mark.parametrize(
+    ("mode", "access"),
+    [
+        ("default", "members"),
+        ("default", "iter"),
+        ("default", "stream_members"),
+        # A streaming reader has no ``members()``.
+        ("streaming", "iter"),
+        ("streaming", "stream_members"),
+    ],
+)
+def test_source_closed_before_the_first_listing_is_a_usage_error(
+    tmp_path: Path, build: Callable[[Path], bytes], mode: str, access: str
+) -> None:
+    """The caller closes the ``BinaryIO`` they passed in before the reader has listed.
+
+    A format that read its whole listing at the open still lists. One that reads it
+    now (ZIP's directory, TAR's headers) raises the usage error that names no member,
+    from the walk every format shares: ZIP let io's ``ValueError`` out."""
+    source = io.BytesIO(build(tmp_path))
+    reader = open_archive(source, streaming=mode == "streaming")
+    source.close()
+    try:
+        if access == "members":
+            listed = len(reader.members())
+        elif access == "iter":
+            listed = len(list(reader))
+        else:
+            listed = len([member for member, _stream in reader.stream_members()])
+    except ArchiveyUsageError as exc:
+        assert exc.raw_message == "Cannot read this stream: its source has been closed."
+    else:
+        assert listed
+    finally:
+        reader.close()
+
+
 def _list_tar_after_close(tmp_path: Path) -> None:
     source = io.BytesIO(_tar("w")(tmp_path))
     with open_archive(source) as reader:

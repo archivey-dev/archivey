@@ -288,9 +288,18 @@ def _judge_by_plan(
     then reads once more, because the read that finds the end is the one that checks
     the HMAC (a mismatch raises from it). Data past the declared size rejects the
     candidate. ``input_exhausted`` is passed on (a pipe's kept bytes ran out).
+
+    A plan for an empty member reads nothing, so no decoder would run and every
+    candidate past the cheap check would look alike. It reads once here too: an
+    empty member can still hold a codec's empty stream (minizip writes an empty file
+    as one), which a wrong key decrypts to garbage that the codec refuses or decodes
+    to bytes.
     """
     verdict = run_password_confirm_plan(decoded, plan, input_exhausted=input_exhausted)
-    if to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED and decoded.read(1):
+    reads_end = (to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED) or (
+        not plan.read_bytes and verdict is not PasswordConfirmVerdict.REJECTED
+    )
+    if reads_end and decoded.read(1):
         return PasswordConfirmVerdict.REJECTED
     return verdict
 
