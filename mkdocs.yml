@@ -18,7 +18,7 @@ nav:
   - Formats and extras: formats.md
   - Adding a format: adding-a-format.md
   - Migrating from other libraries: migrating.md
-  - Philosophy: philosophy.md
+  - Why archivey: philosophy.md
   - How it works: how-it-works.md
   - How it is built: how-it-is-built.md
   - API reference: api.md
@@ -97,7 +97,7 @@ plugins:
           - api.md: Every public class, function and exception, generated from the docstrings
           - versioning.md: What each kind of release may change, and what is not part of the public API
         Background:
-          - philosophy.md: What archivey is for and the design choices behind its defaults
+          - philosophy.md: What archivey is for, who it is for, the principles behind its defaults, and what it does not do
           - how-it-works.md: How formats are recognized, structures read and member data decoded
           - how-it-is-built.md: How changes are specified, reviewed and tested
           - acknowledgements.md: Projects archivey adapts code from, learned from or depends on

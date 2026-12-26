@@ -1,48 +1,106 @@
-# Philosophy
+# Why archivey
 
-Python can already open archives, but each format has its own library, its own API and its own
-gotchas. Archivey aims to put them all behind one interface that behaves the same way for every
-format, does what you'd expect, and helps you avoid footguns. Simple tasks stay simple, but the data
-and options are there if you need more control.
+Opening an archive in Python should be boring. Today it depends on the format: `zipfile` for one,
+`tarfile` for another, a separate package for 7z or RAR, each with its own API and its own gotchas.
 
-## What archivey is for
+Archivey puts them behind one interface. You open the file, and the same few calls list it, read it
+or extract it, whatever the format. The goal is a default library for archives: one you can use
+without having to learn how each format works.
 
-Archivey reads archives. It opens ZIP, TAR (plain or compressed), 7z, RAR, ISO and [many other
-formats](formats.md), as well as single compressed files such as `.gz` or `.xz`, all through one
-interface. Code that lists or reads a ZIP works unchanged on a 7z. It's built for working with an
-archive's contents from your code: you can list the members, read one into memory, or go through all
-of them in one pass, without extracting anything to disk first. It can also extract to disk, with
-checks that stop a hostile archive from writing outside the folder you chose. It doesn't write
-archives yet.
+## Where it comes from
 
-Each member carries every field its format records: times, permissions, owner, link targets,
-comments, stored checksums, and the format's own extras. When formats record the same thing,
-archivey puts it in the same field. When they record it differently, the difference stays visible.
-A TAR modification time is in UTC, so `modified` carries a time zone. A ZIP that has only the old
-DOS time stores local time with no zone, so its `modified` has none. Permissions are set only when
-the format stores them, and otherwise `mode` is `None`, rather than a guess.
+Archivey started as a way to index and deduplicate decades of messy backups. Some files had the
+wrong extension, some were cut short or damaged, and some came from tools that wrote broken
+archives. The job was to go through every file in every archive and hash it. On large solid 7z and
+RAR archives that took too long, because the libraries used at the time decompressed the same data
+again for each file.
 
-## No surprises
+That job explains several of its choices:
 
-Archivey tries to make the easy way to use it also the right one, so that problems show up while
-you write your code, not later on a file you hadn't tried. Where an operation can quietly cost far
-more than it looks, such as seeking inside a compressed member, the default refuses it until you
-ask for it. Where refusing would get in the way of ordinary use, such as reading a solid archive
-out of order, it's allowed, and [Choosing how to read](reading.md#why-these-arent-on-by-default)
-explains the cost. If the data is damaged or cut short, reading it through raises an error instead
-of handing back short data as if it were complete, and you still get what archivey could read
-before the damage. A strict default can be relaxed later without breaking anyone's code, but a
-permissive one can't be tightened.
+- **Reading comes before extracting.** You can list an archive, read one file or go through all of
+  them without writing anything to disk.
+- **The format comes from the contents.** The file's name is used only when the contents don't
+  settle it.
+- **Damaged archives are read as far as possible.** You get what comes before the damage, and then
+  an error. In [salvage mode](cli.md#reading-a-damaged-archive), archivey also searches for more
+  after it.
+- **One pass decompresses an archive once.** Reading out of order can decompress the same data
+  again, and archivey reports when that happens in a solid 7z or RAR.
 
-## Safe with untrusted archives
+## Who it's for
 
-Archivey is meant to be safe on archives from anyone, such as files uploaded to a server.
-Extraction never writes outside the folder you chose, and listing, decompression and extraction
-have limits on memory and size, so a hostile archive raises an error instead of exhausting the
-machine. If you trust your archives, you can relax the limits and the checks on names and
-permissions, but not the check that keeps extraction inside the folder.
-[Extracting](extracting.md#archives-you-trust) and [Security](security.md) have the details.
+- **Programs that need the files.** `open_archive` and a loop, or `extract_all`, is enough for most
+  of them.
+- **Agents writing code.** A lot of code is now written by agents working from the docs. They need
+  what people need: one way to do each thing, the same behavior in every format, and errors that say
+  what to change. The docs are also available [as
+  Markdown](https://archivey-dev.github.io/archivey/llms.txt).
+- **Services that take archives from strangers.** An uploaded archive shouldn't be able to exhaust
+  the server's memory or write outside the folder it's extracted to.
+- **Tools built on archivey.** A backup tool, a file manager or a data pipeline can use it as the
+  part that reads archives. A package can also [add a format](adding-a-format.md), which then opens
+  with the same calls and goes through the same limits and extraction checks. The interface for that
+  is experimental and may change.
 
-[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md) explains these principles in more
-depth, and the [design rules](https://github.com/archivey-dev/archivey/blob/main/dev-docs/design-rules.md)
-show how they settle specific cases.
+## Principles
+
+### Wrong data is worse than an error
+
+If data is damaged or cut short, reading it to the end raises an error, rather than returning short
+data as if it were complete. Some formats store nothing to check the data against, and there damage
+can go unnoticed.
+
+Metadata follows the same idea. When formats record the same thing, archivey puts it in the same
+field, and when a format doesn't record it, the field is `None` rather than a guess. For example, a
+TAR modification time is in UTC, so `modified` carries a time zone. A ZIP that has only the old DOS
+time stores local time with no zone, so its `modified` has none.
+
+### Safe defaults
+
+By default, extraction writes only inside the folder you chose, and there are limits on how much an
+archive can write and how much memory it can ask for. If you trust your archives, you can relax the
+limits and the checks on names and permissions, but not the check that keeps extraction inside the
+folder.
+
+Archivey reads the structure of archives with its own Python code. A bug there can give a wrong
+result, but it can't corrupt memory, as a bug in a C parser can. Most decompression does run in
+native code. The decoders known to crash run in a separate process, and
+[Security](security.md#where-the-guarantees-stop) lists the risks that remain. A format added by
+another package runs that package's code, which you trust like any other dependency.
+
+### Problems should show up early
+
+It's better to find a problem while writing the code than months later, on a file you hadn't tried.
+Seeking inside a compressed file can cost far more than it looks, so archivey refuses it until you
+ask for it. Reading a solid archive out of order can be slow too, but refusing that would get in the
+way of ordinary use, so it's allowed. [Choosing how to
+read](reading.md#why-these-arent-on-by-default) explains the costs. When in doubt, the default is
+the strict option, because it can be relaxed later without breaking anyone's code.
+
+Things that are odd but not errors are recorded as [diagnostics](errors-and-diagnostics.md), which
+your program can check.
+
+### Few dependencies
+
+`pip install archivey` installs no other packages, and reads ZIP, TAR and 7z with their usual
+compression. [Everything else](install.md) is optional.
+
+## What it doesn't do
+
+- **Write archives.** It may in the future, but reading comes first. Changing an archive in place
+  isn't planned.
+- **Imitate other libraries.** There is a [migration guide](migrating.md) for `zipfile`, `tarfile`
+  and others, but no compatibility layer.
+- **Make backups.** A backup tool could use it to read archives.
+- **Offer an async API.** None is planned before 1.0.
+
+## Where it's going
+
+Reading is close to complete, so expect fewer changes from here, and mostly fixes. The main open
+question is the plugin interface: which parts of it become stable has to be decided before 1.0.
+[Versioning](versioning.md) says what may change until then, and the [ideas
+page](https://github.com/archivey-dev/archivey/blob/main/dev-docs/IDEAS.md) lists what might come
+next.
+
+The [design rules](https://github.com/archivey-dev/archivey/blob/main/dev-docs/design-rules.md) show
+how these principles have been applied to specific questions.

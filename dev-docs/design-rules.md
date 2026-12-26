@@ -26,8 +26,9 @@ over reasoning (DR-6, DR-24), and an existing option over a new one (DR-14). Lea
 ways before you decide.
 
 Where these rules come from: maintainer rulings in pull requests, ADRs, handbook pages
-and the project's decision threads, collected in October 2026. VISION.md stays the
-product tie-breaker; these rules are how its priorities have been applied in practice.
+and the project's decision threads, collected in October 2026. The page
+[Why archivey](../docs/philosophy.md), called VISION here, stays the product
+tie-breaker; these rules are how its priorities have been applied in practice.
 Format-specific rulings stay on their handbook pages (`dev-docs/formats/`); this page
 holds only what has generalised across formats.
 
@@ -1177,7 +1178,8 @@ non-refused member.
 **Rule.** Container and header parsers are pure Python. Native code is for codecs only.
 A codec with known crashes runs in a child process or is designed around. Choose a
 library by how it behaves on damaged input, measured. A tool that is known to decode
-wrongly is refused, not used.
+wrongly is refused, not used. A library whose quirks would become part of archivey's own
+contract, as `py7zr` and `rarfile` would, stays out even when that means more work.
 
 **Rulings.** ADR 0001, 0002, 0009. PPMd (PR 481) and rapidgzip (PR 493) run in child
 processes rather than reading the whole file first, which "defeats much of the

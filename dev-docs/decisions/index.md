@@ -41,5 +41,5 @@ Related long-form material (not ADRs):
 
 - [Codec library analysis](../library-analysis.md)
 - [Threat model](../threat-model.md) (the security design)
-- Maintainer vision: `VISION.md` at the repository root
+- The vision: [Why archivey](../../docs/philosophy.md)
 - Historical comparison / architecture prose: [history](../history/index.md)

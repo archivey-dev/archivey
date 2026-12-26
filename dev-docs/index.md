@@ -35,7 +35,7 @@ Their Guarantees, the promises in `docs/` and the tests are the contract.
 
 | Where | Role |
 | --- | --- |
-| `VISION.md` | The product vision and the tie-breaker when trade-offs conflict. User distill: `docs/philosophy.md` |
+| `docs/philosophy.md` | The product vision and the tie-breaker when trade-offs conflict. Other documents call it VISION; `VISION.md` is only a pointer to it |
 | `CONTRIBUTING.md` | Coding and testing standards, the gates, OpenSpec mechanics, and where a new doc goes |
 | `AGENTS.md` | What every agent session needs; `CLAUDE.md` adds Claude Code specifics |
 | `docs/` | The **published** user guide, and nothing else. Every page has a nav entry in `mkdocs.yml` (`scripts/checks/check_docs_nav.py`) |

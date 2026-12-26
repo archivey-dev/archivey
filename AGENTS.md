@@ -61,7 +61,7 @@ tooling, type-checked with Pyrefly and ty.
 ## Where things live
 
 - [`dev-docs/index.md`](dev-docs/index.md) — the map of maintainer docs, and of what lives
-  outside `dev-docs/` (VISION, `docs/`, OpenSpec, `review/`).
+  outside `dev-docs/` (`docs/`, OpenSpec, `review/`).
 - [`dev-docs/code-map.md`](dev-docs/code-map.md) — where in the source to make a change,
   and §"Where the answers live": which doc answers which kind of question.
 - [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) — the everyday loop and the
