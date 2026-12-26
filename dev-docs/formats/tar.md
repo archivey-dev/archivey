@@ -166,7 +166,7 @@ and the GNU one (`ustar  \x00`). Extensions: `.tar`, the compound forms `.tar.gz
 `.tlz`, and `.cbt` for comic books.
 
 A compressed tar carries only its compressor's magic. Detection first finds the
-compressed stream, then runs the **inner-TAR probe** (`_probe_inner_tar` in
+compressed stream, then runs the **inner-TAR probe** (`_probe_inner_container` in
 `internal/detection.py`): decompress 512 bytes, from at most 1 MiB of compressed input,
 and look for `ustar` at 257, or a first header that passes the header check below. A hit
 upgrades `GZ` to `TAR_GZ` and reports it as `PROBABLE`, because a structural check is
@@ -1219,7 +1219,7 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
 - Code: `internal/backends/tar/parser.py` (header parser and walker) ·
   `internal/backends/tar/reader.py` (members, member streams, the end-of-archive checks)
   · `internal/streams/streamtools/sparse.py` (`SparseStream`) · `internal/detection.py`
-  (`_probe_inner_tar`) · `internal/streams/codecs/` (the decompressors the walker
+  (`_probe_inner_container`) · `internal/streams/codecs/` (the decompressors the walker
   reads) · `internal/extraction.py` (hardlinks) · `internal/bomb_tracker.py` (the
   ratio guard) · `internal/naming.py`
 - Handbook: [`7z.md`](7z.md) (link targets as member data, for contrast) ·
