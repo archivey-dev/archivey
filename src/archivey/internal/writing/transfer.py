@@ -107,6 +107,7 @@ class Transfer:
         self._latest: dict[DataKey, str] = {}
         #: What a name in the new archive stands for, and the other way round: a later
         #: member can take the name, and a link to it would then give that one's data.
+        #: Without a final "/", because a folder takes the name of a file too.
         self._holds: dict[str, DataKey] = {}
 
     def can_link(self, key: DataKey) -> bool:
@@ -117,7 +118,7 @@ class Transfer:
         if self._writer.backend.hard_links:
             for names in (self._written, self._latest):
                 name = names.get(key)
-                if name is not None and self._holds.get(name) == key:
+                if name is not None and self._holds.get(name.rstrip("/")) == key:
                     return name
         return None
 
@@ -167,7 +168,14 @@ class Transfer:
             if name is not None:
                 self._add(member.replace(link_target=name), iter(()), 0)
                 self._latest[key] = member.name
-                self._holds[member.name] = key
+                self._holds[member.name.rstrip("/")] = key
+                return
+            if not member.is_current and self._writer.has(member.name):
+                # Its copy comes after all other members, so it would take the name
+                # back.
+                self._report_skipped(
+                    member, "a later member of the source has its name", failed=False
+                )
                 return
             first = self._written.get(key)
             if data is None:
@@ -189,7 +197,7 @@ class Transfer:
                     member_name=member.name,
                 )
             self._add(member, iter(()), 0)
-            self._holds.pop(member.name, None)
+            self._holds.pop(member.name.rstrip("/"), None)
             return
         if data is None:
             raise UnsupportedFeatureError(
@@ -207,7 +215,7 @@ class Transfer:
         finally:
             pieces.close()
         self._written[key] = self._latest[key] = member.name
-        self._holds[member.name] = key
+        self._holds[member.name.rstrip("/")] = key
 
     def _add(
         self, member: ArchiveMember, chunks: Iterator[bytes], size: int | None

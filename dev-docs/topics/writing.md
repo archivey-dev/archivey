@@ -27,7 +27,7 @@ contract. Everything else on this page describes how it works today and may chan
 | What the format can't hold is reported: `MEMBER_METADATA_DROPPED` for a field, `MEMBER_NOT_WRITTEN` for a member. §3 names two exceptions in a ZIP | A caller who needs everything sets these codes to raise |
 | `add_members()` is held to `ExtractionLimits`, as `extract_all()` is, copies of hard links included. `add_path()` has no limit | An archive from outside can expand without end; the caller's own files don't |
 | `add_path()` follows no symlink, and refuses a file that was swapped between listing and opening | It opens files the way [the folder reader](../formats/directory.md) does |
-| An archive never contains itself | Packing a folder into a file inside it would not end |
+| An archive never contains itself, under any of its names. Another hard link to the file it replaces is packed, because that name keeps the old contents | Packing a folder into a file inside it would not end |
 
 ## 1. How failure is made visible
 
@@ -116,7 +116,8 @@ hard link is the case that needs care, because its data belongs to another name:
 with other data, and a hard link can lead through another one. When a later member has
 taken the first name in the new archive, a link to it would give that member's data, so
 the link goes to the newest other name of its data, or becomes a copy when there is
-none.
+none. A copy is written after all other members, so one whose name a later member of the
+source has is left out and reported.
 
 `on_problem="continue"` passes over a member only while none of it is in the output.
 Limits always stop.

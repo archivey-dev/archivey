@@ -254,6 +254,57 @@ def test_the_archive_does_not_pack_itself(tree: Path, fmt: str, exists: bool) ->
 
 
 @posix
+@pytest.mark.parametrize("fmt", ["tar", "zip"])
+@pytest.mark.parametrize("from_reader", [False, True])
+def test_the_archive_does_not_pack_its_second_name(
+    tree: Path, fmt: str, from_reader: bool
+) -> None:
+    out = tree / "a_out"
+    with out.open("wb") as raw, create_archive(raw, fmt) as archive:
+        os.link(out, tree / "z_second")
+        if from_reader:
+            with archivey.open_archive(tree) as reader:
+                archive.add_members(reader)
+        else:
+            archive.add_path(tree, name="")
+    assert set(_skipped(archive)) == {"a_out", "z_second"}
+    assert "b.txt" in _read(out.read_bytes())
+
+
+@posix
+@pytest.mark.parametrize("other", ["a_kept", "z_kept"])
+def test_a_second_name_of_the_replaced_archive_is_a_file(
+    tree: Path, other: str
+) -> None:
+    out = tree / "out.zip"
+    out.write_bytes(b"old")
+    os.link(out, tree / other)
+    with create_archive(out, overwrite="replace") as archive:
+        archive.add_path(tree, name="")
+    names = set(_skipped(archive))
+    assert "out.zip" in names and other not in names
+    assert _read(out.read_bytes())[other] == (MemberType.FILE, b"old")
+
+
+@posix
+def test_a_hard_link_swapped_after_the_listing_is_refused(tree: Path) -> None:
+    os.link(tree / "a.txt", tree / "z_hard")
+    (tree.parent / "spare").write_bytes(b"swapped")
+
+    def swap(member: ArchiveMember) -> ArchiveMember:
+        if member.name == "z_hard":
+            os.replace(tree.parent / "spare", tree / "z_hard")
+        return member
+
+    data, archive = _build(
+        "zip",
+        lambda a: a.add_path(tree, name="", filter=swap, on_problem="continue"),
+    )
+    assert "z_hard" not in _read(data)
+    assert "was replaced since" in _skipped(archive)["z_hard"]
+
+
+@posix
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads every file"
 )
@@ -539,12 +590,15 @@ def test_hard_link_copies_count_toward_the_limit(tmp_path: Path) -> None:
         _convert(path, "zip", limits=limits)
 
 
-def _linked_tar(path: Path, *entries: tuple[str, bytes | str]) -> Path:
-    """A TAR of files (their data) and hard links (the name they give)."""
+def _linked_tar(path: Path, *entries: tuple[str, bytes | str | None]) -> Path:
+    """A TAR of files (their data), hard links (the name they give) and folders."""
     with tarfile.open(path, "w") as tar:
         for name, data in entries:
             info = tarfile.TarInfo(name)
-            if isinstance(data, str):
+            if data is None:
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif isinstance(data, str):
                 info.type, info.linkname = tarfile.LNKTYPE, data
                 tar.addfile(info)
             else:
@@ -556,7 +610,8 @@ def _linked_tar(path: Path, *entries: tuple[str, bytes | str]) -> Path:
 def _contents(data: bytes) -> list[tuple[str, MemberType, str | None, bytes]]:
     with archivey.open_archive(io.BytesIO(data)) as reader:
         return [
-            (m.name, m.type, m.link_target, reader.read(m)) for m in reader.members()
+            (m.name, m.type, m.link_target, b"" if m.is_dir else reader.read(m))
+            for m in reader.members()
         ]
 
 
@@ -640,6 +695,33 @@ def test_a_hard_link_whose_first_name_is_taken_by_another_file(
     else:
         assert _contents(data)[2] == ("h2", MemberType.FILE, None, b"v1")
         assert _dropped(archive) == ["h2"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_hard_link_whose_first_name_is_taken_by_a_folder(
+    streaming: bool, tmp_path: Path
+) -> None:
+    path = _linked_tar(
+        tmp_path / "in.tar", ("a", b"data"), ("b", "a"), ("a", None), ("c", "b")
+    )
+    data, _ = _convert(path, "tar", streaming)
+    assert _contents(data)[3] == ("c", MemberType.HARDLINK, "b", b"data")
+
+
+@pytest.mark.parametrize("fmt", ["tar", "zip"])
+def test_a_copied_hard_link_does_not_take_a_name_back(fmt: str, tmp_path: Path) -> None:
+    def no_f(member: ArchiveMember) -> ArchiveMember | None:
+        return None if member.name == "f" else member
+
+    path = _linked_tar(tmp_path / "in.tar", ("f", b"v1"), ("h", "f"), ("h", b"v2"))
+    data, archive = _convert(path, fmt, filter=no_f)
+    assert _contents(data) == [("h", MemberType.FILE, None, b"v2")]
+    assert set(_skipped(archive)) == {"h"}
+    # The other way round, the link is the member that counts.
+    _linked_tar(path, ("f", b"v1"), ("h", b"v2"), ("h", "f"))
+    data, archive = _convert(path, fmt, filter=no_f)
+    assert _contents(data)[-1] == ("h", MemberType.FILE, None, b"v1")
+    assert not _skipped(archive)
 
 
 def test_selection_and_duplicates(tmp_path: Path) -> None:

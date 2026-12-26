@@ -642,7 +642,7 @@ class ArchiveWriter:
         self, reader: DiskReader, transfer: Transfer, member: ArchiveMember, name: str
     ) -> bool:
         named = _named(member, name)
-        if identity_of(member) in self._writer.output.destination.identities:
+        if self._is_own_output(member):
             self._report_own_output(named)
             return True
 
@@ -725,15 +725,15 @@ class ArchiveWriter:
         late: list[ArchiveMember] = []
         with self._collector.inside(self._scope):
             for member, stream in reader.stream_members(members):
+                if self._is_own_output(member):
+                    self._report_own_output(member)
+                    continue
                 if (
                     member.type is MemberType.HARDLINK
                     and random is not None
                     and not transfer.can_link(data_key(member))
                 ):
                     late.append(member)
-                    continue
-                if identity_of(member) in self._writer.output.destination.identities:
-                    self._report_own_output(member)
                     continue
                 data = None
                 if stream is not None:
@@ -768,6 +768,9 @@ class ArchiveWriter:
             report_dropped=self._report_dropped,
             limits=limits,
         )
+
+    def _is_own_output(self, member: ArchiveMember) -> bool:
+        return self._writer.output.destination.is_own(identity_of(member), member.name)
 
     def _report_own_output(self, member: ArchiveMember) -> None:
         self._report_skipped(member, "it is the archive being written", failed=False)
