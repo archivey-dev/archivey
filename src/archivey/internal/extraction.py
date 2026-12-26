@@ -888,8 +888,7 @@ class _RunState:
     aliased: dict[int, Path] = field(default_factory=dict)
     replaced_callers_links: list[Path] = field(default_factory=list)
     # The folders among them that counted toward ``max_entries`` as a parent of some
-    # member (``_makedirs``) and that no directory member has named since: the one
-    # that does is not counted again.
+    # member (``_makedirs``): a directory member that names one is not counted again.
     parent_entries: set[Path] = field(default_factory=set)
     # Every directory this run wrote or created, by ``_physical_key`` -> where each one
     # physically is (``_physical_path``), so a member that names one under another
@@ -2914,7 +2913,8 @@ class ExtractionCoordinator:
         parent_entries = self._state.parent_entries
         if parent_entries and dest_path in parent_entries:
             # The run made this folder for a member under it, and counted it then.
-            parent_entries.discard(dest_path)
+            # Every directory member that names it merges into it: an appended tar
+            # names one folder twice.
             self._current.entry_due = False
         self._check_entry_room()
         if not self._make_room_for_parents(
@@ -3059,7 +3059,10 @@ class ExtractionCoordinator:
         is the wider set: RENAME collides and then avoids the destination, so it reports
         a path here while reporting no redirection. A collision event is a claim held by
         this run, outside TRUSTED. A pre-existing on-disk obstacle is not one, and
-        reports ``None``.
+        reports ``None``, with one exception: a member that such an obstacle kept out
+        under SKIP or ERROR holds its name with no claim (``_RunState.kept_out``), and
+        a later member with the same key reports the obstacle. Its holder is the result
+        whose ``requested_path`` is that path.
 
         Directories are structural (parents recur, entries merge) and are never claimed
         in the map, so a directory member landing on a real directory merges into it.
@@ -5211,25 +5214,25 @@ class ExtractionCoordinator:
         self._revise_to_overwritten(prior.result_index)
 
     def _repath_results_through_replaced_links(self) -> None:
-        """Move each result whose ``path`` runs through a symlink of the caller's
-        that a member replaced (``replaced_callers_links``) to where its entry is.
+        """Move each result whose ``path`` no longer leads to its entry, because a
+        member replaced a symlink of the caller's that it ran through
+        (``replaced_callers_links``), to where the entry is.
 
         The link was followed, so ``link/x`` was written into the directory it named,
         and it is still there. Once the link is replaced, ``link/x`` names nothing, or
         another member's entry. ``requested_path`` keeps the name the member asked
         for. Done once, when the pass has ended: until then every record of the run
-        finds the entry by the path its result has. The place is true whether or not
-        the replacement landed."""
+        finds the entry by the path its result has.
+
+        The test is where the path leads now, not how it is spelled: with ``m -> l``
+        and ``l -> d``, replacing ``l`` strands ``m/x``, which does not name ``l``."""
         state = self._state
-        prefixes = tuple(
-            os.fspath(link) + os.sep for link in state.replaced_callers_links
-        )
         for index, physical in state.aliased.items():
             result = state.results[index]
             if (
                 result.path is not None
                 and _wrote_at_path(result)
-                and os.fspath(result.path).startswith(prefixes)
+                and self._physical_path(result.path) != physical
             ):
                 requested = result.requested_path
                 self._set_result(
@@ -5400,8 +5403,10 @@ class ExtractionCoordinator:
                 Path(component)
                 for component in make_dirs(
                     path,
-                    lambda missing: self._state.tracker.count_folders(
-                        missing if own else missing + 1
+                    # What it will make, less the member's own entry: a parent that is
+                    # there already, reached through a link or not, is not in the list.
+                    lambda planned: self._state.tracker.count_folders(
+                        len(planned) - (own and os.fspath(path) in planned)
                     ),
                 )
             ]

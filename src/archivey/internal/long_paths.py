@@ -23,6 +23,7 @@ short path, so the extended form names the file the short form would.
 
 from __future__ import annotations
 
+import errno
 import ntpath
 import os
 from collections.abc import Callable
@@ -95,7 +96,8 @@ def plain_os_error(exc: OSError) -> None:
 
 
 def make_dirs(
-    path: str | os.PathLike[str], before: Callable[[int], None] | None = None
+    path: str | os.PathLike[str],
+    before: Callable[[list[str]], None] | None = None,
 ) -> list[str]:
     """``os.makedirs(path, exist_ok=True)`` as a loop, each call through
     :func:`long_path`; returns the directories it made, nearest the root first, as
@@ -107,8 +109,12 @@ def make_dirs(
     ``os.makedirs``, an existing directory, or a symlink to one, is accepted at every
     level, and anything else in the way raises the ``OSError`` that ``os.mkdir`` gives.
 
-    ``before`` is called once, before the first directory is made, with the number of
-    missing ancestors of ``path``; what it raises stops the call with nothing made.
+    ``before`` is called once, before the first directory is made, with the
+    directories this call will make, nearest the root first: the missing ancestors of
+    ``path``, and ``path`` itself unless something is already there (a directory, or a
+    link to one, is made by nobody). What it raises stops the call with nothing made.
+    It is not called when the ancestor that is there is not a directory: nothing can
+    be made under that one, and the call raises what ``os.mkdir`` would.
     """
     target = os.fspath(path)
     # The missing ancestors, nearest first; an existing one ends the chain.
@@ -121,7 +127,12 @@ def make_dirs(
         missing.append(head)
         probe = head
     if before is not None:
-        before(len(missing))
+        if head and head != probe and not os.path.isdir(long_path(head)):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), probe)
+        planned = list(reversed(missing))
+        if not os.path.exists(long_path(target)):
+            planned.append(target)
+        before(planned)
     made = []
     for ancestor in reversed(missing):
         # As in os.makedirs, an ancestor that is there after all (made since the

@@ -2120,6 +2120,88 @@ def test_max_entries_counts_each_created_folder_once(tmp_path: Path) -> None:
                 open_and_extract(io.BytesIO(_tar_bytes(specs)), dest, limits=limits)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink to a directory")
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("through", ["dest", "inner"])
+def test_a_folder_reached_through_a_link_is_not_counted_for_the_files_under_it(
+    tmp_path: Path, dry_run: bool, through: str
+) -> None:
+    """A parent that is a symlink to a directory is already there, so the three files
+    under it are three entries: the destination itself given as a link, or the
+    caller's ``l -> d`` inside it. The dry run counts the same."""
+    real = tmp_path / "real"
+    (real / "d").mkdir(parents=True)
+    if through == "dest":
+        dest = tmp_path / "out"
+        os.symlink(real, dest)
+        names = ["f1", "f2", "f3"]
+    else:
+        dest = real
+        os.symlink("d", dest / "l")
+        names = ["l/x", "l/y", "l/z"]
+    archive = _tar_bytes([("file", name, b"1") for name in names])
+    report = open_and_extract(
+        io.BytesIO(archive),
+        dest,
+        dry_run=dry_run,
+        limits=ExtractionLimits(max_entries=3),
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+
+
+def test_a_folder_two_directory_members_name_is_counted_once(tmp_path: Path) -> None:
+    """An appended tar names one folder twice. After a file made the folder as its
+    parent, both directory members merge into it: ``a``, ``a/b``, ``a/b/c`` and the
+    two files are five entries."""
+    specs = [
+        ("file", "a/b/c/f", b"1"),
+        ("dir", "a/b/c", None),
+        ("dir", "a/b/c", None),
+        ("file", "a/b/c/g", b"2"),
+    ]
+    dest = tmp_path / "out"
+    open_and_extract(
+        io.BytesIO(_tar_bytes(specs)), dest, limits=ExtractionLimits(max_entries=5)
+    )
+    assert (dest / "a/b/c/g").read_bytes() == b"2"
+    with pytest.raises(ResourceLimitError, match="max_entries=4"):
+        open_and_extract(
+            io.BytesIO(_tar_bytes(specs)),
+            tmp_path / "out4",
+            limits=ExtractionLimits(max_entries=4),
+        )
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_folders_under_a_file_in_the_way_are_not_counted(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """``d`` is a file of this run, so nothing can be made under it: the member
+    ``d/a/b/c/e/f`` fails alone, its four folders use none of the limit, and the
+    members after it are written."""
+    specs = [
+        ("file", "d", b"1"),
+        ("file", "d/a/b/c/e/f", b"2"),
+        ("file", "ok1", b"3"),
+        ("file", "ok2", b"4"),
+    ]
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        dry_run=dry_run,
+        on_problem="continue",
+        limits=ExtractionLimits(max_entries=5),
+    )
+    assert [r.status for r in report.results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.FAILED,
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert isinstance(report.results[1].error, ExtractionError)
+
+
 def test_the_entry_limit_trips_before_replace_removes_anything(tmp_path: Path) -> None:
     """The member past the limit is not written, so what it would replace stays."""
     dest = tmp_path / "out"

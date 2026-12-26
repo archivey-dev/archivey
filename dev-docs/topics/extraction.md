@@ -161,7 +161,10 @@ the start is no extension, and it counts up until the name is free on disk and i
 run.
 
 **`collided_with`** is set when a member of the same run holds the name, and only then:
-it tells "the archive has two of these" from "something was there before". Under
+it tells "the archive has two of these" from "something was there before". A member
+that an entry on disk kept out under `skip` or `error` holds its name too, without a
+file: a later member with the same key gets that entry as `collided_with`, and the
+holder is the result whose `requested_path` equals it, with `path` `None`. Under
 `TRUSTED` it stays `None`.
 
 **Folders that were there** are recognised however the path reaches them, through the
