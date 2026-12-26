@@ -323,7 +323,8 @@ environment `testpypi`.
 4. The same two jobs check PyPI after the upload. Confirm each file there has
    provenance (an attestation).
 
-Release when a kernel is added or its revision changes, or for a security fix.
+Release when a kernel is added, its revision changes or it gets much faster, when a new
+Python version or platform gets a wheel, or for a security fix.
 
 ---
 

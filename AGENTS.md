@@ -69,11 +69,10 @@ tooling, type-checked with Pyrefly and ty.
   decision packet; [`dev-docs/formats/README.md`](dev-docs/formats/README.md) — the
   handbook pages.
 - **The contract is the handbook and the tests**: the Guarantees of the format and topic
-  pages, the promises in `docs/`, and the tests that check them. `openspec/specs/` holds
-  only the rules that have not moved to a page yet. Committed work is the open changes
-  under `openspec/changes/`. `dev-docs/IDEAS.md` is the public ideas page (not
-  commitments). Open issues and deferred findings are tracked internally.
-- When the handbook, `docs/`, the tests or a remaining spec disagree with each other,
+  pages, the promises in `docs/`, and the tests that check them. Committed work is the
+  open changes under `openspec/changes/`. `dev-docs/IDEAS.md` is the public ideas page
+  (not commitments). Open issues and deferred findings are tracked internally.
+- When the handbook, `docs/` and the tests disagree with each other,
   **pause and surface the discrepancy to the maintainer** rather than silently picking a
   winner.
 - A new case under an existing rule gets a test, not a new row; if it shows a missing
@@ -242,8 +241,7 @@ section with a one-line reason; the maintainer may reverse one in review.
   behave the same); internal design, refactors and where code lives (the better end
   state wins, unless it costs speed); PR mechanics (splits, tier, tests, follow-ups,
   closing a superseded PR); docs wording; the details inside a design already ruled.
-  When unsure whether to keep a promise a handbook row or a remaining spec makes, keep
-  it.
+  When unsure whether to keep a promise a handbook row makes, keep it.
 - **Lean the way the maintainer does:** remove a mechanism rather than keep two; one
   behaviour across formats over matching each format's own tool; no up-front or
   common-path cost (pick the lazy or bounded variant); the stricter option for crafted

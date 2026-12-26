@@ -17,7 +17,7 @@ states the behaviour and links the row.
 | Core dependencies | None — ZIP reads on a zero-dependency install |
 | Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`; archivey-speedups first when installed), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
-| Contract | [Guarantees](#guarantees) below. ZIP has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging.md`](../topics/packaging.md).
@@ -829,8 +829,8 @@ they do in a member name.
 
 The junction path in the reader is therefore correct and unreachable from any archive
 these tools produce. It is kept, and tested against an assembled buffer, because the
-format permits a writer to store one and the `archive-data-model` spec promises the
-flag.
+format permits a writer to store one and [`member-model.md`](../topics/member-model.md)
+promises the flag.
 
 **A symlink's digest covers the bytes the link is stored as.** ZIP stores a link's target
 as the member's data, so `hashes["crc32"]` is a real digest — of a *path* for a Unix

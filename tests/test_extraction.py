@@ -1,7 +1,7 @@
 """Safe-extraction tests: universal filters, policy transforms, BombTracker, and the
 ExtractionCoordinator across ZIP / TAR / directory backends.
 
-Covers the ``safe-extraction`` capability and the hostile archives of
+Covers ``dev-docs/topics/extraction.md`` and the hostile archives of
 ``topics/testing.md`` (path traversal, symlink escape, zip bomb, entry-count bomb).
 """
 

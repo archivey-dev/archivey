@@ -155,9 +155,10 @@ several files always decode from the start, and so does any archive read from a 
 inside another archive.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
-  ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
-  PPMd, Deflate64, Brotli, LZ4, AES encryption, and Zstandard[\*](#overview), with
-  `[recommended]`. Self-extracting `.exe` files, code-signed ones included.
+  ARM64 and RISC-V, in the core install (the last three are slower without
+  [archivey-speedups](install.md#faster-decoders-archivey-speedups)). PPMd, Deflate64, Brotli, LZ4,
+  AES encryption, and Zstandard[\*](#overview), with `[recommended]`. Self-extracting `.exe` files,
+  code-signed ones included.
 - **Not supported:** rare LZMA settings that 7-Zip writes only when asked (for example
   `-mlc=8`). Such an archive can be listed, and reading its members raises
   `UnsupportedFeatureError`.
@@ -292,16 +293,15 @@ first, then UDF, then Joliet, then plain ISO 9660, and says which in
 `ArchiveInfo.extra["iso.namespace"]`.
 
 - **Supported:** Rock Ridge, UDF, Joliet and plain ISO 9660 names. Images with only UDF, as on
-  most Blu-ray discs. zisofs compression (`mkzftree`,
-  `genisoimage -z`, `xorriso --zisofs`). Files of 4 GiB or more, stored in several pieces, read as
-  one member. Raw CD images (`.bin` with or without its `.cue`) in Mode 1 or Mode 2 Form 1,
-  multisession discs included. Hybrid installer images, with an EFI partition after the ISO data.
+  most Blu-ray discs. zisofs compression (`mkzftree`, `genisoimage -z`, `xorriso --zisofs`). Files
+  of 4 GiB or more, stored in several pieces, read as one member. Raw CD images (`.bin` with or
+  without its `.cue`) in Mode 1 or Mode 2 Form 1, multisession discs included. Hybrid installer
+  images, with an EFI partition after the ISO data.
 - **Not supported:** UDF on a rewritable or incrementally written disc (a sparable or virtual
   partition), or with extended allocation descriptors: the image is listed from another tree when
   it has one, and otherwise raises `UnsupportedFeatureError`. zisofs2 members are listed, and
   reading one raises `UnsupportedFeatureError`. Video CD, CD-i and audio-only CD images raise
   `UnsupportedFeatureError`.
-
 - **Names:** Rock Ridge and plain names are read as UTF-8, then with `fallback_encoding` when you
   set one. Without it, a name that isn't UTF-8 takes the matching Joliet name when the image has
   one, and is escaped otherwise. Joliet names are UTF-16, and UDF names are Latin-1 or UTF-16, as
@@ -496,7 +496,8 @@ cover packages too.
 
 Microsoft cabinets: Windows updates and drivers, the payloads inside many installers, and what
 `makecab` and `gcab` write. They need nothing more than the package: MSZIP is read with Python's
-`zlib`, and LZX is decoded in Python, at a few megabytes a second.
+`zlib`, and LZX is decoded in Python, at a few megabytes a second, or faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups).
 
 - **Supported:** stored, MSZIP and LZX folders, cabinets split across several files, and the
   cabinet inside a Windows installer ([Self-extracting archives](#self-extracting-archives)).
@@ -551,7 +552,9 @@ cover the header forms, the encryption schemes and the limits.
 LHA and LZH archives, from LHarc, LHA and their kin on DOS, the Amiga, OS/2, OS-9, the Atari ST
 and Japanese PCs, and from LHa for UNIX. The package `archivey-legacy-formats` reads them, which
 `[recommended]` includes and you can install alone. It decodes the methods itself, in Python, at
-about 4 to 8 MB a second. Each member is compressed on its own and read directly.
+about 4 to 8 MB a second, or faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups). Each member is compressed on its
+own and read directly.
 
 - **Supported:** header levels 0 to 3. Stored members and the `-lh1-`, `-lh4-` to `-lh7-`,
   `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` methods. Self-extracting programs for DOS, Windows, the
@@ -572,7 +575,8 @@ levels, the per-system fields, and how the MacLHA wrapper is recognised.
 
 ARJ archives, from ARJ for DOS, ARJ32 and ARJ for Unix (the `arj` command on Linux). The package
 `archivey-legacy-formats` reads them, which `[recommended]` includes and you can install alone. It
-decodes methods 0 to 4 itself, in Python, at about 10 to 30 MB a second. Each member is compressed
+decodes methods 0 to 4 itself, in Python, at about 10 to 30 MB a second, or faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups). Each member is compressed
 on its own and read directly.
 
 - **Supported:** methods 0 (stored) to 4. Self-extracting programs: ARJ's DOS `.EXE` modules and
@@ -758,9 +762,9 @@ Whether a format can be read that way depends on where it keeps what archivey ne
 - **Can be read from a pipe:** ZIP, TAR and compressed TAR, CPIO, ar, Debian packages, RPM,
   makeself, and every single-file compressor. RAR can too, for an archive in one volume, when
   `unrar` 7.00 or later is installed.
-- **Need a source that can seek:** 7z, ISO 9660, SquashFS, XAR and macOS installer packages, CAB,
-  LHA, ARJ and Zoo. Opening one with `pipe=True` raises `StreamNotSeekableError`. Copy it to a file
-  or an `io.BytesIO` first, and open that without `pipe=True`.
+- **Need a source that can seek:** 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer packages,
+  CAB, LHA, ARJ and Zoo. Opening one with `pipe=True` raises `StreamNotSeekableError`. Copy it to a
+  file or an `io.BytesIO` first, and open that without `pipe=True`.
 
 Some formats behave differently from a pipe:
 

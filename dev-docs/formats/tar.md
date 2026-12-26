@@ -21,7 +21,7 @@ keep the status; this page states the behaviour and links the row.
 | Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
 | Encryption | None in the format. A password is accepted in every form and never consulted; a concrete one emits `PASSWORD_ARGUMENT_UNUSED` |
 | Refuses | Random access on a non-seekable source · a start offset, so no prefixed or self-extracting tar · writing. Device, FIFO and socket members list as `OTHER` and are blocked at extraction by the shared filter |
-| Contract | [Guarantees](#guarantees) below. TAR has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 
 **Four things a reader might expect and will not find.** `ArchiveInfo.member_count` is
 always `None`, because nothing short of the walk knows it (§1). Listing a `.tar.gz`
@@ -166,7 +166,7 @@ and the GNU one (`ustar  \x00`). Extensions: `.tar`, the compound forms `.tar.gz
 `.tlz`, and `.cbt` for comic books.
 
 A compressed tar carries only its compressor's magic. Detection first finds the
-compressed stream, then runs the **inner-TAR probe** (`_probe_inner_tar` in
+compressed stream, then runs the **inner-TAR probe** (`_probe_inner_container` in
 `internal/detection.py`): decompress 512 bytes, from at most 1 MiB of compressed input,
 and look for `ustar` at 257, or a first header that passes the header check below. A hit
 upgrades `GZ` to `TAR_GZ` and reports it as `PROBABLE`, because a structural check is
@@ -1219,7 +1219,7 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
 - Code: `internal/backends/tar/parser.py` (header parser and walker) ·
   `internal/backends/tar/reader.py` (members, member streams, the end-of-archive checks)
   · `internal/streams/streamtools/sparse.py` (`SparseStream`) · `internal/detection.py`
-  (`_probe_inner_tar`) · `internal/streams/codecs/` (the decompressors the walker
+  (`_probe_inner_container`) · `internal/streams/codecs/` (the decompressors the walker
   reads) · `internal/extraction.py` (hardlinks) · `internal/bomb_tracker.py` (the
   ratio guard) · `internal/naming.py`
 - Handbook: [`7z.md`](7z.md) (link targets as member data, for contrast) ·

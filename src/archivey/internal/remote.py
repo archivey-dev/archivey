@@ -95,8 +95,9 @@ class PlannerConstants:
 
     They are constants, not :class:`~archivey.ArchiveyConfig` fields, because none of
     them grows with the archive, the number of volumes or the number of open streams:
-    the pool bound is the same for every reader (DR-9), which is what the spec
-    promises. ``planner_constants`` swaps them for tests and the benchmark only.
+    the pool bound is the same for every reader (DR-9), which is what
+    ``dev-docs/topics/remote-archives.md`` promises. ``planner_constants`` swaps them
+    for tests and the benchmark only.
     """
 
     min_fetch: int = 64 * 1024

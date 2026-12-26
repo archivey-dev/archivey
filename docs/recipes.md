@@ -52,7 +52,8 @@ By default, an extraction raises `ResourceLimitError` once it has written 2 GiB 
 or when data expands more than 800 times. A sparse TAR member, such as a disk image, can expand
 that much on its own, and so can a large zero-filled file in any format. Reading a member raises it
 past 800 times too, and listing an archive raises it past 262,144 members, past 64 MiB of text kept
-for names, comments and link targets, or when a compressed tar expands more than 800 times. A larger dataset from a source you trust needs higher limits:
+for names, comments and link targets, or when a compressed tar expands more than 800 times. A larger
+dataset from a source you trust needs higher limits:
 
 ```python
 import archivey
@@ -91,10 +92,11 @@ with urllib.request.urlopen(URL) as response:
         archive.extract_all("data/", overwrite="replace")
 ```
 
-This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. 7z,
-RAR, ISO, SquashFS, CAB, XAR, LHA, ARJ and Zoo archives need a source that can seek, so for them
-`open_archive` raises `StreamNotSeekableError`, and the download needs to be saved first, as in the
-previous recipe.
+This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. A RAR
+archive in one volume works too when RARLAB `unrar` 7.00 or later is installed. 7z, ISO, SquashFS,
+DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a source that can seek,
+so for them `open_archive` raises `StreamNotSeekableError`, and the download needs to be saved
+first, as in the previous recipe.
 
 If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`. From
 a TAR, the members written before then stay in `data/`. A ZIP keeps its index at the end, so its

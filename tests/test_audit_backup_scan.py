@@ -54,7 +54,7 @@ from tests.zip_aes_fixture import build_aes_zip
 # The Alone probe checks the 13-byte header, then decodes a sample and requires output.
 # A range coder fed zero bytes decodes zero literals without error, so any header that
 # passes the gate and is followed by a zero run used to be accepted. Random blobs, which
-# the spec's "0 in 20 000" measurement used, never contain such runs; real files often do.
+# the old "0 in 20 000" measurement used, never contain such runs; real files often do.
 # The probe now refuses a zero run at the start of the range-coder data.
 
 _SYNCSAFE_MASK = 0x7F

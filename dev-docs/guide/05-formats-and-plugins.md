@@ -2,30 +2,38 @@
 
 **In one minute.** A format is written in one of two ways. The **internal tier** (ZIP,
 TAR, 7z, RAR, the single compressed file, the directory reader) subclasses
-`BaseArchiveReader` directly and can use every internal feature: passwords, volumes,
-self-extractor stubs, accelerators, hand-tuned fast paths. The **`archivey.formats`
-tier** (ISO, SquashFS, CAB, XAR, DMG, CPIO, ar, RPM, deb) is written
-against the small public interface an outside plugin would use: a *handler* that declares
-the format and a *reader* that yields members and bytes. One adapter class turns such a
-reader into a full `BaseArchiveReader`, so names, limits, links, extraction and checksums
-behave exactly as for the internal tier. The same interface lets a program register a
-new format or codec at run time (`register_format`, `register_codec`), and
+`BaseArchiveReader` directly and can use every internal feature: volumes, self-extractor
+stubs, accelerators, hand-tuned fast paths. The **`archivey.formats` tier** (ISO,
+SquashFS, CAB, XAR, macOS packages, DMG, LHA, ARJ, Zoo, CPIO, ar, RPM, deb, makeself) is
+written against the small public interface an outside plugin would use: a *handler* that
+declares the format and a *reader* that yields members and bytes. One adapter class
+turns such a reader into a full `BaseArchiveReader`, so names, limits, links, passwords,
+extraction and checksums behave exactly as for the internal tier. The same interface
+lets a program register a new format or codec at run time (`register_format`,
+`register_codec`), an installed package adds its own by being installed, and
 `FormatPolicy` lets a caller turn readers and optional libraries off per call. The
 interface is **experimental**: any release may change it.
 
 The user-facing guide is [`docs/adding-a-format.md`](../../docs/adding-a-format.md). This
-page covers archivey's side of it.
+page covers archivey's side of it. What a program or a plugin author may rely on is in
+the handbook: [`plugin-interface.md`](../topics/plugin-interface.md) for the interface
+and [`plugin-packages.md`](../topics/plugin-packages.md) for installed packages.
 
 ## The registry: which code reads which format
 
-`internal/registry.py` maps an `ArchiveFormat` to a `ReadBackend` class. Every backend
-module ends with a registration call, and `import archivey` imports them all, so the
-registry is full before the first open.
+`internal/registry.py` maps an `ArchiveFormat` to a `ReadBackend` class. It is filled
+the first time a call needs it, from core's table of formats
+(`internal/format_table.py`) and then from the installed plugin packages, in name order.
+The table describes each format as data and names its reader by path, so
+`import archivey` imports no reader, and a reader's module is imported when a file needs
+it.
 
 Registration is **unconditional**. A format registers even when the package it needs is
-not installed. Availability is worked out separately, from whether the optional module
-imports, so the registry can answer three ways (`FormatSupport.FULL`, `PARTIAL`, `NONE`)
-and raise `PackageNotInstalledError` with an install hint, instead of acting as if the
+not installed: the formats that live in archivey's own packages keep an entry in core's
+table, so a `.rpm` is recognised without `archivey-package-formats`. Availability is
+worked out separately, from whether the optional module imports, so the registry can
+answer three ways (`FormatSupport.FULL`, `PARTIAL`, `NONE`) and raise
+`PackageNotInstalledError` with an install hint, instead of acting as if the
 format did not exist. `PARTIAL` is for a format that lists without its helper: RAR
 without `unrar` lists members but can read only the stored ones.
 
@@ -34,8 +42,8 @@ and every sequential format) is registered for its container inside *every* sing
 codec: `.tar.gz`, `.tar.zst`, `.cpio.xz`, `.ar.lz4`. Because the pairs are made when asked,
 a codec registered later by a plugin reaches all of them too.
 
-Detection reads its tables from the same registry: each backend's `MAGIC`, `EXTENSIONS`,
-`SFX_MAGIC` and probes. The detector has no per-format code.
+Detection reads its tables from the same registry: each format's magic, extensions, stub
+signatures and probes, as its table entry or its backend class gives them.
 
 ## Tier 1: the internal readers
 
@@ -66,9 +74,9 @@ There are two reader shapes, because archive formats come in two shapes:
 | | `IndexedReader` | `SequentialReader` |
 | --- | --- | --- |
 | Layout | An index somewhere (often at the end) says where each member is | Header, data, header, data, … from start to end |
-| Examples | ISO, SquashFS, CAB, XAR, DMG | CPIO, ar, RPM, deb |
+| Examples | ISO, SquashFS, CAB, XAR, DMG, LHA, ARJ, Zoo | CPIO, ar, RPM, deb, makeself |
 | Source | Always seekable (`ReaderSource`, with `view()`, `read_at()`) | A forward-only `ForwardStream`, so a pipe works |
-| Methods | `iter_members()` yields `MemberRecord(member, locator)`; `open_member(member, locator)` returns `MemberData` | `walk(stream)` yields `MemberSpan(member, data_length)` |
+| Methods | `iter_members()` yields `MemberRecord(member, locator)`; `open_member(member, locator)` returns `MemberData` | `walk(stream)` yields `MemberSpan(member, data_length)`, or a span with `data`, a stream of decoded bytes |
 | Who reads member data | The reader opens a stream from its locator | **archivey**: the span says "the next N bytes are the data", and archivey reads or skips them |
 | From a pipe | Refused before `open()` is called (`non_seekable_reason` says why) | Yes |
 | Inside a compressor (`.cpio.gz`) | No | Yes, automatically |
@@ -77,7 +85,7 @@ The `locator` is anything the reader needs to find a member again (an offset pai
 directory record). archivey stores it and hands it back; it never looks inside.
 
 A concrete example is the ar reader, `ar.py` in
-`packages/archivey-package-formats/src/archivey_package_formats/`, about 250 lines.
+`packages/archivey-package-formats/src/archivey_package_formats/`.
 Its `walk()` reads the magic, then loops: read a 60-byte header, work out the name (two
 dialects store long names differently), skip the symbol table, and
 `yield MemberSpan(member, size)`. That is all it does. It never reads a member's data,
@@ -97,11 +105,14 @@ Every reader gets a `ReaderContext`, its only door into archivey:
 - `charge_metadata(n, what=...)` counts bytes the reader keeps beyond its members (ar's
   long-name table) against `max_metadata_bytes`, so a plugin cannot hold unbounded memory
   through the back door.
+- `charge_key_derivation(rounds)` does the same for the work of turning a password into
+  a key.
 - `decompress(stream, format)` decodes with archivey's own codecs, with the caller's
-  limits and process isolation.
+  limits and process isolation, and `decompress_block(...)` does it for one block.
 - `open_nested(data, format)` reads a member that is itself an archive (a `.deb`'s
   `data.tar.xz`) with archivey's reader, reporting into the outer reader's diagnostics.
-- `hold(...)` and `link_target_unavailable(...)` for the rarer cases.
+  An indexed reader can call it too.
+- `hold(...)`, `link_target_unavailable(...)` and `speedup(...)` for the rarer cases.
 
 And `ForwardStream` has `take(n)` (the next n bytes as a stream, for a nested archive) and
 `decompress(format)` (the rest of the archive is compressed from here, as in RPM, whose
@@ -166,23 +177,30 @@ checks that. One exception holds for 0.7: a few internal names, which `OUR_PACKA
 in `tests/public_names.py` lists.
 
 The formats that stay internal are the ones whose features are outside the interface's
-first version: passwords, multi-volume sets, self-extractor stubs, member data decoded by
-an external program, or a hand-tuned hot path. The directory reader stays internal because
+first version: multi-volume sets, self-extractor stubs, member data decoded by an
+external program, or a hand-tuned hot path. The directory reader stays internal because
 it has no bytes to describe (maintainer, 2026-10-25).
 
 ### What the first version leaves out
 
-From the `formats.py` docstring: an indexed format inside a compression stream, member
-data decoded by a library in a sequential format (now partly covered by
-`MemberSpan.data`), self-extractor stubs, multi-volume sets, passwords, and new diagnostic
-codes.
+From the `formats.py` docstring: an indexed format inside a compression stream,
+self-extractor stubs, multi-volume sets, and new diagnostic codes. Passwords were on
+this list once. Now a handler sets `supports_password`, and its reader hands archivey a
+`NeedsPassword` request, which archivey answers with the caller's passwords.
 
 ## Plugins from outside
 
 A program calls `archivey.formats.register_format(MyHandler)` before other threads open
-archives. Nothing is loaded automatically (no entry points); the maintainer chose explicit
-registration (2026-10-25). After the call, `open_archive`, `detect_format`,
+archives. After the call, `open_archive`, `detect_format`,
 `format_availability`, the format lists and `format="<ext>"` all know the format.
+
+An installed package needs no call. archivey finds it by its `archivey.plugins` entry
+point and reads what it adds from its `archivey-manifest.toml`, without running any of
+its code; the code runs when a file needs it and the call's policy allows the package.
+`list_providers()` shows what was found, `disable_autoload()` or
+`ARCHIVEY_PLUGIN_AUTOLOAD=0` turns the search off, and `load_provider()` then loads one
+by name. archivey's own packages are found the same way
+([`plugin-packages.md`](../topics/plugin-packages.md)).
 
 A plugin's format is a name like any other: `ContainerFormat` and `StreamFormat` are
 open string types with a constant for each name archivey ships, and
@@ -193,10 +211,11 @@ open string types with a constant for each name archivey ships, and
 
 Three safety rules apply to plugins:
 
-- **Built-in signals win.** A plugin's magic counts only when no built-in signature
-  matched, and its probe runs after every built-in probe. Registering a plugin never
-  changes the answer for a file a built-in format reads. A plugin may not claim a built-in
-  extension.
+- **Built-in signatures win.** A plugin's magic counts only when no built-in signature
+  matched, and its probe runs after every built-in probe, so a plugin never takes a file
+  archivey recognises by an exact signature. A file known only by weaker evidence can go
+  to a plugin ([the exact rule](../topics/plugin-interface.md#guarantees)). A plugin may
+  not claim a built-in extension.
 - **Plugin code is trusted code.** It runs in the caller's process. archivey's limits
   cover what the reader hands over (members, names, bytes), not the reader's own parser.
 - **No stability promise.** The interface and `FormatPolicy.replace`
@@ -225,8 +244,11 @@ limits and end-of-stream checks as the built-in codecs.
   one policy and as another under the next.
 - **`providers=`** lists the packages whose code may run, `"archivey"` among them. A
   format of any other provider is left out of detection altogether (magic, extensions,
-  probe), so its code does not run. `FormatPolicy.COMMON` allows archivey's own only.
-- **`replace=`** swaps a built-in reader (ZIP, 7z, RAR, ISO, SquashFS, CAB or XAR) for an indexed plugin
+  probe), so its code does not run. A format of archivey's own packages is still
+  recognised, from core's table, and then refused. `FormatPolicy.COMMON` allows
+  archivey's own only.
+- **`replace=`** swaps the reader of an indexed format (ZIP, 7z, RAR, and those of
+  archivey's packages, such as ISO or CAB) for an indexed plugin
   handler. The replacement gets the archive from its start in one file: no volumes, no
   stub.
 - **`exclude_libraries=`** makes optional packages read as not installed for the call.
