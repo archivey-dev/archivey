@@ -204,7 +204,8 @@ With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mea
 `archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
 `a[1].txt`. A folder still brings its contents. Use it in a script that passes on names, and take
 them from the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing
-escapes some characters. A name that isn't valid text can't be selected this way.
+escapes some characters. A name that isn't valid text can't be selected this way: its `name` has
+`�`, and selects a different file if one really has `�` there.
 
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
 matches or `--exclude` leaves nothing, `test`, `extract`, `hash` and `cat` exit with `1`; `list`
