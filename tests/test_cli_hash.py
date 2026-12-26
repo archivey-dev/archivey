@@ -127,7 +127,7 @@ def test_prints_the_files_in_archive_order(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(
     shutil.which("sha256sum") is None or os.name == "nt",
-    reason="needs GNU sha256sum",
+    reason="needs sha256sum",
 )
 @pytest.mark.parametrize("options", [[], ["--tag"]])
 def test_sha256sum_checks_the_extracted_files(
@@ -171,10 +171,13 @@ def test_sha256sum_checks_the_extracted_files(
     run = _Run(path, *options)
     assert run.code == EXIT_OK, run.err
     assert run.out.count(b"\n") == 5 + len(escaped) + len(not_utf8)
+    # Apple's sha256sum has no long options, and reads the lines only from a named file.
+    strict = [] if sys.platform == "darwin" else ["--strict"]
+    sums = tmp_path / "SUMS"
+    sums.write_bytes(run.out)
     check = subprocess.run(
-        ["sha256sum", "--strict", "-c"],
+        ["sha256sum", *strict, "-c", str(sums)],
         cwd=dest,
-        input=run.out,
         capture_output=True,
         check=False,
     )
