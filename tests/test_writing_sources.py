@@ -18,6 +18,7 @@ import archivey
 from archivey import (
     ArchiveMember,
     ArchiveyConfig,
+    ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
     MemberType,
@@ -132,6 +133,28 @@ def test_a_file_that_grows_is_cut_and_reported(
         "member_name": f"p/{name}",
         "stored_size": len(old),
     }
+
+
+def test_a_file_that_changes_before_it_is_opened(tree: Path) -> None:
+    def grow(member: ArchiveMember) -> ArchiveMember:
+        if member.name == "p/b.txt":
+            with open(tree / "b.txt", "ab") as file:
+                file.write(b"more")
+        return member
+
+    old = (tree / "b.txt").read_bytes()
+    assert old
+    data, archive = _build("tar", lambda a: a.add_path(tree, name="p", filter=grow))
+    assert _read(data)["p/b.txt"][1] == old
+    assert archive.diagnostics.counts == {DiagnosticCode.MEMBER_SOURCE_GREW: 1}
+
+    def cut(member: ArchiveMember) -> ArchiveMember:
+        if member.name == "p/b.txt":
+            os.truncate(tree / "b.txt", 0)
+        return member
+
+    with pytest.raises(OSError, match="changed size"):
+        _build("tar", lambda a: a.add_path(tree, name="p", filter=cut))
 
 
 def test_names(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -373,6 +396,32 @@ def source_tar(tmp_path: Path) -> Path:
 def _convert(source: Path, fmt: str, streaming: bool = False, **kwargs: Any) -> Any:
     with archivey.open_archive(source, streaming=streaming) as reader:
         return _build(fmt, lambda a: a.add_members(reader, **kwargs))
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_source_never_raises_a_usage_error(fmt: str, tmp_path: Path) -> None:
+    path = tmp_path / "source.tar"
+    with tarfile.open(path, "w", format=tarfile.PAX_FORMAT) as tar:
+        for name, kind in (("d", tarfile.DIRTYPE), ("h", tarfile.LNKTYPE)):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, "d" if name == "h" else ""
+            tar.addfile(info)
+        tar.addfile(tarfile.TarInfo("ok"))
+    with pytest.raises(ArchiveyError):
+        _convert(path, fmt)
+    data, archive = _convert(path, fmt, on_problem="continue")
+    assert set(_read(data)) == {"d/", "ok"}
+    assert set(_skipped(archive)) == {"h"}
+
+    # As a 7z can hold, whose names are UTF-16.
+    def half(member: ArchiveMember) -> ArchiveMember | None:
+        if member.name == "h":
+            return None
+        return member.replace(name="\ud800") if member.name == "ok" else member
+
+    data, archive = _convert(path, fmt, on_problem="continue", filter=half)
+    assert set(_read(data)) == {"d/"}
+    assert set(_skipped(archive)) == {"\ud800"}
 
 
 def test_tar_to_tar_and_zip(source_tar: Path) -> None:

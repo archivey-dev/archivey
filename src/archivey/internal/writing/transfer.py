@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
     UnsupportedFeatureError,
@@ -64,7 +65,7 @@ class Transfer:
         call: str,
         filter: MemberFilter | None,
         go_on: bool,
-        keep_duplicates: bool,
+        names_from_archive: bool,
         report_skipped: ReportSkipped,
         report_dropped: Callable[[ArchiveMember, tuple[str, ...]], None],
         limits: ExtractionLimits | None = None,
@@ -73,7 +74,9 @@ class Transfer:
         self._call = call
         self._filter = filter
         self._go_on = go_on
-        self._keep_duplicates = keep_duplicates
+        #: The members come from another archive, whose names are kept as they are: also
+        #: one that repeats or is unsafe, and one that a filter gives.
+        self._names_from_archive = names_from_archive
         self._report_skipped = report_skipped
         self._report_dropped = report_dropped
         self._limits = limits
@@ -121,7 +124,7 @@ class Transfer:
         """The name a filter chose. For the caller's own files it follows the rules of
         a name that is typed; for another archive's it can be as unsafe as they are."""
         is_dir = member.type is MemberType.DIRECTORY
-        if not self._keep_duplicates:
+        if not self._names_from_archive:
             return checked_name(member.name, is_dir=is_dir, call=self._call)
         if is_dir and not member.name.endswith("/"):
             return member.name + "/"
@@ -137,9 +140,10 @@ class Transfer:
                 self._add(member.replace(link_target=first), iter(()), 0)
                 return
             if data is None:
+                gone = "has gone by" if first is not None else "was left out"
                 raise UnsupportedFeatureError(
                     f"{quoted(member.name)} is a hard link to {quoted(key)}, whose data "
-                    f"has gone by or was left out. Open the source without "
+                    f"{gone}. Open the source without "
                     f"streaming=True to write a copy.",
                     member_name=member.name,
                 )
@@ -182,8 +186,9 @@ class Transfer:
             compression=None,
             level=None,
             call=self._call,
-            keep_duplicates=self._keep_duplicates,
-            size_error=OSError,
+            names_from_archive=self._names_from_archive,
+            # A file on disk changed, or the archive says something wrong.
+            size_error=CorruptionError if self._names_from_archive else OSError,
         )
 
     def _count_entry(self) -> None:

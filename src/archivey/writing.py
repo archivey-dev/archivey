@@ -346,10 +346,13 @@ class ArchiveWriter:
         """What the archive could not hold: ``MEMBER_METADATA_DROPPED`` for a member
         that lost part of its description, and ``MEMBER_NOT_WRITTEN`` for one that
         :meth:`add_path` or :meth:`add_members` left out. ``MEMBER_SOURCE_GREW`` is for
-        a file on disk that grew while it was read. ``MEMBER_NAME_UNSAFE`` and
-        ``MEMBER_NAME_DUPLICATE`` are for names that :meth:`add_members` kept. A
-        :class:`~archivey.DiagnosticPolicy` that raises on it demands an
-        archive that loses nothing."""
+        a file on disk that grew after it was listed. ``MEMBER_NAME_UNSAFE`` and
+        ``MEMBER_NAME_DUPLICATE`` are for names that :meth:`add_members` kept.
+
+        A :class:`~archivey.DiagnosticPolicy` that raises on the first two demands an
+        archive that loses nothing. The raise comes before any of the member is written,
+        so the writer stays usable. ``MEMBER_SOURCE_GREW`` is the exception: it is seen
+        at the end of the file, so raising on it ends the archive."""
         return self._scope.summary()
 
     def _report_dropped(self, member: ArchiveMember, fields: tuple[str, ...]) -> None:
@@ -519,6 +522,7 @@ class ArchiveWriter:
             member.name, is_dir=member.type is MemberType.DIRECTORY, call=call
         )
         _checked_mode(member.mode, call)
+        _check_fields(member, call)
         if name != member.name:
             member = member.replace(name=name)
         if member.type is MemberType.FILE:
@@ -610,7 +614,7 @@ class ArchiveWriter:
             raise _UsageValueError(f"{call} needs name= for {quoted(source)}.")
         prefix = f"{base}/" if base else ""
 
-        transfer = self._transfer(call, filter, go_on, keep_duplicates=False)
+        transfer = self._transfer(call, filter, go_on, names_from_archive=False)
         with self._collector.inside(self._scope):
             if member is not None:
                 self._put_file(reader, transfer, member, base)
@@ -644,7 +648,7 @@ class ArchiveWriter:
                 self._collector.emit(
                     code=DiagnosticCode.MEMBER_SOURCE_GREW,
                     message=(
-                        f"{quoted(name)} grew while it was read. Only its first {size} "
+                        f"{quoted(name)} grew after it was listed. Only its first {size} "
                         f"bytes are in the archive"
                     ),
                     context=MemberSourceGrewContext(
@@ -713,7 +717,7 @@ class ArchiveWriter:
                 # Nothing chooses among them, so the total is known before any work.
                 check_total(listed, limits)
         transfer = self._transfer(
-            call, filter, go_on, keep_duplicates=True, limits=limits
+            call, filter, go_on, names_from_archive=True, limits=limits
         )
         late: list[ArchiveMember] = []
         with self._collector.inside(self._scope):
@@ -748,7 +752,7 @@ class ArchiveWriter:
         filter: MemberFilter | None,
         go_on: bool,
         *,
-        keep_duplicates: bool,
+        names_from_archive: bool,
         limits: ExtractionLimits | None = None,
     ) -> Transfer:
         return Transfer(
@@ -756,7 +760,7 @@ class ArchiveWriter:
             call=call,
             filter=filter,
             go_on=go_on,
-            keep_duplicates=keep_duplicates,
+            names_from_archive=names_from_archive,
             report_skipped=self._report_skipped,
             report_dropped=self._report_dropped,
             limits=limits,
@@ -841,6 +845,14 @@ def _stream_data(
 def _open_data(
     reader: BaseArchiveReader, member: ArchiveMember, call: str
 ) -> tuple[int | None, _StreamPieces]:
+    target = member.link_target_member
+    if target is not None and target.type is not MemberType.FILE:
+        # ``open()`` would call this the caller's mistake.
+        raise UnsupportedFeatureError(
+            f"{quoted(member.name)} is a hard link to {quoted(target.name)}, which is "
+            f"not a file",
+            member_name=member.name,
+        )
     return _stream_data(member, reader.open(member), call)
 
 
@@ -874,6 +886,25 @@ def _zip_method(value: object, call: str) -> CompressionAlgorithm | None:
         f"{call} takes {', '.join(repr(m.value) for m in METHODS)} for compression=, "
         f"but got {value!r}."
     )
+
+
+_FIELD_TYPES: dict[type, tuple[str, ...]] = {
+    datetime: ("modified", "accessed", "created", "ctime"),
+    int: ("size", "uid", "gid", "windows_attrs"),
+    str: ("uname", "gname", "comment", "link_target"),
+}
+
+
+def _check_fields(member: ArchiveMember, call: str) -> None:
+    """Refuse a field of a wrong type here, by its name."""
+    for kind, fields in _FIELD_TYPES.items():
+        for field in fields:
+            value = getattr(member, field)
+            if value is not None and not isinstance(value, kind):
+                raise _UsageTypeError(
+                    f"{call} takes a {kind.__name__} or None as the member's {field}, "
+                    f"but got {describe_value(value)}."
+                )
 
 
 def _checked_mode(mode: object, call: str) -> int | None:

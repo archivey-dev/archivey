@@ -15,13 +15,12 @@ from typing import TYPE_CHECKING, cast
 
 from archivey.exceptions import (
     ArchiveyUsageError,
-    PackageNotInstalledError,
     UnsupportedFeatureError,
     _UsageTypeError,
     _UsageValueError,
 )
 from archivey.internal.arg_checks import describe_value
-from archivey.internal.writing.names import unsafe_name
+from archivey.internal.writing.names import encode_name, unsafe_name
 from archivey.terminal import quoted
 from archivey.types import MemberType
 
@@ -105,9 +104,11 @@ class MemberWriter:
         #: Gets why a name that is kept anyway is unsafe, and the type of an earlier
         #: member it repeats.
         self._report_name = report_name
-        self._types: dict[str, MemberType] = {}
+        #: By the bytes a name is stored as: two strings can give the same.
+        self._types: dict[bytes, MemberType] = {}
         self._lock = threading.Lock()
-        self._in_member = False
+        #: ``output.taken`` after the last whole member.
+        self._boundary = 0
         self._failure: BaseException | None = None
         self._state = "open"
 
@@ -146,8 +147,8 @@ class MemberWriter:
 
     def _abandon(self) -> None:
         try:
-            shown = self._in_member and not self.backend.member_unseen
-            if not shown and not self.output.destination.vanishes:
+            between = self.output.taken == self._boundary
+            if between and not self.output.destination.vanishes:
                 self.backend.poison()
         except (OSError, ValueError):
             pass  # The destination is what failed: nothing more can be written to it.
@@ -165,14 +166,14 @@ class MemberWriter:
         compression: CompressionAlgorithm | None,
         level: object,
         call: str,
-        keep_duplicates: bool = False,
+        names_from_archive: bool = False,
         size_error: Callable[[str], Exception] = _UsageValueError,
     ) -> None:
         """Write one member. ``size`` is ``None`` when it is not known."""
         with self:
             self.check_open()
-            key = member.name.rstrip("/")
-            if not keep_duplicates and key in self._types:
+            key = _key(member.name)
+            if not names_from_archive and key in self._types:
                 raise _UsageValueError(
                     f"{call} got the name {quoted(member.name)} a second time."
                 )
@@ -184,7 +185,8 @@ class MemberWriter:
                 )
             if (
                 member.type is MemberType.HARDLINK
-                and self._types.get(member.link_target or "") is not MemberType.FILE
+                and self._types.get(_key(member.link_target or ""))
+                is not MemberType.FILE
             ):
                 raise _UsageValueError(
                     f"The hard link {quoted(member.name)} must point at a file added "
@@ -199,46 +201,35 @@ class MemberWriter:
                 _check_size(member.name, len(held), size, size_error)
                 if not held and size:
                     raise _short(member.name, 0, size, size_error)
-            if keep_duplicates:
+            if names_from_archive:
                 unsafe, earlier = unsafe_name(member.name), self._types.get(key)
-                if earlier is member.type is MemberType.DIRECTORY:
+                if earlier is MemberType.DIRECTORY and member.type is earlier:
                     earlier = None  # Every reader makes one folder of the two.
                 if unsafe is not None or earlier is not None:
                     self._report_name(member, unsafe, earlier)
             dropped = self.backend.dropped(member)
             if dropped:
                 self._report_dropped(member, dropped)
-            self._in_member = True
+            begun = False
             try:
-                self._write(member, held, chunks, size, compression, level, size_error)
-            except _NothingWritten as exc:
-                self._in_member = False
-                raise exc.error from exc.error.__cause__
+                self.backend.begin(member, size, compression=compression, level=level)
+                begun = True
+                self._write_data(member, held, chunks, size, size_error)
             except BaseException as exc:
-                self._fail(exc)
+                if begun or self.output.taken != self._boundary:
+                    self._fail(exc)
                 raise
-            self._in_member = False
+            self._boundary = self.output.taken
             self._types[key] = member.type
 
-    def _write(
+    def _write_data(
         self,
         member: ArchiveMember,
         held: bytes,
         chunks: Iterator[bytes],
         size: int | None,
-        compression: CompressionAlgorithm | None,
-        level: object,
         size_error: Callable[[str], Exception],
     ) -> None:
-        try:
-            self.backend.begin(member, size, compression=compression, level=level)
-        except (
-            ArchiveyUsageError,
-            PackageNotInstalledError,
-            UnsupportedFeatureError,
-        ) as exc:
-            # A backend refuses only before its first byte.
-            raise _NothingWritten(exc) from exc
         done = 0
         # One piece is always held back. A source that checks itself does so at its end,
         # and a member whose check failed must not be complete in the output.
@@ -266,7 +257,6 @@ class MemberWriter:
             try:
                 self.backend.finish()
             except BaseException as exc:
-                self._in_member = True  # An end that is half written needs no poison.
                 self._fail(exc)
                 raise
             try:
@@ -294,12 +284,8 @@ class MemberWriter:
             self.abort()
 
 
-class _NothingWritten(Exception):
-    """Carries a refusal out of ``_write`` past the handler that ends the writer."""
-
-    def __init__(self, error: Exception) -> None:
-        super().__init__(error)
-        self.error = error
+def _key(name: str) -> bytes:
+    return encode_name(name.rstrip("/"), what="name")
 
 
 def _nul_refusal(member: ArchiveMember) -> str | None:

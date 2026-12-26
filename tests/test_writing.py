@@ -37,6 +37,7 @@ from archivey import (
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal.streams.codecs import deps
+from archivey.internal.writing import tar
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, OverwritePolicy, TarExtra
 from archivey.writing import ArchiveWriter, create_archive, create_stream
 from tests.conftest import run_7z
@@ -578,13 +579,68 @@ def test_7_zip_reads_it(tmp_path: Path) -> None:
         assert (tmp_path / "out" / name).read_bytes() == name.encode()
 
 
+class _Interrupted(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("error", [RuntimeError, _Interrupted])
+def test_an_error_while_the_header_is_made_costs_one_member(
+    error: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing of the member is out then, so what is there must not look complete."""
+    make = tar.TarWriteBackend._header
+
+    def failing(self: Any, member: ArchiveMember, size: int) -> bytes:
+        if member.name == "bad":
+            raise error
+        return make(self, member, size)
+
+    monkeypatch.setattr(tar.TarWriteBackend, "_header", failing)
+    given_up, finished = io.BytesIO(), io.BytesIO()
+    with pytest.raises(error), create_archive(given_up, "tar") as archive:
+        archive.add_bytes("a", b"a")
+        archive.add_bytes("bad", b"b")
+    with create_archive(finished, "tar") as archive:
+        archive.add_bytes("a", b"a")
+        with pytest.raises(error):
+            archive.add_bytes("bad", b"b")
+        archive.add_bytes("c", b"c")
+    with tarfile.open(fileobj=io.BytesIO(finished.getvalue())) as tf:
+        assert tf.getnames() == ["a", "c"]
+    with (
+        pytest.raises(tarfile.ReadError),
+        tarfile.open(fileobj=io.BytesIO(given_up.getvalue())) as tf,
+    ):
+        tf.getmembers()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("modified", 1.7e9), ("uid", "0"), ("uname", b"me"), ("comment", 1)],
+)
+def test_a_field_of_a_wrong_type_is_named(field: str, value: Any) -> None:
+    member = ArchiveMember(type=MemberType.FILE, name="a", size=1, **{field: value})
+    with create_archive(io.BytesIO(), "tar") as archive:
+        with pytest.raises(ArchiveyUsageError, match=f"the member's {field}, but got"):
+            archive.add_member(member, b"a")
+        archive.add_bytes("a", b"a")
+
+
+def test_a_name_is_what_is_stored() -> None:
+    """The second name's surrogate escapes stand for the first one's UTF-8 bytes."""
+    with create_archive(io.BytesIO(), "tar") as archive:
+        archive.add_bytes("\u00e9", b"")
+        with pytest.raises(ArchiveyUsageError, match="a second time"):
+            archive.add_bytes("\udcc3\udca9", b"")
+
+
 def test_errors_before_the_first_byte_leave_the_writer_usable() -> None:
     def fill(archive: ArchiveWriter) -> None:
         with pytest.raises(OSError, match="bad source"):
             archive.add_stream("a", _Breaking(b""), size=3)  # ty: ignore[invalid-argument-type]
         with pytest.raises(ArchiveyUsageError, match="needs size="):
             archive.add_stream("a", io.BytesIO(b""))
-        with pytest.raises(ArchiveyUsageError, match="UTF-16"):
+        with pytest.raises(UnsupportedFeatureError, match="UTF-16"):
             archive.add_bytes("\ud800", b"")
         with pytest.raises(ArchiveyUsageError, match="hard link"):
             archive.add_member(
