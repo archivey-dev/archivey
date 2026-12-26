@@ -129,6 +129,14 @@ the caller sees as `BlockingIOError`), and a pipe that is archivey's own stream.
 `BlockingIOError` that the source itself raises is not the first case, since a buffer
 over a pipe drops what it had gathered.
 
+An interrupt counts as such a read when the layer it stopped cannot say how many bytes
+the read took: the TAR walk on a pipe, and the ratio check over a member whose stream
+has no position of its own (a ZIP member of a pass over a pipe). On a ZIP pipe, an
+interrupt during the check at the end of a member's data (its data descriptor, its AES
+code) also gives up the rest of the pass: the check reads past the data to find the next
+member, it cannot run twice, and so the next step of `stream_members()` raises the same
+`ArchiveyUsageError`.
+
 **Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
 after an interrupt until the member is opened again, or a seek back restarts them.
 

@@ -29,7 +29,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
 )
-from archivey.exceptions import ResourceLimitError
+from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
 from archivey.internal.callback_scope import own_refusal
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
@@ -506,6 +506,9 @@ class _RatioCheck:
         # ``read``): the next read returns them first. ``_pos`` is past them, the
         # caller is not.
         self._unread = b""
+        # An interrupt stopped a read and the decoder could not say where it stood
+        # (``_after_interrupt``). A seek that the decoder serves places it again.
+        self._position_lost = False
         # The limit a seek went over. Until the next seek every read raises it again:
         # the decoder may stand past its data, where a read would find another error.
         self._refused: KeptError | None = None
@@ -552,6 +555,12 @@ class _RatioCheck:
         self._decoded = position
 
     def _raise_held(self) -> None:
+        if self._position_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this stream: an interrupt stopped a read part "
+                "way, and the stream cannot say how many bytes that read took. Open "
+                "it again."
+            )
         if self._refused is not None:
             self._refused.raise_again()
         if self._held is not None:
@@ -630,7 +639,11 @@ class _RatioCheck:
         before the counted position, so they go when it moves."""
         try:
             position = self._inner.tell()
-        except Exception:  # noqa: BLE001 - an unknown position: the count stands
+        except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
+            # The decoder cannot say where it stands (a member of a pass over a
+            # pipe), so the count may be behind it by bytes nobody has: every later
+            # read raises (``_raise_held``), as after any failed read of a pipe.
+            self._position_lost = True
             return
         if position != self._pos:
             self._pos = position
@@ -686,6 +699,7 @@ class _RatioCheck:
                 self._unread = b""
             raise
         self._unread = b""
+        self._position_lost = False  # the decoder placed itself
         return position
 
     def _seek_steps(self, offset: int, whence: int) -> int:
@@ -1044,7 +1058,9 @@ class MemberRatioCheck(_RatioCheck):
         self._inner = inner
 
     def close(self) -> None:
-        self._inner.close()
+        inner = self._inner
+        if inner is not None:  # else the member's open never got as far as ``attach``
+            inner.close()
 
     def nearest_resume_offset(self, target: int) -> int | None:
         # Asked by the verifier as it plans a seek through this check.

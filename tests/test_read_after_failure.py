@@ -42,6 +42,7 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStr
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
+from archivey.internal.streams.streamtools import binaryio
 from tests.streams_util import (
     FailsAfter,
     NonSeekableBytesIO,
@@ -809,6 +810,22 @@ _LAYERS: dict[
         lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
         [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
     ),
+    # The ratio guard above a member stream that cannot say where it is.
+    "ratio guard of a ZIP on a pipe": (
+        bomb_tracker,
+        lambda: _member_of_pass(_layer_zip(), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    "ratio guard of a deflated ZIP on a pipe": (
+        bomb_tracker,
+        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20)), lambda s: s.read()],
+    ),
+    "blocking read under the ratio guard of a ZIP on a pipe": (
+        binaryio,
+        lambda: _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20))],
+    ),
     "kept ranges of a compressed TAR": (
         kept_ranges,
         lambda: _member_opened(_layer_tar("w:gz")),
@@ -882,3 +899,47 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                     wrong.append(f"line {line}: wrong bytes after a seek to 0")
         assert line > 5, "the call never ran the module"
     assert not wrong, wrong
+
+
+@_in_its_own_thread
+def test_an_interrupt_while_the_ratio_check_takes_the_decoder_leaves_close_working() -> (
+    None
+):
+    """The first read of a member opens its decoder and hands it to the ratio check.
+    An interrupt at that hand-over must leave a stream that closes without an error
+    and refuses later reads."""
+    with _member_of_pass(_layer_zip(zipfile.ZIP_DEFLATED), pipe=True) as stream:
+        with _interrupt_in(bomb_tracker, 1), pytest.raises(_Interrupt):
+            stream.read(9_000)
+        with pytest.raises(ArchiveyUsageError):
+            stream.read(1)
+        stream.close()
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("module", [zip_forward_reader, bomb_tracker])
+def test_a_zip_pipe_member_that_refuses_after_an_interrupt_raises_a_usage_error(
+    module: ModuleType,
+) -> None:
+    """member-streams.md, section 3: on a pipe, a read after one that may have taken
+    bytes with it raises ``ArchiveyUsageError``. An interrupt that a layer cannot
+    recover from is such a read, whichever layer refuses."""
+    refused = 0
+    for line in range(1, 100_000):
+        raw = _layer_zip(zipfile.ZIP_DEFLATED)
+        with _member_of_pass(raw, pipe=True) as stream:
+            interrupted = False
+            with _interrupt_in(module, line) as ran:
+                try:
+                    stream.read()
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                stream.read()
+            except ArchiveyUsageError:
+                refused += 1
+    assert refused, "no line of the module made the member refuse"

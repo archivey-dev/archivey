@@ -799,10 +799,22 @@ class ArchiveStreamImpl(ArchiveStream):
         if self._closing or self._inner_closed():
             return None
         wrap = self._inner_wrap
-        inner = self._inner = opened if wrap is None else wrap(opened)
+        inner = opened if wrap is None else wrap(opened)
         ratio = self._ratio
-        if ratio is not None:
-            ratio.attach(inner)
+        try:
+            # The check first: reads and the close go through it (``_data``), so a
+            # published inner it does not hold yet would be one nothing can reach.
+            if ratio is not None:
+                ratio.attach(inner)
+            self._inner = inner
+        except BaseException as e:
+            # An interrupt (Ctrl-C) before the publish: this open is spent
+            # (``_claim_open_fn``), so the decoder goes now, with nobody to close it.
+            if self._inner is not inner:
+                self._open_interrupted_by = type(e)
+                with contextlib.suppress(Exception):
+                    inner.close()
+            raise
         return inner
 
     def _claim_open_fn(self) -> MemberOpener:

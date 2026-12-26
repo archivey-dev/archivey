@@ -34,9 +34,9 @@ from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import DiagnosticCode, UnlistedDataContext
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     EncryptionError,
-    ReadError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -466,7 +466,7 @@ class _PassData:
     _returns_failed = False
     # An interrupt stopped the check at the end of the data: every later read raises
     # this (``_stop_after_interrupt``).
-    _stopped: ReadError | None = None
+    _stopped: ArchiveyUsageError | None = None
 
     def return_failed_chunks(self) -> None:
         """Have the caller's read that runs past the declared size return the bytes up
@@ -1484,6 +1484,9 @@ class _PassData:
                 raise error
             self._pending_failure = error
         if chunk:
+            # ``_keep`` first and ``_size`` last: ``_recount_after_interrupt`` reads
+            # a capture that moved with a ``_size`` that did not as a keep that was
+            # stopped part way, and a ``_size`` that moved as a chunk fully counted.
             self._keep(chunk, size + len(chunk))
             self._crc = zlib.crc32(chunk, crc)
             self._size = size + len(chunk)
@@ -1565,10 +1568,12 @@ class _PassData:
         the walk, and nobody knows how far it got, so it cannot run again: a second
         run would report sound data as damaged. Every later read raises, and so
         does the walk, unless it had already found the data's end."""
-        error = ReadError(
-            "Cannot read on in this ZIP member: an interrupt stopped the check at "
-            "the end of its data part way, and the check cannot run again. Open the "
-            "archive again."
+        # The type every later read of a pipe raises after a read that may have
+        # taken bytes with it (member-streams.md, section 3; the TAR walk's too).
+        error = ArchiveyUsageError(
+            "Cannot read on in this ZIP archive: an interrupt stopped the check at "
+            "the end of a member's data part way, and the check cannot run again. "
+            "Open the archive again."
         )
         self._stopped = error
         self._check_due = False
@@ -2113,7 +2118,7 @@ class _KeptData(MemberData):
         return self._descriptor
 
     @override
-    def stop_walk(self, error: ArchiveyError) -> None:
+    def stop_walk(self, error: ArchiveyError | ArchiveyUsageError) -> None:
         self._settled = True  # no walk reads on from kept bytes
 
 
