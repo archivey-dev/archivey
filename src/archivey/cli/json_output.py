@@ -29,7 +29,7 @@ from archivey.cli.sources import redact, shown_archive
 from archivey.detection import FormatInfo
 from archivey.diagnostics import Diagnostic
 from archivey.exceptions import ArchiveyError
-from archivey.types import ArchiveInfo, ArchiveMember
+from archivey.types import ArchiveFormat, ArchiveInfo, ArchiveMember
 
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -71,13 +71,31 @@ def json_value(value: object) -> object:
     if isinstance(value, datetime):
         return _json_time(value)
     if isinstance(value, Mapping):
-        return {
-            str(json_value(key)): json_value(item)
-            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-        }
+        return _json_object(value)
     if isinstance(value, (Sequence, set, frozenset)):
         return [json_value(item) for item in value]
     return json_value(str(value))
+
+
+def _json_object(value: Mapping[object, object]) -> dict[str, object]:
+    """``value`` with text keys, sorted, and none lost.
+
+    Two keys can become the same text, such as the names of two extended attributes
+    that differ in a byte that is not text. A key that is the text already keeps it, and
+    each other one gets a number: ``"a\ufffd"``, ``"a\ufffd (2)"``.
+    """
+    pairs = [(key, str(json_value(key))) for key in value]
+    pairs.sort(key=lambda pair: (pair[0] != pair[1], str(pair[0])))
+    result: dict[str, object] = {}
+    # The last number given for a text, so that many equal ones stay cheap.
+    numbers: dict[str, int] = {}
+    for key, text in pairs:
+        name = text
+        while name in result:
+            numbers[text] = numbers.get(text, 1) + 1
+            name = f"{text} ({numbers[text]})"
+        result[name] = json_value(value[key])
+    return result
 
 
 def _json_time(value: datetime) -> str:
@@ -152,27 +170,29 @@ def member_record(
 
 def archive_record(
     archive: str,
-    detected: FormatInfo,
+    detected: FormatInfo | ArchiveFormat,
     info: ArchiveInfo | None,
-    diagnostics: Sequence[Diagnostic],
+    diagnostics: Sequence[Diagnostic] | None,
 ) -> dict[str, object]:
     """The object ``info --json`` prints.
 
     ``info`` is ``None`` when the format was recognised but the archive did not open:
-    the keys that need an open archive are then ``null``. A URL in ``path`` is shown
-    without its secrets, as in every other output.
+    the keys that need an open archive are then ``null``. ``detected`` is the format
+    alone where the open's error is all that is left of detection. A URL in ``path`` is
+    shown without its secrets, as in every other output.
     """
-    fmt = detected.format
+    found = detected if isinstance(detected, FormatInfo) else None
+    fmt = detected.format if isinstance(detected, FormatInfo) else detected
     return {
         "path": json_value(shown_archive(archive)),
         "format": format_format_label(fmt),
         "container": json_value(fmt.container.value),
         "stream": json_value(fmt.stream.value),
-        "confidence": detected.confidence.value,
-        "detected_by": detected.detected_by,
-        "payload_offset": detected.payload_offset,
-        "payload_end": detected.payload_end,
-        "prefixed": detected.prefixed,
+        "confidence": None if found is None else found.confidence.value,
+        "detected_by": None if found is None else found.detected_by,
+        "payload_offset": None if found is None else found.payload_offset,
+        "payload_end": None if found is None else found.payload_end,
+        "prefixed": None if found is None else found.prefixed,
         "format_version": None if info is None else json_value(info.format_version),
         "member_count": None if info is None else info.member_count,
         "is_solid": None if info is None else info.is_solid,
@@ -189,5 +209,5 @@ def archive_record(
             "notes": json_value(info.cost.notes),
         },
         "extra": None if info is None else json_value(info.extra),
-        "diagnostics": _diagnostics(diagnostics),
+        "diagnostics": None if diagnostics is None else _diagnostics(diagnostics),
     }

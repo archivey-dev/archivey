@@ -370,8 +370,8 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "take the patterns and --exclude as names: *, ? and [ mean themselves "
-            "(for a script that passes on names from list --json; a folder still brings "
-            "its contents)"
+            "(for a script that passes on names from list --json; a folder's name ends "
+            "in / and brings its contents)"
         ),
     )
 
