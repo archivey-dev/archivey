@@ -2,26 +2,32 @@
 
 from __future__ import annotations
 
-import bz2
 import gzip
 import io
 import lzma
 import random
 import shutil
 import subprocess
+import zlib
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import archivey
-from archivey import ArchiveyError, ArchiveyUsageError
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyError,
+    ArchiveyUsageError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs.bgzf_index import walk_bgzf
+from archivey.internal.writing import blocks
 from archivey.writing import create_archive, create_stream
 
 FORMATS = [
     "gz",
-    "bz2",
     "xz",
     pytest.param(
         "zst",
@@ -48,8 +54,6 @@ def _pack(data: bytes, fmt: str, block_size: int, step: int = 70_001) -> bytes:
 def _whole(packed: bytes, fmt: str) -> bytes:
     if fmt == "gz":
         return gzip.decompress(packed)
-    if fmt == "bz2":
-        return bz2.decompress(packed)
     if fmt == "xz":
         return lzma.decompress(packed)
     return deps.zstd.load().decompress(packed)
@@ -83,16 +87,56 @@ class _Counting(io.BytesIO):
         return count
 
 
-@pytest.mark.parametrize("fmt", ["xz", FORMATS[3]])
+@pytest.mark.parametrize("fmt", FORMATS)
 def test_a_jump_reads_little(fmt: str) -> None:
     data = _RANDOM.randbytes(8_000_000)
     source = _Counting(_pack(data, fmt, 1_000_000))
-    with archivey.open_stream(source, format=fmt, seekable=True) as stream:
+    # rapidgzip would index the whole gzip file instead of reading the stored sizes.
+    config = ArchiveyConfig(use_rapidgzip="off")
+    with archivey.open_stream(
+        source, format=fmt, seekable=True, config=config
+    ) as stream:
         stream.seek(7_000_000)
         assert stream.read(10) == data[7_000_000:7_000_010]
     # xz has no table of its streams: the reader goes from one's end to the next, and
     # each stop fills a buffer, which holds 128 KiB from Python 3.15 on.
     assert source.taken < (6_000_000 if fmt == "xz" else 2_500_000)
+
+
+@pytest.mark.parametrize("block_size", [4096, 65_280, 65_281])
+def test_gzip_blocks_name_their_sizes(block_size: int) -> None:
+    packed = _pack(DATA, "gz", block_size)
+    found, size, thinned = walk_bgzf(io.BytesIO(packed), len(packed))
+    assert size == len(DATA)
+    assert not thinned
+    # BGZF has an empty block at its end.
+    count = -(-len(DATA) // block_size) + (block_size <= 65_280)
+    assert len(found) == count
+
+
+def test_a_gzip_block_that_grows_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As zlib-ng's level 1 does with random data: too large for BGZF's 64 KiB."""
+
+    class Growing(blocks.DeflateEncoder):
+        def __init__(self, level: int) -> None:
+            super().__init__(level)
+            self._grows = level > 0
+
+        def compress(self, data: bytes, /) -> bytes:
+            if not self._grows:
+                return super().compress(data)
+            return b"".join(
+                self._z.compress(data[i : i + 50]) + self._z.flush(zlib.Z_FULL_FLUSH)
+                for i in range(0, len(data), 50)
+            )
+
+    monkeypatch.setattr(blocks, "DeflateEncoder", Growing)
+    data = _RANDOM.randbytes(65_280)
+    packed = _pack(data, "gz", 65_280)
+    assert len(packed) < 0x10000
+    assert gzip.decompress(packed) == data
+    found, size, _ = walk_bgzf(io.BytesIO(packed), len(packed))
+    assert (len(found), size) == (2, len(data))
 
 
 @pytest.mark.parametrize("block_size", [4096, 65_280])
@@ -141,6 +185,11 @@ def test_usage(tmp_path: Path) -> None:
     for wrong in (0, 100, 1 << 31, "64k", True):
         with pytest.raises(ArchiveyUsageError, match="block_size="):
             create_stream(tmp_path / "x.gz", block_size=wrong)  # ty: ignore[invalid-argument-type]
-    for name in ("x.zip", "x.tar"):
+    for name in ("x.zip", "x.tar", "x.tar.bz2"):
         with pytest.raises(ArchiveyUsageError, match="block_size="):
             create_archive(tmp_path / name, block_size=100_000)
+    # As without block_size=.
+    with pytest.raises(UnsupportedFeatureError, match="cannot write lz4"):
+        create_stream(io.BytesIO(), "lz4", block_size=100_000)
+    with pytest.raises(UnsupportedFeatureError, match="cannot write lz4"):
+        create_archive(io.BytesIO(), "tar.lz4", block_size=100_000)
