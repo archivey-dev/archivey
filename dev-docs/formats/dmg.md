@@ -301,7 +301,10 @@ rule is a promise.
 3. The live files of each volume are listed, and no snapshot.
 4. The type comes from the inode's mode, a symlink's target from its
    `com.apple.fs.symlink` attribute, and hard links are as in HFS+ rule 2. A name is
-   kept as stored.
+   kept as stored. A name that is not UTF-8 (damage, or a crafted image) is decoded as
+   any format's member name is: the member lists, `raw_name` has its stored bytes, and
+   `name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the codec, for the member
+   and for each member under a directory with such a name.
 5. A hole in a sparse file reads as zeros.
 6. An encrypted volume, a sealed volume and a Fusion container are refused with
    `UnsupportedFeatureError`, which names the feature.

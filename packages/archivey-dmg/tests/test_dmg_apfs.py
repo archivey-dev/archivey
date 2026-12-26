@@ -254,6 +254,36 @@ def test_random_access_reads_inside_a_large_file() -> None:
         assert stream.read(1000) == big[2_500_000:2_501_000]
 
 
+def test_a_name_that_is_not_utf8_says_how_it_was_decoded() -> None:
+    """An APFS name is UTF-8; one that is not lists with its bytes kept, and the
+    member and a diagnostic say so, as for any format's member name."""
+    nodes = [
+        d.Node("a.txt", data=b"a"),
+        d.Node("bad", data=b"b", raw_name=b"caf\xe9.txt"),
+        d.Node("dir", kind="dir", raw_name=b"d\xff"),
+        d.Node("dir/in.txt", data=b"c"),
+    ]
+    with _open(a.apfs_dmg(a.write_apfs(nodes).container)) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert sorted(members) == [
+            "a.txt",
+            "caf\udce9.txt",
+            "d\udcff/",
+            "d\udcff/in.txt",
+        ]
+        assert members["a.txt"].name_encoding is None
+        assert members["a.txt"].raw_name == b"a.txt"
+        bad = members["caf\udce9.txt"]
+        assert (bad.name_encoding, bad.raw_name) == ("surrogateescape", b"caf\xe9.txt")
+        # A member under a directory whose name fell back says so too: its path
+        # holds that name.
+        inside = members["d\udcff/in.txt"]
+        assert inside.name_encoding == "surrogateescape"
+        assert inside.raw_name == b"d\xff/in.txt"
+        assert reader.read(bad) == b"b"
+        assert _codes(reader).count(DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING) == 3
+
+
 def test_several_volumes_list_under_their_names() -> None:
     container = a.write_apfs(
         [d.Node("readme.txt", data=b"in Data\n")],
