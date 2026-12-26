@@ -336,11 +336,34 @@ def test_a_major_version_too_long_for_int_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "version", [b"", b"two\n", b"2\n"], ids=["empty", "word", "no-minor"]
+    "version",
+    [b"", b"two\n", b"2\n", b"2.\n", b"2.zz\n", b"2.0 junk\n", b" 2.0\n", b"2.0\r\n"],
+    ids=[
+        "empty",
+        "word",
+        "no-minor",
+        "empty-minor",
+        "minor-not-digits",
+        "text-after",
+        "space-before",
+        "carriage-return",
+    ],
 )
 def test_a_version_that_is_not_one_is_damage(version: bytes) -> None:
+    # dpkg-deb refuses each: "archive has invalid format version".
     with pytest.raises(CorruptionError, match="format version"):
         open_archive(io.BytesIO(_deb(version=version)), format=DEB)
+
+
+def test_a_version_with_no_line_end_is_damage() -> None:
+    # dpkg-deb: "archive has no newlines in header".
+    with pytest.raises(CorruptionError, match="no line end"):
+        open_archive(io.BytesIO(_deb(version=b"2.0")), format=DEB)
+
+
+def test_only_the_first_line_of_the_version_member_is_the_version() -> None:
+    with open_archive(io.BytesIO(_deb(version=b"2.0\nanything\n"))) as reader:
+        assert reader.info.format_version == "2.0"
 
 
 def test_underscore_members_are_skipped_and_others_refused() -> None:

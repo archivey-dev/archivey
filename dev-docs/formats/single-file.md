@@ -345,11 +345,11 @@ this format": it records `content_probe` as `CAPABILITY_UNAVAILABLE` and reports
 the whole-source re-check, the decode allowance, and the `format_unconfirmed` stamp on a
 probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.6 and §4.1.
 
-Every match is then offered to the **inner-TAR probe** (`_probe_inner_tar`; its bounds are
-on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound is sized for
-bzip2, which emits no output until a whole block of up to 900 kB has been read. A pre-POSIX
-tar has no `ustar`, and its first header is recognised by its checksum instead
-([`tar.md`](tar.md) §2.1).
+Every match is then offered to the **inner-TAR probe** (`_probe_inner_container`; its
+bounds are on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound
+is sized for bzip2, which emits no output until a whole block of up to 900 kB has been
+read. A pre-POSIX tar has no `ustar`, and its first header is recognised by its checksum
+instead ([`tar.md`](tar.md) §2.1).
 
 The extension is the last resort (`GUESS`): `.gz`, `.zz`, `.bz2`, `.xz`, `.lz`, `.lzma`,
 `.zst`, `.lz4`, `.br`, `.Z`, compared case-insensitively.

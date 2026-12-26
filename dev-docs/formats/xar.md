@@ -161,6 +161,13 @@ package:
   Miniconda installers), and bsdtar 3.7 joins the two into `DistributionDistribution`. A second
   name that differs raises `CorruptionError`. `max_members` is checked as each `<file>` opens. The TOC
   digest is then checked over the compressed TOC bytes, as Apple's `xar` computes it.
+- **Numbers.** An offset, length, size, mode, uid or gid is ASCII digits (octal ones for
+  a mode), with any white space around them dropped. Python's `int()` would also read a
+  sign, underscores (`1_0`), a base prefix and the digits of other scripts, where xar's
+  `strtoull` stops at the first such character: one file would then give different bytes
+  in the two tools (DR-6). A data or checksum number that is anything else raises
+  `CorruptionError` at open, and a mode, uid or gid that is anything else is left
+  `None`.
 - **Name codec report.** A base64 name is decoded one component at a time, and
   `raw_name` is the joined path, so `name_encoding` (and `MEMBER_NAME_FALLBACK_ENCODING`)
   is the codec of the deepest component of the member's name that went through the

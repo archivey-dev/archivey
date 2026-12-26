@@ -1,13 +1,12 @@
 # History
 
-Superseded prose, kept for provenance: several ADRs cite these documents, and
-`release-repo-cutover.md` treats them as the historical record. Material that does
+Superseded prose, kept for provenance: several ADRs cite these documents. Material that does
 **not** belong in the end-user guide or the curated decision log, but must not be
 deleted. None of it is normative.
 
 | Doc | Likely status | Notes |
 | --- | --- | --- |
-| [SPEC.md](SPEC.md) | **Superseded as authority** by `openspec/specs/` | Large prose contract; useful archaeology; may drift |
+| [SPEC.md](SPEC.md) | **Superseded as authority** by the handbook pages | Large prose contract; useful archaeology; may drift |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Partially superseded | Module layout + trade-offs; load-bearing “why” extracted to `dev-docs/decisions/` |
 | [COMPARISON.md](COMPARISON.md) | Historical | DEV vs clean-slate comparison; Intent-enum recommendation later reversed |
 | [PLAN.md](PLAN.md) | Historical | Pre-0.2.0 phase roadmap. Current state: open OpenSpec changes, `IDEAS.md`, `CHANGELOG.md`; writing design in `investigations/archive-writing-design.md` |

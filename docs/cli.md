@@ -16,6 +16,7 @@ archivey test photos.zip            # read every member and check its checksum
 archivey extract photos.zip         # extract safely, into ./photos/
 archivey info photos.zip            # the format, and what reading it costs
 archivey cat photos.zip notes.txt   # write one member to stdout
+archivey hash photos.zip            # print the SHA-256 of each file
 ```
 
 `list`, `test`, `extract` and `info` also answer to `l`, `t`, `x` and `i`, and `info` to `detect`.
@@ -24,7 +25,7 @@ archivey cat photos.zip notes.txt   # write one member to stdout
 ## Listing and inspecting
 
 `archivey list` prints one line per member: its type, permissions, size, modification time and
-name. Three options add more:
+name. Three options add more, and [`--json`](#json-for-scripts) prints the same facts for a script:
 
 - `--long` adds columns for the compressed size, the space saved, the compression method and the
   CRC-32 checksum.
@@ -32,7 +33,7 @@ name. Three options add more:
 - `--digests` adds the checksums the archive stores, such as `[crc32=363a3020]`, without reading
   the members' data.
 
-`--long` and `--details` can't be used together.
+`--long`, `--details` and `--json` can't be used together.
 
 `archivey info` describes the archive instead of its members: its format and how archivey
 recognised it, whether it's encrypted, solid or split into volumes, how many members it has, and
@@ -92,8 +93,8 @@ or a link that points outside it, is refused and reported, and the rest are stil
 `--policy standard` and `--policy trusted` relax it, as
 [What each policy does](extracting.md#what-each-policy-does-with-unusual-members) describes.
 
-Two defaults differ from the library's `extract_all()`, because a command is expected to finish and
-report instead of stopping at the first problem:
+By default the command extracts everything it can, as the library's `extract_all()` does. They
+differ in what they do about a file that's already there, and in how they tell you about a problem:
 
 | When | `archivey extract` | `extract_all()` |
 | --- | --- | --- |
@@ -131,6 +132,41 @@ to their library.
 `--outer` removes only the compression layer: `archivey extract data.tgz --outer` writes
 `data.tar` and keeps the original, as `gunzip -k` does.
 
+## Checksums of the files
+
+`archivey hash` reads every file in the archive and prints its SHA-256, in the lines `sha256sum`
+prints. `sha256sum -c` can then check a folder the archive was extracted to, and `diff` can compare
+two archives, or an archive with a folder:
+
+```bash
+archivey hash photos.7z > SUMS
+(cd photos && sha256sum -c ../SUMS)
+diff <(archivey hash old.7z | sort) <(archivey hash new.zip | sort)
+diff <(archivey hash photos/ | sort) <(archivey hash photos.7z | sort)
+curl -s URL | archivey hash -          # - reads the archive from stdin
+```
+
+`-a sha1` or `-a md5` prints what `sha1sum` or `md5sum` would. The others are `sha224`, `sha384`,
+`sha512`, `blake2b` and `crc32`. Give `-a` more than once to get several from one read. The lines
+then name the algorithm, as `SHA256 (beach.jpg) = 2a21fe…`, and `--tag` asks for that form with one.
+
+- A file whose data is damaged gets no line. Its error goes to stderr, the other files are still
+  read, and `hash` exits with `1`.
+- Folders, symlinks and special files have no line; `-v` names them. A hard link has the checksum of
+  the file it points to, and one to a symlink counts as a symlink. From a pipe, a hard link needs
+  the patterns to select its file too, because the file can't be read a second time.
+- When an archive holds several copies of a path, only the one that extracting leaves gets a line.
+  In a TAR, or an archive read from a pipe, that's known only at the end, so the lines come all at
+  once there.
+- A backslash or a line break in a name is written as `\\` or `\n` with a `\` at the start of the
+  line, as `sha256sum` does. A file called `-` is written as `./-`, because `sha256sum -c` takes
+  `-` for its standard input. On a terminal other control characters are escaped too, but in a file
+  or a pipe they're exact.
+
+`extract` can rename or refuse a file for safety, and `sha256sum -c` then reports that file as
+missing. To see the checksums the archive itself stores, without reading the data, use
+`archivey list --digests`.
+
 ## Writing members to stdout
 
 `archivey cat` writes the selected members to stdout, one after another in archive order, as
@@ -153,8 +189,8 @@ code before you trust the output.
 
 ## Choosing members
 
-`list`, `test`, `extract` and `cat` take patterns after the archive name, and work on the members
-that match:
+`list`, `test`, `extract`, `hash` and `cat` take patterns after the archive name, and work on the
+members that match:
 
 - `*` matches within one folder: `'*.md'` matches `README.md` at the top level, not
   `docs/guide.md`.
@@ -166,10 +202,84 @@ that match:
 given more than once. On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't
 expand them first.
 
+With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
+`archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
+`a[1].txt`. A folder's name ends in `/` and brings its contents: `docs/` is the folder, and `docs`
+is only a file with that name. A TAR made with `tar -cf x.tar .` lists its root folder as `.`, and
+`./` brings what is in it. Use `--exact` in a script that passes on names, and take them from
+the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing escapes some
+characters.
+
+Two kinds of name can't be selected this way. One that isn't valid text has `�` in its `name`, which
+selects a different file if one really has `�` there. And no command can be given a name that holds
+a NUL character (`\u0000` in the JSON).
+
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
-matches or `--exclude` leaves nothing, `test`, `extract` and `cat` exit with `1`; `list` exits with
-`0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)` from
-`archivey.paths`.
+matches or `--exclude` leaves nothing, `test`, `extract`, `hash` and `cat` exit with `1`; `list`
+exits with `0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)`
+from `archivey.paths`.
+
+## JSON for scripts
+
+`archivey list --json` prints one JSON object per member, one per line, and `archivey info --json`
+prints one object about the archive. [`jq`](https://jqlang.org/) reads both as they come:
+
+```bash
+set -o pipefail                                                      # keep archivey's exit code
+archivey list a.zip --json | jq -r 'select(.size > 1e8) | .name'     # files over 100 MB
+archivey list a.zip --json | jq -s 'map(.size) | add'                # total size
+archivey list a.zip --json | jq -r '[.name, .size, .hashes.crc32] | @tsv'
+archivey info a.zip --json | jq -r .format
+```
+
+A member looks like this, on one line:
+
+```json
+{
+  "name": "2024/beach.jpg", "raw_name": "323032342f62656163682e6a7067", "name_encoding": null,
+  "type": "file", "size": 48213, "compressed_size": 47990,
+  "modified": "2024-07-02T10:15:00Z", "accessed": null, "created": null, "ctime": null,
+  "mode": "0644", "uid": 1000, "gid": 1000, "uname": null, "gname": null,
+  "link_target": null, "compression": ["deflate"],
+  "is_encrypted": false, "is_current": true, "is_sparse": false,
+  "comment": null, "create_system": "unix", "windows_attrs": null,
+  "hashes": {"crc32": "62d277af"}, "extra": {"zip.compress_type": 8},
+  "diagnostics": [], "found_by_salvage": null
+}
+```
+
+The keys are the fields of [`ArchiveMember`](api.md), so its reference explains each one. Every key
+is always there, and `null` means the archive doesn't say. What `hashes` and `extra` hold depends on
+the format.
+
+- **Bytes** are hex digits, and `mode` is octal text.
+- **Times** end in `Z` when they are UTC. Some formats, such as ZIP and RAR, can store a local time
+  without its time zone, and that has no `Z`. `jq`'s `fromdate` needs whole seconds and a `Z`, so
+  use `.modified[:19] + "Z" | fromdate`, which reads a local time as if it were UTC.
+- **`name`** is always valid text. A byte that isn't becomes `�`, and `raw_name` has the bytes as
+  stored. Keys in `extra` that become the same this way get a number, such as `user.a� (2)`.
+- **`diagnostics`** lists the warnings about the member, each with a `code` and a `message`.
+- **`found_by_salvage`** says how [`--salvage`](#reading-a-damaged-archive) found the member.
+
+`archivey hash --json` prints the same object for each file, with two more keys: `computed` holds
+the checksums it calculated, while `hashes` has the ones the archive stores, and `error` is `null`
+or says why the file couldn't be read. A damaged file has an object here, with `computed` set to
+`null`:
+
+```bash
+archivey hash a.zip --json | jq -r 'select(.error) | .name'          # the damaged files
+archivey hash a.zip --json | jq -s 'group_by(.computed.sha256)[]
+  | select(.[0].computed and length > 1) | map(.name)'               # files with the same contents
+```
+
+Only JSON goes to stdout. Warnings and errors go to stderr as without `--json`, and the exit code is
+the same: a listing that ends on damage prints the members it found and exits with `1`. In a pipe
+the shell reports the last command's code, which is why the example starts with `set -o pipefail`.
+When `info` recognises the format but can't open the archive, it exits with `1` too, and the keys it
+couldn't fill are `null`.
+
+A new release can add keys. It removes or renames one only as it would a name in the
+[Python API](versioning.md). The text of a `message` can change at any time.
 
 ## Passwords
 
@@ -232,11 +342,12 @@ cat backup.tar.gz | archivey list /dev/stdin
 ```
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
-for TAR (compressed or not), ZIP, single compressed files such as `.gz`, and RAR with RARLAB `unrar`
-7.00 or later. 7z and ISO archives need to jump around in the file, so from a pipe they fail with
-exit `1` and a message to copy the input to a file first. `extract --outer` and `test --outer` also
-need a file; for a pipe, use `archivey cat - --outer`. A redirect from a file, as in
-`archivey cat - < backup.7z`, isn't a pipe, so every format works that way.
+for TAR (compressed or not), ZIP, cpio, ar, deb, RPM and makeself archives, single compressed files
+such as `.gz`, and RAR in one volume with RARLAB `unrar` 7.00 or later. 7z, ISO and the other
+formats need to jump around in the file, so from a pipe they fail with exit `1` and a message to
+copy the input to a file first. `extract --outer` and `test --outer` also need a file; for a pipe,
+use `archivey cat - --outer`. A redirect from a file, as in `archivey cat - < backup.7z`, isn't a
+pipe, so every format works that way.
 
 ## Reading from a URL
 

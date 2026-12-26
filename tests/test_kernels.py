@@ -68,6 +68,7 @@ from archivey.internal.streams.codecs import (
     decoder_worker,
     deps,
     open_codec_stream,
+    speedups,
 )
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
@@ -275,6 +276,12 @@ def _fake(monkeypatch: pytest.MonkeyPatch, **kernels: int) -> types.SimpleNamesp
     package = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=True)
     package._module = module  # type: ignore[assignment]
     monkeypatch.setattr(deps, "archivey_speedups", package)
+    # The real one looks for a file, which the fake has none of.
+    monkeypatch.setattr(
+        speedups,
+        "speedups_can_decode",
+        lambda kernel, excluded: package.name not in excluded and kernel in kernels,
+    )
     monkeypatch.setattr(_select, "_too_old_logged", set())
     return module
 
@@ -2915,6 +2922,8 @@ def test_ppmd_in_the_child_reads_the_same(child_builds: list[str]) -> None:
 )
 @pytest.mark.parametrize("isolation", ["KNOWN_CRASHES", "NATIVE_DECODERS"])
 def test_a_ppmd_model_past_the_address_space_is_a_shortage(isolation: str) -> None:
+    # The limit leaves half the model's 1 GiB. It counts from what the process has, since
+    # a free-threaded interpreter reserves over 1 GiB as it starts.
     script = f"""
 import io, resource
 from archivey.exceptions import ResourceUnavailableError
@@ -2923,7 +2932,9 @@ from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
 params = CodecParams(ppmd_order=6, ppmd_mem_size=1 << 30, unpack_size=10, pack_size=20)
 config = StreamConfig(process_isolation=ProcessIsolation.{isolation})
-resource.setrlimit(resource.RLIMIT_AS, (700 << 20, 700 << 20))
+with open("/proc/self/statm") as statm:
+    limit = int(statm.read().split()[0]) * resource.getpagesize() + (512 << 20)
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 try:
     with open_codec_stream(
         Codec.PPMD, io.BytesIO(bytes(20)), params=params, config=config

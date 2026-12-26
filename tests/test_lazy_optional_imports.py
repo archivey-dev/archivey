@@ -49,23 +49,68 @@ _PROBE = textwrap.dedent(
 )
 
 
-def test_import_and_format_listing_do_not_import_compress_utils() -> None:
-    """compress-utils keeps the GIL disabled, but is imported only when an LZO1X block
-    is decoded, so a program that never reads LZO does not load it (``deps.py``)."""
-    importorskip("compress_utils")
+@pytest.mark.parametrize("package", ["compress_utils", "archivey_speedups"])
+def test_import_and_format_listing_do_not_import_a_decoder(package: str) -> None:
+    """These keep the GIL disabled, but are imported only when they decode something, so
+    a program that never needs them does not load them (``deps.py``)."""
+    importorskip(package)
     proc = subprocess.run(
         [
             sys.executable,
             "-W",
             "ignore",
             "-c",
-            _PROBE.format(names=("compress_utils",)),
+            _PROBE.format(names=(package,)),
         ],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "imported=\n" in proc.stdout, proc.stdout
+
+
+def test_a_listing_does_not_import_the_package_that_stands_in_for_pyppmd_and_brotli() -> (
+    None
+):
+    """archivey-speedups alone decodes PPMd and Brotli, as ``[recommended]`` installs it,
+    so a listing asks for it. It finds the package without importing it."""
+    importorskip("archivey_speedups")
+    probe = textwrap.dedent(
+        """
+        import sys
+        from archivey import format_availability
+        from archivey.internal.streams.codecs import Codec, deps, is_codec_available
+        from archivey.types import ArchiveFormat, OptionalLibrary
+
+        for hook in ("pyppmd", "brotli"):
+            setattr(deps, hook, deps.LazyOptional(hook, present=False))
+        format_availability(ArchiveFormat.SEVEN_Z)
+        off = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+        for codec in CODECS:
+            codec = Codec[codec]
+            print(is_codec_available(codec), is_codec_available(codec, off))
+        print("archivey_speedups" in sys.modules)
+        """
+    )
+    codecs_to_ask = ["PPMD"]
+    if has_package("archivey_compressors"):
+        codecs_to_ask.append("BROTLI")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "ignore",
+            "-c",
+            probe.replace("CODECS", repr(codecs_to_ask)),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    expected = ["True False"] * len(codecs_to_ask) + ["False"]
+    assert proc.stdout.splitlines() == expected
 
 
 def test_import_and_format_listing_do_not_import_gil_reenabling_packages() -> None:

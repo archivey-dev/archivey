@@ -486,9 +486,16 @@ def test_accelerator_on_over_a_forward_only_member_is_refused_cleanly() -> None:
     payload = random.Random(1).randbytes(30000)
     outer = _tar_of({"inner.gz": gzip.compress(payload, mtime=0)})
     with archivey.open_archive(io.BytesIO(outer), streaming=True) as reader:
-        _member, stream = next(iter(reader.stream_members()))
-        assert stream is not None
+        # The pass is held: dropping it closes the member stream, and a closed stream
+        # is refused as closed before the accelerator question comes up.
+        members = iter(reader.stream_members())
+        _member, stream = next(members)
+        assert stream is not None and not stream.closed
         with pytest.raises(StreamNotSeekableError, match="use_rapidgzip"):
+            archivey.open_stream(stream, format="gz", config=_config("on"))
+        members.close()
+        assert stream.closed
+        with pytest.raises(ArchiveyUsageError, match="source has been closed"):
             archivey.open_stream(stream, format="gz", config=_config("on"))
 
 

@@ -1774,6 +1774,16 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         )
         if special is not None and is_file:
             _report_special_file_has_data(self._context, member)
+        if name.link_problem is not None:
+            self._context.link_target_unavailable(
+                member,
+                reason="target_record_malformed",
+                message=(
+                    f"The UDF symlink {quoted(member.name)} has no target that can be "
+                    f"read ({name.link_problem}); leaving link_target unset."
+                ),
+                target_in_archive=True,
+            )
         self._report_invalid_dates(member, invalid, tree="UDF")
         return member
 

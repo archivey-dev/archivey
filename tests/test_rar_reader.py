@@ -86,7 +86,12 @@ from tests.conftest import (
     requires_unrar_cli,
 )
 from tests.corruption_util import raises_corruption_not_truncation
-from tests.rar_util import flag_size_unknown, member_infos, replace_password_checks
+from tests.rar_util import (
+    _rar3_block,
+    flag_size_unknown,
+    member_infos,
+    replace_password_checks,
+)
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 
@@ -6359,6 +6364,86 @@ def test_rar4_lone_wrong_survivor_fails_on_its_crc(name: str) -> None:
         pytest.raises(EncryptionError, match="may be wrong, or the data damaged"),
     ):
         archive.read("large1.txt")
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize(
+    "name", ["encryption_large__rar4.rar", "encryption_large_solid__rar4.rar"]
+)
+@pytest.mark.parametrize("member", ["large1.txt", "large2.txt"])
+def test_rar4_compressed_member_with_no_password_gives_no_bytes(
+    name: str, member: str
+) -> None:
+    """With no password at all, a short read is refused as a stored member's is.
+
+    ``unrar -p-`` decodes the ciphertext as if it were plain and, for some members,
+    writes bytes before it fails; a read that stops early would return them.
+    """
+    with open_archive(_fixture(name)) as archive:
+        found = next(m for m in archive.members() if m.name == member)
+        assert found.is_encrypted
+        with (
+            pytest.raises(EncryptionError, match="Password required"),
+            archive.open(member) as stream,
+        ):
+            stream.read(16)
+
+
+def _with_plain_members_behind_encryption(data: bytes) -> bytes:
+    """``data`` (RAR 1.5-4, solid) with two plain solid members put before its end
+    block: ``empty.txt`` with nothing packed, and ``plain.txt`` with eight packed
+    bytes. ``rar`` encrypts every member it adds to an encrypted solid archive, so
+    the headers are written here."""
+    at = 7
+    while data[at + 2] != 0x7B:
+        flags, size = struct.unpack_from("<HH", data, at + 3)
+        at += size + (
+            struct.unpack_from("<L", data, at + 7)[0] if flags & 0x8000 else 0
+        )
+    dos_time = ((2020 - 1980) << 25) | (1 << 21) | (1 << 16)
+    added = bytearray()
+    for name, packed, size in ((b"empty.txt", b"", 0), (b"plain.txt", b"\0" * 8, 100)):
+        body = struct.pack(
+            "<LLBLLBBHL",
+            len(packed),
+            size,
+            3,
+            0,
+            dos_time,
+            29,
+            0x33,
+            len(name),
+            0o100644,
+        )
+        # LONG_BLOCK and the solid flag; no encryption flag.
+        added += _rar3_block(0x74, 0x8010, body + name) + packed
+    return data[:at] + bytes(added) + data[at:]
+
+
+def test_rar4_empty_plain_member_behind_encryption_reads_with_no_password() -> None:
+    """A plain member after an encrypted one in a solid group that has nothing packed
+    needs no decode: ``unrar t -p-`` reports it OK, and it is read with no program."""
+    data = _with_plain_members_behind_encryption(
+        _fixture("encryption_large_solid__rar4.rar").read_bytes()
+    )
+    with open_archive(io.BytesIO(data)) as archive:
+        found = next(m for m in archive.members() if m.name == "empty.txt")
+        assert not found.is_encrypted
+        assert archive.read("empty.txt") == b""
+
+
+@requires_binary("unrar")
+def test_rar4_plain_member_with_data_behind_encryption_needs_the_password() -> None:
+    """Its data is decoded through the encrypted member before it, so with no
+    password the read is refused before ``unrar`` starts."""
+    data = _with_plain_members_behind_encryption(
+        _fixture("encryption_large_solid__rar4.rar").read_bytes()
+    )
+    with open_archive(io.BytesIO(data)) as archive:
+        found = next(m for m in archive.members() if m.name == "plain.txt")
+        assert not found.is_encrypted
+        with pytest.raises(EncryptionError, match="Password required"):
+            archive.read("plain.txt")
 
 
 @requires_binary("unrar")

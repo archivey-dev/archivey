@@ -1112,11 +1112,14 @@ def _shown_target(target: bytes | None, size: int) -> str:
     return f"the target {_shown(target)}"
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
 def _hex(raw: bytes, what: str, offset: int) -> int:
     try:
         text = raw.decode("ascii")
-        # int() would also take spaces, a sign and underscores.
-        if not text.isalnum():
+        # int() would also take spaces, a sign, underscores and the prefix 0x.
+        if not text or not set(text) <= _HEX_DIGITS:
             raise ValueError(text)
         return int(text, 16)
     except ValueError:

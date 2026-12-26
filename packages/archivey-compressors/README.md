@@ -32,8 +32,9 @@ with archivey.open_archive("backup.tar.lz4") as tar:
         print(member.name)
 ```
 
-`pip install "archivey[recommended]"` brings this package, `lz4`, `brotli`, the
-libraries that make lzop and Snappy faster, and archivey's other optional parts. bzip3
+`pip install "archivey[recommended]"` brings this package, `lz4`,
+archivey-speedups, which reads Brotli without `brotli` and makes lzop and Snappy faster,
+and archivey's other optional parts. bzip3
 is apart: `pip install "archivey[bzip3]"`.
 
 Where a call takes a format, use `archivey_compressors.LZ4`, `.MOZLZ4`, `.BROTLI`,

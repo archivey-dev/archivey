@@ -36,12 +36,13 @@ treats a caveat in the docs as a question for the code.
 
 ### A caller stream got closed
 
-**What happened.** The spec says archivey never closes a caller's stream. But with
-performance measurement on, opening a ZIP or most compressed TARs from a `BytesIO` closed
-it when the reader closed. The caller's object reached the backend unwrapped, and the
-measuring wrapper (`SeekCountingStream`, a `DelegatingStream`) owns its inner stream and
-closes it. Measurement is the benchmark harness's switch, so no ordinary caller hit it,
-but the same shape was one wrapper away on every backend.
+**What happened.** The [handbook](../topics/reading-members.md) says archivey never
+closes a caller's stream. But with performance measurement on, opening a ZIP or most
+compressed TARs from a `BytesIO` closed it when the reader closed. The caller's object
+reached the backend unwrapped, and the measuring wrapper (`SeekCountingStream`, a
+`DelegatingStream`) owns its inner stream and closes it. Measurement is the benchmark
+harness's switch, so no ordinary caller hit it, but the same shape was one wrapper away
+on every backend.
 
 **Fix, in two steps.** PR 400 wrapped every caller stream in a borrowing wrapper at the one
 boundary every source crosses. That still left a stack of single-purpose wrappers
