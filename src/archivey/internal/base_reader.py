@@ -3127,9 +3127,18 @@ class BaseArchiveReader(ArchiveReader):
                 self._listed.append(member)
             return member
         except BaseException as exc:
-            self._abandon_walk(exc)
+            # A source the caller closed is their mistake, whichever backend's walk
+            # met it and whether or not that walk read through the error boundary
+            # (``_raise_translated``): the same usage error as there, naming no member.
+            closed = as_closed_source_error(exc, None)
+            if closed is not None:
+                # Set here too: a streaming walk keeps the error to raise it later.
+                closed.__cause__ = exc
+            self._abandon_walk(closed or exc)
             if isinstance(exc, Exception):
                 self._raise_source_change(exc)
+            if closed is not None:
+                raise closed from exc
             raise
         finally:
             self._walk_pulling = False
