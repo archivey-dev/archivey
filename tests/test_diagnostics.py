@@ -1296,6 +1296,8 @@ def test_archive_integrity_codes_are_all_real_codes() -> None:
         # What a format being written can hold, not an archive's bytes.
         DiagnosticCode.MEMBER_NOT_WRITTEN,
         DiagnosticCode.MEMBER_SOURCE_GREW,
+        # A name that a conversion kept. Reading reports none.
+        DiagnosticCode.MEMBER_NAME_UNSAFE,
         DiagnosticCode.MEMBER_METADATA_DROPPED,
         # The caller's decoder memory cap stopped a detection step, not the bytes.
         DiagnosticCode.DETECTION_DECODER_LIMITED,

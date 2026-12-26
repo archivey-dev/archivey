@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from archivey.internal.overrides import override
-from archivey.internal.writing.backend import WriteBackend
+from archivey.internal.writing.backend import INCOMPLETE_NAME, WriteBackend
 from archivey.internal.writing.names import encode_name
 from archivey.types import EXTRA_SPECIAL_FILE_TYPE, MemberType, TarExtra
 
@@ -36,9 +36,6 @@ _SPECIAL_TYPES: Final[Mapping[str, bytes]] = {
 }
 #: A TAR source's own records that ``ArchiveMember`` has no field for. They are copied.
 _COPIED_RECORDS = ("SCHILY.xattr.", "LIBARCHIVE.xattr.", "SCHILY.acl.", "SCHILY.fflags")
-
-#: The member ``poison`` announces and never delivers.
-INCOMPLETE_NAME = "archivey-incomplete-archive"
 
 
 def _octal(value: int, width: int) -> bytes | None:

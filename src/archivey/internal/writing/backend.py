@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from archivey.internal.writing.destination import Sink
     from archivey.types import ArchiveMember, CompressionAlgorithm
 
+#: The name of the unfinished member that ``poison`` writes.
+INCOMPLETE_NAME = "archivey-incomplete-archive"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
 
@@ -71,8 +73,8 @@ class WriteBackend:
     def microseconds(self, moment: datetime | None) -> int | None:
         """``moment`` as microseconds since 1970. Exact: no float is involved.
 
-        A time without a zone, such as ZIP's DOS times, is this machine's local time, as
-        extraction reads it, or UTC in reproducible output."""
+        A time without a zone, such as one read from a ZIP, is this machine's local
+        time, as extraction reads it, or UTC in reproducible output."""
         if moment is None:
             return None
         if moment.tzinfo is None:

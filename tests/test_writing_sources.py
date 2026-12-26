@@ -17,6 +17,7 @@ import pytest
 import archivey
 from archivey import (
     ArchiveMember,
+    ArchiveyConfig,
     ArchiveyUsageError,
     CorruptionError,
     MemberType,
@@ -24,8 +25,8 @@ from archivey import (
     UnsupportedFeatureError,
 )
 from archivey.config import ExtractionLimits
-from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import LinkTargetNotFoundError
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
+from archivey.exceptions import DiagnosticRaisedError, LinkTargetNotFoundError
 from archivey.internal.writing import disk
 from archivey.writing import ArchiveWriter, create_archive
 from tests.conftest import run_7z
@@ -496,9 +497,75 @@ def test_selection_and_duplicates(tmp_path: Path) -> None:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
-    data, _ = _convert(path, "tar", members=lambda m: m.name != "c")
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        assert tar.getnames() == ["a", "../up", "a"]
+    for fmt in FORMATS:
+        data, archive = _convert(path, fmt, members=lambda m: m.name != "c")
+        with archivey.open_archive(io.BytesIO(data)) as reader:
+            assert [m.name for m in reader.members()] == ["a", "../up", "a"]
+        unsafe, twice = archive.diagnostics.retained
+        assert unsafe.code is DiagnosticCode.MEMBER_NAME_UNSAFE
+        assert unsafe.context.member_name == "../up"
+        assert "'..'" in unsafe.context.reason
+        assert twice.code is DiagnosticCode.MEMBER_NAME_DUPLICATE
+        assert twice.context.member_name == "a"
+
+
+def test_a_name_that_is_kept_can_be_refused(source_tar: Path) -> None:
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={DiagnosticCode.MEMBER_NAME_DUPLICATE}
+        )
+    )
+    with (
+        archivey.open_archive(source_tar) as reader,
+        create_archive(out := io.BytesIO(), "tar", config=config) as archive,
+    ):
+        archive.add_members(reader)
+        # A folder that comes twice is one folder. The first file is not.
+        with pytest.raises(DiagnosticRaisedError, match="more than once"):
+            archive.add_members(reader)
+    assert _read(out.getvalue()) == _read(source_tar.read_bytes())
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_an_index_that_says_too_much_stops_before_any_work(
+    fmt: str, tmp_path: Path
+) -> None:
+    path = tmp_path / "in.zip"
+    with create_archive(path) as archive:
+        for i in range(4):
+            archive.add_bytes(str(i), b"x" * 1000)
+    limits = ExtractionLimits(max_extracted_bytes=2500)
+    out = io.BytesIO()
+    with (
+        archivey.open_archive(path) as reader,
+        create_archive(out, fmt) as archive,
+    ):
+        with pytest.raises(ResourceLimitError, match="hold 4000 bytes"):
+            archive.add_members(reader, limits=limits)
+        # A choice can bring it under the limit.
+        archive.add_members(reader, ["0", "1"], limits=limits)
+    assert set(_read(out.getvalue())) == {"0", "1"}
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_an_ordinary_folder_loses_nothing(fmt: str, tmp_path: Path) -> None:
+    folder = tmp_path / "in"
+    folder.mkdir()
+    for i in range(300):
+        (folder / f"{i:03}").write_bytes(b"x")
+
+    def fill(archive: ArchiveWriter) -> None:
+        archive.add_path(folder)
+
+    data, archive = _build(fmt, fill)
+    assert not archive.diagnostics.counts
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        for member in reader.members():
+            assert member.accessed is None
+            assert member.ctime is None
+    # Reading a file does not change the next archive.
+    os.utime(folder / "000", (1, (folder / "000").stat().st_mtime))
+    assert _build(fmt, fill)[0] == data
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
