@@ -2390,21 +2390,21 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   starts at the stream of the member the pass reads next, found by that member's own
   archive index: a stream that holds only a member `unrar p` writes nothing for though
   it has packed data (a redirect of an unknown type, a RAR 1.5-4 symlink) is stepped
-  over, and choosing the run after the last one there raised `KeyError`. Measured
-  on 2,000 one-member streams (489 KiB): every stream damaged copied 473 KiB in 14 s
-  (2,000 `unrar` starts, one for each damaged stream); with one output over all the
-  streams left at each move it copied 477 MiB in 82 s, and 1,000 streams took 119 MiB,
-  so that grew with the square. One stream damaged: 14 `unrar` starts for the 1,999
-  sound streams, in 0.3 s. Each new output is a synthetic archive, charged to the spool
-  limit, for a source on disk too. A file copy whose source is read from it is not kept
-  from it, so the copy reads its source by its own run. Not covered: a pass that does
-  not read the damaged member to its end sees no failure, so the members it reads from
-  the next solid stream can still fail from the wrong place (the stream after that one
-  reads). And where a synthetic archive cannot hold the streams left (a member of an
-  unknown compression version, data out of reach, a RAR 1.5-4 member past 4 GiB), the
-  pass stays in the output it has, and the later members fail from it, as they did
-  before. The members salvage found have their own output, which is not moved this way.
-  The pipe reader has its own check (`_LineCheck`).
+  over: taking the next run in order would cut the member read next from an output that
+  does not hold its stream. Measured on 2,000 one-member streams (489 KiB): every stream
+  damaged copied 473 KiB in 14 s (2,000 `unrar` starts, one for each damaged stream);
+  with one output over all the streams left at each move it copied 477 MiB in 82 s, and
+  1,000 streams took 119 MiB, so that grew with the square. One stream damaged: 14
+  `unrar` starts for the 1,999 sound streams, in 0.3 s. Each new output is a synthetic
+  archive, charged to the spool limit, for a source on disk too. A file copy whose
+  source is read from it is not kept from it, so the copy reads its source by its own
+  run. Not covered: a pass that does not read the damaged member to its end sees no
+  failure, so the members it reads from the next solid stream can still fail from the
+  wrong place (the stream after that one reads). And where a synthetic archive cannot
+  hold the streams left (a member of an unknown compression version, data out of reach,
+  a RAR 1.5-4 member past 4 GiB), the pass stays in the output it has, and the later
+  members fail from it, as they did before. The members salvage found have their own
+  output, which is not moved this way. The pipe reader has its own check (`_LineCheck`).
 
 - **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
   encrypted members that share a password with one `unrar` run, as it does plaintext
