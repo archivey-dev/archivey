@@ -1149,6 +1149,12 @@ class ZipReader(BaseArchiveReader):
 
         def read_file_at(offset: int, n: int) -> bytes:
             with self._lock:
+                # A stored offset is any 64-bit number, and a seek past what the
+                # platform's offset type holds raises no archive error. Nothing is
+                # past the end of the file, so that is not looked at.
+                if not 0 <= offset <= whole.seek(0, io.SEEK_END) - n:
+                    handle.seek(handle.tell())
+                    return b""
                 whole.seek(offset)
                 data = read_exact(whole, n)
                 # The region shares this handle, and a view over it trusts ``tell()``.
