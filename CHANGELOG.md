@@ -13,6 +13,13 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Performance
+
+- Files of a makeself installer written with `--base64` or `--ssl-encrypt`, opened out of
+  order, no longer decode everything before them each time: 20 files of a 100 MB installer
+  in a random order went from 6.9 s to about 1.8 s (base64) and from 3.3 s to 0.7 s
+  (encrypted). This needs archivey and `archivey-package-formats` from this release.
+
 ## [0.7.0] - 2026-12-26
 
 Most formats beyond the common ones are now read by five separate packages, and any
