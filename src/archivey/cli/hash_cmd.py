@@ -44,7 +44,11 @@ from archivey.cli.member_reads import (
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
-from archivey.exceptions import ArchiveyUsageError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    LinkTargetNotFoundError,
+    LinkTargetNotFoundReason,
+)
 from archivey.reader import ForwardArchiveReader
 from archivey.types import ArchiveMember, MemberType
 
@@ -249,9 +253,9 @@ def _failure(exc: BaseException) -> _Failure:
     return _Failure(format_error_detail(exc), error_record(exc))
 
 
-def _file_id(member: ArchiveMember) -> int:
-    """The id of the member whose data ``member`` has: for a hard link, the file at the
-    end of its chain, or the last link whose target the archive lacks."""
+def _file_of(member: ArchiveMember) -> ArchiveMember:
+    """The member whose data ``member`` has: for a hard link, the file at the end of
+    its chain, or a hard link where the chain reaches no file."""
     seen = {member.member_id}
     while member.type is MemberType.HARDLINK:
         target = member.link_target_member
@@ -259,7 +263,7 @@ def _file_id(member: ArchiveMember) -> int:
             break
         member = target
         seen.add(member.member_id)
-    return member.member_id
+    return member
 
 
 @dataclass
@@ -332,7 +336,7 @@ class _HashRun:
             for each in hashes.values():
                 each.update(data)
 
-        self._results[_file_id(row.member)] = row
+        self._results[_file_of(row.member).member_id] = row
         try:
             read_member(stream, row.member, self.progress, self.on_progress, update)
         except BrokenPipeError:
@@ -367,7 +371,7 @@ class _HashRun:
 
     def _take_result(self, link: _Row) -> bool:
         """Give ``link`` what reading its file gave, if that was read."""
-        result = self._results.get(_file_id(link.member))
+        result = self._results.get(_file_of(link.member).member_id)
         if result is None:
             return False
         link.digests = result.digests
@@ -382,6 +386,22 @@ class _HashRun:
                 continue
             if can_reopen:
                 self._reopen(row)
+            elif (
+                not self.ended_early
+                and _file_of(row.member).type is MemberType.HARDLINK
+            ):
+                # What open() raises: the whole archive was read, and has no such file.
+                self._fail(
+                    row,
+                    _failure(
+                        LinkTargetNotFoundError(
+                            "Link target not found in archive",
+                            reason=LinkTargetNotFoundReason.UNRESOLVED,
+                            member_name=row.member.name,
+                            link_target=row.member.link_target,
+                        )
+                    ),
+                )
             else:
                 self._fail(
                     row,
@@ -402,13 +422,19 @@ class _HashRun:
             raise
         except (ArchiveyUsageError, *fault_types()) as exc:
             self._fail(row, _failure(exc))
-            self._results[_file_id(row.member)] = row
+            self._results[_file_of(row.member).member_id] = row
             return
         self._hash(row, stream)
 
     def waiting(self) -> list[_Row]:
-        """The rows not printed yet, without those that a later copy replaces."""
+        """The rows not printed yet, without those that a later copy replaces and those
+        that the finished listing leaves out: a ZIP read from a pipe can hold a file
+        that its directory, at the end, does not list."""
         rows = [row for row in self._rows if row.member.is_current]
+        report = self.reader.members_report_if_available()
+        if report is not None:
+            listed = {member.member_id for member in report.members}
+            rows = [row for row in rows if row.member.member_id in listed]
         if self.ended_early:
             # A listing that stopped half-way has not said which copies are current.
             rows = list({row.member.name: row for row in rows}.values())

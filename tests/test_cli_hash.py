@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import warnings
 import weakref
 import zipfile
 import zlib
@@ -189,6 +190,27 @@ def test_only_the_copy_that_extraction_leaves_gets_a_line(
     assert _Run("-", stdin=path.read_bytes()).out == expected
 
 
+@pytest.mark.parametrize("unlisted", [0, 1, 2])
+def test_a_file_the_zip_directory_does_not_list_gets_no_line(
+    unlisted: int, tmp_path: Path
+) -> None:
+    """A pipe offers the file before the directory, at the end, leaves it out."""
+    files = [("a", b"one"), ("a", b"two"), ("b", b"three")]
+    path = tmp_path / "t.zip"
+    with zipfile.ZipFile(path, "w") as zf, warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile's own, about the second "a"
+        for name, data in files:
+            zf.writestr(name, data)
+        del zf.filelist[unlisted]
+    from_file = _Run(path)
+    assert from_file.code == EXIT_OK
+    kept = files[:unlisted] + files[unlisted + 1 :]
+    assert from_file.out == _lines(*dict(kept).items())
+    piped = _Run("-", stdin=path.read_bytes())
+    assert (piped.code, piped.out) == (EXIT_OK, from_file.out)
+    assert "the central directory does not list" in piped.err
+
+
 def test_a_hard_link_has_the_checksum_of_its_file(tmp_path: Path) -> None:
     path = _tar(
         tmp_path / "t.tar.gz", [("a", b"data"), ("b", "=a"), ("c", "=b"), ("d", b"")]
@@ -202,6 +224,18 @@ def test_a_hard_link_has_the_checksum_of_its_file(tmp_path: Path) -> None:
     assert piped.err.startswith(
         "FAIL c: the file this hard link points to was not read"
     )
+
+
+def test_a_hard_link_to_no_file_fails_alike_from_a_pipe(tmp_path: Path) -> None:
+    path = _tar(tmp_path / "t.tar", [("a", b"data"), ("b", "=nope"), ("c", "=b")])
+    runs = [_Run(path, "--json"), _Run("-", "--json", stdin=path.read_bytes())]
+    for run in runs:
+        assert run.code == EXIT_FAIL
+        errors = {record["name"]: record["error"] for record in run.records}
+        assert errors["a"] is None
+        for name in "bc":
+            assert errors[name]["type"] == "LinkTargetNotFoundError"
+            assert "Link target not found" in errors[name]["message"]
 
 
 def test_a_failed_file_keeps_no_exception(
