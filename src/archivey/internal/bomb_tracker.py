@@ -471,6 +471,31 @@ def _archive_limit(
     return math.inf
 
 
+_OWN_READ_CODE = read_blocking.__code__
+
+
+def _raised_inside(inner: object, error: BaseException) -> bool:
+    """Whether ``error`` was raised while a method of ``inner`` that this module
+    called was still running, so that the call returned nothing to this module.
+
+    The traceback runs from the frame that caught the error to the one that raised
+    it. Below this module's frames (and the ``read_blocking`` it calls) the next one
+    must be a method of ``inner``. A signal handler written in Python adds a frame
+    of its own wherever the interrupt landed, so a frame alone proves nothing; and
+    an ``inner`` written in C has no frame, so it is never trusted: the answer errs
+    towards ``False``, which only makes the caller refuse.
+    """
+    tb = error.__traceback__
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        if code.co_filename != __file__ and code is not _OWN_READ_CODE:
+            if not code.co_argcount:
+                return False
+            return tb.tb_frame.f_locals.get(code.co_varnames[0]) is inner
+        tb = tb.tb_next
+    return False
+
+
 class _RatioCheck:
     """The reads and seeks of a decoded stream, refused once the furthest offset it has
     decoded breaks a ratio rule (:meth:`_judge`).
@@ -628,10 +653,10 @@ class _RatioCheck:
             return b"".join(parts)
         except BaseException as e:
             if not isinstance(e, Exception):
-                self._after_interrupt()
+                self._after_interrupt(e)
             raise
 
-    def _after_interrupt(self) -> None:
+    def _after_interrupt(self, interrupt: BaseException) -> None:
         """Count from where the decoder stands, after an interrupt (Ctrl-C) stopped a
         read. It can land between the decoder's read and the line that counts its
         bytes: the bytes are lost to the caller, and the position must still say
@@ -641,9 +666,14 @@ class _RatioCheck:
             position = self._inner.tell()
         except Exception:  # noqa: BLE001 - whatever the reason, the position is unknown
             # The decoder cannot say where it stands (a member of a pass over a
-            # pipe), so the count may be behind it by bytes nobody has: every later
-            # read raises (``_raise_held``), as after any failed read of a pipe.
-            self._position_lost = True
+            # pipe). An interrupt raised while the decoder's own call was running
+            # gave this layer no bytes, so the count is right, and what the decoder
+            # does next is its own to answer (the ZIP pipe reader keeps the chunk,
+            # the TAR walk refuses). Any other may have landed after the decoder
+            # returned bytes that were not counted yet: every later read raises
+            # (``_raise_held``), as after any failed read of a pipe.
+            if not _raised_inside(self._inner, interrupt):
+                self._position_lost = True
             return
         if position != self._pos:
             self._pos = position
@@ -794,7 +824,7 @@ class _RatioCheck:
                 self._pos += len(data)
         except BaseException as e:
             if not isinstance(e, Exception):
-                self._after_interrupt()
+                self._after_interrupt(e)
             raise
         if data:
             self._check(self._pos)

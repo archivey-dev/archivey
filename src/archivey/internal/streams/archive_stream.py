@@ -740,6 +740,7 @@ class ArchiveStreamImpl(ArchiveStream):
                 if self._inner is not None:
                     return self._inner
                 open_fn = self._claim_open_fn()
+        opened: object = None
         try:
             opened = open_fn()
             if isinstance(opened, MemberStreamParts):
@@ -765,14 +766,25 @@ class ArchiveStreamImpl(ArchiveStream):
             else:
                 with self._open_lock:
                     self._keep_open_failure(e)
+            # An interrupt after ``open_fn`` returned: this open is spent, so
+            # what it opened goes now, with nobody else to close it.
+            _close_unpublished(opened)
             raise
-        if self._calls is not None:
-            inner = self._publish_inner(opened)
-        else:
-            with self._open_lock:
-                # ``_close`` sets ``_closing`` and reads ``_inner`` under this lock, so
-                # either it sees this publish and closes the inner, or this sees it.
+        try:
+            if self._calls is not None:
                 inner = self._publish_inner(opened)
+            else:
+                with self._open_lock:
+                    # ``_close`` sets ``_closing`` and reads ``_inner`` under this
+                    # lock, so either it sees this publish and closes the inner, or
+                    # this sees it.
+                    inner = self._publish_inner(opened)
+        except BaseException:
+            # An interrupt on a line around the publish (``_publish_inner`` handles
+            # the ones inside it).
+            if self._inner is None:
+                _close_unpublished(opened)
+            raise
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
@@ -839,6 +851,14 @@ class ArchiveStreamImpl(ArchiveStream):
                 raise ArchiveyUsageError(
                     "Cannot open this member stream: an earlier attempt to open "
                     f"it was interrupted ({interrupted.__name__})."
+                )
+            if self._calls is not None:
+                # A reader's member stream holds ``_call_lock`` across every call,
+                # so no other caller can be in the open: an interrupt stopped an
+                # earlier one on a line before anything recorded it.
+                raise ArchiveyUsageError(
+                    "Cannot open this member stream: an earlier attempt to open "
+                    "it was interrupted."
                 )
             # Another caller claimed the open and has not finished it.
             raise ArchiveyUsageError(
@@ -2510,3 +2530,11 @@ def compose_translators(
         return outer(exc)
 
     return composed
+
+
+def _close_unpublished(opened: object) -> None:
+    """Close what an open made and could not publish; errors are not the caller's."""
+    close = getattr(opened, "close", None)
+    if close is not None:
+        with contextlib.suppress(Exception):
+            close()

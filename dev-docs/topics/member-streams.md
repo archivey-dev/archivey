@@ -131,11 +131,17 @@ over a pipe drops what it had gathered.
 
 An interrupt counts as such a read when the layer it stopped cannot say how many bytes
 the read took: the TAR walk on a pipe, and the ratio check over a member whose stream
-has no position of its own (a ZIP member of a pass over a pipe). On a ZIP pipe, an
-interrupt during the check at the end of a member's data (its data descriptor, its AES
-code) also gives up the rest of the pass: the check reads past the data to find the next
-member, it cannot run twice, and so the next step of `stream_members()` raises the same
-`ArchiveyUsageError`.
+has no position of its own (a ZIP member of a pass over a pipe), when the interrupt
+landed on a line of the check itself. An interrupt raised inside that member stream's
+own read gave the check no bytes, so the stream below answers for it. The ZIP pipe
+reader keeps a chunk that it was stopped from counting, and the next read goes on. It
+gives up the rest of the pass, so that the next step of `stream_members()` raises the
+same `ArchiveyUsageError`, in two cases. One is an interrupt during the check at the
+end of a member's data (its data descriptor, its AES code): the check reads past the
+data to find the next member and cannot run twice. The other is an interrupt raised
+under the member's decoder, where the decoder, the walk or the read of the pipe may
+have taken bytes that it did not pass on. Reading on there would call sound data cut or
+damaged.
 
 **Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
 after an interrupt until the member is opened again, or a seek back restarts them.

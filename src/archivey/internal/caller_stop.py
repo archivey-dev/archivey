@@ -377,3 +377,26 @@ def each_step_public(steps: Iterator[_R]) -> Iterator[_R]:
         if item is _STEP_END:
             return
         yield cast("_R", item)
+
+
+def raised_in_call_of(error: BaseException, callee: object) -> bool:
+    """Whether ``error``, caught in the frame that calls this, was raised while a
+    method of ``callee`` called from that frame was running, and not on a line of
+    the frame itself. For a layer over a stream that cannot say where it stands: an
+    interrupt inside the call may have taken bytes that nobody can ask for again.
+
+    The traceback runs from the catching frame to the one that raised. A signal
+    handler written in Python adds one frame wherever the interrupt landed, so one
+    frame below the catching one counts as the call only when it is a method of
+    ``callee``; a deeper chain is always a call.
+    """
+    here = error.__traceback__
+    below = None if here is None else here.tb_next
+    if below is None:
+        return False
+    if below.tb_next is not None:
+        return True
+    code = below.tb_frame.f_code
+    return bool(code.co_argcount) and (
+        below.tb_frame.f_locals.get(code.co_varnames[0]) is callee
+    )

@@ -120,7 +120,7 @@ from archivey.internal.base_reader import (
     _apply_last_entry_wins_is_current,
 )
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
-from archivey.internal.caller_stop import is_interrupt
+from archivey.internal.caller_stop import is_interrupt, raised_in_call_of
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
@@ -187,6 +187,14 @@ _MAX_KEPT_CIPHERTEXT = 2 * MAX_LINK_TARGET_BYTES
 #: Why a member's kept data was dropped (``ZipForwardReader._hold``): the pass held
 #: ``max_metadata_bytes`` of short members' data, and this member's was the longest.
 _DROPPED = "dropped"
+_END_CHECK_STOPPED = (
+    "an interrupt stopped the check at the end of a member's data part way, and "
+    "the check cannot run again"
+)
+_SOURCE_READ_LOST = (
+    "an interrupt stopped a read below the member's stream, which may have taken "
+    "bytes of the source that cannot be asked for again"
+)
 #: What a link's read is given for data the pass knows is no reparse buffer but did
 #: not keep (``ZipForwardReader._link_target_opener``).
 _NOT_A_REPARSE_BUFFER = b"\0"
@@ -1465,6 +1473,17 @@ class _PassData:
         except BaseException as exc:
             if raw and is_interrupt(exc):
                 self._recount_after_interrupt(raw, crc, size, declared, capture, kept)
+            elif (
+                raw is None
+                and self._stopped is None
+                and is_interrupt(exc)
+                and raised_in_call_of(exc, decoded)
+            ):
+                # Raised under the decoder's read: a layer there (the decoder, its
+                # byte count, the walk, the pipe) may have taken bytes it did not
+                # pass on, and none of them can ask the pipe again. Reading on
+                # would call sound data cut or damaged.
+                self._stop_after_interrupt(_SOURCE_READ_LOST)
             raise
 
     def _count_chunk(
@@ -1562,18 +1581,17 @@ class _PassData:
                     self._stop_after_interrupt()
             raise
 
-    def _stop_after_interrupt(self) -> None:
-        """Give the member up after an interrupt (Ctrl-C) stopped its end check part
-        way. The check reads past the data (a descriptor, an AES code) and settles
-        the walk, and nobody knows how far it got, so it cannot run again: a second
-        run would report sound data as damaged. Every later read raises, and so
-        does the walk, unless it had already found the data's end."""
+    def _stop_after_interrupt(self, why: str = _END_CHECK_STOPPED) -> None:
+        """Give the member up after an interrupt (Ctrl-C) that left the walk in a
+        place nobody knows. By default: it stopped the member's end check part way.
+        The check reads past the data (a descriptor, an AES code) and settles the
+        walk, and nobody knows how far it got, so it cannot run again: a second run
+        would report sound data as damaged. Every later read raises, and so does
+        the walk, unless it had already found the data's end."""
         # The type every later read of a pipe raises after a read that may have
         # taken bytes with it (member-streams.md, section 3; the TAR walk's too).
         error = ArchiveyUsageError(
-            "Cannot read on in this ZIP archive: an interrupt stopped the check at "
-            "the end of a member's data part way, and the check cannot run again. "
-            "Open the archive again."
+            f"Cannot read on in this ZIP archive: {why}. Open the archive again."
         )
         self._stopped = error
         self._check_due = False
@@ -2196,25 +2214,40 @@ class _WatchedData(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        chunk = b""
+        passed_on = False
         try:
-            chunk = self._data.read(n)
-        except TruncatedError:
-            self._owner._cut_short = True
+            try:
+                chunk = self._data.read(n)
+            except TruncatedError:
+                self._owner._cut_short = True
+                raise
+            opening = self._owner._opening
+            if opening is not None and chunk:
+                opening.append(chunk)
+                # The open step gives these back when it does not finish.
+                passed_on = True
+            if (
+                not chunk
+                and n != 0
+                and self._owner._runs_on()
+                and not self._data.read_end_record
+            ):
+                # A bit-3 codec member's data runs on into what follows it, so its
+                # end is the stream's: cut, unless the archive's end record went by
+                # first, as the walk judges a descriptor it does not find.
+                self._owner._cut_short = True
+            return chunk
+        except BaseException as exc:
+            if is_interrupt(exc) and (
+                (bool(chunk) and not passed_on)
+                or (not chunk and raised_in_call_of(exc, self._data))
+            ):
+                # The walk, or this read after it, took bytes of the pipe that
+                # the decoder never got, and the pipe cannot give them again: the
+                # decoder's next read would find its input cut.
+                self._owner._stop_after_interrupt(_SOURCE_READ_LOST)
             raise
-        opening = self._owner._opening
-        if opening is not None and chunk:
-            opening.append(chunk)
-        if (
-            not chunk
-            and n != 0
-            and self._owner._runs_on()
-            and not self._data.read_end_record
-        ):
-            # A bit-3 codec member's data runs on into what follows it, so its end
-            # is the stream's: cut, unless the archive's end record went by first,
-            # as the walk judges a descriptor it does not find.
-            self._owner._cut_short = True
-        return chunk
 
 
 class _PassStream(ReadOnlyIOStream):
