@@ -117,7 +117,9 @@ input.
 ## 3. After an error or an interrupt
 
 **On a source that can seek**, the next read goes on, except after an interrupt under a
-walk that only reads forward (`streaming=True`; see below). After an error of the
+walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
+format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
+without `streaming=True` included (see below). After an error of the
 source, the next feed first seeks to the first byte that the decoder was not given. A
 decoder that an interrupt stopped is never called again, because nobody knows what it
 had done: the next read decodes from the last seek point.
@@ -150,6 +152,13 @@ code): the check reads past the data to find the next member and cannot run twic
 other is an interrupt raised under the member's decoder, where the decoder, the walk or
 the read of the pipe may have taken bytes that it did not pass on. Reading on there
 would call sound data cut or damaged.
+
+None of these refusals answers for a stop of the caller's own. An exception that the
+caller's `on_source_read` callback raises is kept by the layer it passed through and
+raised again by every later read, whatever its type: a `KeyboardInterrupt` raised there
+is that stop, not an interrupt that landed between two lines, so no read goes on past
+it and a refusal would hide it. The same holds for a member's open that such a stop
+ended.
 
 **Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
 after an interrupt until the member is opened again, or a seek back restarts them.

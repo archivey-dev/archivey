@@ -41,7 +41,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
 )
-from archivey.internal.caller_stop import CallerStop, is_interrupt
+from archivey.internal.caller_stop import CallerStop, lost_bytes_on_interrupt
 from archivey.internal.diagnostics_collector import leave_scope, resolve_collector
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
@@ -803,11 +803,13 @@ class ArchiveStreamImpl(ArchiveStream):
         return inner
 
     def _keep_open_failure(self, e: BaseException) -> None:
-        if is_interrupt(e):
+        if lost_bytes_on_interrupt(e):
             # KeyboardInterrupt, SystemExit and the like propagate as they are (DR-15a).
             self._open_interrupted_by = type(e)
         else:
-            # A caller's stop or translated open error: kept, so a retry raises it again.
+            # A caller's stop or translated open error: kept, so a retry raises it
+            # again. That holds for a stop of an interrupt's type too (a
+            # ``KeyboardInterrupt`` that ``on_source_read`` raised).
             self._open_error = KeptError.of(e)
 
     def _publish_inner(self, opened: BinaryIO) -> BinaryIO | None:

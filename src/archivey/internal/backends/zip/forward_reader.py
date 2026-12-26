@@ -120,7 +120,11 @@ from archivey.internal.base_reader import (
     _apply_last_entry_wins_is_current,
 )
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
-from archivey.internal.caller_stop import is_interrupt, raised_in_call_of
+from archivey.internal.caller_stop import (
+    is_interrupt,
+    lost_bytes_on_interrupt,
+    raised_in_call_of,
+)
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
@@ -1476,7 +1480,7 @@ class _PassData:
             elif (
                 raw is None
                 and self._stopped is None
-                and is_interrupt(exc)
+                and lost_bytes_on_interrupt(exc)
                 and raised_in_call_of(exc, decoded)
             ):
                 # Raised under the decoder's read: a layer there (the decoder, its
@@ -1573,7 +1577,7 @@ class _PassData:
                 self._end()
             raise
         except BaseException as exc:
-            if is_interrupt(exc):
+            if lost_bytes_on_interrupt(exc):
                 if checked:
                     # The check gave its answer: only the bookkeeping was stopped.
                     self._end()
@@ -2239,7 +2243,7 @@ class _WatchedData(ReadOnlyIOStream):
                 self._owner._cut_short = True
             return chunk
         except BaseException as exc:
-            if is_interrupt(exc) and (
+            if lost_bytes_on_interrupt(exc) and (
                 (bool(chunk) and not passed_on)
                 or (not chunk and raised_in_call_of(exc, self._data))
             ):

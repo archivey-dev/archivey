@@ -67,7 +67,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.callback_scope import own_refusal
-from archivey.internal.caller_stop import is_interrupt
+from archivey.internal.caller_stop import is_interrupt, lost_bytes_on_interrupt
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.salvage import (
@@ -1584,8 +1584,9 @@ class TarWalker:
         self._end = end
         self._pos = 0  # where the next header starts, once the current data is skipped
         self._stream_pos = 0  # forward-only: bytes consumed from the stream so far
-        # Set when an interrupt stopped a read and the stream cannot say where it
-        # stands: every later read raises (``_counted_read``).
+        # Set when an interrupt stopped a read and the walk cannot read those bytes
+        # again (a forward-only walk, or a stream that cannot say where it stands):
+        # every later read raises (``_raise_lost_position``).
         self._position_lost = False
         # While a far look checks the clean tail after its block: where the hold
         # counts from (salvage_confirms).
@@ -1712,7 +1713,7 @@ class TarWalker:
                 self._stream_pos = before + got
             except BaseException as exc:
                 if is_interrupt(exc):
-                    self._recount_after_interrupt(before, got)
+                    self._recount_after_interrupt(before, got, exc)
                 raise
             count -= got
             # Only an empty read is the cut: after a short one the loop reads again,
@@ -1754,14 +1755,16 @@ class TarWalker:
             return data
         except BaseException as exc:
             if is_interrupt(exc):
-                self._recount_after_interrupt(before, got)
-                if got > 0 and not self._seekable:
+                self._recount_after_interrupt(before, got, exc)
+                if got > 0 and not self._seekable and lost_bytes_on_interrupt(exc):
                     # Counted, and stopped before the caller had them: a
                     # forward-only walk cannot read them again.
                     self._position_lost = True
             raise
 
-    def _recount_after_interrupt(self, before: int, got: int) -> None:
+    def _recount_after_interrupt(
+        self, before: int, got: int, exc: BaseException
+    ) -> None:
         """Keep ``_stream_pos`` true after an interrupt (Ctrl-C) stopped a read.
 
         It can land after the stream gave bytes and before the line that counts
@@ -1778,7 +1781,10 @@ class TarWalker:
             self._stream_pos = before + got
             return
         if not self._seekable:
-            self._position_lost = True
+            # A stop of the caller's own is kept below and raised again by every
+            # later read: the walk must not answer for it with its own refusal.
+            if lost_bytes_on_interrupt(exc):
+                self._position_lost = True
             return
         try:
             self._stream_pos = self._stream.tell()
@@ -1790,7 +1796,7 @@ class TarWalker:
         if self._position_lost:
             raise ArchiveyUsageError(
                 "Cannot read on in this TAR archive: an interrupt stopped a read "
-                "part way, and its source cannot say how many bytes that read took. "
+                "part way, and this walk cannot read those bytes again. "
                 "Open the archive again."
             )
 
@@ -4363,7 +4369,7 @@ class _ForwardSlice(ReadOnlyIOStream):
                 # those already kept, and the next read returns them all.
                 self._done = done + len(data)
                 kept.data = held + data
-            elif is_interrupt(exc) and not self.in_place():
+            elif lost_bytes_on_interrupt(exc) and not self.in_place():
                 # The walk counted bytes that never reached this stream: they are
                 # gone, and the walk says so from its next read on.
                 walker._position_lost = True
@@ -4386,7 +4392,7 @@ class _ForwardSlice(ReadOnlyIOStream):
                 rest = walker._read(want - len(data), DATA_READ_STEP, self._give_back)
             except BaseException as exc:
                 kept.data = data + kept.data
-                if is_interrupt(exc) and not self.in_place():
+                if lost_bytes_on_interrupt(exc) and not self.in_place():
                     walker._position_lost = True
                 raise
             self._done += len(rest)

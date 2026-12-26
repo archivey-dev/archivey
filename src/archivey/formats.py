@@ -106,7 +106,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.arg_checks import check_bool
-from archivey.internal.caller_stop import is_interrupt
+from archivey.internal.caller_stop import lost_bytes_on_interrupt
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.manifest import API_VERSION
@@ -828,7 +828,7 @@ class ForwardStream:
         # map it.
         if n < 0:
             raise ValueError(f"ForwardStream.read() takes a size of 0 or more, got {n}")
-        self._check_not_handed_off()
+        self._check_can_move()
         if not n:
             # Moves no bytes, so an open take() stays open.
             return b""
@@ -854,7 +854,7 @@ class ForwardStream:
             raise ValueError(
                 f"ForwardStream.read1() takes a size of 0 or more, got {n}"
             )
-        self._check_not_handed_off()
+        self._check_can_move()
         if not n:
             return b""
         self._end_take()
@@ -890,7 +890,7 @@ class ForwardStream:
         ``TruncatedError`` when the archive ends first."""
         if n < 0:
             raise ValueError(f"ForwardStream.skip() takes a size of 0 or more, got {n}")
-        self._check_not_handed_off()
+        self._check_can_move()
         if not n:
             return
         self._end_take()
@@ -916,7 +916,7 @@ class ForwardStream:
         """
         if n < 0:
             raise ValueError(f"ForwardStream.take() takes a size of 0 or more, got {n}")
-        self._check_not_handed_off()
+        self._check_can_move()
         self._end_take()
         self._pay_owed()
         taken = self._taken = _TakenBytes(self, n)
@@ -985,7 +985,7 @@ class ForwardStream:
         (``UNCOMPRESSED``) or when this stream has already handed off, and
         ``ArchiveyUsageError`` when it was not built by archivey.
         """
-        self._check_not_handed_off()
+        self._check_can_move()
         self._end_take()
         self._pay_owed()
         if self._decompress_fn is None:
@@ -1000,7 +1000,7 @@ class ForwardStream:
         """Move the stream to ``offset``, back or forward, with ``seek`` moving what
         it reads there. Internal (salvage: a walk moving to a header its search
         found); not for plugins, whose walks read forward."""
-        self._check_not_handed_off()
+        self._check_can_move()
         self._end_take()
         # A skip not paid yet is dropped: the stream is moved from where it is.
         self._owed = 0
@@ -1016,7 +1016,7 @@ class ForwardStream:
     ) -> tuple[BinaryIO, Callable[[], None]] | None:
         """:func:`archivey.internal.watched_take.take_watched`, which says what it
         does."""
-        self._check_not_handed_off()
+        self._check_can_move()
         # Before the offset is read: the last take()'s bytes are behind it only now.
         self._end_take()
         view_fn, seek = self._view_fn, self._seek_fn
@@ -1061,7 +1061,7 @@ class ForwardStream:
         a member the walk found but could not confirm). The walk moves back into that
         data with :meth:`_move_to` to search on, which drops the skip, so a decoded
         layer does not decode the data only to seek back into it."""
-        self._check_not_handed_off()
+        self._check_can_move()
         self._end_take()
         self._owed += n
         self._offset += n
@@ -1085,10 +1085,10 @@ class ForwardStream:
         that lost them answers with a position that looks right. So the stream is
         not asked: every later call that moves it raises ``ArchiveyUsageError``,
         as a read of a pipe does after one that failed (member-streams.md, §3)."""
-        if is_interrupt(exc):
+        if lost_bytes_on_interrupt(exc):
             self._position_lost = True
 
-    def _check_not_handed_off(self) -> None:
+    def _check_can_move(self) -> None:
         if self._position_lost:
             raise ArchiveyUsageError(
                 "Cannot read on in this archive: an interrupt stopped a read part "
@@ -1182,7 +1182,7 @@ class _TakenBytes(io.BufferedIOBase):
                 "the stream ForwardStream.take() returned was read after the walk "
                 "moved past its bytes"
             )
-        self._forward._check_not_handed_off()
+        self._forward._check_can_move()
         return self.end - self._forward._offset
 
     def _step(

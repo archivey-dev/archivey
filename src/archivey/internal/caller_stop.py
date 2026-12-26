@@ -57,6 +57,7 @@ from typing import Any, ParamSpec, TypeVar, cast
 from archivey.internal.callback_scope import dispatcher_frame
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import (
+    from_callers_source,
     from_source_callback,
     mark_source_callback,
 )
@@ -111,6 +112,19 @@ def is_interrupt(exc: BaseException) -> bool:
     ``Exception`` and not a caller's stop. For the arms that split errors from
     interrupts: a stop goes on the error side, to be kept and raised again."""
     return not isinstance(exc, (Exception, CallerStop))
+
+
+def lost_bytes_on_interrupt(exc: BaseException) -> bool:
+    """Whether ``exc``, which stopped a forward read, may have cost bytes that nobody
+    can ask for again: an interrupt (:func:`is_interrupt`) that can land between any
+    two lines.
+
+    Not a stop the caller's own callback or source raised, whatever its type (a
+    ``KeyboardInterrupt`` that ``on_source_read`` raises): the layer it passed
+    through keeps it and raises it again on every later read, so no read goes on
+    past the lost bytes, and a refusal here would hide the caller's stop.
+    """
+    return is_interrupt(exc) and not from_callers_source(exc)
 
 
 def combined(

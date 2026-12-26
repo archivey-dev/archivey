@@ -1157,6 +1157,78 @@ def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer
     assert refused > 20, (read_on, refused)
 
 
+@pytest.mark.parametrize("pipe", [True, False], ids=["pipe", "file"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param(kind, marks=_PACKAGE_FORMATS)
+        if kind.startswith(("cpio", "ar"))
+        else kind
+        for kind in _PASS_ARCHIVES
+    ],
+)
+def test_a_callers_interrupt_from_its_callback_holds_under_a_pass_member(
+    kind: str, pipe: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``KeyboardInterrupt`` that the caller's own ``on_source_read`` raises is the
+    caller's stop, not an interrupt that landed between two lines: the layer it
+    passed through keeps it, and every later read raises it again. The refusal after
+    an interrupt (the test above) must not answer in its place."""
+    # Large enough that source reads, and so reports, happen inside the member's reads.
+    big = random.Random(87).randbytes(2 << 20)
+    members = {"a.bin": b"a" * 4000, "b.bin": big, "c.bin": b"c" * 3000}
+    monkeypatch.setitem(globals(), "_LAYER_MEMBERS", members)
+    raw = _PASS_ARCHIVES[kind]()
+    stopped = 0
+    for n in range(1, 10_000):
+        calls = 0
+        stop = KeyboardInterrupt("stop from callback")
+
+        def callback(
+            progress: object, stop: KeyboardInterrupt = stop, n: int = n
+        ) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == n:
+                raise stop
+
+        source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+        try:
+            reader = open_archive(
+                source,
+                streaming=True,
+                pipe=pipe,
+                config=_NO_ACCELERATOR,
+                on_source_read=callback,
+                source_read_step=0,
+            )
+        except KeyboardInterrupt:
+            continue
+        with reader:
+            walk = reader.stream_members()
+            try:
+                stream = next(s for member, s in walk if member.name == "b.bin")
+            except KeyboardInterrupt:
+                continue
+            assert stream is not None
+            raised = False
+            for size in (9_000, 1 << 20, 1, 1 << 20, -1):
+                if raised:
+                    with pytest.raises(KeyboardInterrupt) as again:
+                        stream.read(size)
+                    assert again.value is stop, f"report {n}"
+                    continue
+                try:
+                    stream.read(size)
+                except KeyboardInterrupt as error:
+                    assert error is stop
+                    raised = True
+                    stopped += 1
+            if calls < n:
+                break
+    assert stopped
+
+
 class _Reads:
     def __init__(self, on_read: Callable[[], bytes]) -> None:
         self._on_read = on_read
