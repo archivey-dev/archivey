@@ -6043,6 +6043,60 @@ def test_strict_blocks_a_name_other_readers_take_differently(
     assert apply_name_policy(member, ExtractionPolicy.TRUSTED).name == stored
 
 
+@pytest.mark.parametrize(
+    "stored,what",
+    [
+        ("del\x7f", "U+007F"),
+        ("pad\x80", "U+0080"),
+        ("csi\x9b2Kname", "U+009B"),
+        ("apc\x9f", "U+009F"),
+    ],
+)
+def test_strict_blocks_a_name_with_del_or_a_c1_control(stored: str, what: str) -> None:
+    """STRICT refuses DEL and the C1 controls as it refuses the C0 ones.
+
+    U+009B is a one-character CSI to a terminal. STANDARD and TRUSTED keep the name:
+    every file system takes these characters, so there is no spelling to rewrite to.
+    """
+    member = _member(stored, raw=stored.encode("utf-8"))
+    with pytest.raises(FilterRejectionError, match=re.escape(what)) as caught:
+        apply_name_policy(member, ExtractionPolicy.STRICT)
+    assert "STANDARD keeps it" in caught.value.message
+    assert "portable spelling" not in caught.value.message
+    assert caught.value.member_name == stored
+    assert stored not in caught.value.message
+    assert apply_name_policy(member, ExtractionPolicy.STANDARD).name == stored
+    assert apply_name_policy(member, ExtractionPolicy.TRUSTED).name == stored
+
+
+@pytest.mark.parametrize("stored", ["nbsp\xa0x", "caf\xe9.txt", "tilde~"])
+def test_strict_keeps_the_characters_beside_the_c1_controls(stored: str) -> None:
+    member = _member(stored, raw=stored.encode("utf-8"))
+    assert apply_name_policy(member, ExtractionPolicy.STRICT).name == stored
+
+
+def test_strict_blocks_only_the_member_with_a_c1_control(tmp_path: Path) -> None:
+    archive = _tar_bytes([("file", "a\x9b2K.txt", b"x"), ("file", "ok.txt", b"y")])
+    for dry_run in (True, False):
+        dest = tmp_path / f"out{dry_run}"
+        report = open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            policy=ExtractionPolicy.STRICT,
+            on_problem="continue",
+            dry_run=dry_run,
+        )
+        assert [r.status for r in report.results] == [
+            ExtractionStatus.BLOCKED,
+            ExtractionStatus.EXTRACTED,
+        ]
+        if not dry_run:
+            assert sorted(p.name for p in dest.iterdir()) == ["ok.txt"]
+    standard = tmp_path / "standard"
+    open_and_extract(io.BytesIO(archive), standard, policy=ExtractionPolicy.STANDARD)
+    assert sorted(p.name for p in standard.iterdir()) == ["a\x9b2K.txt", "ok.txt"]
+
+
 def test_strict_blocks_only_the_member_with_an_unportable_name(tmp_path: Path) -> None:
     stored = b"caf\xe9.txt".decode("utf-8", errors="surrogateescape")
     buf = io.BytesIO()

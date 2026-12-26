@@ -107,7 +107,8 @@ refuse it: it drops a root, resolves `..` and drops one with nothing left to cli
 removes reordering characters, adds `_` to a Windows device name, and writes `_` for `:`
 and NUL. It leaves a hard link's target alone, because that is a member's name. It does
 not touch what `STRICT` alone refuses (a backslash, a control character, bytes that are
-no text).
+no text). `STRICT` refuses DEL and the C1 controls (U+007F to U+009F) as well;
+`STANDARD` keeps those, where it rewrites the controls 0x01 to 0x1F.
 
 ## 2. Names
 

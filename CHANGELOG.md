@@ -150,6 +150,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   thinned to save memory is `SEEK_TABLE_THINNED`, which `STRICT` accepts.
 - **Breaking:** for type checkers, `extra["zip.compress_type"]` is an `object`; use the
   key's constant for the value's type.
+- **Breaking:** `ExtractionPolicy.STRICT`, the default, refuses a member name with DEL
+  or one of the controls U+0080 to U+009F, as it refuses the controls below U+0020. No
+  listing shows these characters, and some terminals run U+009B as the start of a
+  command. `STANDARD` and `TRUSTED` write such a name as stored.
 
 ### Added
 
