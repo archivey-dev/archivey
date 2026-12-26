@@ -25,9 +25,12 @@ files.
 | An empty archive name or `-d ""` is a usage error | An unset variable must not mean the current directory |
 | `extract --dry-run` ends with the same exit code and the same lines per member as the real run, with two exceptions. When the files would move into a folder that exists, it does not list the renames that the move makes, and it does not check that it may write there: a real move that is refused exits with `1` | It is asked for to know what will happen |
 
-The maintainer approved the design of `--json`, `--exact` and `hash` on 2026-12-25 (recorded
-in [PR 2385](https://github.com/archivey-dev/archivey/pull/2385)): the keys are the names of
-the Python API, and a change to them follows its rules.
+The maintainer approved the design of `--json` and `--exact` on 2026-12-25 (recorded in
+[PR 2385](https://github.com/archivey-dev/archivey/pull/2385)): the keys are the names
+of the Python API, and a change to them follows its rules. `found_by_salvage`, the mark
+that the plain listing prints with `--salvage`, is the one key with no such name. It
+follows the same rules. The maintainer approved the design of `hash` on the same day
+(recorded in [PR 2386](https://github.com/archivey-dev/archivey/pull/2386)).
 
 **For people**
 

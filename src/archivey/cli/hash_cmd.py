@@ -236,6 +236,19 @@ def run_hash(
     return EXIT_FAIL if run.failed else EXIT_OK
 
 
+def _file_id(member: ArchiveMember) -> int:
+    """The id of the member whose data ``member`` has: for a hard link, the file at the
+    end of its chain, or the last link whose target the archive lacks."""
+    seen = {member.member_id}
+    while member.type is MemberType.HARDLINK:
+        target = member.link_target_member
+        if target is None or target.member_id in seen:
+            break
+        member = target
+        seen.add(member.member_id)
+    return member.member_id
+
+
 @dataclass
 class _HashRun:
     """One pass over the archive, and what it found."""
@@ -256,8 +269,9 @@ class _HashRun:
     # pass did not read, which are among them.
     _rows: list[_Row] = field(default_factory=list)
     _links: list[_Row] = field(default_factory=list)
-    # The checksums of every file read, by member id, for the hard links to it.
-    _digests: dict[int, Mapping[str, str]] = field(default_factory=dict)
+    # What reading each file gave, by member id, for the hard links to it. A file is
+    # read once however many links it has, also when that read failed.
+    _results: dict[int, _Row] = field(default_factory=dict)
 
     def read(self, selection: MemberSelection) -> None:
         """Hash the selected files in one pass.
@@ -305,23 +319,25 @@ class _HashRun:
             for each in hashes.values():
                 each.update(data)
 
+        row = _Row(member)
         try:
             read_member(stream, member, self.progress, self.on_progress, update)
         except BrokenPipeError:
             raise
         except fault_types() as exc:
-            return self._failure(member, exc)
-        digests = {name: each.hexdigest() for name, each in hashes.items()}
-        self._digests[member.member_id] = digests
-        return _Row(member, digests)
+            self._fail(row, exc)
+        else:
+            row.digests = {name: each.hexdigest() for name, each in hashes.items()}
+        self._results[_file_id(member)] = row
+        return row
 
-    def _failure(self, member: ArchiveMember, exc: BaseException) -> _Row:
+    def _fail(self, row: _Row, exc: BaseException) -> None:
         self.failed = True
+        row.error = exc
         print(
-            f"FAIL {escape_member_name(member.name)}: {format_error_detail(exc)}",
+            f"FAIL {escape_member_name(row.member.name)}: {format_error_detail(exc)}",
             file=self.err,
         )
-        return _Row(member, error=exc)
 
     def _add(self, row: _Row) -> None:
         if self.printer is None:
@@ -331,43 +347,53 @@ class _HashRun:
 
     def _add_link(self, member: ArchiveMember) -> None:
         """A hard link is the file it names, so it has that file's checksums. The pass
-        has read the file already, unless the patterns left it out or it failed."""
-        target = member.link_target_member
-        digests = None if target is None else self._digests.get(target.member_id)
-        row = _Row(member, digests)
-        if digests is None:
+        has read the file already, unless the patterns left it out."""
+        row = _Row(member)
+        if self._take_result(row):
+            self._add(row)
+        else:
             self._links.append(row)
             self._rows.append(row)
-            return
-        # For a link to this link.
-        self._digests[member.member_id] = digests
-        self._add(row)
+
+    def _take_result(self, link: _Row) -> bool:
+        """Give ``link`` what reading its file gave, if that was read."""
+        result = self._results.get(_file_id(link.member))
+        if result is None:
+            return False
+        link.digests = result.digests
+        if result.error is not None:
+            self._fail(link, result.error)
+        return True
 
     def read_links(self, *, can_reopen: bool) -> None:
-        """Hash the targets of the hard links that the pass left without checksums."""
+        """Hash the files that the pass did not read and a hard link needs."""
         for row in self._links:
-            if not can_reopen:
-                result = self._failure(
-                    row.member,
+            if self._take_result(row):
+                continue
+            if can_reopen:
+                self._reopen(row)
+            else:
+                self._fail(
+                    row,
                     CliError(
                         "the file this hard link points to was not read, and it can't "
                         "be read again from a pipe or standard input"
                     ),
                 )
-            else:
-                result = self._reopened(row.member)
-            row.digests, row.error = result.digests, result.error
 
-    def _reopened(self, member: ArchiveMember) -> _Row:
+    def _reopen(self, row: _Row) -> None:
         assert isinstance(self.reader, ArchiveReader)
         try:
             with cli_opens_members():
-                stream = self.reader.open(member)
+                stream = self.reader.open(row.member)
         except BrokenPipeError:
             raise
         except (ArchiveyUsageError, *fault_types()) as exc:
-            return self._failure(member, exc)
-        return self._hash(member, stream)
+            self._fail(row, exc)
+            self._results[_file_id(row.member)] = row
+            return
+        result = self._hash(row.member, stream)
+        row.digests, row.error = result.digests, result.error
 
     def waiting(self) -> list[_Row]:
         """The rows not printed yet, without those that a later copy replaces."""

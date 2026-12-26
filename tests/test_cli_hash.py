@@ -19,6 +19,8 @@ import pytest
 
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
+from archivey.exceptions import CorruptionError
+from archivey.internal.base_reader import BaseArchiveReader
 from tests.conftest import requires_unrar_cli
 
 
@@ -198,6 +200,55 @@ def test_a_hard_link_has_the_checksum_of_its_file(tmp_path: Path) -> None:
     assert piped.err.startswith(
         "FAIL c: the file this hard link points to was not read"
     )
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names given to ``ArchiveReader.open``, as they are opened."""
+    names: list[str] = []
+    real_open = BaseArchiveReader.open
+
+    def spy(self: BaseArchiveReader, member: Any, *args: Any, **kwargs: Any) -> Any:
+        names.append(member.name)
+        return real_open(self, member, *args, **kwargs)
+
+    monkeypatch.setattr(BaseArchiveReader, "open", spy)
+    return names
+
+
+def test_a_file_is_read_once_for_all_its_hard_links(
+    tmp_path: Path, opened: list[str]
+) -> None:
+    links = [("l/0", "=a"), ("l/1", "=a"), ("l/2", "=l/1"), ("l/3", "=l/2")]
+    path = _tar(tmp_path / "t.tar", [("a", b"data"), *links])
+    run = _Run(path, "l/*")
+    assert run.out == _lines(*((name, b"data") for name, _ in links))
+    assert opened == ["l/0"]
+
+
+@pytest.mark.parametrize(("patterns", "reopens"), [([], 0), (["l/*"], 1)])
+def test_a_damaged_file_is_not_read_again_for_its_hard_links(
+    patterns: list[str],
+    reopens: int,
+    tmp_path: Path,
+    opened: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links = [("l/0", "=a"), ("l/1", "=a"), ("l/2", "=l/1")]
+    path = _tar(tmp_path / "t.tar", [("a", b"data"), *links])
+
+    def damaged(*args: Any) -> None:
+        raise CorruptionError("damaged data")
+
+    monkeypatch.setattr("archivey.cli.hash_cmd.read_member", damaged)
+    run = _Run(path, *patterns)
+    assert (run.code, run.out) == (EXIT_FAIL, b"")
+    names = [line.split(":")[0] for line in run.err.splitlines()]
+    assert names == [
+        *([] if patterns else ["FAIL a"]),
+        *(f"FAIL {n}" for n, _ in links),
+    ]
+    assert len(opened) == reopens
 
 
 def test_a_damaged_file_gets_no_line(damaged_zip: Path) -> None:
