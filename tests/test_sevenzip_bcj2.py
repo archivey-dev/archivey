@@ -311,7 +311,8 @@ def test_stream_members_opens_each_folder_once(
 def test_seekable_members_seek_a_bcj2_member(
     tmp_path: Path, inputs: dict[str, Path]
 ) -> None:
-    """The archive-reading guarantee holds for BCJ2: seek works, backward included."""
+    """The guarantee of ``seekable_members=True`` holds for BCJ2: a seek works,
+    backward too."""
     names = ["code.bin", "code2.bin"]
     archive = tmp_path / "seek.7z"
     _seven_zip(archive, _FORCED, [inputs[n] for n in names])
@@ -658,8 +659,9 @@ def _seekable_decoder() -> tuple[Bcj2DecoderStream, bytes]:
 
 
 def test_decoder_seeks_before_the_start_as_bytesio() -> None:
-    """The member-stream seek convention (archive-reading spec): a relative seek that
-    lands before the start goes to 0, and only a negative ``SEEK_SET`` is refused."""
+    """The member-stream seek convention (``dev-docs/topics/member-streams.md``):
+    a relative seek that lands before the start goes to 0, and only a negative
+    ``SEEK_SET`` is refused."""
     stream, _ = _seekable_decoder()
     assert_seek_underflow_matches_bytesio(stream)
 

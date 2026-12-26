@@ -22,7 +22,7 @@ and links the row.
 | Encryption | None. `password=` is accepted and dropped with `PASSWORD_ARGUMENT_UNUSED` |
 | Name encoding | The filesystem's own. `fallback_encoding` never applies |
 | Refuses | A `format=` other than `DIRECTORY` on a directory path (`ArchiveyUsageError`) · opening a directory or an `OTHER` member (FIFO, socket, device) · writing. `OTHER` members list, and the shared filter skips them at extraction |
-| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names |
 
 **Four things a reader might expect and will not find.** A read does not return whatever
 is at a member's path now: a file replaced, resized, or swapped for a symlink or FIFO
@@ -280,7 +280,8 @@ they would over a tar. The format-shaped outcomes are these.
 
 Not shipped for any format. Whether a writer can take a directory reader in one forward
 pass, without buffering the tree, is a question for the change that adds writing
-([writing design](../investigations/archive-writing-design.md)); no spec states it today.
+([writing design](../investigations/archive-writing-design.md)); no page states it
+today.
 
 ## 3. In the wild
 
@@ -423,8 +424,8 @@ the `_identity_stat` seam rather than by timing. A junction needs Windows: `cmd 
 - Windows reparse points: `FILE_ATTRIBUTE_REPARSE_POINT`, `IO_REPARSE_TAG_MOUNT_POINT`,
   `IO_REPARSE_TAG_SYMLINK` (winnt.h); the archive-side parser is
   `internal/windows_reparse.py`
-- Specs: [`archive-reading`](../../openspec/specs/archive-reading/spec.md) (the uniform
-  stream contract)
+- Reading: [`reading-members.md`](../topics/reading-members.md) (the uniform stream
+  contract)
 - Code: `internal/backends/directory_reader.py` · `internal/source.py` (`for_path`) ·
   `internal/detection.py` (`directory_format_info`) · `core.py` (the `format=` refusal)
 - Registers: [`threat-model.md`](../threat-model.md) O21 (the tree changing between listing

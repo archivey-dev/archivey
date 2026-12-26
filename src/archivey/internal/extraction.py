@@ -13,7 +13,7 @@ Hardlinks (TAR ordering guarantees the source precedes its links) are resolved b
 selected link's source is not on disk (excluded by a filter or selector, or not
 written), a re-readable (seekable) source gets an empty placeholder file at the link's
 place in archive order, which a single second pass fills; a forward-only source is
-unrecoverable and fails per ``on_problem``. See the ``safe-extraction`` spec and
+unrecoverable and fails per ``on_problem``. See ``dev-docs/topics/extraction.md`` and
 the Guarantees in ``dev-docs/formats/tar.md``.
 
 The optional *planned single pass* optimization (staging an excluded source during the
@@ -678,7 +678,7 @@ class _HeldLink:
 
     ``transformed`` is the policy/filter-transformed copy from the first pass: it supplies
     the on-disk identity (mode, timestamps) when the source's content lands at this
-    link's path (see the ``safe-extraction`` "copy supplies the identity" rule).
+    link's path (see ``dev-docs/topics/extraction.md`` §4).
     ``path`` is the name it landed on, as the run records it (``source_paths``),
     ``physical`` where that is, its parents resolved, and ``identity`` the file's
     ``(st_dev, st_ino)``. ``live`` turns False once anything else goes to ``path``
@@ -987,7 +987,7 @@ class _MemberState:
 
     # The destination the member asked for, published so the per-member error
     # handler can record it on a FAILED/BLOCKED result. A collision resolved by ERROR
-    # raises out of the write, which is exactly the case where the spec still requires
+    # raises out of the write, which is exactly the case where a result still has
     # ``requested_path`` set with ``path=None``; it has to carry the collision too.
     requested_path: Path | None = None
     collided_with: Path | None = None
@@ -1665,8 +1665,7 @@ class ExtractionCoordinator:
         """The pass of a reader whose walk changes the members it yielded once it ends
         (``_REVISES_YIELDED_MEMBERS``: a ZIP from a pipe learns each member's type,
         mode, host and current copy only from the central directory, after the last
-        member). ``safe-extraction``, "A ZIP extracted from a non-seekable source is
-        settled at the end of the pass", is the contract.
+        member). ``dev-docs/topics/extraction.md`` §7 is the contract.
 
         During the walk each member the selection may take is staged
         (``_stage_member``): its data goes into one private directory under the
@@ -2498,8 +2497,8 @@ class ExtractionCoordinator:
             # reported as damaged, which leaves it unresolved: this read raises the
             # fault again and fails the member. The selector and the filter have now
             # both accepted it, with `link_target=None`, so reading it here is the
-            # read the caller asked for (`archive-reading`, "Link targets stored as
-            # member data are read only when configured").
+            # read the caller asked for (`dev-docs/topics/reading-members.md`,
+            # "Link targets stored as data").
             reader._read_link_target_on_request(original)
             if original.type is not MemberType.SYMLINK:
                 # The data showed the member is not a link: a reparse-flagged member
@@ -3773,7 +3772,7 @@ class ExtractionCoordinator:
         case-variant names turns into hours. The counter records names handed out, not
         names taken, so a member renamed and then failing to write leaves a gap in the
         numbering (``(1)`` unused, next member gets ``(2)``). The result is still
-        deterministic, which is what the spec asks. ``_release_claim`` resets the
+        deterministic, as callers are promised. ``_release_claim`` resets the
         counters, so a name freed by an anti-item is found again."""
         parent = requested.parent
         name = name or requested.name
@@ -4114,10 +4113,9 @@ class ExtractionCoordinator:
         # os.symlink: until the link exists there is nothing to resolve, and resolving
         # the bare target string only repeats check_universal. A link that cannot be
         # resolved, a loop included on every Python version, counts as an escape: fail
-        # safe rather than crash. This is the third layer of the `safe-extraction`
-        # spec's "Symlink Escape Re-Validated at Extraction Time".
-        # A later member can still change what this link resolves to; the caller
-        # records the link in ``links`` for that.
+        # safe rather than crash. This is the third layer of the link checks in
+        # `dev-docs/topics/extraction.md`. A later member can still change what this
+        # link resolves to; the caller records the link in ``links`` for that.
         # Under TRUSTED a target from the filesystem root is written as stored and
         # may lead out (``is_rooted_link_target``); the parent check keeps every write
         # through it inside the destination.
@@ -4422,8 +4420,8 @@ class ExtractionCoordinator:
         # not written (a failure, SKIP, a later member that replaced it). A hard
         # link only names an earlier member, so it will not be written later.
         if state.reader._streaming:
-            # Forward-only: the source's bytes already streamed past — unrecoverable. Per
-            # spec this is a per-member ExtractionError handled by OnProblem. The policy
+            # Forward-only: the source's bytes already streamed past — unrecoverable, so
+            # this is a per-member ExtractionError handled by OnProblem. The policy
             # meets the name first, as for any member, so a link that random access
             # would skip or refuse at a taken name is skipped or refused here too.
             # REPLACE is left out: it could remove a directory there before the link

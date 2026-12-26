@@ -92,8 +92,8 @@ or a link that points outside it, is refused and reported, and the rest are stil
 `--policy standard` and `--policy trusted` relax it, as
 [What each policy does](extracting.md#what-each-policy-does-with-unusual-members) describes.
 
-Two defaults differ from the library's `extract_all()`, because a command is expected to finish and
-report instead of stopping at the first problem:
+By default the command extracts everything it can, as the library's `extract_all()` does. They
+differ in what they do about a file that's already there, and in how they tell you about a problem:
 
 | When | `archivey extract` | `extract_all()` |
 | --- | --- | --- |
@@ -232,11 +232,12 @@ cat backup.tar.gz | archivey list /dev/stdin
 ```
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
-for TAR (compressed or not), ZIP, single compressed files such as `.gz`, and RAR with RARLAB `unrar`
-7.00 or later. 7z and ISO archives need to jump around in the file, so from a pipe they fail with
-exit `1` and a message to copy the input to a file first. `extract --outer` and `test --outer` also
-need a file; for a pipe, use `archivey cat - --outer`. A redirect from a file, as in
-`archivey cat - < backup.7z`, isn't a pipe, so every format works that way.
+for TAR (compressed or not), ZIP, cpio, ar, deb, RPM and makeself archives, single compressed files
+such as `.gz`, and RAR in one volume with RARLAB `unrar` 7.00 or later. 7z, ISO and the other
+formats need to jump around in the file, so from a pipe they fail with exit `1` and a message to
+copy the input to a file first. `extract --outer` and `test --outer` also need a file; for a pipe,
+use `archivey cat - --outer`. A redirect from a file, as in `archivey cat - < backup.7z`, isn't a
+pipe, so every format works that way.
 
 ## Reading from a URL
 

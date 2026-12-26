@@ -1363,10 +1363,10 @@ def _scan_for_sfx_payload(
     the candidate at its overlay start is judged first. When it is a signed PE, a
     candidate at or past its certificate table is not judged, and the answer carries
     the table's start as ``payload_end``: the table is not parsed, so a needle inside
-    it could pass a validator, and the readers stop there (``archive-reading``).
-    The overlay start is judged up to ``SFX_MAX`` whatever ``scan_limit`` is
-    (:func:`_judge_overlay_start`), so the budget never changes which archive is
-    found, only whether one is.
+    it could pass a validator, and the readers stop there
+    (``dev-docs/topics/prefixed-archives.md`` §7). The overlay start is judged up to
+    ``SFX_MAX`` whatever ``scan_limit`` is (:func:`_judge_overlay_start`), so the budget
+    never changes which archive is found, only whether one is.
     """
     # A zero ``max_scan_bytes`` turns the tier off, as a zero field does for the others.
     if _record_tier_limit(workspace, "sfx_scan", enabled=scan_limit > 0):

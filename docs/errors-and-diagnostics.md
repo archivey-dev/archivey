@@ -83,8 +83,8 @@ catch-all for archive problems never hides a bug. The ones you're most likely to
   accepted values.
 
 [Choosing how to read](reading.md) explains the first two. A source that isn't a path or a file
-object raises `TypeError`, and asking for a member name the archive doesn't have raises `KeyError`,
-as a dictionary would.
+object raises an `ArchiveyUsageError` that is also a `TypeError`, and asking for a member name the
+archive doesn't have raises `KeyError`, as a dictionary would.
 
 ### Bugs in a plugin
 
@@ -96,6 +96,8 @@ of the plugin's class. An error in the plugin's own code, such as an `AttributeE
 as it is.
 
 ## Damaged archives
+
+### Damage in the list of members
 
 `members()` raises if the archive is damaged partway through its list of members, and gives you
 nothing. Iterating over the reader, or over `stream_members()`, gives you the members before the
@@ -158,6 +160,8 @@ A SquashFS image stores each file's details in its own place, so when some of th
 archivey leaves those files out, lists the rest, and then raises an exception that names the first
 one it left out. When a folder's details are damaged, everything inside it is left out too.
 
+### Damage in a member's data
+
 Where the format stores a checksum for each member, reading a member from start to end checks it,
 and the read that reaches the end raises if the data is damaged. If you stop early, nothing is
 checked. A loop that reads in chunks gets every byte that could be read before the error, but those
@@ -219,6 +223,8 @@ way whatever the config says.
 No option makes archivey check a member before handing you its bytes. If you must never use
 unchecked data, read the whole member into memory or a temporary file first, and use it only once
 the read has finished without an error.
+
+### What has been checked
 
 A member tells you what has been checked so far. `member.verified` is a `Verification` level,
 and `member.verifiable` is the most a read from the start to the end can reach if the archive
@@ -286,6 +292,8 @@ folder, a file whose checksum matches also confirms the password for the other f
 not for other folders, which can use another password. A file you read before that confirmation
 keeps the level it had; calling `verify_all()` again reads it once more.
 
+### Checks after a seek
+
 If you opened the archive with `seekable_members=True` (see [Choosing how to read](reading.md)),
 most seeks keep the checksum check: a seek back, a seek to or past the end, and a seek forward that
 the next read has to decode its way through anyway. Bytes you read again after a seek back aren't
@@ -302,6 +310,8 @@ a seek, so seeking back can't hand you the damaged member as if it were complete
 After seeks, `stream.verified` shows whether the checksum still ran. If it's below
 `stream.verifiable` once you've read to the end, a seek back to the start and a read to the end
 runs every check.
+
+### One checksum over many files
 
 A compressed TAR, CPIO or ar archive, such as a `.tar.gz`, `.cpio.xz` or `.a.bz2`, has one
 checksum for the whole compressed stream, checked at its end. Its files have `verifiable` at
@@ -326,6 +336,8 @@ the damage: an xz block counts as checked only once the decompressor is past its
 still returns the files that kept `CHECKSUM`: only the check at the end of the archive shows that no
 block is missing, and a file that spans a block cut out whole has passed every block check with the
 wrong bytes.
+
+### Checking without keeping the bytes
 
 To check a member without keeping its bytes, call `stream.verify()`. It runs every check a read
 to the end runs, throws the bytes away, and returns `stream.verified`. What it does to the

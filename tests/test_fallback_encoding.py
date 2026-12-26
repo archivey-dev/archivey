@@ -784,3 +784,47 @@ def test_a_rar5_name_inside_a_plugin_archive_is_reported_once(
     assert member.name_encoding == "surrogateescape"
     names = (_MISMATCH, _FALLBACK)
     assert [d.code for d in member.diagnostics if d.code in names] == codes
+
+
+@pytest.mark.parametrize(
+    ("asked", "given"), [(None, None), ("cp866", "cp866"), ("auto", None)]
+)
+def test_a_plugin_sees_the_named_fallback_encoding_and_no_name_for_a_guess(
+    asked: str | None, given: str | None
+) -> None:
+    from collections.abc import Iterator
+
+    from archivey import ArchiveFormat, StreamFormat
+    from archivey.formats import (
+        ForwardStream,
+        Magic,
+        MemberSpan,
+        ReaderContext,
+        SequentialFormatHandler,
+        SequentialReader,
+        register_format,
+    )
+    from archivey.internal.format_adapter import registration_scope
+
+    seen: list[str | None] = []
+
+    class EmptyReader(SequentialReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            stream.read_exact(6)
+            yield from ()
+
+    class BoxHandler(SequentialFormatHandler):
+        format = ArchiveFormat(ContainerFormat("namebox"), StreamFormat.UNCOMPRESSED)
+        magic = (Magic(0, b"NAMBOX"),)
+        uses_encoding = True
+
+        def open_sequential(self, context: ReaderContext) -> EmptyReader:
+            seen.append(context.encoding)
+            return EmptyReader()
+
+    config = ArchiveyConfig(fallback_encoding=asked)
+    with registration_scope():
+        register_format(BoxHandler)
+        with archivey.open_archive(io.BytesIO(b"NAMBOX"), config=config) as reader:
+            assert reader.members() == []
+    assert seen == [given]

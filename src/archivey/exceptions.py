@@ -350,9 +350,10 @@ class FilterRejectionError(ExtractionError):
 
     One type for every check: a path that escapes the destination (``..`` or an absolute
     path), a symlink that resolves outside it, a device node, FIFO or socket, a name the
-    destination OS cannot store safely under the active policy (see ``safe-extraction``),
-    and a name built to display as something it is not (a Unicode bidi override or
-    isolate). The member is ``BLOCKED`` whichever check fired, and the message says which.
+    destination OS cannot store safely under the active policy (see
+    ``docs/extracting.md``), and a name built to display as something it is not (a
+    Unicode bidi override or isolate). The member is ``BLOCKED`` whichever check fired,
+    and the message says which.
 
     ``report`` is the :class:`~archivey.ExtractionReport` of the whole call when
     ``extract_all()`` raised this at its end, after extracting every member it could

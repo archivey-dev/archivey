@@ -35,7 +35,7 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Packages | Core recognises every file on this page, and names the package to install when it is missing. LZ4, mozlz4, Brotli, lzop, bzip3 and Snappy are read by `archivey-compressors`, `.Z` by `archivey-legacy-formats` and pbzx by `archivey-package-formats`, all in `[recommended]` ([`plugin-packages.md`](../topics/plugin-packages.md)) |
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
-| Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees). |
+| Contract | [Guarantees](#guarantees) below, with the rows on [`bzip3.md`](bzip3.md#guarantees) and [`uu-base64.md`](uu-base64.md#guarantees) |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 
 **Five things a reader might expect and will not find.** `member.size` is `None` for most
@@ -345,11 +345,11 @@ this format": it records `content_probe` as `CAPABILITY_UNAVAILABLE` and reports
 the whole-source re-check, the decode allowance, and the `format_unconfirmed` stamp on a
 probe-only result) is on [`topics/detection.md`](../topics/detection.md) §2.6 and §4.1.
 
-Every match is then offered to the **inner-TAR probe** (`_probe_inner_tar`; its bounds are
-on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound is sized for
-bzip2, which emits no output until a whole block of up to 900 kB has been read. A pre-POSIX
-tar has no `ustar`, and its first header is recognised by its checksum instead
-([`tar.md`](tar.md) §2.1).
+Every match is then offered to the **inner-TAR probe** (`_probe_inner_container`; its
+bounds are on [`topics/detection.md`](../topics/detection.md) §2). Its 1 MiB input bound
+is sized for bzip2, which emits no output until a whole block of up to 900 kB has been
+read. A pre-POSIX tar has no `ustar`, and its first header is recognised by its checksum
+instead ([`tar.md`](tar.md) §2.1).
 
 The extension is the last resort (`GUESS`): `.gz`, `.zz`, `.bz2`, `.xz`, `.lz`, `.lzma`,
 `.zst`, `.lz4`, `.br`, `.Z`, compared case-insensitively.
@@ -447,8 +447,8 @@ attribute. The reason is seekability, not trust: a seekable caller stream's `siz
 reported unchecked, and a pipe has no `SEEK_END` to answer instead. `compressed_size` is
 more than metadata. Extraction has two ratio guards: the per-member one divides by
 `compressed_size`, and the archive-wide one divides by
-`BaseArchiveReader.compressed_source_size`. Both follow this rule (`safe-extraction`,
-"Archive-wide decompression ratio for solid containers"), so a pipe's `size` attribute
+`BaseArchiveReader.compressed_source_size`. Both follow this rule
+([`extraction.md`](../topics/extraction.md) §6), so a pipe's `size` attribute
 reaches neither, and the live ratio applies. A member stream's declared length is
 unchecked too: a ZIP member that holds less than it declares is refused with
 `TruncatedError` only after its payload is decoded, and a TAR member answers a
@@ -626,7 +626,7 @@ ratio guard has a denominator; a path or seekable stream uses its length.
 
 Nothing here is codec-specific. The one member is written under its inferred name through
 the shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). gzip's `FNAME` is
+([`extraction.md`](../topics/extraction.md)). gzip's `FNAME` is
 never used as the output name: it is attacker-chosen bytes, and a caller renaming
 `a.gz` to `b.gz` expects `b`.
 
@@ -792,8 +792,7 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 
 ## 9. References
 
-- Pages and specs:
-  [`member-streams.md`](../topics/member-streams.md) ·
+- Pages: [`member-streams.md`](../topics/member-streams.md) ·
   [`seeking.md`](../topics/seeking.md) ·
   [`detection.md`](../topics/detection.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`

@@ -579,9 +579,7 @@ class PrefixWorkspace:
         are treated as cheap. :class:`~archivey.ArchiveStream` is not, under any
         pass-through layer or in a volume list (``seek_is_expensive``): many codecs
         service a backward restore by re-decoding, so probes prefer the capped buffer
-        path there. Richer "is this seek cheap?" pricing is
-        an idea in ``dev-docs/IDEAS.md`` ("Price detection in round trips, not
-        bytes").
+        path there.
         """
         if self._handle is None or seek_is_expensive(self._handle):
             return None

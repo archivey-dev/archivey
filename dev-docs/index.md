@@ -40,6 +40,5 @@ Their Guarantees, the promises in `docs/` and the tests are the contract.
 | `CONTRIBUTING.md` | Coding and testing standards, the gates, OpenSpec mechanics, and where a new doc goes |
 | `AGENTS.md` | What every agent session needs; `CLAUDE.md` adds Claude Code specifics |
 | `docs/` | The **published** user guide, and nothing else. Every page has a nav entry in `mkdocs.yml` (`scripts/checks/check_docs_nav.py`) |
-| `openspec/specs/<capability>/spec.md` | The rules that have not moved to a handbook page yet. The folder goes away when they all have (`CONTRIBUTING.md` §Working with the contract) |
-| `openspec/changes/<change>/` | Committed work in flight: proposal, design, tasks. `openspec/project.md` has the capability map |
+| `openspec/changes/<change>/` | Committed work in flight: proposal, design, tasks. `openspec/project.md` has the project's background and which page took over each old spec |
 | `review/` | Commissioned deep reviews: the lifecycle and brief conventions in `review/README.md`, finished rounds under `review/archive/` |

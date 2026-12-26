@@ -446,14 +446,14 @@ maintainer.
   the answer from what the operation left behind, such as the tree it wrote, rather than
   re-deriving it from its per-item results. Where the operation tears that state down,
   capture it before it does and hand it to whatever reports. That hand-off is a
-  public-surface question: a public field, a public module, or an exception recorded in
-  the spec, per "The CLI uses only public API" above. A re-derivation is a second
-  implementation, and it drifts: the CLI's dry-run line naming where a single top-level
-  folder would land was re-derived from per-member results and broke in a new way in
-  four review rounds running, until it read the top-level entries the dry run recorded
-  before removing its scratch tree (#531). Where nothing usable is left behind, the
-  re-derivation needs the comparison test in "A parity promise gets its comparison test
-  first" below.
+  public-surface question: a public field, a public module, or an exception recorded on
+  the handbook page, per "The CLI uses only public API" above. A re-derivation is a
+  second implementation, and it drifts: the CLI's dry-run line naming where a single
+  top-level folder would land was re-derived from per-member results and broke in a new
+  way in four review rounds running, until it read the top-level entries the dry run
+  recorded before removing its scratch tree (#531). Where nothing usable is left behind,
+  the re-derivation needs the comparison test in "A parity promise gets its comparison
+  test first" below.
 - **Cost signals stay honest, and nothing silently re-decompresses.** `ListingCost` and
   `AccessCost` are promises a caller plans against, so a change that makes a path more
   expensive updates them. Reading two members out of one solid block must not decode the
@@ -473,8 +473,9 @@ maintainer.
     exception is unrecognized, let it propagate (return `None` from the translator) so we
     learn about it and can map it deliberately.
   - Genuine `OSError` / `KeyboardInterrupt` / `MemoryError` propagate unchanged, except
-    where a spec says otherwise (e.g. safe-extraction catches a per-member filesystem
-    `OSError` under `OnProblem.CONTINUE` — see `openspec/specs/safe-extraction/spec.md`).
+    where the handbook says otherwise (e.g. extraction records a per-member filesystem
+    `OSError` as that member's failure unless `on_problem="stop"`; see
+    `dev-docs/topics/extraction.md`).
 
 ## Testing standards
 
@@ -636,9 +637,7 @@ to make a progress report look tidy.
 
 **The open changes that still have delta specs** name `schema: library` in their
 `.openspec.yaml`. When one finishes, write the rules of its deltas on the handbook
-pages, then archive it with `--skip-specs`, so no rule returns to `openspec/specs/`. If
-a MODIFIED, REMOVED or RENAMED requirement is still in a spec there, delete it from that
-spec in the same PR, because the archive no longer replaces it.
+pages, then archive it with `--skip-specs`, so that the archive creates no spec files.
 
 ## Working with the contract (please read)
 
@@ -646,17 +645,11 @@ What archivey promises is written in three places: the **Guarantees** of the han
 pages ([`dev-docs/formats/README.md`](dev-docs/formats/README.md) lists the pages and
 their rules), the user docs in `docs/`, and the tests that check both.
 
-**The specs are being retired.** `openspec/specs/` holds only the rules that have not
-moved to a page yet, and each folder is deleted when its rules have moved. Until then:
+There are no spec files. An old document that names one, such as `archive-reading`,
+means the pages in `openspec/project.md` §"Where the specs went".
 
-- a rule in a remaining spec still counts, so a PR that makes one false corrects it in
-  the same PR;
-- a new rule goes to the handbook page, never to a spec;
-- moving a spec follows `dev-docs/formats/README.md` §"Moving spec requirements to a
-  page": the PR body says where every requirement went.
-
-When you hit a **discrepancy** (the handbook, the user docs, the tests or a remaining
-spec disagree), **pause and ask the maintainer** rather than silently picking an
+When you hit a **discrepancy** (the handbook, the user docs and the tests disagree),
+**pause and ask the maintainer** rather than silently picking an
 interpretation. A conflict usually means a decision hasn't been made yet, and guessing
 bakes the wrong one into the code. Surface it (an issue, a PR comment, or an
 `openspec/changes/` proposal) and let it be decided explicitly. When the design simply
