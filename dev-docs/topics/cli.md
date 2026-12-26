@@ -26,7 +26,9 @@ files.
 
 The maintainer approved the design of `--json` and `--exact` on 2026-12-25 (recorded in
 [PR 2385](https://github.com/archivey-dev/archivey/pull/2385)): the keys are the names of
-the Python API, and a change to them follows its rules.
+the Python API, and a change to them follows its rules. `found_by_salvage`, the mark
+that the plain listing prints with `--salvage`, is the one key with no such name. It
+follows the same rules.
 
 **For people**
 
