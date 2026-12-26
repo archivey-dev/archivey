@@ -313,6 +313,22 @@ def why_unusable(
     return None
 
 
+def unusable_format_sequential(name: ContainerFormat) -> bool | None:
+    """Whether the manifest of an installed package that cannot be used says that its
+    format ``name`` is read in one pass. ``None`` when no such package has the name, or
+    its manifest is for another ``api``, of which only the names are read."""
+    if why_unusable(name, ContainerFormat) is None:
+        return None
+    found = [found for found, _ in _state.packages.values()]
+    if is_off():
+        found += find_plugins()
+    for each in found:
+        for entry in each.manifest.formats if each.manifest is not None else ():
+            if entry.format.container == name:
+                return entry.sequential
+    return None
+
+
 def registered_packages() -> frozenset[str]:
     """The packages this process registered formats of."""
     return frozenset(

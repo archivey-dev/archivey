@@ -298,6 +298,7 @@ class _PluginAdapter(BaseArchiveReader):
         member_streams: MemberStreams = MemberStreams(0),
         open_site: OpenSite | None = None,
         passwords: _PasswordCandidates | None = None,
+        supports_password: bool = False,
     ) -> None:
         # Until ``plugin.open()`` returns there is no reader, and only the plugin
         # translates errors (``_translate_exception``).
@@ -376,8 +377,10 @@ class _PluginAdapter(BaseArchiveReader):
         # member as it is named when called, with the member id it is given.
         self._held_reports: dict[int, list[Callable[[int | None], None]]] = {}
         # The caller's ``password=``, for a plugin that hands over ``NeedsPassword``
-        # requests (``_resolve``). Only a handler that supports passwords gets it.
-        self._passwords = passwords if plugin.supports_password else None
+        # requests (``_resolve``). Only a format that supports passwords gets it. The
+        # backend says so, not the handler: a package may say it in its manifest alone.
+        self._supports_password = supports_password
+        self._passwords = passwords if supports_password else None
         if self._passwords is not None:
             self._watch_provider_reentry(self._passwords.in_provider_call_on)
         # The password that won each request, by where the request came from (a
@@ -553,7 +556,7 @@ class _PluginAdapter(BaseArchiveReader):
         stream it replaces read with, even when another open has since saved a
         different one for the same request."""
         owner = f"{type(self._reader if self._reader_open else self._plugin).__name__}"
-        if not self._plugin.supports_password:
+        if not self._supports_password:
             raise self._plugin_error(
                 f"{owner}.{method} handed over a NeedsPassword, but "
                 f"{type(self._plugin).__name__}.supports_password is False"
@@ -4768,6 +4771,7 @@ class _PluginBackend(ReadBackend):
             "member_streams": member_streams,
             "open_site": open_site,
             "passwords": passwords,
+            "supports_password": self.SUPPORTS_PASSWORD,
         }
         reader: _PluginAdapter
         if issubclass(handler, SequentialFormatHandler):
@@ -5215,7 +5219,8 @@ def _spelled(entry: HandlerEntry) -> tuple[ArchiveFormat, ...]:
 
 def check_requires(name: str, requires: object) -> None:
     """Refuse a handler's ``requires`` given as one string, which would be read as one
-    module per character. Shared by ``register_format`` and ``register_codec``."""
+    module per character. Shared by ``register_format``, ``register_codec`` and
+    ``FormatPolicy(replace=)``."""
     if isinstance(requires, str):
         raise ArchiveyUsageError(f"{name}.requires must be a tuple of module names")
 
@@ -5287,6 +5292,7 @@ def check_replacement(container: object, plugin: object) -> None:
             f"{call}: {name} declares extensions, magic or a probe. A replacement is "
             "found by the built-in detection and declares none."
         )
+    check_requires(name, plugin.requires)
 
 
 @functools.cache

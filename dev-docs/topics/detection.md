@@ -192,11 +192,11 @@ later steps could offer is weaker evidence than an exact magic at its specified 
 (`!<arch>\n`, then `debian-binary`) is DEB and not AR, whatever order the table lists
 the two in. That reordering covers the built-in signatures only.
 
-**A plugin's signature is tried later**, after the trailer step and before the
-self-checking headers. Every built-in signature, self-extractor and end-of-file marker
-has declined by then, which is what keeps a plugin from taking over a file archivey
-already reads. The cost is that a plugin's format is decided only after the far window
-and the trailer have been read.
+**A plugin's signature is tried later**, past 4 KiB too, after the trailer step and
+before the self-checking headers. Every built-in signature, self-extractor and
+end-of-file marker has declined by then, which is what keeps a plugin from taking over a
+file archivey already reads. The cost is that a plugin's format is decided only after
+the far window and the trailer have been read.
 
 The weak point is length: some magics are two bytes (gzip `1f 8b`, unix-compress `1f 9d`).
 Two bytes at offset 0 are reported `CERTAIN`, and a file that is only those two bytes fails

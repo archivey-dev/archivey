@@ -26,6 +26,7 @@ from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
     ArchiveyUsageError,
+    ContainerFormat,
     FormatDetectionError,
     FormatPolicy,
     PackageNotInstalledError,
@@ -33,6 +34,7 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_stream,
 )
 from archivey.cli import version_report
 from archivey.cli.main import main
@@ -66,6 +68,7 @@ from tests.plugin_packages import (
     install,
     zoo_package,
 )
+from tests.streams_util import NonSeekableBytesIO
 
 ZOO = ArchiveFormat("zoo")
 DATA = ZOO_MAGIC + b"hello"
@@ -1002,3 +1005,213 @@ def test_the_guide_s_one_pass_reader_works_as_written() -> None:
     with registration_scope():
         register_format(ToysHandler)
         check_sample(FormatSample(data, "toys", content))
+
+
+ZPKG = ArchiveFormat("zpkg")
+ZPKG_TABLE = """
+[[format]]
+name = "zpkg"
+extensions = [".zpkg"]
+refines = [{ format = "zoo", check = "zoo_plugin.check:is_zpkg" }]
+handler = "zoo_plugin.reader:ZooHandler"
+"""
+ZPKG_DATA = ZOO_MAGIC + b"ZPKGhello"
+IS_ZPKG = """
+def is_zpkg(peek, name):
+    return peek(10)[6:10] == b"ZPKG"
+"""
+
+
+def _named(data: bytes, name: str) -> io.BytesIO:
+    source = io.BytesIO(data)
+    source.name = name  # type: ignore[attr-defined]
+    return source
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [{"exclude_libraries": {"zoo_library"}}, {"only_libraries": set()}],
+    ids=["excluded", "only"],
+)
+def test_a_refinement_that_needs_a_library_that_is_off_does_not_run(
+    site: Path, policy: dict[str, Any]
+) -> None:
+    """The name's extension decides then, as where the check cannot run at all."""
+    install(site, "zoo-library", {"zoo_library.py": RECORD_RUN})
+    install(
+        site,
+        "archivey-zoo",
+        zoo_package(
+            ZOO_MANIFEST + ZPKG_TABLE + 'requires = ["zoo_library"]\n',
+            {"zoo_plugin/check.py": "import zoo_library\n" + IS_ZPKG},
+        ),
+        points=POINT,
+    )
+    autoload.load_one(get_registry(), "archivey-zoo")
+    config = _config(**policy)
+    assert detect_format(io.BytesIO(ZPKG_DATA), config=config).format == ZOO
+    assert detect_format(_named(ZPKG_DATA, "a.zpkg"), config=config).format == ZPKG
+    assert "zoo_library" not in sys.modules
+    assert "zoo_plugin.check" not in sys.modules
+    assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
+    assert "zoo_library" in sys.modules
+
+
+def test_a_refinement_is_asked_inside_a_compression_stream(site: Path) -> None:
+    manifest = ZOO_MANIFEST + "sequential = true\n" + ZPKG_TABLE + "sequential = true\n"
+    install(
+        site,
+        "archivey-zoo",
+        zoo_package(manifest, {"zoo_plugin/check.py": IS_ZPKG}),
+        points=POINT,
+    )
+    autoload.load_one(get_registry(), "archivey-zoo")
+    diagnostics: list[object] = []
+    found = detect_format(
+        _named(gzip.compress(ZPKG_DATA), "a.zpkg.gz"), on_diagnostic=diagnostics.append
+    )
+    assert found.format == ArchiveFormat("zpkg", "gz")
+    assert diagnostics == []
+    plain = detect_format(io.BytesIO(gzip.compress(DATA)))
+    assert plain.format == ArchiveFormat("zoo", "gz")
+    # The policy bars the package: none of its code, and none of its signatures.
+    config = _config(providers={"archivey"})
+    barred = detect_format(io.BytesIO(gzip.compress(ZPKG_DATA)), config=config)
+    assert barred.format == ArchiveFormat.GZ
+
+
+FAR_MANIFEST = ZOO_MANIFEST.replace("offset = 0", "offset = 5000")
+
+
+def test_a_far_signature_is_found_in_a_short_file(site: Path) -> None:
+    """Each signature is held to its own end, not to the furthest one's (an ISO's, past
+    32 KiB), so a file and a pipe of the same bytes are the same format."""
+    install(site, "archivey-zoo", zoo_package(FAR_MANIFEST), points=POINT)
+    autoload.load_one(get_registry(), "archivey-zoo")
+    data = bytes(5000) + DATA
+    assert detect_format(NonSeekableBytesIO(data)).format == ZOO
+    assert detect_format(io.BytesIO(data)).format == ZOO
+    with pytest.raises(FormatDetectionError):
+        detect_format(io.BytesIO(bytes(5000) + ZOO_MAGIC[:-1]))
+
+
+def test_a_far_signature_leaves_a_built_in_trailer_its_file(site: Path) -> None:
+    trailer = b"koly" + struct.pack(">II", 4, 512) + bytes(500)
+    image = bytes(5000) + ZOO_MAGIC + bytes(30_000) + trailer
+    dmg = ArchiveFormat("dmg")
+    assert detect_format(io.BytesIO(image)).format == dmg
+    install(site, "archivey-zoo", zoo_package(FAR_MANIFEST), points=POINT)
+    autoload.load_one(get_registry(), "archivey-zoo")
+    assert detect_format(io.BytesIO(image)).format == dmg
+    assert detect_format(io.BytesIO(image[: -len(trailer)])).format == ZOO
+
+
+def test_the_manifest_alone_may_say_that_a_format_takes_a_password(site: Path) -> None:
+    reader = """
+import io
+
+from archivey.formats import IndexedFormatHandler, IndexedReader, MemberData
+from archivey.formats import MemberRecord, NeedsPassword, PasswordConfirmVerdict
+from archivey.types import ArchiveFormat, ArchiveMember, MemberType
+
+
+class Reader(IndexedReader):
+    def iter_members(self):
+        yield MemberRecord(ArchiveMember(type=MemberType.FILE, name="a", size=5), "a")
+
+    def open_member(self, member, locator):
+        return NeedsPassword(
+            what="member",
+            check=lambda password: (
+                (b"hello", PasswordConfirmVerdict.CONFIRMED)
+                if password == b"secret"
+                else (None, PasswordConfirmVerdict.REJECTED)
+            ),
+            then=lambda data, verdict: MemberData(io.BytesIO(data)),
+        )
+
+
+class ZooHandler(IndexedFormatHandler):
+    format = ArchiveFormat("zoo")
+
+    def open(self, source, context):
+        return Reader()
+"""
+    install(
+        site,
+        "archivey-zoo",
+        zoo_package(
+            ZOO_MANIFEST + "password = true\n", {"zoo_plugin/reader.py": reader}
+        ),
+        points=POINT,
+    )
+    autoload.load_one(get_registry(), "archivey-zoo")
+    with open_archive(io.BytesIO(DATA), password="secret") as archive:
+        assert archive.read("a") == b"hello"
+
+
+TOZ_TABLE = """
+[[codec]]
+name = "toz"
+signatures = [{ offset = 0, hex = "544f5a0001" }]
+handler = "zoo_plugin.reader:ZooHandler"
+"""
+
+
+@pytest.mark.parametrize("spelling", ["zoo.gz", "cpio.toz", "ZOO.toz", "tar.toz"])
+@pytest.mark.parametrize("why", ["off", "api"])
+def test_a_compressed_pair_of_an_unusable_package_is_known_by_name(
+    site: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, why: str
+) -> None:
+    manifest = ZOO_MANIFEST + "sequential = true\n" + TOZ_TABLE
+    if why == "api":
+        manifest = manifest.replace('"1.0"', '"9.0"')
+    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    if why == "off":
+        monkeypatch.setattr(autoload._state, "listed", False)
+        archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    availability = format_availability(spelling)
+    assert availability.support is FormatSupport.NONE
+    assert "archivey-zoo" in [m.name for m in availability.missing]
+    with pytest.raises(PackageNotInstalledError, match="archivey-zoo"):
+        open_archive(io.BytesIO(gzip.compress(b"x")), format=spelling)
+    with pytest.raises(PackageNotInstalledError, match="archivey-zoo"):
+        open_stream(io.BytesIO(gzip.compress(b"x")), format=spelling)
+
+
+def test_an_unusable_indexed_format_has_no_compressed_pair(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    monkeypatch.setattr(autoload._state, "listed", False)
+    archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    assert ArchiveFormat("zoo", "gz").outer_stream is None
+    for spelling in ("zoo.gz", "zoo.nope", "nope.gz"):
+        with pytest.raises(ArchiveyUsageError):
+            open_archive(io.BytesIO(gzip.compress(b"x")), format=spelling)
+
+
+@pytest.mark.parametrize("container", ["iso", "dmg", "cab", "zoo"])
+def test_open_stream_refuses_a_pair_no_reader_has(site: Path, container: str) -> None:
+    """An indexed format is not read inside a compression stream, a package's no more
+    than ZIP."""
+    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    autoload.load_one(get_registry(), "archivey-zoo")
+    pair = ArchiveFormat(container, "gz")
+    assert pair.outer_stream is None
+    with pytest.raises(ArchiveyUsageError, match="container format"):
+        open_stream(io.BytesIO(gzip.compress(b"hello")), format=pair)
+
+
+def test_a_replacement_s_requires_is_a_tuple() -> None:
+    class Zip(IndexedFormatHandler):
+        format = ArchiveFormat.ZIP
+        requires = "lz4"  # type: ignore[assignment]
+
+        def open(self, source: object, context: object) -> Any:
+            raise NotImplementedError
+
+    with pytest.raises(ArchiveyUsageError, match="requires must be a tuple"):
+        FormatPolicy(replace={ContainerFormat.ZIP: Zip})
