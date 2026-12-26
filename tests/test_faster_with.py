@@ -18,6 +18,7 @@ from archivey import (
 from archivey.core import list_known_formats
 from archivey.format_policy import FormatPolicy
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
+from archivey.internal.kernels._select import MIN_REVISIONS
 from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps, speedups
 from archivey.internal.streams.codecs.deps import LazyOptional
@@ -170,6 +171,16 @@ def test_speedups_too_old_for_snappy_are_reported(
     monkeypatch.setattr(speedups, "_speedups_install", lambda: True)
     assert _names(moved_formats.LZOP) == []
     assert _names(moved_formats.SNAPPY) == ["archivey_speedups"]
+
+
+def test_the_kernels_faster_with_names_need_revision_1() -> None:
+    """``_speedups_option`` finds a too old archivey-speedups by its missing module, not
+    by the kernel's revision, which only an import tells."""
+    for kernel in ("lzo1x", "snappy", "crc32c"):
+        assert MIN_REVISIONS[kernel] == 1, (
+            f"an archivey-speedups with an older {kernel} is now skipped, and "
+            "faster_with does not say to upgrade it: teach _speedups_option"
+        )
 
 
 def test_either_crc32c_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:

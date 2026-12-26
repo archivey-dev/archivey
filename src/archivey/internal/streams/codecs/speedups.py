@@ -97,7 +97,8 @@ def _speedups_option(
     module: str, used_for: str, excluded: LibrariesOff
 ) -> tuple[tuple[MissingComponent, deps.LazyOptional], ...]:
     """archivey-speedups as the first way to speed up what its ``module`` decodes. A
-    version without the module counts as absent, since the advice upgrades it. Not
+    version without the module counts as absent, since the advice upgrades it; that is
+    enough while the kernels it stands for need revision 1 (``MIN_REVISIONS``). Not
     offered where it cannot be installed."""
     package = deps.archivey_speedups
     if package.name not in excluded and not (
