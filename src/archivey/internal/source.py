@@ -1321,9 +1321,11 @@ class ArchiveSource(ReadOnlyIOStream):
         ``TruncatedError``. Returns for anything else, for the caller to re-raise.
 
         It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
-        error boundaries raise it as itself. Two kinds are not marked, because the
-        readers may translate them: an ``ArchiveyError``, which is the verdict of an
-        archivey stream under this one, and ``io.UnsupportedOperation``, which becomes
+        error boundaries raise it as itself. That includes what the source raises for a
+        seek to an offset read from the archive, which the readers guard. Two kinds are
+        not marked, because the readers may translate them: an ``ArchiveyError``, which
+        is the verdict of an archivey stream under this one, and
+        ``io.UnsupportedOperation``, which becomes
         ``StreamNotSeekableError``."""
         try:
             raise_if_source_ended_early(exc)

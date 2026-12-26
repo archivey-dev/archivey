@@ -34,12 +34,17 @@ _FROM_READ = "_archivey_raised_by_a_source_read"
 def from_source_read(exc: BaseException) -> bool:
     """Whether a read or seek of the caller's source raised ``exc`` in this process.
 
-    The error boundaries raise such an exception as itself, and a decoder's stream
-    does not take it for a verdict on the data: a ``zlib.error`` from a source that
-    decompresses says nothing about the archive in it. Any code below the boundaries
-    that translates an exception by its type must check this first. Unlike
-    :func:`from_callers_source`, it does not make a decoder keep the error and raise it
-    again on every later read: a stall passes, and the next read goes on.
+    The error boundaries raise such an exception as itself, and a decoder's stream does
+    not take it for a verdict on the data: a ``zlib.error`` from a source that
+    decompresses says nothing about the archive in it. Code below the boundaries that
+    judges a decoder's or a codec hook's error by its type checks this first
+    (``_TypedAfterSwitch``, ``_is_data_verdict``, ``_call_index_hook``). A reader's
+    guard around a seek or a read at an offset that the archive gave does not: the mark
+    is on what the source raises for an offset it cannot hold too, and the guard is what
+    makes that an ``ArchiveyError``.
+
+    Unlike :func:`from_callers_source`, it does not make a decoder keep the error and
+    raise it again on every later read: a stall passes, and the next read goes on.
     """
     return has_mark(exc, _FROM_READ)
 
