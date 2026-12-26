@@ -324,50 +324,32 @@ def _unusable_format(value: str) -> ArchiveFormat | None:
 
 
 def _unusable_pair(value: str) -> ArchiveFormat | None:
-    """The compressed pair ``value`` spells (``zoo.gz``) when one of its halves, or both,
-    is a name of an installed package that cannot be used: such a package registered no
-    spellings. ``None`` when no package that cannot be used is involved."""
-    from archivey.internal.autoload import why_unusable
+    """The compressed pair ``value`` spells (``zoo.gz``, ``ZOO_GZIP``) when one of its
+    halves, or both, is a name of an installed package that cannot be used: such a
+    package registered no spellings. ``None`` when no package that cannot be used is
+    involved."""
+    from archivey.internal.autoload import unusable_names
     from archivey.internal.registry import get_registry
     from archivey.internal.streams.codecs.registry import single_file_codecs
 
-    left, dot, right = value.rpartition(".")
-    if not dot:
+    unusable = unusable_names()
+    if not unusable:
         return None
-    unusable = False
-    container: ContainerFormat | StreamFormat | None = next(
-        (
-            base.container
-            for base in get_registry().stream_pair_bases()
-            if normalize_spelling(base.file_extension()) == normalize_spelling(left)
-        ),
-        None,
-    )
-    if container is None:
-        why = why_unusable(left, ContainerFormat)
-        if why is None:
-            return None
-        unusable, container = True, why[0]
-    stream: ContainerFormat | StreamFormat | None = next(
-        (
-            codec.stream_format
-            for codec in single_file_codecs()
-            if codec.stream_format is not None
-            and normalize_spelling(codec.stream_format) == normalize_spelling(right)
-        ),
-        None,
-    )
-    if stream is None:
-        why = why_unusable(right, StreamFormat)
-        if why is None:
-            return None
-        unusable, stream = True, why[0]
-    assert isinstance(container, ContainerFormat) and isinstance(stream, StreamFormat)
-    if not unusable or not pair_takes_spelling(container):
-        return None
-    pair = ArchiveFormat(container, stream)
-    # An indexed format is never inside a compression stream, so it spells no pair.
-    return pair if outer_stream_format(pair) is not None else None
+    containers = [base.container for base in get_registry().stream_pair_bases()]
+    containers += [name for name in unusable if isinstance(name, ContainerFormat)]
+    streams = [codec.stream_format for codec in single_file_codecs()]
+    streams += [name for name in unusable if isinstance(name, StreamFormat)]
+    key = normalize_spelling(value)
+    for container in filter(pair_takes_spelling, containers):
+        for stream in streams:
+            if stream is None or not (container in unusable or stream in unusable):
+                continue
+            pair = ArchiveFormat(container, stream)
+            if key in map(normalize_spelling, _plugin_format_spellings(pair)):
+                # An indexed format is never inside a compression stream, so it spells
+                # no pair.
+                return pair if outer_stream_format(pair) is not None else None
+    return None
 
 
 def pair_takes_spelling(container: ContainerFormat) -> bool:

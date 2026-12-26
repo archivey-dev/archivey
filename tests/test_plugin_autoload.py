@@ -1201,7 +1201,9 @@ handler = "zoo_plugin.reader:ZooHandler"
 """
 
 
-@pytest.mark.parametrize("spelling", ["zoo.gz", "cpio.toz", "ZOO.toz"])
+@pytest.mark.parametrize(
+    "spelling", ["zoo.gz", "cpio.toz", "ZOO.toz", "zoo_GZIP", "CPIO_toz"]
+)
 @pytest.mark.parametrize("why", ["off", "api"])
 def test_a_compressed_pair_of_an_unusable_package_is_known_by_name(
     site: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, why: str

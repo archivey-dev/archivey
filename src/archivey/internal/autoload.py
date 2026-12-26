@@ -313,6 +313,21 @@ def why_unusable(
     return None
 
 
+def unusable_names() -> list[ContainerFormat | StreamFormat]:
+    """The names of formats and codecs that :func:`why_unusable` has an answer for, as
+    the manifests of the installed packages write them."""
+    found = [found for found, _ in _state.packages.values()]
+    if is_off():
+        found += find_plugins()
+    names = [
+        name
+        for each in found
+        for name in (each.manifest.names if each.manifest is not None else ())
+        if not isinstance(name, CompressionAlgorithm)
+    ]
+    return [name for name in dict.fromkeys(names) if why_unusable(name, type(name))]
+
+
 def unusable_format_sequential(name: ContainerFormat) -> bool | None:
     """Whether the manifest of an installed package that cannot be used says that its
     format ``name`` is read in one pass. ``None`` when no such package has the name, or
