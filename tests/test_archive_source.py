@@ -32,8 +32,9 @@ import pytest
 
 import archivey
 from archivey import TruncatedError, detect_format, open_archive
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.internal import source as source_module, volumes as volumes_module
-from archivey.internal.detection_workspace import DETECTION_LIMIT
+from archivey.internal.detection_workspace import DETECTION_LIMIT, PrefixWorkspace
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
@@ -1886,6 +1887,53 @@ def test_a_compressed_tar_cut_inside_the_probe_is_not_opened_as_a_bare_stream() 
         # Past the magic window, inside the first compressed block the probe decodes.
         with pytest.raises(TruncatedError, match="source ended early: EOFError"):
             call(_EndsWithEOFError(data, 4096))
+
+
+def _zip_whose_rewind_fails(error: Exception) -> BinaryIO:
+    class RewindFails(io.BytesIO):
+        moved = False
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            self.moved = True
+            return super().read(size)
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            if self.moved and whence == io.SEEK_SET and offset == 0:
+                raise error
+            return super().seek(offset, whence)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a", b"a" * 9000)
+    return RewindFails(buf.getvalue())
+
+
+def test_a_source_that_ends_early_on_the_rewind_after_detection_is_truncated() -> None:
+    with pytest.raises(TruncatedError, match="source ended early") as info:
+        detect_format(_zip_whose_rewind_fails(EOFError("cut")))
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+def test_a_failed_probe_is_raised_over_its_failed_restore() -> None:
+    class Fails(io.BytesIO):
+        seeks = 0
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            self.seeks += 1
+            if self.seeks > 1:
+                raise EOFError(f"seek {self.seeks}")
+            return super().seek(offset, whence)
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.seeks:
+                raise OSError("the probe's read")
+            return super().read(size)
+
+    source = Fails(b"x" * 9000)
+    workspace = PrefixWorkspace(source, BALANCED_BUDGET)
+    with pytest.raises(OSError, match="the probe's read") as info:
+        workspace._read_at_via_seek(source, 100, 10)
+    assert "seek 2" in "".join(getattr(info.value, "__notes__", ()))
 
 
 def test_an_eof_error_from_on_source_read_keeps_its_type() -> None:

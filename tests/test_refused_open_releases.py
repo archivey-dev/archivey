@@ -23,7 +23,7 @@ from typing import Any, cast
 
 import pytest
 
-from archivey import ArchiveyError, open_archive
+from archivey import ArchiveyError, PackageNotInstalledError, open_archive
 from archivey.internal.streams.codecs import decoder_child
 
 pytestmark = pytest.mark.skipif(
@@ -187,8 +187,8 @@ def test_a_refused_open_leaves_nothing_open(
     calls = _FileCalls(monkeypatch)
     try:
         open_archive(path, streaming=streaming).close()
-    except ArchiveyError as exc:
-        pytest.skip(f"this environment does not open {name}: {exc}")
+    except PackageNotInstalledError as exc:
+        pytest.skip(str(exc))
     total = calls.count
     refused = 0
     for fail_at in range(1, total + 1):

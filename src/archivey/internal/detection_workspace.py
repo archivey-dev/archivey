@@ -21,7 +21,8 @@ The access-shape rule and the seeks it allows: ``dev-docs/topics/detection.md`` 
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
 
@@ -64,6 +65,17 @@ DETECTION_LIMIT = 4096
 # buffering [0, N). 1 MiB covers a second link after a 4- or 5-nibble first block; a
 # 6-nibble first block (up to 16 MiB) is declined (``None`` → cannot disprove).
 PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE = 1 << 20
+
+
+@contextmanager
+def _source_end_translated() -> Generator[None, None, None]:
+    """An ``EOFError`` of the source as ``TruncatedError``, for the reads and seeks of a
+    caller's stream that has no :class:`ArchiveSource` to map its own."""
+    try:
+        yield
+    except EOFError as exc:
+        raise_if_source_ended_early(exc)
+        raise
 
 
 class CandidateView(Protocol):
@@ -592,17 +604,22 @@ class PrefixWorkspace:
     def _read_at_via_seek(self, handle: BinaryIO, offset: int, length: int) -> bytes:
         assert self._entry_pos is not None
         entry = self._entry_pos
+        # The handle must leave the cursor at the end of the prefix buffer —
+        # `_fetch_forward` assumes that; an interrupted probe must not splice the
+        # next ensure from the probe offset.
         restore = entry + len(self._buf)
-        try:
-            handle.seek(entry + offset)
-            data = read_exact(handle, length)
-        except EOFError as exc:
-            raise_if_source_ended_early(exc)
-            raise
-        finally:
-            # The handle must leave the cursor at the end of the prefix buffer —
-            # `_fetch_forward` assumes that; an interrupted probe must not splice the
-            # next ensure from the probe offset.
+        with _source_end_translated():
+            try:
+                handle.seek(entry + offset)
+                data = read_exact(handle, length)
+            except BaseException as exc:
+                try:
+                    handle.seek(restore)
+                except Exception as restore_exc:  # noqa: BLE001 - the first error wins
+                    as_raised_to_caller(exc).add_note(
+                        f"restoring the source also failed: {restore_exc}"
+                    )
+                raise
             handle.seek(restore)
         self._receipt.unique_bytes_read += len(data)
         return data
@@ -721,7 +738,8 @@ class PrefixWorkspace:
                 if self._owns_handle:
                     handle.close()
                 else:
-                    handle.seek(self._entry_pos)
+                    with _source_end_translated():
+                        handle.seek(self._entry_pos)
         finally:
             if self._owned_source is not None:
                 self._owned_source.close()
@@ -752,11 +770,8 @@ class PrefixWorkspace:
         """:meth:`_read_forward`, with an ``EOFError`` of the source as
         ``TruncatedError``: :class:`ArchiveSource` maps its own, and ``detect_format``
         reads a caller's stream without one."""
-        try:
+        with _source_end_translated():
             return self._read_forward(nbytes, arrived=arrived)
-        except EOFError as exc:
-            raise_if_source_ended_early(exc)
-            raise
 
     def _read_forward(self, nbytes: int, *, arrived: bool) -> tuple[bytes, bool]:
         """The next bytes after the buffer, and whether the source has ended.
