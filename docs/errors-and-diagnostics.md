@@ -46,8 +46,15 @@ rather than a damaged one.
 
 Errors that aren't about the archive also pass through as themselves. A missing file raises
 `FileNotFoundError`, and a disk or permission error while reading or writing raises `OSError`, so
-catch `OSError` next to `ArchiveyError` if your program cares about both. Any other exception type
-from inside archivey is a bug, and we'd like to hear about it.
+catch `OSError` next to `ArchiveyError` if your program cares about both.
+
+If you pass your own stream to archivey, an exception that the stream raises while archivey reads it
+also comes through as itself, whatever its type, so `except ArchiveyError` doesn't catch it. There
+are two exceptions. `EOFError` becomes `TruncatedError`: streams such as `gzip.GzipFile` raise it
+when their own data is cut short. And if you close the stream before you are done with the archive,
+the next read from the archive raises `ArchiveyUsageError`.
+
+Any other exception type from inside archivey is a bug, and we'd like to hear about it.
 
 ??? note "Why not turn every error into an `ArchiveyError`?"
     Archivey translates the library errors it knows about, such as those for damaged data, a wrong
