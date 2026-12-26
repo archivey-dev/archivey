@@ -48,7 +48,9 @@ def _gzip_isize_and_length(source: CodecSource) -> tuple[int | None, int | None]
 
     - ``(length, isize)`` — a readable seekable source ≥ 18 bytes.
     - ``(length, None)`` with ``length < 18`` — too short for a complete gzip member.
-    - ``(None, None)`` — non-seekable / unreadable.
+    - ``(None, None)`` — a source that cannot seek, or whose seek to the end fails.
+
+    A read of the trailer that fails raises.
 
     ISIZE is uncompressed size mod 2**32 and covers only the *last* member of a multi-member
     file; callers needing a hard bound still prefer a container-declared size. Restores the

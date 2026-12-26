@@ -3842,6 +3842,8 @@ class ZipReader(BaseArchiveReader):
         try:
             header = read_local_header(self._read_at, loc.header_offset)
         except TruncatedError as exc:
+            if isinstance(exc.__cause__, EOFError):
+                raise  # the caller's source ended early (``raise_if_source_ended_early``)
             # The directory after every local header is in the file, so a local header
             # the file cuts short sits at a wrong offset: damage, not a cut archive.
             raise CorruptionError(raw_message_of(exc)) from exc

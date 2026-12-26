@@ -74,7 +74,10 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_callers_source
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_read,
+)
 from archivey.internal.streams.checked_spans import CheckedSpans
 from archivey.internal.streams.child_process import is_no_verdict
 from archivey.internal.streams.kept_errors import KeptError
@@ -281,7 +284,8 @@ def _is_data_verdict(exc: Exception) -> bool:
     marked by ``child_process.mark_no_verdict`` (a decoder child ended from outside,
     most often by the out-of-memory killer, or one that could not start), a
     ``ReadError`` that is not a ``CorruptionError``, and any exception the caller's
-    source or ``on_source_read`` raised (:func:`from_callers_source`): a stop raised
+    source or ``on_source_read`` raised (:func:`from_callers_source`,
+    :func:`from_source_read`), whatever its type: a stop raised
     during the second decode of :meth:`DecompressorStream._redecode_to_error` must reach
     the caller as itself, not give way to the data error. A ``ResourceLimitError`` is
     otherwise a verdict: inside a decode it is a ``DecoderLimits`` refusal of a size a
@@ -300,6 +304,7 @@ def _is_data_verdict(exc: Exception) -> bool:
         isinstance(exc, (OSError, MemoryError))
         or is_no_verdict(exc)
         or from_callers_source(exc)
+        or from_source_read(exc)
     ):
         return False
     return not isinstance(exc, ReadError) or isinstance(exc, CorruptionError)
@@ -324,6 +329,7 @@ def _may_recover(exc: Exception) -> bool:
         and exc.errno is None
         and exc.args in _BZ2_DATA_ERRORS
         and not from_callers_source(exc)
+        and not from_source_read(exc)
     ):
         return True
     return _is_data_verdict(exc)
