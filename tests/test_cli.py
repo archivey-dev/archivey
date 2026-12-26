@@ -447,7 +447,7 @@ def test_stdin_token_reserved(capsys: pytest.CaptureFixture[str]) -> None:
         assert "/dev/stdin" in err
 
 
-@pytest.mark.parametrize("verb", ["list", "test", "info", "extract"])
+@pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
 def test_empty_archive_argument_is_a_usage_error(
     verb: str,
     tmp_path: Path,
@@ -490,7 +490,6 @@ def test_extract_empty_dest_is_a_usage_error(
 
 def test_reserved_verbs(sample_zip: Path) -> None:
     assert main(["create", str(sample_zip)]) == EXIT_USAGE
-    assert main(["hash", str(sample_zip)]) == EXIT_USAGE
     assert main(["convert", str(sample_zip)]) == EXIT_USAGE
 
 
@@ -501,8 +500,7 @@ def test_reserved_verbs(sample_zip: Path) -> None:
         (["create", "-9", "out.zip", "a.txt"], "archive creation is not"),
         (["create", "out.zip", "--", "-a.txt"], "archive creation is not"),
         (["convert", "a.zip", "b.7z"], "archive conversion is not"),
-        (["hash", "a.zip", "b.zip", "--sha256"], "hash emission is not"),
-        (["hash"], "hash emission is not"),
+        (["convert"], "archive conversion is not"),
     ],
 )
 def test_a_reserved_verb_with_any_arguments_says_it_is_not_there_yet(
@@ -4736,7 +4734,7 @@ def test_verb_option_hint_names_every_verb_that_takes_it(
     ) in capsys.readouterr().err
     assert main(["--exclude", "p", "a.zip"]) == EXIT_USAGE
     assert (
-        "(--exclude is an option of 'list', 'test', 'extract', 'cat'; "
+        "(--exclude is an option of 'list', 'test', 'extract', 'cat', 'hash'; "
         "it goes after one of those verbs)"
     ) in capsys.readouterr().err
 

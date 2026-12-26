@@ -73,8 +73,12 @@ Each idea carries a status:
 
 ## CLI
 
-- **Read the archive from stdin in every verb.** *Open idea.* `archivey cat -` reads a
-  piped archive, and the other verbs read one through `/dev/stdin` on Linux and macOS.
-  They still refuse the `-` argument, and Windows has no `/dev/stdin`.
+- **Read the archive from stdin in every verb.** *Open idea.* `archivey cat -` and
+  `archivey hash -` read a piped archive, and the other verbs read one through
+  `/dev/stdin` on Linux and macOS. They still refuse the `-` argument, and Windows has
+  no `/dev/stdin`.
 - **`--json` for `extract`.** *Open idea.* One object per member with what happened to
   it and its final path, in the form that `list --json` has.
+- **Check an archive against a list of checksums.** *Open idea.*
+  `archivey hash --check SUMS`, without extracting. A `diff` with the output of
+  `archivey hash` does most of it today.
