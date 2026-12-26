@@ -166,7 +166,8 @@ package:
   sign, underscores (`1_0`), a base prefix and the digits of other scripts, where xar's
   `strtoull` stops at the first such character: one file would then give different bytes
   in the two tools (DR-6). A data or checksum number that is anything else raises
-  `CorruptionError` at open, and a mode, uid or gid that is anything else is left `None`.
+  `CorruptionError` at open, and a mode, uid or gid that is anything else is left
+  `None`.
 - **Name codec report.** A base64 name is decoded one component at a time, and
   `raw_name` is the joined path, so `name_encoding` (and `MEMBER_NAME_FALLBACK_ENCODING`)
   is the codec of the deepest component of the member's name that went through the

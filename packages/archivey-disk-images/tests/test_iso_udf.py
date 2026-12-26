@@ -558,6 +558,24 @@ def test_file_identifiers_naming_one_indirect_chain_read_it_once() -> None:
         assert [member.size for member in reader.members()] == [10] * 200
 
 
+@pytest.mark.parametrize("file_type", [249, 248], ids=["real-time", "vat"])
+def test_a_real_time_file_is_a_file_with_or_without_data(file_type: int) -> None:
+    """ICB file type 249 is a recorder's stream (UDF 2.01 2.3.5.2). Linux reads it,
+    type 248 and type 0 as regular files."""
+    root = directory(
+        "",
+        Node("full.m2ts", b"stream", file_type=file_type),
+        Node("empty.m2ts", b"", file_type=file_type),
+    )
+    with open_archive(io.BytesIO(build_udf(root))) as reader:
+        members = {m.name: m for m in reader.members()}
+        for member in members.values():
+            assert member.type is MemberType.FILE
+            assert "special_file_type" not in member.extra
+        assert members["empty.m2ts"].size == 0
+        assert reader.read(members["full.m2ts"]) == b"stream"
+
+
 def _superseded(
     strategy: int = 4096, *, indirect: bool = True
 ) -> tuple[bytearray, int]:

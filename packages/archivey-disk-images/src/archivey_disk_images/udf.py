@@ -115,12 +115,19 @@ _FT_CHAR = 7
 _FT_FIFO = 9
 _FT_SOCKET = 10
 _FT_SYMLINK = 12
+_FT_VAT = 248
+_FT_REAL_TIME = 249
 _FT_METADATA = (250, 251)
 
 _FILE_TYPE_MODE = {
     _FT_DIRECTORY: stat.S_IFDIR,
     _FT_FILE: stat.S_IFREG,
-    0: stat.S_IFREG,  # "not specified": Linux reads it as a regular file
+    # Linux reads these three as a regular file too: "not specified", the file of a
+    # virtual allocation table (UDF 2.00 and later), and a real-time file (UDF 2.01
+    # 2.3.5.2: a recorder's stream).
+    0: stat.S_IFREG,
+    _FT_VAT: stat.S_IFREG,
+    _FT_REAL_TIME: stat.S_IFREG,
     _FT_BLOCK: stat.S_IFBLK,
     _FT_CHAR: stat.S_IFCHR,
     _FT_FIFO: stat.S_IFIFO,

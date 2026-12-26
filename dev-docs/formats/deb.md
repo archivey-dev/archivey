@@ -116,8 +116,7 @@ gives; its first line must end and be digits, a dot and digits with nothing else
 open raises `CorruptionError`, as `dpkg-deb` refuses `2.zz`, `2.0 junk` and a version
 with no line end; the major version must be 2: `dpkg-deb` reads 2.x and refuses others,
 and the digits are compared as bytes, since `int()` refuses more than 4300 of them),
-skips `_`
-members, and hands each tar to `open_nested` through `stream.take(size)`:
+skips `_` members, and hands each tar to `open_nested` through `stream.take(size)`:
 
 - **Control tar.** Each member is renamed under `DEBIAN/`; the tar's `./` root becomes
   `DEBIAN/` itself. `control` and `md5sums` are read whole as they pass (their size first

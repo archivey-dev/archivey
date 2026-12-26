@@ -798,17 +798,18 @@ Identifier should start and more after them.
 is one byte per character (Latin-1), 16 or 255 UTF-16BE, a lone surrogate kept as in a
 Joliet name. `raw_name` is the stored bytes without the compression ID, joined by `/`.
 `fallback_encoding` does not apply. The ICB file type gives the member type: a directory, a file
-(type 5, or 0), a symlink (12), or `OTHER` with `extra["special_file_type"]` for a
-device, FIFO or socket with no data. `mode` is the permission bits: UDF keeps execute 1,
-write 2 and read 4 for other, group and owner at bits 0, 5 and 10, the POSIX order.
-setuid, setgid and sticky are bits 6, 7 and 8 of the ICB tag's flags (ECMA-167
-4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is `None`. The times are the
-File Entry's modification, access and attribute times (`ctime`), plus the creation time
-of an Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
-symlink's target is its path components, read at open (at most 64 KiB). Hidden File
-Identifiers are listed; deleted ones and the parent entry are not. Two File Identifiers
-naming one File Entry (a hard link) list as two files with the same data, as ISO 9660
-records sharing an extent do.
+(type 5, or 0, 248 or 249 as in Linux: a real-time file, a recorder's stream, is 249,
+and is a file when it is empty too), a symlink (12), or `OTHER` with
+`extra["special_file_type"]` for a device, FIFO or socket with no data. `mode` is the
+permission bits: UDF keeps execute 1, write 2 and read 4 for other, group and owner at
+bits 0, 5 and 10, the POSIX order. setuid, setgid and sticky are bits 6, 7 and 8 of the
+ICB tag's flags (ECMA-167 4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is
+`None`. The times are the File Entry's modification, access and attribute times
+(`ctime`), plus the creation time of an Extended File Entry; an invalid one is `None`
+with `MEMBER_TIMESTAMP_INVALID`. A symlink's target is its path components, read at open
+(at most 64 KiB). Hidden File Identifiers are listed; deleted ones and the parent entry
+are not. Two File Identifiers naming one File Entry (a hard link) list as two files with
+the same data, as ISO 9660 records sharing an extent do.
 
 **The walk** is depth first: a directory's entries in their stored order, then each
 subdirectory's. Each directory File Entry is entered once; one named again is a loop
