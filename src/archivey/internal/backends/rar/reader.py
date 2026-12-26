@@ -60,6 +60,7 @@ and RAR5 ConvertHashToMAC when checksums are tweaked.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import hashlib
 import io
@@ -638,6 +639,41 @@ class _PassRun:
     start: int
     indices: list[int]
     packed: int
+
+
+@dataclass(slots=True)
+class _RestOutputs:
+    """The outputs a solid pass reads after a member placed in its output failed
+    its check: runs of whole solid streams, one at a time, each its own ``unrar``
+    output cut from offset 0. So a run that decodes to another length than its
+    headers say moves no member of a later run, and no read runs into a later run.
+
+    The work stays linear in the archive however many streams are damaged. The
+    streams are listed once (``groups``, with ``starts`` their first archive
+    indices and ``index_of`` each parsed member's archive index by ``id``), so a
+    move scans no member. And a run is copied only when a member is read from
+    it, and is sized by ``RarReader._rest_run`` so that the streams a failure
+    makes the pass copy again are fewer bytes than the runs read without one
+    since the failure before it (``sound``): all the outputs together copy at
+    most twice the packed bytes of the streams they cover.
+
+    ``blocked_through`` is the last archive index a synthetic archive cannot hold
+    or ``unrar`` would stop at (-1 when none): no output starts at or before it.
+    ``run`` is the output being read, ``stop`` the archive index it ends before,
+    ``after`` the position in ``groups`` of the next one, ``costs`` its members'
+    dictionary costs and ``block`` its pipe once a member is read from it.
+    """
+
+    groups: list[_PassRun]
+    starts: list[int]
+    index_of: dict[int, int]
+    blocked_through: int
+    run: _PassRun | None = None
+    stop: int = 0
+    after: int = 0
+    sound: int = 0
+    costs: dict[int, _DictionaryCost] = field(default_factory=dict)
+    block: SolidBlockReader | None = None
 
 
 @dataclass(slots=True)
@@ -3689,42 +3725,64 @@ class RarReader(BaseArchiveReader):
         # A member placed in the output failed its check (``_plan``).
         output_in_doubt = False
         run_starts: set[int] | None = None
-        # The output the pass moves to at the next solid stream then: the runs
-        # over the whole solid streams left, their costs, and their pipe once a
-        # member is read from it.
-        rest_runs: list[_PassRun] | None = None
-        rest_costs: dict[int, _DictionaryCost] = {}
-        rest_block: SolidBlockReader | None = None
+        # The outputs the pass reads after that (``_RestOutputs``), planned at the
+        # first failure.
+        rest: _RestOutputs | None = None
+
+        def _start_rest_run(outputs: _RestOutputs, position: int, sound: int) -> None:
+            """Make ``outputs.groups[position]`` the start of the next output."""
+            if outputs.block is not None:
+                # The driver has closed every stream cut from it.
+                outputs.block.close()
+                outputs.block = None
+            groups = outputs.groups
+            run, after = self._rest_run(groups, position, sound)
+            stop = groups[after].start if after < len(groups) else len(self._members)
+            outputs.run, outputs.after, outputs.stop = run, after, stop
+            outputs.sound = sound
+            outputs.costs = self._stream_pass_costs([run], span=range(run.start, stop))
 
         def _move_to_rest(raw: RarMemberInfo) -> bool:
             """Start a new output at ``raw``, which starts a solid stream. ``False``
             when a synthetic archive cannot hold the streams left: the pass then
             stays in the output it has."""
-            nonlocal rest_runs, rest_costs, rest_block
-            first = next(
-                index for index, info in enumerate(self._archive.members) if info is raw
-            )
-            groups = self._solid_stream_groups(first)
-            if groups is None:
+            nonlocal rest
+            if rest is None:
+                rest = self._rest_outputs()
+            first = rest.index_of[id(raw)]
+            position = bisect.bisect_left(rest.starts, first)
+            if first <= rest.blocked_through or position == len(rest.groups):
                 return False
-            if rest_block is not None:
-                # The driver has closed every stream cut from it.
-                rest_block.close()
-                rest_block = None
-            rest_runs = self._pack_runs(groups)
-            rest_costs = self._stream_pass_costs(rest_runs)
+            # Nothing is known to be sound from here on, so this output holds one
+            # stream (``_rest_run``).
+            _start_rest_run(rest, position, 0)
+            return True
+
+        def _next_rest_run(raw: RarMemberInfo) -> bool:
+            """Start the next output when ``raw`` is past the end of the one the
+            pass reads after a failure: that output read to its end, so its packed
+            bytes count as sound for the size of the next."""
+            if rest is None or rest.run is None:
+                return False
+            if rest.index_of[id(raw)] < rest.stop:
+                return False
+            _start_rest_run(rest, rest.after, rest.sound + rest.run.packed)
             return True
 
         def _from_rest(member: ArchiveMember, offset: int, size: int) -> _OtherOutput:
-            cost = rest_costs[id(member)]
+            outputs = rest
+            assert outputs is not None and outputs.run is not None
+            cost = outputs.costs[id(member)]
+            run = outputs.run
 
             def _open_rest() -> BinaryIO:
-                nonlocal rest_block
                 self._check_dictionary_memory(member, cost)
-                if rest_block is None:
-                    assert rest_runs is not None
-                    rest_block = self._runs_block(rest_runs)
-                stream = rest_block.open_member(offset, size, lazy=True)
+                # The driver closes a member's stream before it plans the next
+                # member, so the output is still this member's.
+                assert outputs.run is run
+                if outputs.block is None:
+                    outputs.block = self._runs_block([run])
+                stream = outputs.block.open_member(offset, size, lazy=True)
                 return self._watch_unverified(stream, member)
 
             return _OtherOutput(_open_rest)
@@ -3776,14 +3834,17 @@ class RarReader(BaseArchiveReader):
                 # bytes for 1680 were measured. The members left in that stream
                 # are lost either way and fail from the output. This one starts a
                 # stream that may be sound, and its place in the output is not
-                # known any more. The pass leaves that output and starts one over
-                # the whole solid streams from this member on, so each of them is
-                # still decoded once. Where that output cannot be made the pass
-                # stays in the one it has, and the later members fail from it.
+                # known any more. The pass leaves that output and starts one at
+                # this member (``_RestOutputs``), so each later stream is still
+                # decoded once. Where that output cannot be made the pass stays
+                # in the one it has, and the later members fail from it.
                 output_in_doubt = False
-                if _move_to_rest(raw):
-                    pipe_offset = 0
-                    unplaced.clear()
+                moved = _move_to_rest(raw)
+            else:
+                moved = False
+            if moved or _next_rest_run(raw):
+                pipe_offset = 0
+                unplaced.clear()
             if size is None:
                 # The output is split by size, so a member of unknown size
                 # (``_size_left_unknown``) has no place in it. It is served as
@@ -3808,7 +3869,7 @@ class RarReader(BaseArchiveReader):
             pipe_offset += room
             if not sliced:
                 return None
-            if rest_runs is not None:
+            if rest is not None and rest.run is not None:
                 return _from_rest(member, member_offset, size)
             return member_offset
 
@@ -3825,8 +3886,8 @@ class RarReader(BaseArchiveReader):
                 if found_block is not None:
                     found_block.close()
             finally:
-                if rest_block is not None:
-                    rest_block.close()
+                if rest is not None and rest.block is not None:
+                    rest.block.close()
 
     def _output_room(
         self, member: ArchiveMember, info: RarMemberInfo, size: int
@@ -3850,19 +3911,24 @@ class RarReader(BaseArchiveReader):
             return min(info.compress_size, info.file_size), False
         return size, has_stored_digest(info)
 
-    def _stream_pass_costs(self, runs: list[_PassRun]) -> dict[int, _DictionaryCost]:
+    def _stream_pass_costs(
+        self, runs: list[_PassRun], *, span: range | None = None
+    ) -> dict[int, _DictionaryCost]:
         """:meth:`_pass_dictionary_costs` when each run of solid streams gets its
         own ``unrar`` (:class:`_SolidPassPipe`): a member pays for its run alone.
 
         Within a run ``unrar`` keeps the largest window so far across streams, as
         it does over the whole archive, so the walk resets only where a run starts.
+        ``span`` is the archive indices to walk, by default all of them: the
+        members of ``runs`` when it starts at the first run's start.
         """
         members = self._archive.members
         starts = {run.start for run in runs}
         costs: dict[int, _DictionaryCost] = {}
         window = decoded = 0
         declarer = -1
-        for index, member in enumerate(self._members):
+        for index in range(len(members)) if span is None else span:
+            member = self._members[index]
             info = members[index]
             if index in starts:
                 window = decoded = 0
@@ -4181,44 +4247,81 @@ class RarReader(BaseArchiveReader):
         """
         if self._spool.paths:
             return None
-        return self._solid_stream_groups(0)
+        groups, blocked_through = self._solid_stream_groups()
+        return groups if blocked_through < 0 and groups else None
 
-    def _solid_stream_groups(self, first: int) -> list[_PassRun] | None:
-        """:meth:`_solid_pass_groups` for the members from archive index ``first``
-        on, whatever the source: ``first`` is an entry a run may start at
-        (:func:`solid_run_starts`). ``None`` when a synthetic archive cannot hold
-        them or ``unrar`` would stop early in it."""
+    def _solid_stream_groups(self) -> tuple[list[_PassRun], int]:
+        """Every solid stream as :meth:`_solid_pass_groups` describes one, whatever
+        the source, and the last archive index a synthetic archive cannot hold or
+        ``unrar`` would stop at (-1 when there is none). The groups that start
+        after that index are whole; the others are not to be used."""
         members = self._archive.members
         starts = solid_run_starts(info for info in members if info.found is None)
         groups: list[_PassRun] = []
+        blocked_through = -1
         stream_start = -1
         group_start = -2
         for index, info in enumerate(members):
-            if index < first:
-                continue
             if info.found is not None:
                 # Salvage found it past damage: the pass reads it on its own
                 # (``_plan``), so the groups are the default walk's.
                 continue
+            if id(info) in starts or stream_start < 0:
+                stream_start = index
             if (
                 info.unknown_compression_version() is not None
                 or id(info) in self._solid_after_undecodable
             ):
-                return None
-            if id(info) in starts or stream_start < 0:
-                stream_start = index
+                blocked_through = index
+                continue
             if not has_packed_data(info):
                 continue
-            if not _data_is_reachable(info):
-                return None
-            if self._archive.version != 5 and info.compress_size >= 1 << 32:
-                return None
+            if not _data_is_reachable(info) or (
+                self._archive.version != 5 and info.compress_size >= 1 << 32
+            ):
+                blocked_through = index
+                continue
             if group_start != stream_start:
                 groups.append(_PassRun(stream_start, [], 0))
                 group_start = stream_start
             groups[-1].indices.append(index)
             groups[-1].packed += info.compress_size
-        return groups or None
+        return groups, blocked_through
+
+    def _rest_outputs(self) -> _RestOutputs:
+        """The plan of the outputs a solid pass reads after a member failed its
+        check, none started yet."""
+        groups, blocked_through = self._solid_stream_groups()
+        return _RestOutputs(
+            groups,
+            [group.start for group in groups],
+            {id(info): index for index, info in enumerate(self._archive.members)},
+            blocked_through,
+        )
+
+    def _rest_run(
+        self, groups: list[_PassRun], position: int, sound: int
+    ) -> tuple[_PassRun, int]:
+        """The run of a :class:`_RestOutputs` that starts at ``groups[position]``,
+        and the position after it.
+
+        It takes the next stream while its packed bytes stay within ``sound``, the
+        packed bytes of the runs read without a failure since the last one, and
+        within :func:`_pass_run_bytes`. So the first run after a failure is one
+        stream, and each sound run lets the next be as large as all the runs
+        before it together: a failure in a run of several streams makes the pass
+        copy again less than ``sound`` bytes, and many small sound streams still
+        share an ``unrar`` start. ``groups`` is left as it is.
+        """
+        limit = min(sound, _pass_run_bytes(self._config.spool_limits))
+        first = groups[position]
+        run = _PassRun(first.start, list(first.indices), first.packed)
+        position += 1
+        while position < len(groups) and run.packed + groups[position].packed <= limit:
+            run.indices.extend(groups[position].indices)
+            run.packed += groups[position].packed
+            position += 1
+        return run, position
 
     def _pass_entries(
         self, indices: Iterable[int], *, first: int = 0, name: str | None = None

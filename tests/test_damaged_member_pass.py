@@ -327,8 +327,9 @@ def test_a_rar_pass_decodes_each_stream_after_damage_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     """Four solid streams of two members, the first and the second damaged. However
-    far each damaged stream decodes, the pass starts at most one new output for
-    each, and reads the two sound streams whole from the last."""
+    far each damaged stream decodes, the pass starts one output at each stream
+    after the first failure, and reads each of the two sound streams whole from
+    its own: the first output after a failure holds one stream."""
     import subprocess
 
     rng = random.Random(86)
@@ -358,4 +359,116 @@ def test_a_rar_pass_decodes_each_stream_after_damage_once(
     assert {name: got[name] for name in names[4:]} == {
         name: want[name] for name in names[4:]
     }
-    assert len(runs) <= 3
+    # The archive's output, then one for each later stream; one run for each
+    # later member would take 7.
+    assert len(runs) <= 4
+
+
+def _many_stream_archive(tmp_path: Path, count: int) -> tuple[Path, list[str]]:
+    """``rar -s1``: ``count`` members of 3000 bytes, each its own solid stream."""
+    import subprocess
+
+    rng = random.Random(86)
+    names = [f"m{index:03}.txt" for index in range(count)]
+    for name in names:
+        text = "".join(rng.choice("abcdefghij \n") for _ in range(3000))
+        (tmp_path / name).write_text(text)
+    archive = tmp_path / "streams.rar"
+    subprocess.run(
+        ["rar", "a", "-s1", "-m3", "-ma5", "-inul", archive.name, *names],
+        cwd=tmp_path,
+        check=True,
+    )
+    return archive, names
+
+
+def _count_copied_bytes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The bytes each ``SyntheticArchive.append`` writes from here on."""
+    from archivey.internal.backends.rar.synthetic import SyntheticArchive
+
+    copied: list[int] = []
+    original = SyntheticArchive.append
+
+    def spy(self: SyntheticArchive, members: object) -> None:
+        before = self.size
+        try:
+            original(self, members)  # type: ignore[arg-type]
+        finally:
+            copied.append(self.path.stat().st_size - before)
+
+    monkeypatch.setattr(SyntheticArchive, "append", spy)
+    return copied
+
+
+def _damage_streams(
+    tmp_path: Path, count: int, damaged: Callable[[list[str]], set[str]]
+) -> tuple[Path, dict[str, bytes | None]]:
+    """A :func:`_many_stream_archive` with the members ``damaged`` picks failing
+    their check, and what a pass must read for each member."""
+    archive, names = _many_stream_archive(tmp_path, count)
+    with open_archive(archive) as reader:
+        members = reader.members()
+        want = {m.name: reader.read(m) for m in members}
+        offsets = {m.name: m._raw.data_offset for m in members}  # type: ignore[union-attr]
+    data = bytearray(archive.read_bytes())
+    bad = damaged(names)
+    for name in bad:
+        data[offsets[name] + 6] ^= 0x10
+    archive.write_bytes(data)
+    return archive, {name: None if name in bad else want[name] for name in names}
+
+
+def _random_names(seed: int) -> Callable[[list[str]], set[str]]:
+    return lambda names: set(random.Random(seed).sample(names, len(names) // 3))
+
+
+@requires_binary("rar")
+@requires_binary("unrar")
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        pytest.param(lambda names: set(names), id="all"),
+        pytest.param(lambda names: set(names[::2]), id="every-2nd"),
+        pytest.param(lambda names: set(names[::5]), id="every-5th"),
+        # The last stream of a run that has grown to several streams, and the
+        # first of the next.
+        pytest.param(lambda names: {names[7], names[8], names[20]}, id="in-runs"),
+        *(pytest.param(_random_names(seed), id=f"random-{seed}") for seed in range(4)),
+    ],
+)
+@pytest.mark.parametrize("source", ["path", "stream"])
+def test_a_rar_pass_over_many_damaged_streams_copies_each_stream_twice_at_most(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damaged: Callable[[list[str]], set[str]],
+    source: str,
+) -> None:
+    """Some of 40 one-member solid streams fail their check. Each failure moves
+    the pass to a new output, and the packed bytes all those outputs copy stay
+    within twice the archive's size: a new output must not hold the streams a
+    later one copies again. The sound members are all read. A stream source's
+    pass copies the archive once more, for the output it starts in."""
+    archive, want = _damage_streams(tmp_path, 40, damaged)
+    data = archive.read_bytes()
+
+    copied = _count_copied_bytes(monkeypatch)
+    got = _read_pass(archive if source == "path" else io.BytesIO(data))
+    assert got == want
+    assert sum(copied) <= (2 if source == "path" else 3) * len(data)
+
+
+@requires_binary("rar")
+@requires_binary("unrar")
+def test_a_rar_pass_reads_the_sound_streams_after_damage_in_growing_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the first of 40 one-member solid streams fails. The first output
+    after it holds one stream, and each output read without a failure lets the
+    next hold as many packed bytes as all those before it, so the 39 sound streams
+    do not take one ``unrar`` start each."""
+    archive, want = _damage_streams(tmp_path, 40, lambda names: {names[0]})
+    runs = _count_unrar_runs(monkeypatch)
+    assert _read_pass(archive) == want
+    # About 1 + log2(39): the sizes differ by a few bytes, so a run can end one
+    # stream short of double.
+    assert 4 <= len(runs) <= 14
