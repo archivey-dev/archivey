@@ -1,5 +1,5 @@
 """Open name types: a short string a registry gives a meaning to
-(``openspec/changes/plugin-platform`` design.md §2).
+(``openspec/changes/archive/2026-12-26-plugin-platform`` design.md §2).
 
 :class:`~archivey.ContainerFormat`, :class:`~archivey.StreamFormat` and
 :class:`~archivey.types.OptionalLibrary` are strings (:class:`OpenName`).

@@ -195,8 +195,8 @@ name) is a test. So:
   `dev-docs/invariants.md`, docstrings) and update or point each restatement in the
   same PR.
 
-Moving spec requirements to a page (the specs are gone, so this is for the delta specs
-of the open changes that still have them):
+Moving spec requirements to a page (the specs and the last open deltas are gone, so this
+is for a pull request opened before that):
 
 - **Map every requirement and scenario** in the PR body to a row, a test, or a drop, and
   say why for each drop.

@@ -826,6 +826,31 @@ def test_bcj2_stream_returning_too_much_is_refused() -> None:
         d.read()
 
 
+def test_a_call_during_another_on_one_object_is_refused() -> None:
+    """The stream calls the decoder back in the middle of its read, as a second thread
+    could. That call is refused, and the first one gives every byte."""
+
+    class CallsBack(io.BytesIO):
+        decoder: bcj2.Decompressor | None = None
+        refused = 0
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.decoder is not None:
+                with pytest.raises(RuntimeError):
+                    self.decoder.read(1)
+                self.refused += 1
+            return super().read(n)
+
+    main = CallsBack(b"hello")
+    d = bcj2.Decompressor(
+        main, io.BytesIO(), io.BytesIO(), io.BytesIO(_BCJ2_RC), out_size=5
+    )
+    main.decoder = d
+    assert d.read() == b"hello"
+    assert d.eof
+    assert main.refused
+
+
 def test_bcj2_total_in_is_a_tuple() -> None:
     d = _bcj2()
     d.read(10)

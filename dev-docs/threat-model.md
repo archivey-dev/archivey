@@ -1101,7 +1101,10 @@ re-run in a fresh one before it is charged. A rapidgzip child stopped at its mem
 reads the rest of the stream.
 
 **Residual.** `MemoryError` passes through, and an in-process native decoder can still
-abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)).
+abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)). A plugin's
+native decoder goes to a child only when the plugin declares it (`native` on its
+`CodecHandler`). One it calls by itself runs in the caller's process under every
+setting: archivey cannot see it, and a plugin is trusted code.
 
 **Tests.** `tests/test_error_translation.py`, `tests/test_ppmd_crash_isolation.py`,
 `tests/test_accelerator_truncation_abort.py`, and the fuzz layers below.

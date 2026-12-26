@@ -1,14 +1,15 @@
 """Core's table of its own formats, in registration order, and of its stream codecs
 (:data:`CORE_CODECS`).
 
-This is the first form of the manifest's entries (``openspec/changes/plugin-platform``,
-step 1). A reader written against ``archivey.formats`` does not register itself: its
-module defines a handler, and an entry here names that handler by dotted path and adds
-what a handler cannot declare yet. Those additions are data, as they will be in a
-manifest: a trailer at the end of the source, a refinement of another format's magic,
-whether the format's magic may sit behind a self-extracting stub, and whether the
-reader searches past damage under ``ArchiveyConfig(salvage=...)``. Code an entry
-needs (a refinement check, a stub-hit validator) is named by dotted path too.
+This is the first form of the manifest's entries
+(``openspec/changes/archive/2026-12-26-plugin-platform``, step 1). A reader written
+against ``archivey.formats`` does not register itself: its module defines a handler, and
+an entry here names that handler by dotted path and adds what a handler cannot declare
+yet. Those additions are data, as they will be in a manifest: a trailer at the end of
+the source, a refinement of another format's magic, whether the format's magic may sit
+behind a self-extracting stub, and whether the reader searches past damage under
+``ArchiveyConfig(salvage=...)``. Code an entry needs (a refinement check, a stub-hit
+validator) is named by dotted path too.
 
 An entry also repeats, as data, what its handler declares (format, extensions, magic,
 probe, password support, requirements, install hint, sequential), so the registry can

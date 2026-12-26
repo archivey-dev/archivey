@@ -174,11 +174,10 @@ memory a header can ask for:
 ## 6. Decisions
 
 - **In a package of archivey's own, not in core.** `archivey-package-formats` reads it
-  (plugin-platform task 5.1), and archivey finds the package by itself. Until then it
-  was built in (the maintainer's call, 2026-10-28), because a package needed an install
-  and a registration call. For 0.7 only, the reader uses the salvage search's three
-  names, which are not public (maintainer ruling, 2026-12-23); 0.8 makes them public
-  first (task 5.1b).
+  since 0.7, and archivey finds the package by itself. Before that it was built in (the
+  maintainer's call, 2026-10-28), because a package needed an install and a registration
+  call. For 0.7 only, the reader uses the salvage search's three names, which are not
+  public (maintainer ruling, 2026-12-23); 0.8 makes them public first.
 - **macOS padding stays part of the member.** It is counted in the size, and llvm-ar and
   bsdtar extract it; trimming would need a guess about which trailing `\n` are padding,
   and a wrong guess removes real file contents. Reconsider if a reliable way to tell

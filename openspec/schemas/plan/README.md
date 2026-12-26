@@ -17,5 +17,5 @@ lets `openspec validate --strict` pass without deltas.
 A change too small to need a proposal and a design needs no change folder: put the brief
 in the pull request ([`dev-docs/pair-workflow.md`](../../../dev-docs/pair-workflow.md)).
 
-The `library` schema, with delta specs, stays only for the open changes that name it in
-their `.openspec.yaml`. Start no new change with it.
+Archived changes name an older schema, `library`, which had delta specs. It was removed
+when the last of them was archived.

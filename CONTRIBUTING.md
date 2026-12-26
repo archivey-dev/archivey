@@ -633,9 +633,8 @@ archive is deliberately batched with a sibling change. The gate reads finished-n
 the checkboxes: an unchecked box is an honest "not done yet". Do not check the last box
 to make a progress report look tidy.
 
-**The open changes that still have delta specs** name `schema: library` in their
-`.openspec.yaml`. When one finishes, write the rules of its deltas on the handbook
-pages, then archive it with `--skip-specs`, so that the archive creates no spec files.
+**Archive with `--skip-specs`**, so that the archive creates no spec files. The rules
+that the change made are on the handbook pages by then.
 
 ## Working with the contract (please read)
 
