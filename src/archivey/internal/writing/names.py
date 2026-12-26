@@ -11,24 +11,27 @@ from archivey.terminal import quoted
 _DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 
+def unsafe_name(name: str) -> str | None:
+    """Why ``name`` would lead out of the folder an archive is unpacked in."""
+    if name.startswith("/") or _DRIVE.match(name):
+        return "it is an absolute path"
+    if ".." in name.split("/"):
+        return "it holds a '..' part"
+    return None
+
+
 def checked_name(name: object, *, is_dir: bool, call: str) -> str:
     """``name`` as it is stored: no ``./`` or doubled slash, and a folder's ends in ``/``.
 
     A name no archive should be given on purpose is refused: one that is empty, holds a
-    NUL, is absolute, or climbs with ``..``. A backslash stays, since it is an ordinary
-    character in a Linux or macOS file name.
+    NUL, is absolute, or climbs with ``..``. Only ``/`` separates. A backslash is stored
+    as it is, since it is an ordinary character in a Linux or macOS file name.
     """
     if not isinstance(name, str):
         raise _UsageTypeError(
             f"{call} takes a str name, but got {describe_value(name)}."
         )
-    problem = None
-    if "\0" in name:
-        problem = "it holds a NUL character"
-    elif name.startswith("/") or _DRIVE.match(name):
-        problem = "it is an absolute path"
-    elif ".." in name.split("/"):
-        problem = "it holds a '..' part"
+    problem = "it holds a NUL character" if "\0" in name else unsafe_name(name)
     parts = [p for p in name.split("/") if p not in ("", ".")]
     if problem is None and not parts:
         problem = "it names nothing"

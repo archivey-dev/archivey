@@ -20,7 +20,7 @@ from archivey.terminal import quoted
 from archivey.types import MemberType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from typing import Protocol
 
     from archivey.config import ExtractionLimits
@@ -41,6 +41,17 @@ if TYPE_CHECKING:
         def __call__(
             self, member: ArchiveMember, reason: str, *, failed: bool = True
         ) -> None: ...
+
+
+def check_total(members: Iterable[ArchiveMember], limits: ExtractionLimits) -> None:
+    """Refuse a listing that already says it holds more than ``limits`` allow."""
+    most = limits.max_extracted_bytes
+    total = sum(m.size or 0 for m in members if m.type is MemberType.FILE)
+    if most is not None and total > most:
+        raise ResourceLimitError(
+            f"The members hold {total} bytes together, more than the {most} allowed "
+            f"(ExtractionLimits.max_extracted_bytes)"
+        )
 
 
 class Transfer:

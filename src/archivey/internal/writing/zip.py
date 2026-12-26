@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final
 
 from archivey.exceptions import _UsageValueError
 from archivey.internal.overrides import override
-from archivey.internal.writing.backend import WriteBackend
+from archivey.internal.writing.backend import INCOMPLETE_NAME, WriteBackend
 from archivey.internal.writing.encoders import (
     Bzip2Encoder,
     DeflateEncoder,
@@ -135,13 +135,13 @@ class ZipWriteBackend(WriteBackend):
 
     @override
     def dropped(self, member: ArchiveMember) -> tuple[str, ...]:
-        fields = [
-            field
-            for field in ("uname", "gname", "ctime")
-            if getattr(member, field) is not None
-        ]
+        fields = []
+        # Two losses are not reported, because every member of a TAR or a folder would
+        # have them and hide the rest: the owner's names when the numbers are stored,
+        # and ``ctime``, which no tool can set on a file.
         if not self._owner_fits(member):
-            fields += [f for f in ("uid", "gid") if getattr(member, f) is not None]
+            owner = ("uid", "gid", "uname", "gname")
+            fields = [f for f in owner if getattr(member, f) is not None]
         if self._dos_time(member.modified)[1]:
             fields.append("modified")
         if len((member.comment or "").encode("utf-8", "replace")) > _U16:
@@ -415,5 +415,19 @@ class ZipWriteBackend(WriteBackend):
             )
         )
 
-    # A ZIP that was given up needs no ``poison``: readers look for the directory at its
-    # end first.
+    @override
+    def poison(self) -> None:
+        # Most readers look for the directory first. One that walks the members instead
+        # can take the end of its input for the end of the archive, so the last header
+        # promises a byte that is not there.
+        name = INCOMPLETE_NAME.encode()
+        self._put(
+            struct.pack(
+                "<4s5H3I2H",
+                b"PK\x03\x04",
+                *(20, 0, 0, 0, 1 << 5 | 1),
+                *(0, 1, 1),
+                *(len(name), 0),
+            )
+            + name
+        )

@@ -193,7 +193,7 @@ These two commands are experimental, like the `archivey.writing` module they use
 
 ```bash
 archivey create backup.tar.gz docs/ notes.txt
-archivey create site.zip . --exclude '**/*.log'
+archivey create site.zip . --exclude .git --exclude '*.log'
 archivey create notes.txt.gz notes.txt
 archivey convert old.7z new.zip
 ```
@@ -205,9 +205,13 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`.
+- `create --exclude` matches in every folder when the pattern has no `/`, as in `tar`: `.git` leaves
+  out each folder of that name. A pattern with a `/` is matched from the top, as
+  [below](#choosing-members). One that matches nothing prints a warning.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
   `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
-  nothing is written either way.
+  such as a damaged member over 1 MB, nothing is written either way. `--exclude` that file to
+  convert the rest.
 - A file that grows while it's read, as a log does, is stored with the size it had when it was
   listed, with a warning, and the exit code is `1`, as with GNU `tar`.
 - `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
@@ -217,6 +221,7 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.
 - `-` as the output writes to standard output, and needs `--format`.
+- Neither command encrypts. When the archive you convert is encrypted, `convert` says so.
 
 ## Choosing members
 

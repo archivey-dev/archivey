@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TextIO
 from archivey.cli.common import open_for_cli, reject_empty_path
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
-from archivey.cli.filters import MemberSelection
+from archivey.cli.filters import MemberSelection, compile_patterns
+from archivey.cli.format import format_error_detail
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.config import ArchiveyConfig
@@ -25,7 +26,11 @@ from archivey.diagnostics import (
     MemberNotWrittenContext,
     MemberSourceGrewContext,
 )
-from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyUsageError,
+    CorruptionError,
+    ResourceLimitError,
+)
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember
 
@@ -176,6 +181,7 @@ def run_create(
     sink: BinaryIO | None,
     owners: bool = True,
     config: ArchiveyConfig | None = None,
+    err: TextIO | None = None,
 ) -> int:
     """Pack ``paths`` into a new archive, each under the path that was typed."""
     if not paths:
@@ -184,10 +190,14 @@ def run_create(
         reject_empty_path(path, arg="a path to pack")
     if _is_single_stream(archive, options):
         return _compress(archive, paths, exclude, options, sink)
-    selection = MemberSelection([], exclude).predicate
+    err = err if err is not None else sys.stderr
+    excludes = [(text, compile_patterns([_at_any_depth(text)])[0]) for text in exclude]
+    matched: set[str] = set()
 
     def keep(member: ArchiveMember) -> ArchiveMember | None:
-        return member if selection is None or selection(member) else None
+        hits = [text for text, matches in excludes if matches(member)]
+        matched.update(hits)
+        return None if hits else member
 
     def fill(writer: ArchiveWriter) -> None:
         for path in paths:
@@ -198,8 +208,21 @@ def run_create(
                 owners=owners,
                 on_problem="stop" if options.stop_on_error else "continue",
             )
+        for text in dict.fromkeys(exclude):
+            if text not in matched:
+                print(f"warning: --exclude matched nothing: {text!r}", file=err)
 
     return _write(archive, options, sink, config, fill)
+
+
+def _at_any_depth(pattern: str) -> str:
+    """An ``--exclude`` of ``create``: one without a ``/`` matches in every folder, as
+    in ``tar`` and ``.gitignore``. Kept to the top, ``.git`` would leave the ones below
+    in an archive that is meant to be published."""
+    separators = "/" if os.sep == "/" else "/" + os.sep
+    if any(s in pattern.rstrip(separators) for s in separators) or not pattern:
+        return pattern
+    return f"**/{pattern}"
 
 
 def _compress(
@@ -292,8 +315,22 @@ def run_convert(
                 raise CliError(
                     f"{text}. Pass --max-size to allow more.", code=EXIT_FAIL
                 ) from exc
+            except CorruptionError as exc:
+                if options.stop_on_error or exc.member_name is None:
+                    raise
+                # Smaller members are left out. This one was already half written.
+                raise CliError(
+                    f"{format_error_detail(exc)}. "
+                    f"Nothing was written, because the damage showed only after part of "
+                    f"that member was. Pass --exclude to leave the member out.",
+                    code=EXIT_FAIL,
+                ) from exc
             if selection.report(err=err):
                 # Raised in the block, so no archive with nothing in it is left.
                 raise CliError("no member matches the patterns", code=EXIT_FAIL)
+            listing = reader.members_report_if_available()
+            members = () if listing is None else listing
+            if reader.info.is_encrypted or any(m.is_encrypted for m in members):
+                print("note: the source is encrypted. The new archive is not", file=err)
 
         return _write(output, options, sink, config, fill)

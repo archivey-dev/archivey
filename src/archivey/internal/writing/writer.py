@@ -21,6 +21,7 @@ from archivey.exceptions import (
     _UsageValueError,
 )
 from archivey.internal.arg_checks import describe_value
+from archivey.internal.writing.names import unsafe_name
 from archivey.terminal import quoted
 from archivey.types import MemberType
 
@@ -47,7 +48,10 @@ def bytes_chunks(data: object, *, call: str) -> tuple[int, Iterator[bytes]]:
             raise _UsageTypeError(
                 f"{call} takes bytes, but got {describe_value(data)}."
             ) from None
-    view = memoryview(data).cast("B") if len(memoryview(data)) else memoryview(b"")
+    view = memoryview(data)
+    if not view.c_contiguous:
+        view = memoryview(view.tobytes())
+    view = view.cast("B") if view.nbytes else memoryview(b"")
     return len(view), (
         bytes(view[at : at + CHUNK]) for at in range(0, len(view), CHUNK)
     )
@@ -92,11 +96,15 @@ class MemberWriter:
         *,
         reproducible: bool,
         report_dropped: Callable[[ArchiveMember, tuple[str, ...]], None],
+        report_name: Callable[[ArchiveMember, str | None, MemberType | None], None],
     ) -> None:
         self.backend = backend
         self.output = output
         self._time = reproducible_time() if reproducible else None
         self._report_dropped = report_dropped
+        #: Gets why a name that is kept anyway is unsafe, and the type of an earlier
+        #: member it repeats.
+        self._report_name = report_name
         self._types: dict[str, MemberType] = {}
         self._lock = threading.Lock()
         self._in_member = False
@@ -190,6 +198,12 @@ class MemberWriter:
                 _check_size(member.name, len(held), size, size_error)
                 if not held and size:
                     raise _short(member.name, 0, size, size_error)
+            if keep_duplicates:
+                unsafe, earlier = unsafe_name(member.name), self._types.get(key)
+                if earlier is member.type is MemberType.DIRECTORY:
+                    earlier = None  # Every reader makes one folder of the two.
+                if unsafe is not None or earlier is not None:
+                    self._report_name(member, unsafe, earlier)
             dropped = self.backend.dropped(member)
             if dropped:
                 self._report_dropped(member, dropped)

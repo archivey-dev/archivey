@@ -218,6 +218,7 @@ def test_metadata() -> None:
         windows_attrs=0x22,
         comment="caf\u00e9",
         uname="me",
+        ctime=WHEN,
     )
     archive = create_archive(out := io.BytesIO(), "zip")
     archive.add_member(member, b"")
@@ -225,9 +226,19 @@ def test_metadata() -> None:
     read = _one(out.getvalue())
     for field in ("modified", "accessed", "uid", "gid", "comment"):
         assert getattr(read, field) == getattr(member, field), field
+    # The numbers stand for the names, and no tool can restore a ctime. Reported, they
+    # would hide every other loss of a packed folder.
+    assert not archive.diagnostics.counts
+
+
+def test_an_owner_of_names_alone_is_reported() -> None:
+    member = ArchiveMember(type=MemberType.FILE, name="a", uname="me", gname="us")
+    archive = create_archive(io.BytesIO(), "zip")
+    archive.add_member(member, b"")
+    archive.close()
     (record,) = archive.diagnostics.retained
     assert record.code is DiagnosticCode.MEMBER_METADATA_DROPPED
-    assert record.context.fields == ("uname",)  # ty: ignore[unresolved-attribute]
+    assert record.context.fields == ("uname", "gname")  # ty: ignore[unresolved-attribute]
 
 
 def test_what_zip_cannot_hold() -> None:
@@ -318,6 +329,15 @@ def test_failed_output_is_refused(extra: bytes, tmp_path: Path) -> None:
         archivey.open_archive(io.BytesIO(data)) as reader,
     ):
         reader.members()
+    # A reader that walks the members meets one whose data is missing.
+    assert data.endswith(b"archivey-incomplete-archive")
+    pipe: Any = io.BufferedReader(_Pipe(data))
+    with (
+        pytest.raises(ArchiveyError),
+        archivey.open_archive(pipe, pipe=True) as reader,
+    ):
+        for _, stream in reader.stream_members():
+            assert stream is None or stream.read() is not None
     path.write_bytes(data)
     if shutil.which("unzip"):
         run = subprocess.run(["unzip", "-t", path], check=False, capture_output=True)

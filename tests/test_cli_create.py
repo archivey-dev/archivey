@@ -77,6 +77,79 @@ def test_create_options(cwd: Path) -> None:
         assert z.getinfo("a/README.md").compress_type == zipfile.ZIP_BZIP2
 
 
+def test_create_exclude_matches_in_every_folder(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in (".git/config", "a/.git/config", "a/c/x.log", "a/c/keep"):
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(name)
+    argv = ["create", "x.zip", ".", "--exclude", "*.log", "--exclude", ".git/"]
+    assert main(argv) == EXIT_OK
+    with zipfile.ZipFile("x.zip") as z:
+        files = [n for n in z.namelist() if not n.endswith("/")]
+    assert files == ["a/README.md", "a/c/keep", "b/README.md"]
+    assert "warning" not in capsys.readouterr().err
+
+    # One with a "/" is a path from the top. One that did nothing is said so.
+    argv = ["create", "y.zip", "a", "--exclude", "a/*.log", "--exclude", "c/*.log"]
+    assert main(argv) == EXIT_OK
+    with zipfile.ZipFile("y.zip") as z:
+        assert "a/skip.log" not in z.namelist()
+        assert "a/c/x.log" in z.namelist()
+    err = capsys.readouterr().err
+    assert "--exclude matched nothing: 'c/*.log'" in err
+    assert "a/*.log" not in err
+
+
+def test_create_help_has_no_reading_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for verb, shown in (("create", False), ("convert", True)):
+        assert main([verb, "--help"]) == EXIT_OK
+        out = capsys.readouterr().out
+        for option in ("--password", "--salvage", "--probe-content"):
+            assert (option in out) is shown, (verb, option)
+        assert "--hide-progress" in out
+
+
+def test_convert_names_the_damaged_member(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with zipfile.ZipFile("in.zip", "w") as z:
+        z.writestr("bad", b"b" * 3_000_000)
+        z.writestr("good", b"g")
+    raw = bytearray(Path("in.zip").read_bytes())
+    raw[100] ^= 1
+    Path("in.zip").write_bytes(raw)
+    assert main(["convert", "in.zip", "out.tar"]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "'bad'" in err
+    assert "Pass --exclude" in err
+    assert not Path("out.tar").exists()
+    argv = ["convert", "in.zip", "out.tar", "--exclude", "bad"]
+    assert main(argv) == EXIT_OK
+    with tarfile.open("out.tar") as tar:
+        assert tar.getnames() == ["good"]
+
+
+def test_convert_warns_of_an_unsafe_name(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with zipfile.ZipFile("in.zip", "w") as z:
+        z.writestr("../up", b"x")
+    assert main(["convert", "in.zip", "out.tar"]) == EXIT_OK
+    assert "../up" in capsys.readouterr().err
+
+
+def test_convert_says_that_encryption_is_gone(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = Path(__file__).parent / "fixtures/zipcrypto/check_byte_collision.zip"
+    argv = ["--password", "secret", "convert", str(source), "out.tar"]
+    assert main(argv) == EXIT_OK
+    assert "source is encrypted" in capsys.readouterr().err
+
+
 def test_create_refuses_to_replace(
     cwd: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -101,6 +174,8 @@ def test_create_refuses_to_replace(
         (["-", "a"], "needs --format"),
         (["x.gz", "a"], "holds one file"),
         (["x.zip", "a", "--salvage"], "--salvage"),
+        (["x.zip", "a", "--probe-content"], "--probe-content"),
+        (["x.zip", "a", "--password", "x"], "cannot encrypt"),
     ],
 )
 def test_create_usage_errors(

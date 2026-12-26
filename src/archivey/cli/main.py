@@ -267,12 +267,15 @@ def _unrecognized_hints(tokens: list[str]) -> str:
     return hints
 
 
-def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
+def _common_parent(
+    *, suppress_defaults: bool, writing: bool = False
+) -> _ArchiveyArgumentParser:
     """Shared flags available before or after the verb.
 
     Build *two* instances (see ``build_parser``): the top-level copy carries real
     defaults; the subparser copy uses ``SUPPRESS`` so an absent post-verb flag cannot
     clobber a value the main parser already set (argparse shared-parents pitfall).
+    ``writing`` hides from the help what only a verb that reads an archive can use.
     """
     p = _ArchiveyArgumentParser(add_help=False, allow_abbrev=False)
     default_none: object = argparse.SUPPRESS if suppress_defaults else None
@@ -280,7 +283,9 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
     p.add_argument(
         "--password",
         default=default_none,
-        help="archive password (prefer a TTY prompt; visible in process lists)",
+        help=argparse.SUPPRESS
+        if writing
+        else "archive password (prefer a TTY prompt; visible in process lists)",
     )
     p.add_argument(
         "-v",
@@ -311,7 +316,9 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
         "--probe-content",
         action="store_true",
         default=default_false,
-        help=(
+        help=argparse.SUPPRESS
+        if writing
+        else (
             "recognise a raw LZMA, zlib or Brotli stream by trial-decoding it, "
             "whatever the file is named (off by default: random files can pass)"
         ),
@@ -320,7 +327,9 @@ def _common_parent(*, suppress_defaults: bool) -> _ArchiveyArgumentParser:
         "--salvage",
         action="store_true",
         default=default_false,
-        help=(
+        help=argparse.SUPPRESS
+        if writing
+        else (
             "read past damage: search for the next header the format accepts and "
             "list what it finds there, marked 'found by salvage'; extract keeps the "
             "bytes of a member whose data fails part-way (needs a file that can "
@@ -505,8 +514,6 @@ def _run_hash(args: argparse.Namespace, common: _Common) -> int:
 
 
 def _output_options(args: argparse.Namespace) -> OutputOptions:
-    if args.salvage and args.verb != "convert":
-        raise CliError("--salvage is for reading an archive", code=EXIT_USAGE)
     return OutputOptions(
         format=args.format,
         compression=args.compression,
@@ -527,6 +534,12 @@ def _binary_out(common: _Common) -> BinaryIO | None:
 
 
 def _run_create(args: argparse.Namespace, common: _Common) -> int:
+    if args.password is not None:
+        # Taken in silence, it would look like the archive is encrypted.
+        raise CliError("archivey cannot encrypt an archive yet", code=EXIT_USAGE)
+    if args.salvage or args.probe_content:
+        option = "--salvage" if args.salvage else "--probe-content"
+        raise CliError(f"{option} is for reading an archive", code=EXIT_USAGE)
     return run_create(
         archive=common["archive"],
         paths=list(args.patterns),
@@ -534,6 +547,7 @@ def _run_create(args: argparse.Namespace, common: _Common) -> int:
         options=_output_options(args),
         sink=_binary_out(common),
         owners=not args.no_owners,
+        err=common["err"],
         config=common["config"],
     )
 
@@ -860,7 +874,10 @@ def _add_create_verb(
         action="append",
         default=[],
         metavar="PATTERN",
-        help="leave out what matches, by its name in the archive (repeatable)",
+        help=(
+            "leave out what matches, by its name in the archive; without a / it "
+            "matches in every folder (repeatable)"
+        ),
     )
     p_create.add_argument(
         "--no-owners",
@@ -934,7 +951,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_info_verb(sub, common_sub)
     _add_cat_verb(sub, common_sub)
     _add_hash_verb(sub, common_sub)
-    _add_create_verb(sub, common_sub)
+    _add_create_verb(sub, _common_parent(suppress_defaults=True, writing=True))
     _add_convert_verb(sub, common_sub)
 
     return parser

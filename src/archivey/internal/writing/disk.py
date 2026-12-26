@@ -56,6 +56,10 @@ class DiskReader(DirectoryReader):
     @override
     def _make_member(self, *args: Any, **kwargs: Any) -> ArchiveMember:
         member = super()._make_member(*args, **kwargs)
+        # Reading a file changes one of these times and no tool can restore the other.
+        # GNU tar leaves both out too. Stored, they would make the bytes of two archives
+        # of the same folder differ.
+        member = member.replace(accessed=None, ctime=None)
         if self._owners:
             return member
         return member.replace(uid=None, gid=None, uname=None, gname=None)

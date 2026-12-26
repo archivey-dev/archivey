@@ -60,7 +60,7 @@ class _ExactName:
         return hit
 
 
-def _compile(
+def compile_patterns(
     texts: Sequence[str],
     *,
     backslash_is_separator: bool | None = None,
@@ -100,11 +100,11 @@ class MemberSelection:
 
     Calling it is the ``members=`` predicate: a member is selected when it matches any
     include (or none are given) and matches no exclude. Includes and excludes match the
-    same way (see :func:`_compile`). Each call also records which includes matched and
-    whether anything was selected, so the pass that runs the predicate is also the one
-    that finds unmatched patterns. Without an index, a second pass to find them would
-    decompress the archive again. Calling it twice for one member records nothing new,
-    so it can see a free index first and then the run's own pass.
+    same way (see :func:`compile_patterns`). Each call also records which includes
+    matched and whether anything was selected, so the pass that runs the predicate is
+    also the one that finds unmatched patterns. Without an index, a second pass to find
+    them would decompress the archive again. Calling it twice for one member records
+    nothing new, so it can see a free index first and then the run's own pass.
     ``exact`` (``--exact``) takes includes and excludes as names (:class:`_ExactName`),
     not patterns, and a ``\\`` in one stays one on Windows too, as in the listing.
     ``backslash_is_separator`` defaults to whether this is Windows.
@@ -124,7 +124,9 @@ class MemberSelection:
         def compiled(texts: Sequence[str]) -> list[Callable[[ArchiveMember], bool]]:
             if exact:
                 return [_ExactName(text) for text in texts]
-            return _compile(texts, backslash_is_separator=backslash_is_separator)
+            return compile_patterns(
+                texts, backslash_is_separator=backslash_is_separator
+            )
 
         self._includes = compiled(self._include_texts)
         self._excludes = compiled(list(dict.fromkeys(excludes or ())))
