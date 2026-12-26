@@ -50,12 +50,15 @@ member's last byte comes out.
 
 The decoders come from three places. Python's standard library covers zlib, bzip2 and LZMA, and
 Zstandard on Python 3.14 and later. The `[recommended]` extra includes third-party packages that add
-support for PPMd, Deflate64, Brotli, LZ4, Zstandard on older Pythons, and AES encryption. Archivey's
-own Python code handles the 7z BCJ2, ARM64 and RISC-V filters, the legacy LZ4 frame, LHA, ARJ and
-`.Z` files (in a package of their own, which `[recommended]` includes too), and the wrapping around
-each compressed stream in formats such as gzip and xz. Some decoders written in C can crash on bad
-data, so archivey runs those in a child process, and can run every decoder in one.
-[Security](security.md#decoders-in-a-child-process) says which.
+support for PPMd, Deflate64, Brotli, LZ4, LZO, Snappy, Zstandard on older Pythons, and AES
+encryption. Archivey's own code handles the rest: the 7z BCJ2, ARM64 and RISC-V filters, ZipCrypto,
+LZX in CAB files, the LHA and ARJ methods, `.Z`, the legacy LZ4 frame, the old ZIP methods, and the
+wrapping around each compressed stream in formats such as gzip and xz. That code is in Python, and
+the optional [archivey-speedups](install.md#faster-decoders-archivey-speedups) package replaces many
+of these decoders with faster ones in Rust.
+
+Some decoders written in C can crash on bad data, so archivey runs those in a child process, and can
+run every decoder in one. [Security](security.md#decoders-in-a-child-process) says which.
 
 RAR is the exception. No good library decodes it, so archivey decompresses RAR data by running an
 external program, `unrar`, `rar` or `unar`, and reading its output through a pipe, as the rarfile
@@ -70,7 +73,6 @@ already is if the target is ahead. Some formats record where they can be restart
 index of its blocks, so a seek starts decoding at the nearest block before the target. DEFLATE data,
 such as gzip files and most ZIP members, gets restart points too when you open it with
 `seekable_members=True`: archivey marks one about every MiB it reads, and later seeks resume from
-the nearest one. For bzip2 data, and
-large DEFLATE data, the `seekable` extra adds an accelerator that marks restart points as it reads.
-[Seeking inside a member](reading.md#seeking-inside-a-member) says what decoding again from the
-start and the accelerator mean for the checksum.
+the nearest one. For bzip2 data, and large DEFLATE data, the `seekable` extra adds an accelerator
+that marks restart points as it reads. [Seeking inside a member](reading.md#seeking-inside-a-member)
+says what decoding again from the start and the accelerator mean for the checksum.
