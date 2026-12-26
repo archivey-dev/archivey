@@ -203,7 +203,8 @@ expand them first.
 With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
 `archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
 `a[1].txt`. A folder's name ends in `/` and brings its contents: `docs/` is the folder, and `docs`
-is only a file with that name. Use `--exact` in a script that passes on names, and take them from
+is only a file with that name. A TAR made with `tar -cf x.tar .` lists its root folder as `.`, and
+`./` brings what is in it. Use `--exact` in a script that passes on names, and take them from
 the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing escapes some
 characters.
 
