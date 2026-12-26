@@ -174,6 +174,7 @@ from archivey.internal.sfx import (
     pe_layout,
 )
 from archivey.internal.source import ArchiveSource
+from archivey.internal.streams.archive_stream import raise_if_closed_source
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadOnlyIOStream,
@@ -1949,6 +1950,7 @@ def detect_format_into(
         ):
             return _detect_source_into(resolved, config, collector, follow_stub_volumes)
     if not isinstance(source, (str, Path)):
+        raise_if_closed_source(source)
         # ``is_open_file`` cannot narrow the union, so the stream is named here.
         return _detect_source_into(
             cast("BinaryIO", source), config, collector, follow_stub_volumes

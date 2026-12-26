@@ -134,8 +134,13 @@ class SlicingStream(ReadOnlyIOStream):
     """
 
     # A view that cannot seek whose inner read raised: it cannot vouch for where the
-    # inner is, so every later read refuses.
+    # inner is, so a later read refuses unless the inner's ``tell()`` shows that it
+    # handed out exactly the bytes this view counted.
     _lost_position = False
+    # What ``tell()`` of the inner of a view that cannot seek gave at this view's first
+    # read, if it could say: what lets the view tell, after a failed read, that the
+    # inner handed out no byte this view did not count.
+    _inner_origin: int | None = None
 
     def __init__(
         self,
@@ -299,6 +304,8 @@ class SlicingStream(ReadOnlyIOStream):
                 if self._unpositioned or not _already_at(self._stream, target):
                     self._stream.seek(target)
                 self._unpositioned = False
+            if self._start is None and self._pos == 0 and self._inner_origin is None:
+                self._inner_origin = self._inner_position()
             try:
                 if drain and self._declared_length is not None:
                     data = read_exact(self._stream, n)
@@ -314,11 +321,37 @@ class SlicingStream(ReadOnlyIOStream):
                 # read refuses rather than hand over bytes from wherever it was left.
                 if self._start is not None:
                     self._unpositioned = True
-                else:
+                elif not self._inner_still_in_place():
                     self._lost_position = True
                 raise
             self._pos += len(data)
             return data
+
+    def _inner_position(self) -> int | None:
+        """Where the inner of a view that cannot seek stands, if it can say."""
+        try:
+            return self._stream.tell()
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _inner_still_in_place(self) -> bool:
+        """Whether the inner, after a read of it raised, has handed out exactly the
+        bytes this view counted.
+
+        ``tell()`` on these inners counts the bytes they handed out, so an unchanged
+        count means that no byte was lost between the inner and this view. It does not
+        show that the inner can go on after its source's error: that is the inner's
+        own guarantee (``DecompressorStream._after_failure`` seeks its source back or
+        refuses, ``AesDecryptStream`` keeps the ciphertext it took, and
+        ``ArchiveSource`` refuses after a failed read of a source that cannot seek).
+        An inner given to a forward-only view must keep it. An inner that cannot say
+        its count, or whose count differs, is taken to have lost bytes."""
+        if self._inner_origin is None:
+            return False
+        try:
+            return self._stream.tell() == self._inner_origin + self._pos
+        except BaseException:  # noqa: BLE001 - the read's own error is the one raised
+            return False
 
     @override
     def tell(self, /) -> int:
