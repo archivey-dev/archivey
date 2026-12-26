@@ -304,8 +304,9 @@ the twins and the package.
 
 ## D5. How archivey installs and turns it off
 
-- Extra `archivey[speedups]` with platform markers, so pip never falls back to the
-  sdist:
+- **Built without this extra: the package is in `[recommended]` and `[free-threaded]`,
+  by the same platforms (ruling 9a).** The plan was: extra `archivey[speedups]` with
+  platform markers, so pip never falls back to the sdist:
 
   ```toml
   codecs = [
@@ -319,8 +320,7 @@ the twins and the package.
   Windows never ask for the package. No marker tells a free-threaded build apart, so
   D7 builds free-threaded wheels for every free-threaded CPython from 3.13t on. The
   implementation PR checks the marker with pip and uv on each excluded platform.
-- `archivey-cli` depends on `archivey[speedups]` from the first archivey release that
-  knows the package; `[recommended]` gains it one archivey release later (question 9).
+- `archivey-cli` gets the package through `[recommended]` (ruling 9a).
 - `OptionalLibrary.ARCHIVEY_SPEEDUPS` (question 8), passed through every call site (the
   prototype reached only LZO). It is the only switch: tests that need the Python path
   pass `exclude_libraries`, or use a fixture that patches the switch in
@@ -455,6 +455,10 @@ All ruled by the maintainer (davi, project thread, 2026-11-21, cards unless note
 9. D5: `[recommended]` gains the package one archivey release after codecs 0.1? RULED
    yes, and `archivey-cli` depends on `archivey[codecs]` from the first archivey
    release that knows the package (davi in words).
+   9a. RULED 2026-12-25, in place of 9's extra and of 12: the package goes into
+   `[recommended]` and `[free-threaded]`, there is no extra of its own, and it replaces
+   pyppmd, brotli, compress-utils and google-crc32c there. The docs keep listing those
+   as supported.
 10. D7: free-threaded wheels in 0.1, no PyPy wheels until measured? RULED yes.
 11. D5: LZO order archivey-codecs, then compress-utils, then Python? RULED yes.
 12. Name of the extra: `[codecs]`? RULED yes.

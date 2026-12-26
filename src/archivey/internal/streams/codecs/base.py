@@ -228,6 +228,34 @@ class CodecParams:
 
 _DEFAULT_PARAMS = CodecParams()
 
+# The packages archivey-speedups decodes in place of. ``[recommended]`` brings that
+# package and not these, wherever it has a wheel (pyproject.toml). The requirement still
+# names these: a policy's reason (``excluded_by``) is about that name.
+_REPLACED_BY_SPEEDUPS = (OptionalLibrary.PYPPMD, OptionalLibrary.BROTLI)
+
+
+def put_back(source: BinaryIO, position: int) -> None:
+    """Seek ``source`` back to ``position`` after a look elsewhere.
+
+    A seek that fails raises, since the next read would start where the look ended: at
+    the source's end, an intact file reads as a cut one. So call this outside any
+    handler that takes an error for "unknown". Where the look itself failed and
+    ``source`` still answers ``position``, a failure here is dropped: the source goes
+    back by itself before its next read (``ArchiveSource._resync``), and that read
+    raises what it meets.
+    """
+    moved = source.tell() != position
+    try:
+        source.seek(position)
+    except _LOOK_ERRORS as exc:
+        if moved or from_source_callback(exc):
+            raise
+
+
+# What a look elsewhere in a source answers "unknown" to: a seek it refuses or fails.
+# Never a ``MemoryError``.
+_LOOK_ERRORS = (OSError, ValueError, TypeError, TruncatedError)
+
 
 @contextmanager
 def _restoring_position(source: CodecSource) -> Generator[None, None, None]:
@@ -261,27 +289,48 @@ def _source_tail(
 
     ``(length, None)`` when the source is shorter than ``min_length``, and
     ``(None, None)`` when it cannot be read: a stream without ``seek``, ``tell`` or
-    ``read``, one that says it cannot seek, or a read that fails.
+    ``read``, one that says it cannot seek, or one whose seek to the end fails. A read
+    that fails raises, as any read of the source does. So does a seek back that fails:
+    the next read would start at the end and take an intact file for a cut one.
     """
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            opened = open(os.fspath(source), "rb")  # noqa: SIM115 - closed below
+        except OSError:
+            return None, None
+        with opened as f:
+            return _read_tail(f, size=size, min_length=min_length)
+    if any(getattr(source, name, None) is None for name in ("seek", "tell", "read")):
+        return None, None
     try:
-        if not isinstance(source, (str, os.PathLike)):
-            seekable = getattr(source, "seekable", None)
-            if any(
-                getattr(source, name, None) is None for name in ("seek", "tell", "read")
-            ):
-                return None, None
-            if seekable is not None and not seekable():
-                return None, None
-        with _peeking(source) as f:
-            length = f.seek(0, io.SEEK_END)
-            if length < min_length:
-                return length, None
-            f.seek(-size, io.SEEK_END)
-            return length, f.read(size)
-    except (OSError, io.UnsupportedOperation, ValueError, TypeError) as exc:
+        seekable = getattr(source, "seekable", None)
+        if seekable is not None and not seekable():
+            return None, None
+        start = source.tell()
+    except _LOOK_ERRORS as exc:
         if from_source_callback(exc):
             raise
         return None, None
+    try:
+        return _read_tail(source, size=size, min_length=min_length)
+    finally:
+        put_back(source, start)
+
+
+def _read_tail(
+    f: BinaryIO, *, size: int, min_length: int
+) -> tuple[int | None, bytes | None]:
+    """:func:`_source_tail` of an open stream, which this leaves moved."""
+    try:
+        length = f.seek(0, io.SEEK_END)
+        if length < min_length:
+            return length, None
+        f.seek(-size, io.SEEK_END)
+    except _LOOK_ERRORS as exc:
+        if from_source_callback(exc):
+            raise
+        return None, None
+    return length, f.read(size)
 
 
 def _stream_prefix(source: CodecSource, size: int) -> bytes:
@@ -895,7 +944,18 @@ class StreamCodec:
         its ``reason``, and the package in use as its name, when ``excluded`` turns the
         package off."""
         requirement = self.requirement
-        if requirement is None or not self.excluded_by(excluded):
+        if requirement is None:
+            return None
+        if not self.excluded_by(excluded):
+            if (
+                requirement.name in _REPLACED_BY_SPEEDUPS
+                and OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded
+            ):
+                # ``[recommended]`` would bring archivey-speedups, which this call
+                # turns off, in place of the package.
+                return replace(
+                    requirement, install_hint=f"pip install {requirement.name}"
+                )
             return requirement
         library = self._excludable()
         assert library is not None

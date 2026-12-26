@@ -32,9 +32,9 @@ hashes with a `hashlib`-like interface.
   uses a kernel only at the revision it needs or newer, and falls back to its Python
   decoder otherwise. The dependency range stays loose, so neither package waits for the
   other.
-- An `archivey[speedups]` extra with platform markers, so nobody is asked to build Rust,
+- A place in `[recommended]` with platform markers, so nobody is asked to build Rust,
   and `OptionalLibrary.ARCHIVEY_SPEEDUPS` so `exclude_libraries` turns it off.
-  `archivey-cli` uses the extra at once; `[recommended]` one archivey release later.
+  `archivey-cli` gets it the same way (from 0.7.0; ruling 9a in `design.md`).
 - Wheels: one abi3 wheel per platform for CPython 3.11+ (8 platforms), free-threaded
   wheels per version, no PyPy, an sdist.
 

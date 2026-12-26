@@ -33,7 +33,7 @@ files need `archivey-compressors` and the library that decodes them, for example
 | You install | It reads |
 | --- | --- |
 | `archivey` | ZIP, TAR and 7z with their common compression methods, and directories. gzip, bzip2, xz, LZMA, zlib and lzip files, alone or inside a TAR, and Zstandard too on Python 3.14 and later. RAR archives can be listed, and their uncompressed, unencrypted files read. |
-| `[recommended]` adds | RPM, Debian and macOS installer packages, CPIO, ar, CAB, XAR and makeself files, through the package `archivey-package-formats`. ISO, CD and SquashFS images, through the package `archivey-disk-images`. macOS disk images (`.dmg`), through the package `archivey-dmg`. LHA and ARJ archives, `.Z` files, alone or inside a TAR, and ZIP members compressed with Shrink, Reduce, Implode or DCL Implode, through the package `archivey-legacy-formats`. lzop, Snappy, LZ4, mozlz4 and Brotli files, through the package `archivey-compressors`. Zstandard files before Python 3.14. PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster LZO decoding for `.lzo` files and SquashFS images, and faster Snappy `.sz` reads, on CPython except on Intel macOS (on Intel macOS, only Snappy's faster CRC check). Progress bars in the command-line tool. |
+| `[recommended]` adds | RPM, Debian and macOS installer packages, CPIO, ar, CAB, XAR and makeself files, through the package `archivey-package-formats`. ISO, CD and SquashFS images, through the package `archivey-disk-images`. macOS disk images (`.dmg`), through the package `archivey-dmg`. LHA and ARJ archives, `.Z` files, alone or inside a TAR, and ZIP members compressed with Shrink, Reduce, Implode or DCL Implode, through the package `archivey-legacy-formats`. lzop, Snappy, LZ4, mozlz4 and Brotli files, through the package `archivey-compressors`. Zstandard files before Python 3.14. PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster decoding of many methods, through [archivey-speedups](#faster-decoders-archivey-speedups) where it has a wheel. Progress bars in the command-line tool. |
 | `[bzip3]` adds | `.bz3` files, alone or inside a TAR ([bzip3](#bzip3)). |
 | `[seekable]` adds | No new format. Large gzip, zlib and bzip2 data, and large DEFLATE members in ZIP and 7z, decoded in parallel. Seeking works without it, and is faster with it when you open with `seekable_members=True`. Without that option, reading is faster with it for large bzip2 data on two or more CPUs, and on Linux and macOS for large DEFLATE data that compresses 3:1 or less. |
 
@@ -52,8 +52,10 @@ process](security.md#decoders-in-a-child-process)).
 
 ### Faster decoders: archivey-speedups
 
-`pip install archivey-speedups` installs archivey's own Rust decoders. They make some of what
-archivey decodes faster and safer, with the same results either way:
+archivey-speedups holds archivey's own Rust decoders. They make some of what archivey decodes faster
+and safer, with the same results either way. `[recommended]`, `[all]` and `archivey-cli` install it
+where it has a wheel, and so does `[free-threaded]` from Python 3.14; you can also install it alone,
+with `pip install archivey-speedups`.
 
 - In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
   compress (`.Z`), LZO, the compressed methods of LHA and ARJ and LHA's CRC-16, the old ZIP methods
@@ -64,17 +66,35 @@ archivey decodes faster and safer, with the same results either way:
 - In place of the `brotli` package: Brotli files, and Brotli in 7z. The Rust decoder can tell where
   the Brotli data ends, so a file with other bytes after it also reads from a pipe, and
   `archivey-compressors` then reads Brotli without `brotli` installed.
-- Where no native package is installed for it: Snappy (`.sz`) files. compress-utils and
-  google-crc32c, which `[recommended]` adds, are faster still, so archivey uses them first.
+- Snappy (`.sz`) files, where compress-utils and google-crc32c aren't installed.
 
 archivey uses the package whenever it is installed. Version 0.1.0 lacks the decoders for PPMd,
 Brotli, Snappy, LHA and ARJ methods, the old ZIP methods and ADC. If you have it, run
 `pip install -U archivey-speedups` to get them.
 
 It is a separate package with its own version, not an extra, and has wheels for CPython 3.11 and
-later and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and
-ARM64. There is no wheel for free-threaded 3.13t, and its source package does not build there:
-archivey runs without it.
+later and for free-threaded 3.14t and 3.15t, on Linux (glibc and musl), macOS and Windows, on
+x86-64 and ARM64. There is no wheel for free-threaded 3.13t, and its source package does not build
+there: archivey runs without it.
+
+These packages do the same jobs, and archivey still uses them when they are installed:
+
+| Package | It decodes | When archivey uses it |
+| --- | --- | --- |
+| `pyppmd` | PPMd in 7z and ZIP | Without archivey-speedups |
+| `brotli` | Brotli files, and Brotli in 7z | Without archivey-speedups |
+| `compress-utils` | LZO, and Snappy | For LZO, without archivey-speedups. For Snappy, always, because it's faster |
+| `google-crc32c` | The checksums of Snappy files | Always, because it's faster |
+
+Where archivey-speedups has no wheel, such as on PyPy, 32-bit Windows or RISC-V, the extras install
+`brotli` in its place, and `pyppmd` too except on PyPy, where archivey doesn't use it. No extra
+installs the other two: without them and without archivey-speedups, archivey decodes LZO and Snappy
+in Python. Two kinds of system match the extras' rule and have no wheel, so installing there needs a
+Rust compiler: Linux with glibc older than 2.28, and a 32-bit Python on 64-bit Windows. To choose
+the packages yourself, install `archivey` with the ones you want, without the extra.
+
+If you turn archivey-speedups off with `exclude_libraries={"archivey_speedups"}`, install `pyppmd`
+and `brotli` to keep reading PPMd and Brotli.
 
 ## RAR needs an outside program
 
@@ -154,12 +174,13 @@ version, whatever `RarOptions.decompressor` says; pass `check_programs=False` to
 with to count the packages its `FormatPolicy(exclude_libraries=)` or `only_libraries=` turns off as
 missing.
 
-Its `faster_with` lists the packages that would only make reading faster: without compress-utils and
-archivey-speedups, archivey decodes LZO and Snappy in Python, and without rapidgzip it decodes gzip,
-zlib, DEFLATE and bzip2 without parallel decoding. `archivey --version -v` prints the same answers
-for the whole install, with the command that installs each missing package. It also imports each
-optional package it finds, which `format_availability()` doesn't, so a package that is installed but
-fails to import (a broken wheel, say) shows up there as missing, with the import error.
+Its `faster_with` lists the packages that would only make reading faster: without
+archivey-speedups or compress-utils, archivey decodes LZO and Snappy in Python, and without
+rapidgzip it decodes gzip, zlib, DEFLATE and bzip2 without parallel decoding. `archivey --version
+-v` prints the same answers for the whole install, with the command that installs each missing
+package. It also imports each optional package it finds, which `format_availability()` doesn't, so a
+package that is installed but fails to import (a broken wheel, say) shows up there as missing, with
+the import error.
 
 ## Python versions and platforms
 
@@ -174,12 +195,14 @@ setup.
 On a free-threaded build (3.13t and later), importing a compiled package that doesn't declare
 free-threading support turns the GIL back on for the rest of the process. If you use `pip install
 "archivey[free-threaded]"`, you get only the optional packages that keep it off: LZ4 and
-Zstandard support, and CLI progress bars, plus AES decryption and faster LZO decoding from 3.14t. On
-3.13t, `[recommended]` doesn't install at all, because `cryptography` can't be installed there yet,
-and neither does `archivey-cli`, which depends on it. Use `[free-threaded]` there instead.
+Zstandard support, and CLI progress bars, plus AES decryption and archivey-speedups, which
+reads PPMd and Brotli, from 3.14t. On 3.13t, `[recommended]` doesn't install at all, because
+`cryptography` can't be installed there yet, and neither does `archivey-cli`, which depends on it.
+Use `[free-threaded]` there instead.
 
 Other optional packages can still be installed. Archivey imports each one only when a file needs it,
-so the GIL comes back the first time you read PPMd, Deflate64 or Brotli data.
+so the GIL comes back the first time you read Deflate64 data, or PPMd or Brotli data without
+archivey-speedups.
 `archivey --version -v` imports all of them, to check that each one loads. Free-threaded builds
 are tested on Linux only.
 

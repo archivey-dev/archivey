@@ -12,6 +12,7 @@ oracle, which run unchanged over this object.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import gzip
 import io
 import lzma
@@ -23,16 +24,33 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import pytest
 
-from archivey import detect_format, open_archive
+import archivey
+from archivey import (
+    ArchiveyConfig,
+    StreamFormat,
+    TruncatedError,
+    core as core_module,
+    detect_format,
+    open_archive,
+    open_stream,
+)
+from archivey.config import AcceleratorMode
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.internal import source as source_module, volumes as volumes_module
-from archivey.internal.detection_workspace import DETECTION_LIMIT
+from archivey.internal.detection_workspace import DETECTION_LIMIT, PrefixWorkspace
+from archivey.internal.measurement import enable_measurement
 from archivey.internal.source import ArchiveSource
+from archivey.internal.streams.decompressor_stream import (
+    _is_data_verdict,
+    _may_recover,
+)
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
     OverReadError,
@@ -1791,3 +1809,468 @@ def test_a_relative_rar_set_is_the_one_opened_after_a_chdir(
         monkeypatch.chdir(tmp_path / "two")
         found = {m.name: reader.read(m) for m in reader.members() if m.is_file}
     assert found == expected
+
+
+# --- A source that raises ``EOFError`` ------------------------------------------------
+
+
+def _cut_short(opener: Callable[[BinaryIO], Any], packed: bytes, keep: int) -> BinaryIO:
+    return cast("BinaryIO", opener(io.BytesIO(packed[:keep])))
+
+
+_CUT_SOURCES = {
+    "gzip": (gzip.compress, lambda raw: gzip.GzipFile(fileobj=raw)),
+    "bz2": (bz2.compress, bz2.BZ2File),
+    "xz": (lzma.compress, lzma.LZMAFile),
+}
+
+
+def _two_member_tar() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in ("a", "b"):
+            data = random.Random(name).randbytes(200_000)
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("call", ["open_archive", "detect_format", "open_stream"])
+@pytest.mark.parametrize("name", sorted(_CUT_SOURCES))
+def test_a_cut_decompressing_source_is_truncated_at_open_too(
+    name: str, call: str
+) -> None:
+    """Python's own decompressing files raise ``EOFError`` where their data was cut.
+    A member read reports that as ``TruncatedError``, and so does the open."""
+    compress, opener = _CUT_SOURCES[name]
+    source = _cut_short(opener, compress(_two_member_tar()), 100)
+    with pytest.raises(TruncatedError, match="source ended early") as info:
+        if call == "detect_format":
+            detect_format(source)
+        else:
+            getattr(archivey, call)(source)
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+@pytest.mark.parametrize("format", [None, "tar"])
+def test_a_source_cut_past_detection_is_truncated_in_the_pass(
+    format: str | None, pipe: bool
+) -> None:
+    packed = gzip.compress(_two_member_tar())
+    source = _cut_short(
+        lambda raw: gzip.GzipFile(fileobj=raw), packed, len(packed) * 3 // 4
+    )
+    with (
+        open_archive(source, format=format, pipe=pipe) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+class _EndsWithEOFError(io.BytesIO):
+    """Raises ``EOFError`` for any read that reaches past ``cut``."""
+
+    def __init__(self, data: bytes, cut: int) -> None:
+        super().__init__(data)
+        self._cut = cut
+
+    def _check(self, size: int | None) -> None:
+        length = len(self.getbuffer())
+        wanted = length if size is None or size < 0 else self.tell() + size
+        if min(wanted, length) > self._cut:
+            raise EOFError
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._check(size)
+        return super().read(size)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._check(len(buffer))
+        return super().readinto(buffer)
+
+
+def test_a_compressed_tar_cut_inside_the_probe_is_not_opened_as_a_bare_stream() -> None:
+    """The probe that looks for a TAR inside a ``.gz`` takes undecodable data for "no TAR
+    inside". The source's own end is no such answer."""
+    data = gzip.compress(_two_member_tar())
+    for call in (detect_format, open_archive):
+        # Past the magic window, inside the first compressed block the probe decodes.
+        with pytest.raises(TruncatedError, match="source ended early: EOFError"):
+            call(_EndsWithEOFError(data, 4096))
+
+
+def _zip_whose_rewind_fails(error: Exception) -> BinaryIO:
+    class RewindFails(io.BytesIO):
+        moved = False
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            self.moved = True
+            return super().read(size)
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            if self.moved and whence == io.SEEK_SET and offset == 0:
+                raise error
+            return super().seek(offset, whence)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a", b"a" * 9000)
+    return RewindFails(buf.getvalue())
+
+
+def test_a_source_that_ends_early_on_the_rewind_after_detection_is_truncated() -> None:
+    with pytest.raises(TruncatedError, match="source ended early") as info:
+        detect_format(_zip_whose_rewind_fails(EOFError("cut")))
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+def test_a_failed_probe_is_raised_over_its_failed_restore() -> None:
+    class Fails(io.BytesIO):
+        seeks = 0
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            self.seeks += 1
+            if self.seeks > 1:
+                raise EOFError(f"seek {self.seeks}")
+            return super().seek(offset, whence)
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.seeks:
+                raise OSError("the probe's read")
+            return super().read(size)
+
+    source = Fails(b"x" * 9000)
+    workspace = PrefixWorkspace(source, BALANCED_BUDGET)
+    with pytest.raises(OSError, match="the probe's read") as info:
+        workspace._read_at_via_seek(source, 100, 10)
+    assert "seek 2" in "".join(getattr(info.value, "__notes__", ()))
+
+
+def test_an_eof_error_from_on_source_read_keeps_its_type() -> None:
+    stop = EOFError("the caller's stop")
+
+    def refuse(_progress: object) -> None:
+        raise stop
+
+    with pytest.raises(EOFError) as info:
+        open_archive(
+            io.BytesIO(_two_member_tar()), on_source_read=refuse, source_read_step=1
+        )
+    assert info.value is stop
+
+
+def _small_members_tar_gz() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        # More than a few buffers: Python 3.15 reads a source 128 KiB at a time.
+        for i in range(200):
+            info = tarfile.TarInfo(f"m{i}")
+            info.size = 4000
+            tar.addfile(info, io.BytesIO(random.Random(i).randbytes(4000)))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+@pytest.mark.parametrize("name", ["gzip", "xz"])
+def test_a_compressed_tar_gives_the_members_before_its_source_was_cut(
+    name: str, seekable_members: bool
+) -> None:
+    """The gzip codec looks at the last bytes of its source to pick a decoder. That look
+    fails on a cut source, and must not fail the open: the first members are intact."""
+    compress, opener = _CUT_SOURCES[name]
+    packed = compress(_small_members_tar_gz())
+    source = _cut_short(opener, packed, len(packed) * 6 // 10)
+    read = 0
+    with (
+        open_archive(source, seekable_members=seekable_members) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read() == random.Random(read).randbytes(4000)
+            assert member.name == f"m{read}"
+            read += 1
+    assert read > 0
+
+
+@pytest.mark.parametrize("measured", [False, True])
+@pytest.mark.parametrize("inner", ["tar.gz", "gz"])
+def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(
+    inner: str, measured: bool
+) -> None:
+    """That seek decodes the whole source, only to help pick a decoder."""
+
+    class Watched(gzip.GzipFile):
+        end_seeks = 0
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            self.end_seeks += whence == io.SEEK_END
+            return super().seek(offset, whence)
+
+    data = _small_members_tar_gz() if inner == "tar.gz" else gzip.compress(b"x" * 9000)
+    source = Watched(fileobj=io.BytesIO(gzip.compress(data)))
+    measuring = enable_measurement() if measured else contextlib.nullcontext()
+    with measuring, open_archive(cast("BinaryIO", source)) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            stream.read()
+    assert source.end_seeks == 0
+
+
+# --- A source that raises something else ------------------------------------------------
+
+
+class _RaisesFrom(io.RawIOBase):
+    """Raises ``error`` for read number ``at`` and every later one."""
+
+    def __init__(self, data: bytes, at: int, error: Exception, pipe: bool) -> None:
+        self._data, self._at, self._error = io.BytesIO(data), at, error
+        self._pipe, self.reads = pipe, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return not self._pipe
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if self._pipe:
+            raise io.UnsupportedOperation("seek")
+        return self._data.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def readinto(self, buffer: Any, /) -> int:
+        self.reads += 1
+        if self._at and self.reads >= self._at:
+            raise self._error
+        return self._data.readinto(buffer)
+
+
+def _archive_of_noise(name: str) -> bytes:
+    files = {f"f{i}": random.Random(i).randbytes(150_000) for i in range(4)}
+    if name == "zip":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member, data in files.items():
+                archive.writestr(member, data)
+        return buf.getvalue()
+    if name == "gz":
+        return gzip.compress(b"".join(files.values()))
+    buf = io.BytesIO()
+    mode: Any = {"tar": "w", "tar.gz": "w:gz", "tar.bz2": "w:bz2", "tar.xz": "w:xz"}
+    with tarfile.open(fileobj=buf, mode=mode[name]) as tar:
+        for member, data in files.items():
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _read_every_member(source: _RaisesFrom, pipe: bool) -> None:
+    with open_archive(cast("BinaryIO", source), pipe=pipe) as reader:
+        for _member, stream in reader.stream_members():
+            while stream is not None and stream.read(8192):
+                pass
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+@pytest.mark.parametrize("name", ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "gz"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("s"),
+        ValueError("s"),
+        OSError("s"),
+        zlib.error("s"),
+        lzma.LZMAError("s"),
+        gzip.BadGzipFile("s"),
+        zipfile.BadZipFile("s"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_an_error_of_the_callers_source_is_raised_as_itself(
+    error: Exception, name: str, pipe: bool
+) -> None:
+    """Also a type that archivey takes for damage when its own decoder raises it: the
+    archive may be intact (DR-15a)."""
+    data = _archive_of_noise(name)
+    whole = _RaisesFrom(data, 0, error, pipe)
+    _read_every_member(whole, pipe)
+    # The last read or two can come after the archive's own end, where a failure is
+    # no longer the archive's concern.
+    for at in {1, 2, 3, whole.reads // 2, whole.reads - 3}:
+        with pytest.raises(type(error)) as info:
+            _read_every_member(_RaisesFrom(data, at, error, pipe), pipe)
+        assert info.value is error, f"read {at} of {whole.reads}"
+
+
+def test_an_error_of_the_source_after_rapidgzip_hands_over_is_raised_as_itself() -> (
+    None
+):
+    """Bytes after the data make the standard library take over from rapidgzip, which
+    turns its errors into archivey's own."""
+    pytest.importorskip("rapidgzip")
+    data = gzip.compress(random.Random(0).randbytes(3_000_000)) + b"JUNKJUNK" * 4
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+
+    def read(source: _RaisesFrom) -> None:
+        with open_stream(cast("BinaryIO", source), config=config) as stream:
+            while stream.read(65536):
+                pass
+
+    error = zlib.error("s")
+    whole = _RaisesFrom(data, 0, error, pipe=False)
+    read(whole)
+    for at in range(whole.reads - 3, whole.reads + 1):
+        with pytest.raises(zlib.error) as info:
+            read(_RaisesFrom(data, at, error, pipe=False))
+        assert info.value is error, f"read {at} of {whole.reads}"
+
+
+def test_a_source_that_ends_early_in_a_zip_local_header_is_truncated() -> None:
+    """The ZIP reader takes a local header that the file cuts short for damage, since
+    the directory after it is there. The source's own end is not damage."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a", b"a" * 200_000)
+        archive.writestr("b", b"b" * 200_000)
+        cut = archive.getinfo("b").header_offset + 10
+    source = _EndsWithEOFError(buf.getvalue(), buf.getbuffer().nbytes)
+    with open_archive(source) as reader:
+        reader.members()
+        source._cut = cut
+        with pytest.raises(TruncatedError, match="source ended early") as info:
+            reader.read("b")
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+def test_an_error_of_the_source_is_no_verdict_on_the_data() -> None:
+    """A decoder that reads the source itself drops its seek points, and decodes again,
+    only for an error about the data."""
+    error = ValueError("s")
+    assert _is_data_verdict(error)
+    with pytest.raises(ValueError):
+        ArchiveSource.for_stream(
+            cast("BinaryIO", _RaisesFrom(b"x", 1, error, pipe=False))
+        ).read(1)
+    assert not _is_data_verdict(error)
+    assert not _may_recover(error)
+    # The words that ``bz2`` uses for damaged data.
+    error = OSError("Invalid data stream")
+    assert _may_recover(error)
+    with pytest.raises(OSError):
+        ArchiveSource.for_stream(
+            cast("BinaryIO", _RaisesFrom(b"x", 1, error, pipe=False))
+        ).read(1)
+    assert not _may_recover(error)
+
+
+class _FailsOneSeek(_RaisesFrom):
+    """Raises ``error`` for seek number ``at`` only."""
+
+    def __init__(self, data: bytes, at: int, error: Exception) -> None:
+        super().__init__(data, 0, error, pipe=False)
+        self.at, self.seeks = at, 0
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self.seeks += 1
+        if self.seeks == self.at:
+            raise self._error
+        return super().seek(offset, whence)
+
+
+@pytest.mark.parametrize("compress", [gzip.compress, bz2.compress, lzma.compress])
+@pytest.mark.parametrize("error", [OSError("s"), ValueError("s")], ids=["os", "value"])
+def test_one_failed_seek_does_not_make_an_intact_file_read_as_cut_short(
+    compress: Callable[[bytes], bytes], error: Exception
+) -> None:
+    """The looks at the source's end swallow an error, that of the seek back included.
+    The next read then started at the end, and the stream was reported as truncated."""
+    payload = random.Random(0).randbytes(50_000)
+
+    def read(at: int) -> tuple[object, int]:
+        source = _FailsOneSeek(compress(payload), at, error)
+        try:
+            with open_stream(cast("BinaryIO", source)) as stream:
+                return stream.read(), source.seeks
+        except type(error) as raised:
+            return raised, source.seeks
+
+    result, seeks = read(0)
+    assert result == payload
+    assert seeks >= 2
+    for at in range(1, seeks + 1):
+        result, _ = read(at)
+        assert result is error or result == payload, f"seek {at} of {seeks}"
+
+
+@pytest.mark.parametrize("error", [OSError("s"), ValueError("s"), TypeError("s")])
+def test_a_failed_read_of_a_gzip_files_last_bytes_is_raised(error: Exception) -> None:
+    """Only a failed seek leaves the stored size unknown."""
+
+    class FailsAtTheEnd(_RaisesFrom):
+        failed = False
+
+        def readinto(self, buffer: Any, /) -> int:
+            if not self.failed and self.tell() == len(data) - 4:
+                self.failed = True
+                raise error
+            return super().readinto(buffer)
+
+    data = gzip.compress(random.Random(0).randbytes(300_000))
+    source = FailsAtTheEnd(data, 0, error, pipe=False)
+    with (
+        pytest.raises(type(error)) as info,
+        open_stream(cast("BinaryIO", source), format=StreamFormat.GZIP) as stream,
+    ):
+        stream.read()
+    assert info.value is error
+
+
+class _FailsTheLookAtTheEnd(_RaisesFrom):
+    """The next seek to the end raises ``end``, if set; the seek after it ``back``."""
+
+    end: Exception | None = None
+    back: Exception | None = None
+    looked = False
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if whence == io.SEEK_END:
+            self.looked = True
+            if self.end is not None:
+                raise self.end
+        elif self.looked and self.back is not None:
+            back, self.back = self.back, None
+            raise back
+        return super().seek(offset, whence)
+
+
+def test_a_memory_error_of_the_seek_back_is_raised_after_a_refused_look() -> None:
+    source = _FailsTheLookAtTheEnd(bz2.compress(DATA), 0, OSError(), pipe=False)
+    source.end, source.back = io.UnsupportedOperation("end"), MemoryError("s")
+    with pytest.raises(MemoryError):
+        open_stream(cast("BinaryIO", source), format=StreamFormat.BZIP2)
+
+
+def test_a_failed_look_at_the_end_closes_the_opened_decoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[Any] = []
+    real = core_module.open_codec_stream
+
+    def keep(*args: Any, **kwargs: Any) -> Any:
+        opened.append(real(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(core_module, "open_codec_stream", keep)
+    source = _FailsTheLookAtTheEnd(bz2.compress(DATA), 0, OSError(), pipe=False)
+    source.back = OSError("the seek back")
+    with pytest.raises(OSError, match="the seek back"):
+        open_stream(cast("BinaryIO", source), format=StreamFormat.BZIP2)
+    assert [stream.closed for stream in opened] == [True]

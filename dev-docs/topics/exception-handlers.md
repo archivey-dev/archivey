@@ -12,7 +12,7 @@ When `except Exception` or `except BaseException` is the right handler in `src/`
 which shape it takes. The contract these serve is `CONTRIBUTING.md` §Exception
 translation: archive problems surface as `ArchiveyError` subclasses through a translator,
 an unrecognized exception propagates unchanged, and `OSError` / `KeyboardInterrupt` /
-`MemoryError` propagate unless a spec says otherwise.
+`MemoryError` propagate unless a handbook page says otherwise.
 
 Every blind handler in `src/` fits one of the seven shapes below. A new one should too;
 if it does not, that is worth a sentence in review. The census that produced this page

@@ -49,7 +49,10 @@ from archivey.internal.reader_state import (
     LifecycleState,
     closed_stream_error,
 )
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     retire_decoder_children,
@@ -2470,6 +2473,8 @@ def _translation(
         # the same error raised while a member opens, with the same message.
         logger.debug("Translated exception: %r -> %r", e, translated_closed)
         return translated_closed
+    if from_source_read(e):
+        return None
     translated = translate(e)
     if translated is not None:
         stamp(translated)

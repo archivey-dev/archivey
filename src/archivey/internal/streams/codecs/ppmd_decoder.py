@@ -549,6 +549,10 @@ class PpmdDecoder(BaseDecoder):
             # whole and take the first chunk of output; the stream drains the rest
             # through ``feed(b"")`` and then calls ``flush`` again.
             data = self._release_now()
+            if self._at_declared_size():
+                # No output is declared, so this input is all after it: an end mark,
+                # or surplus. The end check judges it, as it does a sized pack's.
+                return self._feed_after_size(data)
             limit = self._max_length()
             limit = (
                 _PPMD_FLUSH_DRAIN_CHUNK

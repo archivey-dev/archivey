@@ -3,8 +3,8 @@
 `archivey.formats` is a small set of shared structures for reading a format. A format
 describes itself and hands archivey its members and their bytes, and archivey does the
 heavy lifting: name checks, limits, links, digests, extraction, and decoding the
-compression around or inside the archive. archivey's own ISO 9660, SquashFS, CPIO and ar
-readers are written this way, and TAR is planned on it. The same
+compression around or inside the archive. archivey's own readers for ISO 9660, SquashFS,
+CPIO, CAB, RPM and most of the other formats in its separate packages are written this way. The same
 structures are public, so a program or a separate package (a *plugin*) can add a format
 of its own. A format added this way works with `open_archive`, `detect_format`,
 `format=`, `format_availability`, the format lists, extraction and the `archivey`
@@ -2031,7 +2031,9 @@ The other keys of a format are optional:
 `.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
 has to come before it in the same manifest, and `check` is the path of a function
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
-short or can't seek, and `name` is the file's name or `None`. It runs every time the wider format's
+short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
+the check also runs inside a compressed file (`.zoo.gz`), where `peek` returns at most the first 512
+decompressed bytes. It runs every time the wider format's
 signature matches, so keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the

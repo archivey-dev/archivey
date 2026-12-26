@@ -987,7 +987,7 @@ class _MemberState:
 
     # The destination the member asked for, published so the per-member error
     # handler can record it on a FAILED/BLOCKED result. A collision resolved by ERROR
-    # raises out of the write, which is exactly the case where the spec still requires
+    # raises out of the write, which is exactly the case where a result still has
     # ``requested_path`` set with ``path=None``; it has to carry the collision too.
     requested_path: Path | None = None
     collided_with: Path | None = None
@@ -3772,7 +3772,7 @@ class ExtractionCoordinator:
         case-variant names turns into hours. The counter records names handed out, not
         names taken, so a member renamed and then failing to write leaves a gap in the
         numbering (``(1)`` unused, next member gets ``(2)``). The result is still
-        deterministic, which is what the spec asks. ``_release_claim`` resets the
+        deterministic, as callers are promised. ``_release_claim`` resets the
         counters, so a name freed by an anti-item is found again."""
         parent = requested.parent
         name = name or requested.name
@@ -4420,8 +4420,8 @@ class ExtractionCoordinator:
         # not written (a failure, SKIP, a later member that replaced it). A hard
         # link only names an earlier member, so it will not be written later.
         if state.reader._streaming:
-            # Forward-only: the source's bytes already streamed past — unrecoverable. Per
-            # spec this is a per-member ExtractionError handled by OnProblem. The policy
+            # Forward-only: the source's bytes already streamed past — unrecoverable, so
+            # this is a per-member ExtractionError handled by OnProblem. The policy
             # meets the name first, as for any member, so a link that random access
             # would skip or refuse at a taken name is skipped or refused here too.
             # REPLACE is left out: it could remove a directory there before the link

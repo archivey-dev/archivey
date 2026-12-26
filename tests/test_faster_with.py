@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import io
+import sys
+from pathlib import Path
+
 import pytest
 
-from archivey import ArchiveFormat, ArchiveyConfig, format_availability
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    PackageNotInstalledError,
+    format_availability,
+    open_archive,
+)
 from archivey.core import list_known_formats
 from archivey.format_policy import FormatPolicy
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
+from archivey.internal.kernels._select import MIN_REVISIONS
 from archivey.internal.open_names import core_names
-from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs import deps, speedups
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
 from tests import moved_formats
@@ -24,6 +35,8 @@ def _absent(monkeypatch: pytest.MonkeyPatch, *names: OptionalLibrary) -> None:
             monkeypatch.setattr(deps, "rapidgzip", absent)
         if name is OptionalLibrary.COMPRESS_UTILS:
             monkeypatch.setattr(deps, "compress_utils", absent)
+        if name is OptionalLibrary.ARCHIVEY_SPEEDUPS:
+            monkeypatch.setattr(deps, "archivey_speedups", absent)
         if name in deps.snappy_libraries:
             monkeypatch.setitem(deps.snappy_libraries, name, absent)
 
@@ -57,11 +70,17 @@ def test_payload_and_member_containers_report_rapidgzip(
 ) -> None:
     """XAR and PKG members and PKG, RPM, DEB and makeself payloads reach the gzip and bzip2
     codecs, so they gain from rapidgzip too; makeself's lzop payload from
-    compress-utils."""
-    _absent(monkeypatch, OptionalLibrary.RAPIDGZIP, OptionalLibrary.COMPRESS_UTILS)
+    archivey-speedups."""
+    _absent(
+        monkeypatch,
+        OptionalLibrary.RAPIDGZIP,
+        OptionalLibrary.ARCHIVEY_SPEEDUPS,
+        OptionalLibrary.COMPRESS_UTILS,
+    )
+    monkeypatch.setattr(speedups, "_speedups_install", lambda: True)
     for name in ("deb", "rpm", "xar", "pkg"):
         assert _names(ArchiveFormat(name)) == ["rapidgzip"], name
-    assert _names(ArchiveFormat("makeself")) == ["rapidgzip", "compress_utils"]
+    assert _names(ArchiveFormat("makeself")) == ["rapidgzip", "archivey_speedups"]
 
 
 @pytest.mark.parametrize(
@@ -90,25 +109,83 @@ def test_use_rapidgzip_off_drops_it_for_bzip2_too(
     assert _names(ArchiveFormat.BZ2, config) == []
 
 
+_LZO_AND_SNAPPY = (
+    OptionalLibrary.ARCHIVEY_SPEEDUPS,
+    OptionalLibrary.COMPRESS_UTILS,
+    OptionalLibrary.GOOGLE_CRC32C,
+    OptionalLibrary.CRC32C,
+)
+
+
 @requires("archivey_compressors")
-def test_lzo_and_snappy_report_their_python_fallbacks(
+def test_lzo_and_snappy_report_archivey_speedups_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _absent(
-        monkeypatch,
-        OptionalLibrary.COMPRESS_UTILS,
-        OptionalLibrary.GOOGLE_CRC32C,
-        OptionalLibrary.CRC32C,
-    )
-    assert _names(moved_formats.LZOP) == ["compress_utils"]
+    """It does both of Snappy's jobs, so it is listed once."""
+    _absent(monkeypatch, *_LZO_AND_SNAPPY)
+    monkeypatch.setattr(speedups, "_speedups_install", lambda: True)
+    assert _names(moved_formats.LZOP) == ["archivey_speedups"]
     if has_package("archivey_disk_images"):
-        assert _names(ArchiveFormat("squashfs")) == ["compress_utils"]
+        assert _names(ArchiveFormat("squashfs")) == ["archivey_speedups"]
+    assert _names(moved_formats.SNAPPY) == ["archivey_speedups"]
+
+
+@requires("archivey_compressors")
+def test_the_other_packages_are_reported_where_speedups_cannot_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _absent(monkeypatch, *_LZO_AND_SNAPPY)
+    monkeypatch.setattr(speedups, "_speedups_install", lambda: False)
+    assert _names(moved_formats.LZOP) == ["compress_utils"]
     assert _names(moved_formats.SNAPPY) == ["compress_utils", "google_crc32c"]
+    # They are in no extra, so the hint names each one.
+    for component in format_availability(moved_formats.SNAPPY).faster_with:
+        assert "archivey[" not in component.install_hint
+
+
+@requires("archivey_compressors")
+def test_speedups_alone_leave_lzo_and_snappy_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not deps.archivey_speedups.available():
+        pytest.skip("needs archivey-speedups")
+    _absent(monkeypatch, *_LZO_AND_SNAPPY[1:])
+    assert _names(moved_formats.LZOP) == []
+    assert _names(moved_formats.SNAPPY) == []
+
+
+@requires("archivey_compressors")
+def test_speedups_too_old_for_snappy_are_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """0.1.0 decodes LZO and not Snappy; the hint upgrades it."""
+    _absent(monkeypatch, *_LZO_AND_SNAPPY)
+    package = tmp_path / "archivey_speedups"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise AssertionError('imported')")
+    (package / "lzo1x.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "archivey_speedups", raising=False)
+    old = LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS)
+    monkeypatch.setattr(deps, "archivey_speedups", old)
+    monkeypatch.setattr(speedups, "_speedups_install", lambda: True)
+    assert _names(moved_formats.LZOP) == []
+    assert _names(moved_formats.SNAPPY) == ["archivey_speedups"]
+
+
+def test_the_kernels_a_listing_looks_for_need_revision_1() -> None:
+    """``speedups_can_decode`` finds a too old archivey-speedups by its missing module, not
+    by the kernel's revision, which only an import tells."""
+    for kernel in ("lzo1x", "snappy", "crc32c", "ppmd", "brotli"):
+        assert MIN_REVISIONS[kernel] == 1, (
+            f"an archivey-speedups with an older {kernel} is now skipped, and a "
+            "listing does not say so: teach speedups_can_decode"
+        )
 
 
 def test_either_crc32c_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
     """crc32c stands in for google-crc32c."""
-    _absent(monkeypatch, OptionalLibrary.GOOGLE_CRC32C)
+    _absent(monkeypatch, *_LZO_AND_SNAPPY[:2], OptionalLibrary.GOOGLE_CRC32C)
     monkeypatch.setitem(
         deps.snappy_libraries,
         OptionalLibrary.COMPRESS_UTILS,
@@ -159,7 +236,9 @@ def test_snappy_reports_the_package_the_policy_leaves_on(
         monkeypatch.setitem(
             deps.snappy_libraries, name, LazyOptional(name, present=True)
         )
-    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"google_crc32c"}))
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries={"archivey_speedups", "google_crc32c"})
+    )
     (found,) = format_availability(moved_formats.SNAPPY, config=config).faster_with
     assert (str(found.name), found.reason) == ("crc32c", "")
     assert found.install_hint == "pip install crc32c"
@@ -168,10 +247,45 @@ def test_snappy_reports_the_package_the_policy_leaves_on(
 @requires("archivey_compressors")
 def test_snappy_reports_the_policy_when_it_turns_every_package_off() -> None:
     config = ArchiveyConfig(
-        formats=FormatPolicy(
-            exclude_libraries={"compress_utils", "google_crc32c", "crc32c"}
-        )
+        formats=FormatPolicy(exclude_libraries={str(name) for name in _LZO_AND_SNAPPY})
     )
     found = format_availability(moved_formats.SNAPPY, config=config).faster_with
-    assert [str(m.name) for m in found] == ["compress_utils", "google_crc32c"]
+    assert [str(m.name) for m in found] == ["archivey_speedups"]
     assert all(m.reason == EXCLUDED_REASON for m in found)
+
+
+@requires("archivey_compressors")
+@pytest.mark.parametrize(
+    ("policy", "recommended"),
+    [
+        (FormatPolicy(), True),
+        (FormatPolicy(exclude_libraries={"archivey_speedups"}), False),
+        (FormatPolicy(only_libraries={"brotli", "pyppmd"}), False),
+    ],
+    ids=["default", "excluded", "not-in-only"],
+)
+def test_ppmd_and_brotli_hints_name_what_the_policy_leaves_on(
+    monkeypatch: pytest.MonkeyPatch, policy: FormatPolicy, recommended: bool
+) -> None:
+    """``[recommended]`` brings archivey-speedups for both, so a call that turns it off
+    is told to install the package it can use."""
+    _absent(monkeypatch, OptionalLibrary.ARCHIVEY_SPEEDUPS)
+    for name in (OptionalLibrary.PYPPMD, OptionalLibrary.BROTLI):
+        monkeypatch.setattr(deps, name.value, LazyOptional(name, present=False))
+    config = ArchiveyConfig(formats=policy)
+
+    def hint(name: str) -> str:
+        return speedups.RECOMMENDED_HINT if recommended else f"pip install {name}"
+
+    (missing,) = format_availability(moved_formats.BROTLI, config=config).missing
+    assert (missing.name, missing.install_hint) == ("brotli", hint("brotli"))
+    seven_zip = format_availability(ArchiveFormat.SEVEN_Z, config=config).missing
+    assert {m.name: m.install_hint for m in seven_zip}["pyppmd"] == hint("pyppmd")
+    # The error says the same.
+    with pytest.raises(PackageNotInstalledError) as raised:
+        open_archive(
+            io.BytesIO(b"\x0b\x02\x80hello\x03"),
+            format=moved_formats.BROTLI,
+            config=config,
+        ).read("data")
+    assert raised.value.missing[0].install_hint == hint("brotli")
