@@ -38,6 +38,7 @@ from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
     _BLOCKING_READ_MESSAGE,
     ask_resume_offset,
+    ask_seek_is_expensive,
     is_seekable,
     read_exact,
     resolve_seek,
@@ -355,6 +356,11 @@ class SlicingStream(ReadOnlyIOStream):
         if inner is None:
             return None
         return max(0, inner - start)
+
+    @property
+    def seek_is_expensive(self) -> bool:
+        """The underlying stream's answer: a seek here is a seek there."""
+        return ask_seek_is_expensive(self._stream)
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:

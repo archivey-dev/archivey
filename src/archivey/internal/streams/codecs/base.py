@@ -283,7 +283,13 @@ def _source_tail(
                 return length, None
             f.seek(-size, io.SEEK_END)
             return length, f.read(size)
-    except (OSError, io.UnsupportedOperation, ValueError, TypeError) as exc:
+    except (
+        OSError,
+        io.UnsupportedOperation,
+        ValueError,
+        TypeError,
+        TruncatedError,
+    ) as exc:
         if from_source_callback(exc):
             raise
         return None, None
