@@ -52,6 +52,7 @@ from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from tests.conftest import requires_binary, run_7z
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.memory_util import collector_paused
+from tests.salvage_util import SALVAGE
 
 _COPY = b"\x00"
 _DELTA = b"\x03"
@@ -1012,6 +1013,13 @@ def test_a_section_out_of_place_in_the_header_is_corrupt_as_in_7zip(
     assert run_7z(["l", str(archive)]).returncode != 0
     with raises_corruption_not_truncation(match="out of place"):
         open_archive(archive)
+    # Damage is what salvage is for: the header now goes to it, where the old
+    # "unsupported" error went past. It finds no other end header to use.
+    with open_archive(archive, config=SALVAGE) as reader:
+        report = reader.members_report()
+    assert report.members == ()
+    assert type(report.error) is CorruptionError
+    assert "salvage found no end header" in str(report.error)
 
 
 @pytest.mark.parametrize(
