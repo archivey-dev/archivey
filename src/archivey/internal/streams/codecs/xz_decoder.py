@@ -503,9 +503,17 @@ def _read_xz_index_backwards(
     compressed_end = _data_end(stream, file_size, stop_at, origin)
 
     while compressed_end > stop_at:
+        stream_start = compressed_end
         compressed_end = _skip_stream_padding_backwards(stream, compressed_end, stop_at)
 
         if compressed_end <= stop_at:
+            if stop_at == 0 and compressed_end < stream_start:
+                # Same rule as _XzState._process (_NEED_HEADER): padding follows a
+                # stream, and the data's first bytes follow none.
+                raise CorruptionError(
+                    f"XZ data starts with {stream_start - max(compressed_end, 0)} "
+                    f"bytes of stream padding at offset {origin}"
+                )
             break
 
         if compressed_end < _STREAM_FOOTER_SIZE:
@@ -1872,8 +1880,10 @@ class _XzState:
             if self._state == self._NEED_HEADER:
                 # XZ spec §2.2 "Stream Padding": concatenated streams may be separated by
                 # null bytes whose length is a multiple of four (to keep streams 4-byte
-                # aligned). Strip all leading 4-byte runs in one delete.
-                padding = _stream_padding_length(self._buf)
+                # aligned). Strip all leading 4-byte runs in one delete. Padding follows
+                # a stream: a file must not start with it, and ``xz`` refuses one that
+                # does, so before the first stream the zeros fail the magic check below.
+                padding = _stream_padding_length(self._buf) if self._streams_seen else 0
                 if padding:
                     del self._buf[:padding]
                     self._padding_before_stream += padding

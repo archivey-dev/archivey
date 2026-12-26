@@ -321,6 +321,7 @@ Measured with the tools listed on [`single-file.md`](single-file.md) §3.
 | `xz -T4 --block-size=…` | Reads; one seek point per block |
 | `xz -C none`, `xz -C sha256` | Reads. With `-C none` only a broken LZMA2 stream reveals damage |
 | Two `xz` streams with zero padding between them | Reads both: Stream Padding, in multiples of 4 bytes, is part of the xz format. The other codecs stop at zeros between streams (§6) |
+| Zero bytes, a multiple of 4, before the first `xz` stream | `CorruptionError` on a read and a seek: Stream Padding follows a stream. `xz -t`: "File format not recognized" |
 | A stream followed by `junk` | Reads the payload, then `ARCHIVE_TRAILING_DATA`; `size` and seeks from the index. `xz -t` refuses the file |
 | Two streams, one byte of the second stream's header magic damaged | `CorruptionError` on a read and a seek; the index is unreadable. `xz -t`: "Compressed data is corrupt" |
 | `xz --format=lzma` | Detected by the probe, `PROBABLE`; `size=None` (the "unknown" marker) |

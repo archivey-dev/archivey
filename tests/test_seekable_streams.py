@@ -83,6 +83,36 @@ def test_xz_stream_padding_between_streams() -> None:
         assert stream.read() == part1 + part2
 
 
+@pytest.mark.parametrize("zeros", [4, 8, 4096])
+@pytest.mark.parametrize("how", ["read", "seek_end", "seek", "archive", "salvage"])
+def test_xz_refuses_stream_padding_before_the_first_stream(
+    zeros: int, how: str
+) -> None:
+    """Stream Padding follows a stream: a file must not start with it. ``xz`` and
+    ``lzma`` refuse such a file, and so does every way of reading it here."""
+    from archivey import open_archive
+    from archivey.config import SalvageLimits
+
+    data = bytes(zeros) + lzma.compress(CONTENT, format=lzma.FORMAT_XZ)
+    with pytest.raises(lzma.LZMAError):
+        lzma.decompress(data, format=lzma.FORMAT_XZ)
+    with pytest.raises(CorruptionError):
+        if how in ("archive", "salvage"):
+            config = ArchiveyConfig(
+                salvage=SalvageLimits() if how == "salvage" else None
+            )
+            with open_archive(io.BytesIO(data), format="xz", config=config) as archive:
+                for member in archive.members():
+                    archive.read(member)
+        else:
+            with XzDecompressorStream(io.BytesIO(data)) as stream:
+                if how == "seek_end":
+                    stream.seek(0, io.SEEK_END)
+                elif how == "seek":
+                    stream.seek(10000)
+                stream.read()
+
+
 def test_xz_seek_set_and_read() -> None:
     compressed = lzma.compress(CONTENT, format=lzma.FORMAT_XZ)
     with XzDecompressorStream(io.BytesIO(compressed)) as stream:
