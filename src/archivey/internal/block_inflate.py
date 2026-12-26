@@ -10,6 +10,7 @@ layer's own streams choose through ``StreamConfig.natives``.
 
 from __future__ import annotations
 
+import sys
 import zlib
 
 from archivey.config import ProcessIsolation
@@ -37,6 +38,8 @@ def inflate_block(
     (``StreamConfig.child_stream``): a bare ``object()``, as for :func:`natives_for`."""
     if type(max_size) is not int or max_size < 1:
         raise PluginError(f"inflate() takes a max_size of 1 or more, not {max_size!r}")
+    # zlib takes a C ``ssize_t``, and no output is longer.
+    max_size = min(max_size, sys.maxsize)
     decoder = natives_for(isolation, stream).zlib_decompressobj(wbits, dictionary)
     try:
         return decoder.decompress(data, max_size), decoder.eof

@@ -580,6 +580,9 @@ class NeedsPassword(Generic[UnlockedT, ResultT]):
     request). ``None`` for a yielded request."""
 
 
+# How far back a deflate block refers.
+_DEFLATE_WINDOW = 32 * 1024
+
 DEFAULT_TRAILING_SCAN = MAX_TRAILING_SCAN
 """How far past an archive's end archivey looks for bytes that are not zero padding:
 1 MiB, the distance its own readers look past ZIP, 7z, RAR, TAR, ISO, cpio and
@@ -1494,9 +1497,9 @@ class ReaderContext:
         # Decodes stored paths that are not UTF-8. A built-in reader that decodes its
         # names itself (ISO) uses it directly.
         self._names = NameFallback(encoding)
-        # Stands for this reader where a decoder child is kept for its next block
-        # (:meth:`inflate`). A bare object: an idle child holds on to it.
-        self._inflate_key = object()
+        # What the last :meth:`inflate` left for a block that continues it, and the
+        # object that stands for its chain of blocks (:meth:`_block_chain`).
+        self._last_inflated: tuple[bytes, object] | None = None
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -2427,15 +2430,38 @@ class ReaderContext:
         One that is not an ``int`` of 1 or more raises ``PluginError``.
         """
         from archivey.internal.block_inflate import inflate_block
+        from archivey.internal.config import ProcessIsolation
 
-        return inflate_block(
-            self._config.process_isolation,
+        isolation = self._config.process_isolation
+        chain = None
+        if isolation is ProcessIsolation.NATIVE_DECODERS:
+            chain = self._block_chain(dictionary)
+        output, ended = inflate_block(
+            isolation,
             data,
             max_size,
             wbits=wbits,
             dictionary=dictionary,
-            stream=self._inflate_key,
+            stream=chain,
         )
+        if chain is not None:
+            window = (dictionary or b"") + output[-_DEFLATE_WINDOW:]
+            self._last_inflated = (window[-_DEFLATE_WINDOW:], chain)
+        return output, ended
+
+    def _block_chain(self, dictionary: bytes | None) -> object:
+        """What stands for the stream a block belongs to, where a decoder child counts
+        the streams it served: the last call's object when ``dictionary`` is the output
+        that call left, and a new one otherwise.
+
+        So the blocks of one CAB folder count as one stream, and each folder's first
+        block, which has no dictionary, starts a new one. Folders read in turn count
+        each block, which ends a child sooner, unless their data is the same. A bare
+        object, since an idle child holds on to it."""
+        last = self._last_inflated
+        if dictionary and last is not None and last[0] == dictionary:
+            return last[1]
+        return object()
 
 
 class FormatReader(ABC):
