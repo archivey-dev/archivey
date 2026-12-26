@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
         def close(self) -> None: ...
 
+    #: Which data of the source a member stands for. See `data_key`.
+    DataKey = int | str
+
     #: Opens a member's data: its size, when known, and its pieces.
     OpenData = Callable[[], tuple[int | None, Pieces]]
 
@@ -42,6 +45,22 @@ if TYPE_CHECKING:
         def __call__(
             self, member: ArchiveMember, reason: str, *, failed: bool = True
         ) -> None: ...
+
+
+def data_key(member: ArchiveMember) -> DataKey:
+    """The data that ``member``, as the source gives it, stands for: the same key for a
+    file and for every hard link that leads to it.
+
+    A name is not enough in an archive. A name can repeat with other data, and a hard
+    link can lead through another one. In a folder on disk every link names the first
+    path.
+    """
+    if member.type is not MemberType.HARDLINK:
+        return member.name if member._member_id is None else member._member_id
+    end = member.link_target_member
+    if end is None or end._member_id is None:
+        return member.link_target or ""
+    return end._member_id
 
 
 def check_total(members: Iterable[ArchiveMember], limits: ExtractionLimits) -> None:
@@ -82,19 +101,24 @@ class Transfer:
         self._limits = limits
         self._entries = 0
         self._bytes = 0
-        #: The source's name of each file's data, to its name in the new archive.
-        self._written: dict[str, str] = {}
+        #: The name in the new archive of each file's data.
+        self._written: dict[DataKey, str] = {}
+        #: What a name in the new archive stands for, and the other way round: a later
+        #: member can take the name, and a link to it would then give that one's data.
+        self._holds: dict[str, DataKey] = {}
 
-    def can_link(self, member: ArchiveMember) -> bool:
-        """Whether a hard link of the source can be one here."""
-        return self._writer.backend.hard_links and (
-            (member.link_target or "") in self._written
+    def can_link(self, key: DataKey) -> bool:
+        """Whether a hard link to this data can be one here."""
+        name = self._written.get(key)
+        return (
+            name is not None
+            and self._writer.backend.hard_links
+            and self._holds.get(name) == key
         )
 
-    def put(self, key: str, member: ArchiveMember, data: OpenData | None) -> bool:
-        """Write ``member``, whose name in the source is ``key``. A hard link's
-        ``link_target`` is still the source's name. ``data`` is ``None`` when it cannot
-        be read here. Returns whether the filter kept the member."""
+    def put(self, key: DataKey, member: ArchiveMember, data: OpenData | None) -> bool:
+        """Write ``member``, whose data in the source is ``key``. ``data`` is ``None``
+        when it cannot be read here. Returns whether the filter kept the member."""
         if self._filter is not None:
             kept = self._filter(member)
             if kept is None:
@@ -130,21 +154,21 @@ class Transfer:
             return member.name + "/"
         return member.name
 
-    def _put(self, key: str, member: ArchiveMember, data: OpenData | None) -> None:
+    def _put(self, key: DataKey, member: ArchiveMember, data: OpenData | None) -> None:
         backend = self._writer.backend
         self._count_entry()
         if member.type is MemberType.HARDLINK:
-            key = member.link_target or ""
             first = self._written.get(key)
-            if first is not None and backend.hard_links:
+            if first is not None and self.can_link(key):
                 self._add(member.replace(link_target=first), iter(()), 0)
+                self._holds[member.name] = key
                 return
             if data is None:
                 gone = "has gone by" if first is not None else "was left out"
                 raise UnsupportedFeatureError(
-                    f"{quoted(member.name)} is a hard link to {quoted(key)}, whose data "
-                    f"{gone}. Open the source without "
-                    f"streaming=True to write a copy.",
+                    f"{quoted(member.name)} is a hard link to "
+                    f"{quoted(member.link_target or '')}, whose data {gone}. Open the "
+                    f"source without streaming=True to write a copy.",
                     member_name=member.name,
                 )
             member = member.replace(type=MemberType.FILE, link_target=None)
@@ -158,6 +182,7 @@ class Transfer:
                     member_name=member.name,
                 )
             self._add(member, iter(()), 0)
+            self._holds.pop(member.name, None)
             return
         if data is None:
             raise UnsupportedFeatureError(
@@ -174,7 +199,8 @@ class Transfer:
             self._add(member, self._counted(member, size, iter(pieces)), size)
         finally:
             pieces.close()
-        self._written.setdefault(key, member.name)
+        self._written[key] = member.name
+        self._holds[member.name] = key
 
     def _add(
         self, member: ArchiveMember, chunks: Iterator[bytes], size: int | None

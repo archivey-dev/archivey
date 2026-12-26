@@ -539,6 +539,99 @@ def test_hard_link_copies_count_toward_the_limit(tmp_path: Path) -> None:
         _convert(path, "zip", limits=limits)
 
 
+def _linked_tar(path: Path, *entries: tuple[str, bytes | str]) -> Path:
+    """A TAR of files (their data) and hard links (the name they give)."""
+    with tarfile.open(path, "w") as tar:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            if isinstance(data, str):
+                info.type, info.linkname = tarfile.LNKTYPE, data
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def _contents(data: bytes) -> list[tuple[str, MemberType, str | None, bytes]]:
+    with archivey.open_archive(io.BytesIO(data)) as reader:
+        return [
+            (m.name, m.type, m.link_target, reader.read(m)) for m in reader.members()
+        ]
+
+
+def _dropped(archive: ArchiveWriter) -> list[str | None]:
+    return [
+        d.context.member_name  # ty: ignore[unresolved-attribute]
+        for d in archive.diagnostics.retained
+        if d.code is DiagnosticCode.MEMBER_METADATA_DROPPED
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_hard_link_that_names_a_hard_link(streaming: bool, tmp_path: Path) -> None:
+    path = _linked_tar(tmp_path / "in.tar", ("f", b"data"), ("h1", "f"), ("h2", "h1"))
+    data, _ = _convert(path, "tar", streaming)
+    file, link = MemberType.FILE, MemberType.HARDLINK
+    assert _contents(data) == [
+        ("f", file, None, b"data"),
+        ("h1", link, "f", b"data"),
+        ("h2", link, "f", b"data"),
+    ]
+    data, _ = _convert(
+        path, "tar", streaming, filter=lambda m: None if m.name == "h1" else m
+    )
+    assert _contents(data)[1:] == [("h2", link, "f", b"data")]
+    if not streaming:
+        data, archive = _convert(path, "zip")
+        assert _dropped(archive) == ["h1", "h2"]
+        data, _ = _convert(path, "tar", filter=lambda m: None if m.name == "f" else m)
+        assert _contents(data) == [
+            ("h1", file, None, b"data"),
+            ("h2", link, "h1", b"data"),
+        ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_hard_link_keeps_its_data_when_names_repeat(
+    streaming: bool, tmp_path: Path
+) -> None:
+    path = _linked_tar(
+        tmp_path / "in.tar", ("f", b"v1"), ("h1", "f"), ("f", b"v2"), ("h2", "f")
+    )
+    names = iter("ab")
+    data, _ = _convert(
+        path,
+        "tar",
+        streaming,
+        filter=lambda m: m.replace(name=next(names)) if m.name == "f" else m,
+    )
+    file, link = MemberType.FILE, MemberType.HARDLINK
+    assert _contents(data) == [
+        ("a", file, None, b"v1"),
+        ("h1", link, "a", b"v1"),
+        ("b", file, None, b"v2"),
+        ("h2", link, "b", b"v2"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_hard_link_whose_first_name_is_taken_by_another_file(
+    streaming: bool, tmp_path: Path
+) -> None:
+    path = _linked_tar(
+        tmp_path / "in.tar", ("f", b"v1"), ("h1", "f"), ("f", b"v2"), ("h2", "h1")
+    )
+    data, archive = _convert(path, "tar", streaming, on_problem="continue")
+    got = {name: content for name, _, _, content in _contents(data)}
+    if streaming:
+        assert set(_skipped(archive)) == {"h2"}
+    else:
+        # A link to "f" would now give the second one's data.
+        assert got["h2"] == b"v1"
+        assert _dropped(archive) == ["h2"]
+
+
 def test_selection_and_duplicates(tmp_path: Path) -> None:
     path = tmp_path / "in.tar"
     with tarfile.open(path, "w") as tar:
