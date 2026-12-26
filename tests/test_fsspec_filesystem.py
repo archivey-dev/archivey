@@ -642,7 +642,8 @@ def test_a_symlink_whose_target_was_not_read_is_not_called_refused(
     dest = tmp_path / "out"
     with open_archive(io.BytesIO(data), config=config) as reader:
         reader.extract_all(dest)
-    assert os.readlink(dest / "link") == "d/f.txt"
+    # Windows writes the target with its own separator.
+    assert os.readlink(dest / "link").replace("\\", "/") == "d/f.txt"
     with ArchiveyFileSystem(io.BytesIO(data), config=config) as fs:
         assert not fs.exists("link")
         assert fs.cat("d/f.txt") == b"hello"
