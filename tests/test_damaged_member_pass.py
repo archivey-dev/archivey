@@ -234,3 +234,37 @@ def test_random_access_gives_each_member_the_same_outcome(case: _Case) -> None:
                 member.name, partial(_open_and_read, reader, member)
             )
     assert seen == case.outcomes
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("source", ["path", "stream"])
+def test_a_rar_pass_reads_the_solid_stream_after_one_that_decodes_short(
+    tmp_path: Path, source: str
+) -> None:
+    """``unrar`` writes fewer bytes than the headers say for a damaged solid stream
+    (here 22 of 1680), so the place of every later member in its output moves. The
+    members of the damaged stream fail, and the pass reads the next stream as
+    ``open()`` does. ``solid_groups__.rar`` is ``rar -s2``: ``a.txt`` and ``b.txt`` in
+    one stream, ``c.txt`` and ``d.txt`` in the next; ``unrar t`` passes the last two."""
+    path = Path(__file__).parent / "fixtures" / "rar" / "solid_groups__.rar"
+    with open_archive(path) as reader:
+        want = {m.name: reader.read(m) for m in reader.members()}
+    data = bytearray(path.read_bytes())
+    data[69] ^= 0x10
+    damaged = tmp_path / "damaged.rar"
+    damaged.write_bytes(data)
+
+    got: dict[str, bytes | None] = {}
+    with open_archive(damaged if source == "path" else io.BytesIO(data)) as reader:
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            try:
+                got[member.name] = stream.read()
+            except CorruptionError:
+                got[member.name] = None
+    assert got == {
+        "a.txt": None,
+        "b.txt": None,
+        "c.txt": want["c.txt"],
+        "d.txt": want["d.txt"],
+    }

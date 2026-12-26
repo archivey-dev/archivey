@@ -568,6 +568,17 @@ unknown, so that check uses the whole header, a deliberate approximation: it is 
 except for a header with old comment subblocks (`FILE_COMMENT`), whose CRC stops before
 them. An invalid field under a matching CRC still fails the open.
 
+*A RAR 1.5-4 block the walk does not read* (an old recovery or sub block, a standalone
+old comment, any unknown type) is stepped over by its sizes only after its CRC16 passes
+(rule 1; `_Rar3Walk._check_skipped_block`). The type byte is read from the same
+unchecked bytes, so a FILE header with one damaged bit in it arrives here: until
+2026-12-26 it was stepped over with its data, and the member was lost with no error,
+where `unrar t` exits 3. Its type is not one that rule 3 follows, so the listing ends
+there. The two exceptions are `unrar`'s (`ReadHeader15`): an old AV (0x76) or signature
+(0x79) block is not checked, because old writers left its CRC16 unset, and a standalone
+old comment's CRC16 covers its 13 fixed bytes. A FILE header whose type byte turned
+into 0x76 is therefore still stepped over, as in `unrar`.
+
 *A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
 packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC
 that covers it, so it is the same damage: the members before it list, then the
@@ -650,6 +661,11 @@ guarantees about a damaged record: each numbered rule is a promise.
    the checksum that is left before any of them is returned, with no `unrar`. A
    mismatch, or no checksum left, raises `CorruptionError`, and the second names the
    damaged header.
+8. No writer stores two records of one kind. Of two link records the last decides, as
+   in `unrar`, also when it is of type 0 and so makes the member a plain file with
+   data (DR-6). A file version record with the number 0 changes nothing. A second
+   version number is dropped and reported under rule 2: `unrar` writes both into the
+   name (`a.txt;1;2`).
 
 The reasons and the measurements are in §6.
 
@@ -2348,6 +2364,19 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   other members, so there is no concatenation to refuse; the refusal and its config flag
   (deprecated, no effect) went with the name model. An out-of-order solid `open()` still
   decodes the stream ahead of the member, which `AccessCost.SOLID` advertises.
+
+- **A solid pass after a stream that decodes short (2026-12-26).** The solid pass cuts
+  one `unrar p` output by the sizes in the headers. For a damaged solid stream `unrar`
+  can write another length (measured: 22 bytes for two members of 840), and every later
+  member was then read from the wrong place and failed, though `open()` read it and
+  `unrar t` passed it. Once a member placed in the output fails its check, the members
+  left in its stream are still read from the output, where they fail as they would
+  anyway, and from the next solid stream on each member gets its own run, as `open()`
+  gives it (agent decision, from the reading-members guarantee "the next block
+  reads"). A sound pass pays nothing. The damaged one decodes each later stream once
+  for each member read from it. Not covered: a pass that does not read the damaged
+  member to its end sees no failure, so the first member it reads after it can still
+  fail from the wrong place. The pipe reader has its own check (`_LineCheck`).
 
 - **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
   encrypted members that share a password with one `unrar` run, as it does plaintext

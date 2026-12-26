@@ -275,7 +275,10 @@ from archivey.internal.streams.streamtools import (
     read_exact,
 )
 from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
-from archivey.internal.streams.verify import build_member_verifier
+from archivey.internal.streams.verify import (
+    build_member_verifier,
+    raised_from_corruption,
+)
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.volumes import (
     REMOTE_VOLUMES_AS_LIST,
@@ -3678,6 +3681,28 @@ class RarReader(BaseArchiveReader):
 
             return _from_found
 
+        # A member placed in the output failed its check (``_plan``).
+        output_in_doubt = False
+        run_starts: set[int] | None = None
+
+        def _run_starts() -> set[int]:
+            nonlocal run_starts
+            if run_starts is None:
+                run_starts = solid_run_starts(
+                    info for info in self._archive.members if info.found is None
+                )
+            return run_starts
+
+        def _on_member_error(member: ArchiveMember, error: ArchiveyError) -> None:
+            nonlocal output_in_doubt
+            raw = member._raw
+            assert isinstance(raw, RarMemberInfo)
+            # A stored member's output is a copy of its packed bytes, so its
+            # length holds when its digest fails. The verdict may come mapped to
+            # a password error.
+            if raised_from_corruption(error) and not self._can_direct_read(raw):
+                output_in_doubt = True
+
         def _plan(
             member: ArchiveMember, raw: RarMemberInfo, size: int | None, _: bool
         ) -> int | Callable[[], BinaryIO] | None:
@@ -3700,7 +3725,16 @@ class RarReader(BaseArchiveReader):
                 # archivey when stored, refused as unsupported otherwise.
                 return None
             # ``unrar p`` writes every other payload member, in listing order.
-            nonlocal pipe_offset
+            nonlocal pipe_offset, output_in_doubt
+            if output_in_doubt and id(raw) in _run_starts():
+                # A member before this one failed its check, and a damaged solid
+                # stream can decode to another length than its headers say: 22
+                # bytes for 1680 were measured. The members left in that stream
+                # are lost either way and fail from the output. This one starts a
+                # stream that may be sound, and its place in the output is not
+                # known any more: from here each member gets its own run.
+                pipe_offset = None
+                output_in_doubt = False
             if size is None:
                 # The output is split by size, so a member of unknown size
                 # (``_size_left_unknown``) has no place in it. It is served as
@@ -3731,6 +3765,7 @@ class RarReader(BaseArchiveReader):
                 _spawn,
                 _plan,
                 costs=None if runs is None else self._stream_pass_costs(runs),
+                on_member_error=_on_member_error,
             )
         finally:
             if found_block is not None:
