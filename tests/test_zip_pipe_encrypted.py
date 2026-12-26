@@ -679,19 +679,28 @@ def _check_byte_collision(
     """A wrong password that passes the ZipCrypto check byte of ``data``'s first
     member, as one in 256 does, and whose first two decrypted data bytes pass
     ``start_matches``."""
+    for i in range(200_000):
+        wrong = f"collide-{i}".encode()
+        if _passes_check_byte(data, wrong, start_matches):
+            return wrong
+    raise AssertionError("no check byte collision found")
+
+
+def _passes_check_byte(
+    data: bytes,
+    password: bytes,
+    start_matches: Callable[[bytes], bool] = lambda _: True,
+) -> bool:
+    """Whether ``password`` passes the ZipCrypto check byte of ``data``'s first
+    member, and its first two decrypted data bytes pass ``start_matches``."""
     from archivey.internal.backends.zip.zipcrypto import keys_after_header
 
     flags, dos_time, crc = struct.unpack_from("<H2xHxxI", data, 6)
     name_len, extra_len = struct.unpack_from("<HH", data, 26)
     start = 30 + name_len + extra_len
-    head = data[start : start + 12]
+    keys, check = keys_after_header(password, data[start : start + 12])
     expected = (dos_time >> 8) & 0xFF if flags & 0x8 else crc >> 24
-    for i in range(200_000):
-        wrong = f"collide-{i}".encode()
-        keys, check = keys_after_header(wrong, head)
-        if check == expected and start_matches(keys.decrypt(data[start + 12 :][:2])):
-            return wrong
-    raise AssertionError("no check byte collision found")
+    return check == expected and start_matches(keys.decrypt(data[start + 12 :][:2]))
 
 
 #: Over the bytes the pass keeps to confirm a password on.
@@ -742,6 +751,34 @@ def test_a_wrong_password_past_the_check_byte_is_rejected_as_from_a_file(
         }
         assert _unverified(reader) == []
     assert read == expected
+
+
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_STORED]
+)
+@pytest.mark.parametrize("bit3", [False, True])
+def test_an_empty_member_lets_its_codec_reject_a_wrong_password(
+    method: int, bit3: bool
+) -> None:
+    """minizip writes an empty file as an empty Deflate stream under ZipCrypto. No
+    data byte is read of it, so the trial reads to the codec's end: a wrong password
+    that passes the check byte decrypts garbage there, and the right one after it
+    reads the member, from a file and from a pipe, as it does alone."""
+    data = build_zipcrypto_zip(
+        _PASSWORD, b"a.txt", b"", compression=method, check_byte=0 if bit3 else None
+    )
+    data = _with_plain_member(_bit3(data) if bit3 else data)
+    assert _file_read(data, _PASSWORD)["a.txt"] == b""
+    tried = 0
+    for i in range(3_000):
+        wrong = f"collide-{i}".encode()
+        if not _passes_check_byte(data, wrong):
+            continue
+        tried += 1
+        passwords = [wrong, _PASSWORD]
+        assert _file_read(data, passwords)["a.txt"] == b"", wrong
+        assert _pipe_read(data, passwords)["a.txt"] == b"", wrong
+    assert tried >= 5
 
 
 def _ppmd_restore_2(start: bytes) -> bool:
