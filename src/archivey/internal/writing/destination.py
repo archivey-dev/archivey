@@ -13,6 +13,7 @@ import io
 import os
 import secrets
 import stat
+import unicodedata
 from typing import TYPE_CHECKING, Protocol, cast
 
 from archivey.exceptions import _UsageTypeError, _UsageValueError
@@ -37,11 +38,15 @@ class Destination:
     once, and not both."""
 
     name: str | None = None
-    #: ``(st_dev, st_ino)`` of the files the output is in or replaces, which must not be
-    #: packed into themselves.
-    identities: frozenset[tuple[int, int]] = frozenset()
+    #: ``(st_dev, st_ino)`` of the file the output is in, when it is one. Under no name
+    #: may it be packed into itself.
+    identity: tuple[int, int] | None = None
     #: Whether a failed write disappears, so that nothing has to be made unreadable.
     vanishes = False
+
+    def is_own(self, identity: tuple[int, int] | None, name: str) -> bool:
+        """Whether a file on disk, whose path ends in ``name``, is the output."""
+        return identity is not None and identity == self.identity
 
     def write(self, data: bytes, /) -> None:
         raise NotImplementedError
@@ -79,7 +84,7 @@ class StreamDestination(Destination):
         name = getattr(stream, "name", None)
         self.name = name if isinstance(name, str) else None
         try:
-            self.identities = _identities(stream.fileno())
+            self.identity = _identity(stream.fileno())
         except (AttributeError, OSError, ValueError, TypeError):
             pass  # Not a file of this machine.
 
@@ -130,7 +135,20 @@ class PathDestination(Destination):
             except FileExistsError:
                 continue
         self._file = os.fdopen(fd, "wb")
-        self.identities = _identities(fd, self._path)
+        self.identity = _identity(fd)
+        self._old = _identity(self._path)
+
+    @override
+    def is_own(self, identity: tuple[int, int] | None, name: str) -> bool:
+        if super().is_own(identity, name):
+            return True
+        # The file that the output replaces. Another hard link to it keeps the old
+        # contents, so that one is a file like any other.
+        return (
+            identity is not None
+            and identity == self._old
+            and _same_name(name, self._path)
+        )
 
     @override
     def write(self, data: bytes, /) -> None:
@@ -180,14 +198,21 @@ class PathDestination(Destination):
             os.unlink(self._tmp)
 
 
-def _identities(*files: int | str) -> frozenset[tuple[int, int]]:
-    found = set()
-    for file in files:
-        with contextlib.suppress(FileNotFoundError):
-            st = os.stat(file)
-            if st.st_ino:
-                found.add((st.st_dev, st.st_ino))
-    return frozenset(found)
+def _identity(file: int | str) -> tuple[int, int] | None:
+    with contextlib.suppress(FileNotFoundError):
+        st = os.stat(file)
+        if st.st_ino:
+            return st.st_dev, st.st_ino
+    return None
+
+
+def _same_name(one: str, other: str) -> bool:
+    """Whether two paths end in one name, also where the file system folds it."""
+    first, second = (
+        unicodedata.normalize("NFC", os.path.basename(path)).casefold()
+        for path in (one, other)
+    )
+    return first == second
 
 
 def _exists_error(path: str) -> FileExistsError:

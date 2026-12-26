@@ -157,6 +157,9 @@ class MemberWriter:
 
     # -- members -----------------------------------------------------------------------
 
+    def has(self, name: str) -> bool:
+        return _key(name) in self._types
+
     def add(
         self,
         member: ArchiveMember,
@@ -189,10 +192,13 @@ class MemberWriter:
                 # An earlier hard link is one more name of a file.
                 not in (MemberType.FILE, MemberType.HARDLINK)
             ):
-                raise _UsageValueError(
+                text = (
                     f"The hard link {quoted(member.name)} must point at a file added "
                     f"before it, and {quoted(member.link_target or '')} is not one."
                 )
+                if names_from_archive:  # A defect of the source, not of the call.
+                    raise UnsupportedFeatureError(text, member_name=member.name)
+                raise _UsageValueError(text)
             if self._time is not None:
                 member = _reproducible(member, self._time)
             # The first piece is read before the header is written, so that a source
