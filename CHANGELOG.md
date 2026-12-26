@@ -161,6 +161,9 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 - Salvage mode reads damaged ZIP files, a 7z whose first bytes are lost, and damaged
   `.bz2`, `.xz`, `.gz`, `.lz`, `.zst` and `.lz4` files made of several parts.
   A ZIP member that an undamaged index leaves out carries `DiagnosticCode.MEMBER_HIDDEN`.
+- `archivey list --json` and `archivey info --json` print JSON for scripts and `jq`: one
+  line per member, or one object about the archive. With `--exact`, `list`, `test`,
+  `extract` and `cat` take a name such as `a[1].txt` as it is, not as a pattern.
 - `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of old member names
   from the names in the archive. The default is unchanged.
 - `DiagnosticCode.group` says what kind of problem a code reports. Every code in

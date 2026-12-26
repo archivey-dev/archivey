@@ -28,9 +28,6 @@ Each idea carries a status:
 - **Parallel extraction.** An opt-in `decode_threads` setting decodes ahead on several
   cores: [PR 2357](https://github.com/archivey-dev/archivey/pull/2357), measured in
   [`investigations/parallel-extraction-2026-12.md`](investigations/parallel-extraction-2026-12.md).
-- **`--json` output in the CLI.** [PR
-  2385](https://github.com/archivey-dev/archivey/pull/2385). It also covers scripts that
-  need exact names, which a `--raw` option was once meant for.
 - **Writing archives.** [PR 2384](https://github.com/archivey-dev/archivey/pull/2384)
   and
   [`investigations/archive-writing-design.md`](investigations/archive-writing-design.md).
@@ -79,3 +76,5 @@ Each idea carries a status:
 - **Read the archive from stdin in every verb.** *Open idea.* `archivey cat -` reads a
   piped archive, and the other verbs read one through `/dev/stdin` on Linux and macOS.
   They still refuse the `-` argument, and Windows has no `/dev/stdin`.
+- **`--json` for `extract`.** *Open idea.* One object per member with what happened to
+  it and its final path, in the form that `list --json` has.
