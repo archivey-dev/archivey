@@ -101,9 +101,9 @@ def _level(value: str | None) -> Any:
 
 def _in_cli_terms(message: str) -> str:
     """The library's words for a caller in Python, as the command line says them."""
-    message = re.sub(r"^\w+\(\) ", "the command ", message)
+    message = re.sub(r"^[a-z_]+\(\) ", "the command ", message)
     return re.sub(
-        r"""\b(format|compression|level|overwrite)=["']?([^\s,"']+)?["']?""",
+        r"""(?<![A-Za-z0-9_])(format|compression|level|overwrite)=["']?([^ ,"']+)?["']?""",
         lambda m: f"--{m[1]} {m[2]}" if m[2] else f"--{m[1]}",
         message,
     )
