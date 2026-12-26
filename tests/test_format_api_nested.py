@@ -944,6 +944,53 @@ def test_a_span_with_stored_data_inside_an_open_take_is_the_plugins_fault(
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("one_pass", [False, True], ids=["random", "pass"])
+def test_a_span_with_stored_data_after_a_nested_take_starts_at_the_takes_end(
+    pipe: bool, one_pass: bool
+) -> None:
+    """A take handed to ``open_nested`` is finished as far as the plugin goes: it has
+    no call left to end it. Stored bytes yielded next start after the taken bytes,
+    whatever the inner reader left unread (a tar's end padding)."""
+    magic = b"NEST\0\1"
+    # Bytes after the tar's end, inside the take, that its reader on a pipe leaves
+    # unread.
+    inner = _tar([("in.txt", b"inner")]) + b"x" * 70_000
+
+    class Reader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            taken = stream.take(len(inner))
+            yield from self._context.open_nested(taken, ArchiveFormat.TAR)
+            member = ArchiveMember(type=MemberType.FILE, name="trailer", size=5)
+            yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("nestedTake")
+        magic = (Magic(0, b"NEST\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader(context)
+
+    data = magic + inner + b"TRAIL"
+    with registration_scope():
+        register_format(Handler)
+        if pipe and not one_pass:
+            return
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        with open_archive(source, pipe=pipe) as archive:
+            if one_pass:
+                got = [(m.name, s.read()) for m, s in archive.stream_members() if s]
+            else:
+                got = [
+                    (m.name, archive.read(m)) for m in archive.members() if m.is_file
+                ]
+    assert got == [("in.txt", b"inner"), ("trailer", b"TRAIL")]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_damaged_member_of_a_nested_zip_does_not_end_the_pass(
     boxes: None, pipe: bool
 ) -> None:

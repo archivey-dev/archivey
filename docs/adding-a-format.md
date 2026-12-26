@@ -710,8 +710,10 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `read()`, `skip()`, `take()` or `decompress()` first skips what the inner reader left
   unread, such as padding after a tar's end. A `read(0)` or `skip(0)` moves nothing
   and leaves the stream open.
-  A span with a `data_length` is not such a call: yield one only after the taken
-  bytes were read or skipped, or the read raises `PluginError`.
+  A span with a `data_length` is not such a call: after a take you read yourself,
+  yield one only once the taken bytes were read or skipped, or the read raises
+  `PluginError`. After a take you handed to `context.open_nested`, the span's data
+  starts at the take's end.
 - **`context.open_nested(data, format)`** reads `data` with archivey's reader for
   `format` (`ArchiveFormat.TAR_XZ`, say), in one forward pass, and yields one
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that

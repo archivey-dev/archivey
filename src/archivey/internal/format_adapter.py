@@ -94,6 +94,7 @@ from archivey.formats import (
     ReaderSource,
     SequentialFormatHandler,
     SequentialReader,
+    _TakenBytes,
     _TakenView,
     _view_of_taken,
 )
@@ -325,6 +326,10 @@ class _PluginAdapter(BaseArchiveReader):
         self._nested_iterators: weakref.WeakSet[Iterator[MemberSpan]] = (
             weakref.WeakSet()
         )
+        # The ``take()`` streams an inner reader was given as they are (a pipe, where
+        # no view of the bytes can be had): the plugin cannot end one of these itself
+        # (``_take_span_checked``).
+        self._takes_given_inward: weakref.WeakSet[_TakenBytes] = weakref.WeakSet()
         # An indexed reader's inner archives (``_RECORDS_NESTS``): the members the
         # listing took from one, by member id, with the inner archive and the
         # member's place in it, so ``open_member`` reaches it again
@@ -1336,6 +1341,8 @@ class _PluginAdapter(BaseArchiveReader):
         # reader does not own its source, so the view is closed here, however the
         # read ends.
         data = _view_of_taken(data)
+        if isinstance(data, _TakenBytes):
+            self._takes_given_inward.add(data)
         try:
             yield from self._spans_of_inner(
                 backend_cls,
@@ -3830,15 +3837,22 @@ class SequentialReaderAdapter(_PluginAdapter):
             )
         taken = layer.forward._taken
         if data is None and length and taken is not None:
-            left = taken.end - layer.forward.offset
-            if left > 0:
+            if isinstance(taken, _TakenView) or taken in self._takes_given_inward:
+                # An inner reader was handed these bytes (``open_nested``), and the
+                # plugin has no call left that ends the take: a view refuses its
+                # reads, and the inner reader may have stopped short of the end (a
+                # tar's end padding). The walk stands at the take's end, as
+                # ``take()`` promises.
+                layer.forward._end_take()
+            elif taken.end > layer.forward.offset:
                 # The stored bytes would start inside the taken range, and the read of
                 # them would end the take and move past it first.
+                left = taken.end - layer.forward.offset
                 raise self._plugin_error(
                     f"{name}.walk() yielded {quoted(member.name)} with data_length "
                     f"{length} while the stream of its last take() still holds {left} "
-                    "bytes: read or skip them first, so that the data starts where the "
-                    "walk stands"
+                    "bytes that the walk read only part of: read or skip them first, "
+                    "so that the data starts where the walk stands"
                 )
         # A directory's data is its declared size too: it stays a DIRECTORY, a read
         # delivers the bytes and the listing reports them (_report_listed). Decoded
