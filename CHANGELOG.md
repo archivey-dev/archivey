@@ -82,6 +82,10 @@ are under the name of the package, at the end.
   use `info.provider != "archivey"`.
 - **Breaking:** an `IndexedReader` sets `listing_cost`, a `ListingCost`, in place of
   `member_list_upfront`.
+- **Breaking:** a format whose extension has a `/` or `\` in it is refused, as a codec's
+  already was. More dots, as in `.toya.old`, and spaces stay legal.
+- A package's signature that ends past the first 32,774 bytes, which is all detection
+  reads for one, is listed in the `problems` of `list_providers()`. The format stays.
 - **Breaking:** a plugin that breaks the interface while an archive is read raises
   `archivey.exceptions.PluginError`, which names the plugin, and no longer
   `ArchiveyUsageError`, `TypeError` or `ValueError`.

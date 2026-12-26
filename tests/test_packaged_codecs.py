@@ -345,6 +345,17 @@ def is_toz(prefix):
         detect_format(io.BytesIO(toz(TEXT)), config=barred)
 
 
+def test_a_codec_s_signature_past_the_far_window_is_a_problem(site: Path) -> None:
+    """As a format's: the codec stays, found by its other signature and its extension."""
+    near = '{ offset = 0, hex = "544f5a0001" }'
+    past = '{ offset = 32770, hex = "544f5a0001" }'
+    info = _install(site, _package(MANIFEST.replace(near, f"{near}, {past}")))
+    assert info.status is ProviderStatus.LOADED
+    assert len(info.problems) == 1
+    assert "0x544f5a0001 at offset 32770 ends at byte 32775" in info.problems[0]
+    assert detect_format(io.BytesIO(toz(TEXT))).format == TOZ
+
+
 PROBE = """
 import toz_condition
 from archivey.formats import DetectionConfidence

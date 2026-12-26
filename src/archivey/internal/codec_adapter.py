@@ -47,6 +47,7 @@ from archivey.internal.format_adapter import (
     prefix_probe,
     source_errors_out,
     source_read,
+    unreached_signatures,
 )
 from archivey.internal.format_args import (
     add_plugin_spellings,
@@ -1771,8 +1772,11 @@ def register_found_codec(
     registry.codecs_changed()
     _add_spellings(registry, name)
     return [
-        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
-        for ext, owner in left_out.items()
+        *(
+            f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+            for ext, owner in left_out.items()
+        ),
+        *unreached_signatures(who, entry.magic),
     ]
 
 

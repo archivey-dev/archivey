@@ -56,6 +56,7 @@ from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, ParamSpec, TypeVa
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
@@ -4948,12 +4949,6 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
     check_requires(plugin.__name__, plugin.requires)
     if plugin.probe is not None and not callable(plugin.probe):
         raise ArchiveyUsageError(f"{plugin.__name__}.probe must be callable or None")
-    for ext in plugin.extensions:
-        if not ext.startswith(".") or len(ext) < 2:
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: extension {ext!r} must be a dot followed by at "
-                "least one character"
-            )
     for magic in plugin.magic:
         if magic.offset < 0 or not magic.data:
             raise ArchiveyUsageError(
@@ -4972,9 +4967,18 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
 
 def _check_entry(who: str, entry: HandlerEntry) -> None:
     """Refuse a format of ``who`` (a handler, or an installed package) that archivey
-    cannot take beside the ones it has: its name or a ``format=`` spelling is another's,
-    or a signature of a sequential format ends too late."""
+    cannot take beside the ones it has: an extension is no end of a file name, its name
+    or a ``format=`` spelling is another's, or a signature of a sequential format ends
+    too late."""
     fmt = entry.format
+    for ext in entry.extensions:
+        # A further dot is legal here, where a codec's extension refuses it: ``.tar.gz``
+        # is a format's. A separator is in no file's last name component, for either.
+        if not ext.startswith(".") or len(ext) < 2 or "/" in ext or "\\" in ext:
+            raise ArchiveyUsageError(
+                f"{who}: extension {ext!r} must be a dot followed by at least one "
+                "character, with no path separator"
+            )
     get_registry().check_new_name(who, fmt.container)
     for each in (fmt, *(compressed_formats(fmt) if entry.sequential else ())):
         clash = plugin_spelling_clash(each)
@@ -5128,8 +5132,29 @@ def register_found(
         registry, replace(entry, refines=tuple(ours)), provider=provider, load=load
     )
     return [
-        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
-        for ext, owner in left_out.items()
+        *(
+            f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+            for ext, owner in left_out.items()
+        ),
+        *unreached_signatures(who, entry.magic),
+    ]
+
+
+def unreached_signatures(who: str, magic: Iterable[tuple[int, bytes]]) -> list[str]:
+    """What to tell the author of each signature that ends past the far window.
+
+    Detection reads ``max_far_bytes`` for a signature further in, and archivey's three
+    budgets all set it to the end of an ISO image's. A signature that ends later is
+    kept, and matches only under a budget a caller builds with a wider window, so it is
+    a problem to report and no reason to refuse the format.
+    """
+    window = BALANCED_BUDGET.max_far_bytes
+    return [
+        f"{who}: its signature 0x{data.hex()} at offset {offset} ends at byte "
+        f"{offset + len(data)}, past the {window} bytes detection reads for a "
+        "signature, so it does not find the format"
+        for offset, data in magic
+        if offset + len(data) > window
     ]
 
 
