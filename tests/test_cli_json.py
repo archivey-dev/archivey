@@ -283,13 +283,17 @@ def test_info_json_of_an_unknown_file_prints_nothing(tmp_path: Path) -> None:
 
 def test_json_keys_that_become_the_same_all_stay() -> None:
     """Two extended attributes whose names differ in a byte that is not text."""
-    keys = ["k\udcfe", "k\udcff", "k\ufffd", "k\ufffd (2)", "a"]
-    assert json_value({key: ascii(key) for key in keys}) == {
+    keys = ["z", "k\udcfe", "k\udcff", "k\ufffd", "k\ufffd (2)", "a"]
+    result = json_value({key: ascii(key) for key in keys})
+    assert isinstance(result, dict)
+    assert list(result) == sorted(result)
+    assert result == {
         "a": "'a'",
         "k\ufffd": ascii("k\ufffd"),
         "k\ufffd (2)": ascii("k\ufffd (2)"),
         "k\ufffd (3)": ascii("k\udcfe"),
         "k\ufffd (4)": ascii("k\udcff"),
+        "z": "'z'",
     }
 
 
