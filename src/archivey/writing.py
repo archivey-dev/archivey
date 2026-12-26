@@ -87,7 +87,7 @@ from archivey.internal.writing.encoders import (
 )
 from archivey.internal.writing.names import checked_name
 from archivey.internal.writing.tar import TarWriteBackend
-from archivey.internal.writing.transfer import Transfer, check_total
+from archivey.internal.writing.transfer import Transfer, check_total, data_key
 from archivey.internal.writing.writer import MemberWriter, bytes_chunks, stream_chunks
 from archivey.internal.writing.zip import METHODS, ZipWriteBackend
 from archivey.reader import ArchiveStream, ForwardArchiveReader, MemberSelector
@@ -656,7 +656,7 @@ class ArchiveWriter:
                     ),
                 )
 
-        return transfer.put(member.name, named, lambda: reader.data(member, grown))
+        return transfer.put(data_key(member), named, lambda: reader.data(member, grown))
 
     def add_members(
         self,
@@ -725,7 +725,7 @@ class ArchiveWriter:
                 if (
                     member.type is MemberType.HARDLINK
                     and random is not None
-                    and not transfer.can_link(member)
+                    and not transfer.can_link(data_key(member))
                 ):
                     late.append(member)
                     continue
@@ -735,13 +735,13 @@ class ArchiveWriter:
                 data = None
                 if stream is not None:
                     data = functools.partial(_stream_data, member, stream, call)
-                transfer.put(member.name, member, data)
+                transfer.put(data_key(member), member, data)
             for member in late:
                 assert random is not None
                 # Opened only when the filter keeps it, and where a link to nothing is
                 # this member's problem alone.
                 transfer.put(
-                    member.name,
+                    data_key(member),
                     member,
                     functools.partial(_open_data, random, member, call),
                 )

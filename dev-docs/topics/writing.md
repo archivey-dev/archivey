@@ -111,6 +111,11 @@ hard link is the case that needs care, because its data belongs to another name:
 | The first name was left out, source on disk or opened for random access | a file with the data | a file with the data |
 | The first name was left out, source with `streaming=True` | a problem of that member | a problem of that member |
 
+"The first name" is found by the data and not by the name: a source can use a name twice
+with other data, and a hard link can lead through another one. When a later member has
+taken the first name in the new archive, a link to it would give that member's data, so
+the link becomes a copy.
+
 `on_problem="continue"` passes over a member only while none of it is in the output.
 Limits always stop.
 
