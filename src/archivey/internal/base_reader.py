@@ -604,7 +604,7 @@ _LISTING_ERROR_OF = "_archivey_listing_error_of"
 # or its last block, which is checked only when the stream's end is read. A read that
 # stops before that end leaves the checksum unchecked, and says so: TAR's trailing scan
 # at its bound, and a by-name lookup in a listing that ended on damage
-# (``BaseArchiveReader._emit_stream_check_unreached``).
+# (``BaseArchiveReader._found_in_damaged_listing``).
 STREAMS_WITH_CHECKSUM = frozenset(
     (
         StreamFormat.GZIP,
@@ -1400,6 +1400,9 @@ class BaseArchiveReader(ArchiveReader):
         self._size_unvouched: int | None = None
         # Whether ``_found_in_damaged_listing`` has run to its end.
         self._found_in_damage_reported = False
+        # The compressed streams the members sit in that a walk which ended on damage
+        # had not read to their end (``_end_walk``), so their checks never ran.
+        self._stream_checks_unreached: tuple[StreamFormat, ...] = ()
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -3254,6 +3257,14 @@ class BaseArchiveReader(ArchiveReader):
         # First: an interrupt here leaves the walk unfinished, to be started over.
         _apply_last_entry_wins_is_current(self._listed_in_index_order())
         self._walk = None
+        if error is not None:
+            # Asked here, where the walk stopped: a later read can move the streams.
+            self._stream_checks_unreached = tuple(
+                stream
+                for stream, codec in self._streams_members_sit_in()
+                if stream in STREAMS_WITH_CHECKSUM
+                and not (codec is not None and ask_verification_proofs(codec).ended)
+            )
         if error is not None and self._listed:
             # The walk went past the data of every member but the last one it listed,
             # so only that one's recorded size can pass the bytes the archive has: a
@@ -3340,41 +3351,56 @@ class BaseArchiveReader(ArchiveReader):
                 # there refuses every later lookup too (``_record_once``).
                 self._found_in_damage_reported = True
 
+    # What a compressed stream is around, in ``_found_in_damaged_listing``'s report.
+    _STREAM_HOLDS: ClassVar[str] = "archive"
+
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        """Hook: the compressed streams the listing walk decodes the members through
+        (a ``.tar.gz``'s gzip stream), each with its codec stream, or ``None`` when
+        the reader holds none to ask. A walk that ends on damage asks each whether it
+        was read to its end (``_end_walk``). None by default."""
+        return ()
+
     def _found_in_damaged_listing(self) -> None:
-        """Hook: a member was found by name in a listing that ended on damage other
-        than a failed stream checksum.
+        """A member was found by name in a listing that ended on damage other than a
+        failed stream checksum: report each compressed stream the members sit in whose
+        check was never reached.
 
-        For a format whose members sit inside one compressed stream, the stream's own
-        check was never reached, so the bytes of the members before the damage are not
-        vouched for; such a reader reports that here. Called once per reader that the
-        report goes through, under the walk lock (``_judge_found_by_name``), so an
-        override only emits. Nothing by default."""
+        A damaged byte of a compressed stream can decode to wrong bytes for a while
+        before the decoder or the format's own header checks notice, so the members
+        listed before the damage may hold them. A pass or ``members()`` raises the
+        listing's error; a call that finds its member by name returns it, and this
+        ``DIGEST_UNVERIFIABLE`` (reason ``"listing_ended_early"``) is what tells its
+        caller (``STRICT`` refuses it).
 
-    def _emit_stream_check_unreached(
-        self, stream: StreamFormat, *, archive: str
-    ) -> None:
-        """What :meth:`_found_in_damaged_listing` reports for a reader whose members
-        sit inside compressed stream ``stream``: ``DIGEST_UNVERIFIABLE``, reason
-        ``"listing_ended_early"``. ``archive`` names what the stream is around ("TAR
-        archive"). Nothing for a codec that carries no checksum; the zstd, lz4 and xz
-        ones are optional, so the message says "if it carries one"."""
-        if stream not in STREAMS_WITH_CHECKSUM:
-            return
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.DIGEST_UNVERIFIABLE,
-            message=(
-                f"The {stream.value} stream around this {archive} was not read to its "
-                "end, because the listing ended on damage: the stream's checksum, if "
-                "it carries one, was never reached, so damage to the members already "
-                "read may go unseen."
-            ),
-            context=DigestContext(
-                archive_name=self._archive_name,
-                algorithm=f"{stream.value} stream checksum",
-                reason="listing_ended_early",
-            ),
-            logger=integrity_logger,
-        )
+        Only for a stream the walk had not read to its end when it stopped. Damage in
+        the archive inside a whole stream (a cut TAR, compressed afterwards) ends the
+        listing at or before the stream's end with the stream itself sound: where the
+        walk reached that end, the stream's check ran and passed, and there is nothing
+        to report. The listing error's type does not tell the two apart (both can be a
+        ``TruncatedError``), so the codec stream is asked.
+
+        Nothing for a codec that carries no checksum; the zstd, lz4 and xz ones are
+        optional, so the message says "if it carries one". Called once per reader that
+        the report goes through, under the walk lock (``_judge_found_by_name``)."""
+        for stream in self._stream_checks_unreached:
+            self._diagnostics_collector.emit(
+                code=DiagnosticCode.DIGEST_UNVERIFIABLE,
+                message=(
+                    f"The {stream.value} stream around this {self._STREAM_HOLDS} was "
+                    "not read to its end, because the listing ended on damage: the "
+                    "stream's checksum, if it carries one, was never reached, so "
+                    "damage to the members already read may go unseen."
+                ),
+                context=DigestContext(
+                    archive_name=self._archive_name,
+                    algorithm=f"{stream.value} stream checksum",
+                    reason="listing_ended_early",
+                ),
+                logger=integrity_logger,
+            )
 
     @overload
     def _report_to_return(self, report: MemberListReport) -> MemberListReport: ...

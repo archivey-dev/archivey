@@ -36,6 +36,7 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     ResourceLimitError,
     StreamChecksumError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from tests import moved_formats
@@ -926,6 +927,101 @@ def test_by_name_access_after_other_stream_damage_keeps_a_callbacks_refusal() ->
             with pytest.raises(Refused):
                 call(name)
     assert calls == 1
+
+
+def _whole_stream(codec: str, raw: bytes) -> bytes:
+    """``raw`` as one whole compressed stream, with the codec's own check."""
+    if codec == "gz":
+        import gzip
+
+        return gzip.compress(raw)
+    if codec == "bz2":
+        import bz2
+
+        return bz2.compress(raw)
+    if codec == "zst":
+        from tests.conftest import zstd_backend
+
+        zstd = zstd_backend()
+        return zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
+    import lzma
+
+    return lzma.compress(raw)
+
+
+_WHOLE_STREAM_CODECS = [
+    "gz",
+    "xz",
+    "bz2",
+    pytest.param("zst", marks=requires_zstd()),
+]
+
+
+@pytest.mark.parametrize("codec", _WHOLE_STREAM_CODECS)
+def test_by_name_access_in_a_cut_tar_inside_a_whole_stream_reports_nothing(
+    codec: str,
+) -> None:
+    """The TAR is cut inside its last member and then compressed whole: the listing
+    ends on the TAR's damage at the end of the decoded stream, where the stream's own
+    check ran and passed. So nothing is unverified, and ``STRICT`` returns the bytes."""
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("ab")}
+    tar = _tar_of(files)
+    cut = tar[: 512 + 512 + 512 + 100]
+    raw = _whole_stream(codec, cut)
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=f"tar.{codec}", on_diagnostic=seen.append
+    ) as ar:
+        assert ar.read("a") == files["a"]
+        assert isinstance(ar.members_report().error, TruncatedError)
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=f"tar.{codec}", config=strict) as ar:
+        assert ar.read("a") == files["a"]
+        assert ar.get("a").name == "a"
+
+
+@pytest.mark.parametrize("codec", ["gz", "xz"])
+def test_by_name_access_in_a_cut_compressed_stream_reports_the_unreached_check(
+    codec: str,
+) -> None:
+    """The other side: the compressed stream itself is cut, so its check was never
+    reached, and the listing's error is a ``TruncatedError`` here too. The error's
+    type does not tell the two apart; whether the stream reached its end does."""
+    files = {name: random.Random(i).randbytes(200_000) for i, name in enumerate("abc")}
+    raw = _whole_stream(codec, _tar_of(files))[:-50_000]
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=f"tar.{codec}", on_diagnostic=seen.append
+    ) as ar:
+        assert ar.read("a") == files["a"]
+        assert isinstance(ar.members_report().error, TruncatedError)
+    [unverified] = [d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE]
+    assert isinstance(unverified.context, DigestContext)
+    assert unverified.context.reason == "listing_ended_early"
+
+
+@requires("archivey_package_formats")
+@pytest.mark.parametrize("codec", ["gz", "xz"])
+def test_by_name_access_in_a_cut_cpio_inside_a_whole_stream_reports_nothing(
+    codec: str,
+) -> None:
+    from tests import cpio_samples
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    cpio, _offsets = cpio_samples.cpio("newc", list(files.items()))
+    cut = cpio[: cpio.find(files["c"][:32]) + 100]
+    raw = _whole_stream(codec, cut)
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=f"cpio.{codec}", on_diagnostic=seen.append
+    ) as ar:
+        assert ar.read("a") == files["a"]
+        assert isinstance(ar.members_report().error, CorruptionError)
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=f"cpio.{codec}", config=strict) as ar:
+        assert ar.read("a") == files["a"]
 
 
 @requires("archivey_package_formats")

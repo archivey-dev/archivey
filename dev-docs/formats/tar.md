@@ -316,9 +316,15 @@ is a promise.
    what is recoverable is delivered), so the first such call reports
    `DIGEST_UNVERIFIABLE` with `listing_ended_early`, once (DR-1: bytes that nothing
    vouches for are not handed out in silence). Where the policy or the caller's
-   callback refuses that report, every later by-name lookup is refused too. A
-   sequential plugin format inside a compressed stream (`.cpio.xz`, an RPM's payload)
-   reports the same way.
+   callback refuses that report, every later by-name lookup is refused too.
+   The report is only for a stream the walk had not read to its end when it stopped,
+   which the codec stream is asked at that moment: a TAR that was cut and then
+   compressed whole ends its listing at the stream's end, where the stream's check ran
+   and passed, so nothing is reported. The listing error's type does not tell the two
+   apart, since both can be `TruncatedError`. A sequential plugin format inside a
+   compressed stream (`.cpio.xz`) reports the same way, and so does a stream that a
+   plugin's walk starts part-way with `ForwardStream.decompress`. An RPM is not such a
+   case: its listing comes from its header, not from a walk of the payload.
 6. A check that the compressor reaches while the last member is read raises
    `CorruptionError` from that read. When the scan stops at a byte that is not zero,
    nothing is said about the checksum: the bytes can belong to a second compressed file

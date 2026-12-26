@@ -63,7 +63,7 @@ import io
 import math
 import re
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -2977,16 +2977,15 @@ class TarReader(BaseArchiveReader):
                 return
             offset += len(chunk)
 
-    @override
-    def _found_in_damaged_listing(self) -> None:
-        """Report that the compressed stream's checksum was never reached.
+    _STREAM_HOLDS = "TAR archive"
 
-        A damaged byte of a compressed stream can decode to wrong bytes for a while
-        before the decoder or a TAR header check notices, so the members listed before
-        the damage may hold them. A pass or ``members()`` raises the listing's error;
-        a call that finds its member by name returns it, and this is what tells its
-        caller (``STRICT`` refuses it)."""
-        self._emit_stream_check_unreached(self._format.stream, archive="TAR archive")
+    @override
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        if self._format.stream is StreamFormat.UNCOMPRESSED:
+            return ()
+        return ((self._format.stream, self._owned_codec_stream),)
 
     def _emit_stream_checksum_unverified(self, *, reason: str) -> None:
         """Report a compressed stream whose checksum the trailing scan could not check.

@@ -36,6 +36,7 @@ from archivey import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    DiagnosticPolicy,
     MemberType,
     ResourceLimitError,
     StreamFormat,
@@ -48,7 +49,9 @@ from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
+    Diagnostic,
     DiagnosticCode,
+    DigestContext,
     MemberTimestampContext,
     SymlinkTargetContext,
 )
@@ -1591,6 +1594,56 @@ def test_decompress_part_way_random_access(
             assert member_stream.verified is archivey.types.Verification.CHECKSUM
         assert reader.info.is_solid
         assert reader.info.cost.access_cost is AccessCost.SOLID
+
+
+def _rpmish_of(payload: bytes) -> bytes:
+    """One stored member, then a ``Z`` header and ``payload`` as the gzip stream."""
+    name = StreamFormat.GZIP.value.encode()
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    return build_toys(_ENTRIES[1:2], end=False) + switch + payload
+
+
+_LAYER_FILES = [
+    (name, MemberType.FILE, random.Random(i).randbytes(60_000))
+    for i, name in enumerate(("x.bin", "y.bin", "z.bin"))
+]
+
+
+def test_by_name_access_after_damage_in_a_decompress_layer_reports_its_check(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A stream the walk starts part-way with ``decompress()`` holds members too: when
+    the listing ends on damage before that stream's end, a member found by name is
+    returned and ``DIGEST_UNVERIFIABLE`` (``listing_ended_early``) names the stream,
+    as for a compressed TAR."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000])
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append
+    ) as reader:
+        assert isinstance(reader.members_report().error, TruncatedError)
+        assert reader.read("x.bin") == _LAYER_FILES[0][2]
+        assert reader.read("docs/a.txt") == _DATA["docs/a.txt"]
+    [unverified] = [d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE]
+    assert isinstance(unverified.context, DigestContext)
+    assert unverified.context.reason == "listing_ended_early"
+    assert unverified.context.algorithm == "gz stream checksum"
+
+
+def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
+    rpmish: ArchiveFormat,
+) -> None:
+    """The layer's stream is whole and what it holds is cut: the walk reached the
+    stream's end, where its check passed, so nothing is unverified."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES)[:-40_000], mtime=0))
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
 
 
 def test_decompress_part_way_cost_is_known_at_open(
