@@ -116,10 +116,13 @@ input.
 
 ## 3. After an error or an interrupt
 
-**On a source that can seek**, the next read goes on. After an error of the source, the
-next feed first seeks to the first byte that the decoder was not given. A decoder that
-an interrupt stopped is never called again, because nobody knows what it had done: the
-next read decodes from the last seek point.
+**On a source that can seek**, the next read goes on, except after an interrupt under a
+walk that only reads forward: the TAR walk with `streaming=True`, and the walk of a
+format built on `ForwardStream` (CPIO, ar, plugin formats) on any source, a plain file
+without `streaming=True` included (see below). After an error of the
+source, the next feed first seeks to the first byte that the decoder was not given. A
+decoder that an interrupt stopped is never called again, because nobody knows what it
+had done: the next read decodes from the last seek point.
 
 **On a pipe**, a read that raised may have taken bytes with it, and they cannot be asked
 for again. So every later read that needs more of the pipe raises `ArchiveyUsageError`,
@@ -128,6 +131,34 @@ early. Two cases go on: a pipe that had nothing ready (its `read` returned `None
 the caller sees as `BlockingIOError`), and a pipe that is archivey's own stream. A
 `BlockingIOError` that the source itself raises is not the first case, since a buffer
 over a pipe drops what it had gathered.
+
+An interrupt counts as such a read when the layer it stopped cannot ask for the bytes
+again. A walk that only reads forward is such a layer, whatever its source: the TAR walk
+of a `stream_members()` pass or of a pipe, and the walk of a format built on
+`ForwardStream` (CPIO, ar and the other plugin formats). An interrupt that stops a read
+or a skip of such a walk, in the walk or in any layer under it, makes every later read
+of that walk raise `ArchiveyUsageError`. The walk does not ask the stream below where it
+stands: a layer that lost bytes between its read and its count answers with a position
+that looks right. An interrupt above the walk's read (in the member's own stream, in a
+check over it) loses nothing, and the next read goes on. The same holds for the ratio
+check over a member whose stream has no position of its own (a ZIP member of a pass over
+a pipe), when the interrupt landed on a line of the check itself. An interrupt raised
+inside that member stream's own read gave the check no bytes, so the stream below
+answers for it. The ZIP pipe reader keeps a chunk that it was stopped from counting, and
+the next read goes on. It gives up the rest of the pass, so that the next step of
+`stream_members()` raises the same `ArchiveyUsageError`, in two cases. One is an
+interrupt during the check at the end of a member's data (its data descriptor, its AES
+code): the check reads past the data to find the next member and cannot run twice. The
+other is an interrupt raised under the member's decoder, where the decoder, the walk or
+the read of the pipe may have taken bytes that it did not pass on. Reading on there
+would call sound data cut or damaged.
+
+None of these refusals answers for a stop of the caller's own. An exception that the
+caller's `on_source_read` callback raises is kept by the layer it passed through and
+raised again by every later read, whatever its type: a `KeyboardInterrupt` raised there
+is that stop, not an interrupt that landed between two lines, so no read goes on past
+it and a refusal would hide it. The same holds for a member's open that such a stop
+ended.
 
 **Decoders that nothing restarts** (LZX and LZH in this process, and rapidgzip's) refuse
 after an interrupt until the member is opened again, or a seek back restarts them.

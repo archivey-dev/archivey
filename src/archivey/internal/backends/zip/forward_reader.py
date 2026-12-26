@@ -34,6 +34,7 @@ from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import DiagnosticCode, UnlistedDataContext
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     EncryptionError,
     ResourceLimitError,
@@ -119,6 +120,11 @@ from archivey.internal.base_reader import (
     _apply_last_entry_wins_is_current,
 )
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
+from archivey.internal.caller_stop import (
+    is_interrupt,
+    lost_bytes_on_interrupt,
+    raised_in_call_of,
+)
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.logs import backends as logger
 from archivey.internal.overrides import override
@@ -185,6 +191,14 @@ _MAX_KEPT_CIPHERTEXT = 2 * MAX_LINK_TARGET_BYTES
 #: Why a member's kept data was dropped (``ZipForwardReader._hold``): the pass held
 #: ``max_metadata_bytes`` of short members' data, and this member's was the longest.
 _DROPPED = "dropped"
+_END_CHECK_STOPPED = (
+    "an interrupt stopped the check at the end of a member's data part way, and "
+    "the check cannot run again"
+)
+_SOURCE_READ_LOST = (
+    "an interrupt stopped a read below the member's stream, which may have taken "
+    "bytes of the source that cannot be asked for again"
+)
 #: What a link's read is given for data the pass knows is no reparse buffer but did
 #: not keep (``ZipForwardReader._link_target_opener``).
 _NOT_A_REPARSE_BUFFER = b"\0"
@@ -462,6 +476,9 @@ class _PassData:
     _check_due = False
     # ``PartialDataRecovery.ALL`` on the caller's handle (``return_failed_chunks``).
     _returns_failed = False
+    # An interrupt stopped the check at the end of the data: every later read raises
+    # this (``_stop_after_interrupt``).
+    _stopped: ArchiveyUsageError | None = None
 
     def return_failed_chunks(self) -> None:
         """Have the caller's read that runs past the declared size return the bytes up
@@ -601,18 +618,19 @@ class _PassData:
             not self._deferred() and self.entry.header.file_size > MAX_LINK_TARGET_BYTES
         )
 
-    def _keep(self, chunk: bytes) -> None:
-        """Add ``chunk``, just decoded, to what the pass keeps of the data."""
+    def _keep(self, chunk: bytes, size: int) -> None:
+        """Add ``chunk``, just decoded, to what the pass keeps of the data. ``size``
+        is the decoded size with ``chunk``."""
         capture = self._capture
         if capture is None:
             return
         want = self._prefix_want
         if want is None:
             if self._over_cap():
-                if self._size < REPARSE_HEADER_BYTES:
+                if size < REPARSE_HEADER_BYTES:
                     capture += chunk
                     return
-            elif self._size <= MAX_LINK_TARGET_BYTES:
+            elif size <= MAX_LINK_TARGET_BYTES:
                 capture += chunk
                 return
             # Over the cap: only a reparse buffer's start stays. Its header is in
@@ -1278,19 +1296,28 @@ class _PassData:
         check fails (ADR 0014), or at ``PartialDataRecovery.ALL`` returned, with the
         next read raising, as the file read's verifier does."""
         try:
+            if self._stopped is not None:
+                raise self._stopped
             if self._check_due:
                 self._check_at_end()
             owed = self._owed
             if not owed:
                 return self._read_on(n)
-            if n <= len(owed) or self.done:
-                self._owed = owed[n:]
-                return owed[:n]
-            self._owed = b""
+            from_owed = n <= len(owed) or self.done
             try:
+                if from_owed:
+                    self._owed = owed[n:]
+                    return owed[:n]
+                self._owed = b""
                 return owed + self._read_on(n - len(owed))
-            except BaseException:
-                if not self.done:  # else a verdict on the data withholds them
+            except BaseException as exc:
+                if from_owed:
+                    # Only an interrupt raises here: the bytes are still owed.
+                    self._owed = owed
+                elif self._owed is not owed and (
+                    # A verdict on the data withholds them; an interrupt does not.
+                    not self.done or is_interrupt(exc)
+                ):
                     self._owed = owed + self._owed
                 raise
         except ArchiveyError as exc:
@@ -1309,13 +1336,15 @@ class _PassData:
             return self._read_part(n)
         # Up to the confirm point on its own, so damage further on, in the same call, is
         # known to come after it, as the file read splits it.
-        head = self._read_part(need)
-        if len(head) < need:
-            return head
+        head = b""
         try:
+            head = self._read_part(need)
+            if len(head) < need:
+                return head
             return head + self._read_part(n - need)
-        except BaseException:
-            if not self.done:  # else a verdict on the data withholds them
+        except BaseException as exc:
+            # A verdict on the data withholds the bytes; an interrupt does not.
+            if head and (not self.done or is_interrupt(exc)):
                 self._owed = head + self._owed
             raise
 
@@ -1336,20 +1365,32 @@ class _PassData:
         if pending is not None:
             self._pending_failure = None
             raise pending
-        chunk = self._read_chunk(n, trim=self._returns_failed)
-        if self.done or (chunk and not self._reached_declared_size()):
+        chunk = b""
+        try:
+            chunk = self._read_chunk(n, trim=self._returns_failed)
+            if self.done or (chunk and not self._reached_declared_size()):
+                return chunk
+            self._owed = chunk
+            self._check_due = True
+            self._check_at_end()
+            self._owed = b""
             return chunk
-        self._owed = chunk
-        self._check_due = True
-        self._check_at_end()
-        self._owed = b""
-        return chunk
+        except BaseException as exc:
+            if chunk and is_interrupt(exc):
+                # The chunk is counted, and the caller has not received it.
+                self._owed = chunk
+            raise
 
     def _check_at_end(self) -> None:
         """Run the member's checks once its data was read to the end. ``_owed`` holds
         the read's bytes: they are withheld for good by a verdict on the data, kept for
         the next read by any other error, and at ``PartialDataRecovery.ALL`` returned
         by this read, with the verdict kept for the next one."""
+        if self.done:
+            # The check gave its answer, and an interrupt stopped the call before
+            # it could say so (``_finish``).
+            self._check_due = False
+            return
         try:
             if self._owed and self._reached_declared_size():
                 # The byte past the size: the codec's overrun check, and where an AES
@@ -1418,20 +1459,47 @@ class _PassData:
             # the overrun, refused as the file read refuses it. The raise below
             # keeps ``_size`` at or under ``declared``, so this asks for one at least.
             n = min(n, declared + 1 - self._size)
+        # The count before this chunk, and what the pass kept: the lines below set
+        # each from these, so the interrupt arm can run them again.
+        crc, size = self._crc, self._size
+        capture = self._capture
+        kept = (-1 if capture is None else len(capture), self._prefix_want)
+        raw: bytes | None = None
         try:
-            chunk = decoded.read(n)
-        except DataAfterEndError:
-            if not self._deferred():
-                raise
-            # The codec ended and its input goes on: the descriptor is next.
-            chunk = b""
-        if declared is not None and self._size + len(chunk) > declared:
+            try:
+                raw = decoded.read(n)
+            except DataAfterEndError:
+                if not self._deferred():
+                    raise
+                # The codec ended and its input goes on: the descriptor is next.
+                raw = b""
+            return self._count_chunk(raw, crc, size, declared, trim)
+        except BaseException as exc:
+            if raw and is_interrupt(exc):
+                self._recount_after_interrupt(raw, crc, size, declared, capture, kept)
+            elif (
+                raw is None
+                and self._stopped is None
+                and lost_bytes_on_interrupt(exc)
+                and raised_in_call_of(exc, decoded)
+            ):
+                # Raised under the decoder's read: a layer there (the decoder, its
+                # byte count, the walk, the pipe) may have taken bytes it did not
+                # pass on, and none of them can ask the pipe again. Reading on
+                # would call sound data cut or damaged.
+                self._stop_after_interrupt(_SOURCE_READ_LOST)
+            raise
+
+    def _count_chunk(
+        self, chunk: bytes, crc: int, size: int, declared: int | None, trim: bool
+    ) -> bytes:
+        """Count ``chunk``, just decoded after ``size`` bytes whose CRC is ``crc``,
+        and return the part of it within the declared size."""
+        if declared is not None and size + len(chunk) > declared:
             # The file read's verifier words it (``streams/verify.py``); the
             # ``_fixtures()`` table in ``test_zip_pipe_encrypted.py`` compares them.
-            error = CorruptionError(
-                f"Decompressed content exceeds its declared size of {declared} bytes."
-            )
-            chunk = chunk[: declared - self._size]
+            error = _overrun_error(declared)
+            chunk = chunk[: declared - size]
             # What was counted stops at the declared size: it must not pass
             # (``_finish``).
             self._overran = error
@@ -1439,10 +1507,52 @@ class _PassData:
                 raise error
             self._pending_failure = error
         if chunk:
-            self._crc = zlib.crc32(chunk, self._crc)
-            self._size += len(chunk)
-            self._keep(chunk)
+            # ``_keep`` first and ``_size`` last: ``_recount_after_interrupt`` reads
+            # a capture that moved with a ``_size`` that did not as a keep that was
+            # stopped part way, and a ``_size`` that moved as a chunk fully counted.
+            self._keep(chunk, size + len(chunk))
+            self._crc = zlib.crc32(chunk, crc)
+            self._size = size + len(chunk)
         return chunk
+
+    def _recount_after_interrupt(
+        self,
+        chunk: bytes,
+        crc: int,
+        size: int,
+        declared: int | None,
+        capture: bytearray | None,
+        kept: tuple[int, int | None],
+    ) -> None:
+        """Count ``chunk`` after an interrupt (Ctrl-C) stopped the read that decoded
+        it, and owe it to the next read (``_owed``).
+
+        The interrupt can land after the decoder gave the chunk and before it was
+        counted. The chunk has left a source that cannot seek, so dropping it would
+        make the next read return the bytes after it, and the member's CRC fail on
+        sound data.
+        """
+        if declared is not None and size + len(chunk) > declared:
+            chunk = chunk[: declared - size]
+            if self._overran is None:
+                self._overran = _overrun_error(declared)
+            # After the bytes owed, the next read raises it.
+            self._pending_failure = self._overran
+        if not chunk:
+            return
+        now = (
+            -1 if self._capture is None else len(self._capture),
+            self._prefix_want,
+        )
+        if self._capture is capture and now == kept:
+            self._keep(chunk, size + len(chunk))
+        elif self._size != size + len(chunk):
+            # Stopped while the pass was keeping the chunk: what it kept may lack
+            # a part of it, so it keeps nothing of this member.
+            self._capture = None
+        self._crc = zlib.crc32(chunk, crc)
+        self._size = size + len(chunk)
+        self._owed = chunk + self._owed
 
     def _finish(self, *, raise_mismatch: bool) -> CorruptionError | None:
         """Settle the data and check what was read against the header or descriptor.
@@ -1455,15 +1565,43 @@ class _PassData:
         An error of the source's own while the data is settled leaves everything as it
         was, so the check can run again (``_check_at_end``).
         """
+        checked = False
         try:
             mac_error = self._authenticate_sized_stage()
             error = self._check_end(raise_mismatch=raise_mismatch, mac_error=mac_error)
+            checked = True
+            self._end()
+            return error
         except ArchiveyError as exc:
             if not from_source_callback(exc):
                 self._end()
             raise
-        self._end()
-        return error
+        except BaseException as exc:
+            if lost_bytes_on_interrupt(exc):
+                if checked:
+                    # The check gave its answer: only the bookkeeping was stopped.
+                    self._end()
+                else:
+                    self._stop_after_interrupt()
+            raise
+
+    def _stop_after_interrupt(self, why: str = _END_CHECK_STOPPED) -> None:
+        """Give the member up after an interrupt (Ctrl-C) that left the walk in a
+        place nobody knows. By default: it stopped the member's end check part way.
+        The check reads past the data (a descriptor, an AES code) and settles the
+        walk, and nobody knows how far it got, so it cannot run again: a second run
+        would report sound data as damaged. Every later read raises, and so does
+        the walk, unless it had already found the data's end."""
+        # The type every later read of a pipe raises after a read that may have
+        # taken bytes with it (member-streams.md, section 3; the TAR walk's too).
+        error = ArchiveyUsageError(
+            f"Cannot read on in this ZIP archive: {why}. Open the archive again."
+        )
+        self._stopped = error
+        self._check_due = False
+        self._owed = b""
+        self.done = True
+        self._data.stop_walk(error)
 
     def _end(self) -> None:
         """The data was read to its end and its check gave an answer."""
@@ -1879,6 +2017,12 @@ class _PassData:
         self._close_decoded()
 
 
+def _overrun_error(declared: int) -> CorruptionError:
+    return CorruptionError(
+        f"Decompressed content exceeds its declared size of {declared} bytes."
+    )
+
+
 class _UnverifiedData:
     """A member's whole decoded data, within the target cap, that failed its check.
 
@@ -1995,6 +2139,10 @@ class _KeptData(MemberData):
         self._settled = True
         return self._descriptor
 
+    @override
+    def stop_walk(self, error: ArchiveyError | ArchiveyUsageError) -> None:
+        self._settled = True  # no walk reads on from kept bytes
+
 
 class _SpoolView(ReadOnlyIOStream):
     """The kept first bytes of a member's data, as one confirm trial reads them.
@@ -2070,25 +2218,40 @@ class _WatchedData(ReadOnlyIOStream):
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
+        chunk = b""
+        passed_on = False
         try:
-            chunk = self._data.read(n)
-        except TruncatedError:
-            self._owner._cut_short = True
+            try:
+                chunk = self._data.read(n)
+            except TruncatedError:
+                self._owner._cut_short = True
+                raise
+            opening = self._owner._opening
+            if opening is not None and chunk:
+                opening.append(chunk)
+                # The open step gives these back when it does not finish.
+                passed_on = True
+            if (
+                not chunk
+                and n != 0
+                and self._owner._runs_on()
+                and not self._data.read_end_record
+            ):
+                # A bit-3 codec member's data runs on into what follows it, so its
+                # end is the stream's: cut, unless the archive's end record went by
+                # first, as the walk judges a descriptor it does not find.
+                self._owner._cut_short = True
+            return chunk
+        except BaseException as exc:
+            if lost_bytes_on_interrupt(exc) and (
+                (bool(chunk) and not passed_on)
+                or (not chunk and raised_in_call_of(exc, self._data))
+            ):
+                # The walk, or this read after it, took bytes of the pipe that
+                # the decoder never got, and the pipe cannot give them again: the
+                # decoder's next read would find its input cut.
+                self._owner._stop_after_interrupt(_SOURCE_READ_LOST)
             raise
-        opening = self._owner._opening
-        if opening is not None and chunk:
-            opening.append(chunk)
-        if (
-            not chunk
-            and n != 0
-            and self._owner._runs_on()
-            and not self._data.read_end_record
-        ):
-            # A bit-3 codec member's data runs on into what follows it, so its end
-            # is the stream's: cut, unless the archive's end record went by first,
-            # as the walk judges a descriptor it does not find.
-            self._owner._cut_short = True
-        return chunk
 
 
 class _PassStream(ReadOnlyIOStream):

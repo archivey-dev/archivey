@@ -56,6 +56,7 @@ from typing import BinaryIO, NoReturn
 
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
@@ -688,6 +689,14 @@ class MemberData(ReadOnlyIOStream):
         self._walk._member_settled()
         return descriptor
 
+    def stop_walk(self, error: ArchiveyError | ArchiveyUsageError) -> None:
+        """End the walk at this member, unless its data is settled: the caller gave
+        up finding where the data ends (an interrupt stopped ``settle`` part way), so
+        no next header can be found. The walk's next step raises ``error``."""
+        if not self._settled:
+            self._settled = True
+            self._walk._member_failed(error)
+
     def _finish(
         self, used: int | None, *, crc: int | None, file_size: int | None
     ) -> DataDescriptor | None:
@@ -1186,7 +1195,7 @@ class LocalHeaderWalk:
         # The entry :meth:`next_entry` returned last, until its data is settled.
         self._unsettled: LocalEntry | None = None
         #: What a member's ``settle`` raised: the walk cannot go past that member.
-        self._failure: ArchiveyError | None = None
+        self._failure: ArchiveyError | ArchiveyUsageError | None = None
         self._open: MemberData | None = None
         #: Stream offset of the first local header, once found.
         self.first_offset: int | None = None
@@ -1507,7 +1516,7 @@ class LocalHeaderWalk:
         self._open = None
         self._unsettled = None
 
-    def _member_failed(self, exc: ArchiveyError) -> None:
+    def _member_failed(self, exc: ArchiveyError | ArchiveyUsageError) -> None:
         self._member_settled()
         self._failure = exc
 

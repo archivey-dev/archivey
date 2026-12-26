@@ -60,12 +60,14 @@ from typing import BinaryIO, Literal, Protocol, Self, cast
 
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.internal.callback_scope import own_refusal
+from archivey.internal.caller_stop import is_interrupt, lost_bytes_on_interrupt
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.salvage import (
@@ -1582,6 +1584,10 @@ class TarWalker:
         self._end = end
         self._pos = 0  # where the next header starts, once the current data is skipped
         self._stream_pos = 0  # forward-only: bytes consumed from the stream so far
+        # Set when an interrupt stopped a read and the walk cannot read those bytes
+        # again (a forward-only walk, or a stream that cannot say where it stands):
+        # every later read raises (``_raise_lost_position``).
+        self._position_lost = False
         # While a far look checks the clean tail after its block: where the hold
         # counts from (salvage_confirms).
         self._hold_from: int | None = None
@@ -1699,8 +1705,16 @@ class TarWalker:
         assert count >= 0, "a forward-only walk never goes back"
         while count:
             want = min(count, READ_STEP)
-            got = len(self._stream.read(want))
-            self._stream_pos += got
+            self._raise_lost_position()
+            before = self._stream_pos
+            got = -1
+            try:
+                got = len(self._stream.read(want))
+                self._stream_pos = before + got
+            except BaseException as exc:
+                if is_interrupt(exc):
+                    self._recount_after_interrupt(before, got, exc)
+                raise
             count -= got
             # Only an empty read is the cut: after a short one the loop reads again,
             # so that an error the stream holds for its next read (a codec's verdict
@@ -1728,11 +1742,63 @@ class TarWalker:
         # Without it a declared size is read in steps: one joined copy per member
         # larger than the step.
         remaining = None if end is None else max(0, end - self._stream_pos)
-        data = read_within_reach(
-            self._stream, size, remaining=remaining, step=step, give_back=give_back
-        )
-        self._stream_pos += len(data)
-        return data
+        if self._position_lost:
+            self._raise_lost_position()
+        before = self._stream_pos
+        got = -1
+        try:
+            data = read_within_reach(
+                self._stream, size, remaining=remaining, step=step, give_back=give_back
+            )
+            got = len(data)
+            self._stream_pos = before + got
+            return data
+        except BaseException as exc:
+            if is_interrupt(exc):
+                self._recount_after_interrupt(before, got, exc)
+                if got > 0 and not self._seekable and lost_bytes_on_interrupt(exc):
+                    # Counted, and stopped before the caller had them: a
+                    # forward-only walk cannot read them again.
+                    self._position_lost = True
+            raise
+
+    def _recount_after_interrupt(
+        self, before: int, got: int, exc: BaseException
+    ) -> None:
+        """Keep ``_stream_pos`` true after an interrupt (Ctrl-C) stopped a read.
+
+        It can land after the stream gave bytes and before the line that counts
+        them, here (``got`` is then known) or in any layer below: a decoder, a
+        read-ahead buffer, a count, a limit.
+
+        A walk that seeks asks the stream where it stands, and its next step seeks
+        from there. A forward-only walk cannot ask for bytes again, and no answer
+        from below makes up for that: a layer that lost bytes between its own read
+        and its count answers with a position that looks right. So such a walk
+        refuses to read on after any interrupt whose count it does not have.
+        """
+        if got >= 0:
+            self._stream_pos = before + got
+            return
+        if not self._seekable:
+            # A stop of the caller's own is kept below and raised again by every
+            # later read: the walk must not answer for it with its own refusal.
+            if lost_bytes_on_interrupt(exc):
+                self._position_lost = True
+            return
+        try:
+            self._stream_pos = self._stream.tell()
+        except (OSError, AttributeError, ValueError):
+            # ``io.UnsupportedOperation`` is both an OSError and a ValueError.
+            self._position_lost = True
+
+    def _raise_lost_position(self) -> None:
+        if self._position_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this TAR archive: an interrupt stopped a read "
+                "part way, and this walk cannot read those bytes again. "
+                "Open the archive again."
+            )
 
     def _read_block(self, offset: int) -> bytes:
         held = self._held_block
@@ -4261,39 +4327,53 @@ class _ForwardSlice(ReadOnlyIOStream):
                 # Else the raise's traceback holds this frame and the frame the error.
                 del error
         walker = self._walker
+        # Before the place check: a walk that lost its position is not in place, and
+        # the caller did not move it.
+        walker._raise_lost_position()
         if not self.in_place():
             raise ValueError(
                 "TAR member data is no longer readable: the walk has moved on"
             )
         whole = size is None or size < 0
         held = kept.data
-        if held:
-            if not whole and size <= len(held):
-                kept.data = held[size:]
-                return held[:size]
-            kept.data = b""
+        if held and not whole and size <= len(held):
+            kept.data = held[size:]
+            return held[:size]
         left = self._length - self._done
         want = left if whole else min(size - len(held), left)
+        # The kept bytes stay kept until this read has its data: ``_give_back`` adds
+        # the bytes of a read that failed part-way behind them. ``done`` and ``data``
+        # let the interrupt arm set the same state whichever line it stopped.
+        done = self._done
+        data: bytes | None = None
         try:
             data = walker._read(want, DATA_READ_STEP, self._give_back)
+            self._done = done + len(data)
+            kept.data = b""
         except Exception as exc:
             if whole or not held:
-                kept.data = held + kept.data
                 raise
             # A sized read returns the kept bytes and the next read raises, as a
             # sized read returns the bytes before an error (full count), so a reader
             # in sized steps reaches every byte before the error.
-            data = held + kept.data
+            data = kept.data
             kept.data = b""
             kept.error = exc
             # The error's traceback keeps this frame: it must not hold the bytes
             # returned, which the caller may drop before the next read.
             del held
             return data
-        except BaseException:
-            kept.data = held + kept.data
+        except BaseException as exc:
+            if data is not None:
+                # An interrupt after the read returned: its bytes are kept behind
+                # those already kept, and the next read returns them all.
+                self._done = done + len(data)
+                kept.data = held + data
+            elif lost_bytes_on_interrupt(exc) and not self.in_place():
+                # The walk counted bytes that never reached this stream: they are
+                # gone, and the walk says so from its next read on.
+                walker._position_lost = True
             raise
-        self._done += len(data)
         if held:
             data = held + data
             want += len(held)
@@ -4310,8 +4390,10 @@ class _ForwardSlice(ReadOnlyIOStream):
             # When that read raises, they are kept for the retry.
             try:
                 rest = walker._read(want - len(data), DATA_READ_STEP, self._give_back)
-            except BaseException:
+            except BaseException as exc:
                 kept.data = data + kept.data
+                if lost_bytes_on_interrupt(exc) and not self.in_place():
+                    walker._position_lost = True
                 raise
             self._done += len(rest)
             data = b""

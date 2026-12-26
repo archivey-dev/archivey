@@ -63,6 +63,7 @@ from typing import TYPE_CHECKING, BinaryIO, NamedTuple, NoReturn, Protocol
 
 from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
+from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     resolve_collector,
@@ -317,6 +318,8 @@ class MemberVerifier:
     # inner may repeat its error until it is sought, so the next seek is passed on, not
     # deferred.
     _inner_needs_seek = False
+    # An interrupt stopped a hasher update part way (``_hash_span``).
+    _hash_torn = False
 
     @property
     def deferred(self) -> Exception | None:
@@ -454,6 +457,7 @@ class MemberVerifier:
         self._pos = 0
         self._furthest_read_pos = 0
         self._hashed_to = 0
+        self._hash_torn = False
         self._end_seen = None
         self._probe_found_end = False
         self._leave(_NOTHING_OWED)
@@ -588,7 +592,9 @@ class MemberVerifier:
         if owed is None:
             return inner.tell()
         if owed.read_through is not None:
-            return self._pos
+            # The record's own target, not ``_pos``: ``seek`` commits the record
+            # first, and an interrupt (Ctrl-C) can land before ``_pos`` follows.
+            return owed.read_through[0]
         if owed.resume is not None:
             return owed.resume
         held = len(owed.held)
@@ -601,7 +607,7 @@ class MemberVerifier:
         """The caller's position with the inner at ``inner_at``: see :meth:`tell`."""
         owed = self._owing()
         if owed.read_through is not None:
-            return self._pos
+            return owed.read_through[0]
         if owed.resume is not None:
             return owed.resume
         if owed.deferred is not None:
@@ -664,14 +670,22 @@ class MemberVerifier:
         """
         frontier = self._hashed_to
         end = start + len(data)
-        if not start <= frontier < end:
+        if not start <= frontier < end or self._hash_torn:
             return
-        self._hashed_to = end
         if self._digest_pending:
+            # Set while the hashers and the frontier are out of step. An interrupt
+            # (Ctrl-C) between these lines leaves it set, and the hashers then take
+            # no more bytes: the digest goes unchecked, where a hash of other bytes
+            # would call good data damaged. A seek to 0 starts them again.
+            self._hash_torn = True
             if start < frontier:
                 data = data[frontier - start :]
             for hasher in self._hashers.values():
                 hasher.update(data)
+            self._hashed_to = end
+            self._hash_torn = False
+        else:
+            self._hashed_to = end
 
     def _check_digests_if_complete(self) -> None:
         try:
@@ -1043,9 +1057,33 @@ class MemberVerifier:
             if self._owed is not None:
                 return self._read_owed(inner, n)
             return self._read_plain(inner, n)
-        except BaseException:
+        except BaseException as exc:
             self._inner_needs_seek = True
+            if is_interrupt(exc):
+                self._follow_after_interrupt(inner)
             raise
+
+    def _follow_after_interrupt(self, inner: BinaryIO) -> None:
+        """Count from where ``inner`` stands, after an interrupt (Ctrl-C) stopped a
+        read. It can land after the inner gave bytes and before they were recorded:
+        the caller never got them, and the position here must not stay behind the
+        inner, or the next read would be recorded at the wrong offset (a digest or a
+        length verdict on bytes that are sound). The lost bytes were read, so the
+        length checks count them; the hashers never saw them, so the digest waits
+        for a seek back, as after any read that skipped bytes.
+
+        Not while something is owed or after the conclusion, where the inner is
+        knowingly somewhere else (``tell``).
+        """
+        if self._owed is not None or self._concluded:
+            return
+        try:
+            after = inner.tell()
+        except Exception:  # noqa: BLE001 - the interrupt propagates
+            return
+        if after > self._pos:
+            self._pos = after
+            self._furthest_read_pos = max(self._furthest_read_pos, after)
 
     def _read_owed(self, inner: BinaryIO, n: int) -> bytes:
         """A read while something is owed: first what a failed or deferred call left,
@@ -1218,6 +1256,9 @@ class MemberVerifier:
         self._raised_seek_noted = False
         owed = self._owing()
         due = owed.read_through
+        if due is not None:
+            # The record is what an interrupted ``seek`` committed: ``_pos`` follows.
+            self._pos = due[0]
         caller_behind = (
             bool(owed.held) or owed.resume is not None or owed.deferred is not None
         )
@@ -1252,18 +1293,23 @@ class MemberVerifier:
             resume, planned = ask_seek_resume_offset(inner, target)
             if resume is not None and resume <= self._hashed_to:
                 left_at = due[1] if due is not None else self._pos
-                self._pos = target
                 # ``read`` serves held bytes before it settles a read-through: they go.
-                kept = self._owing().kept
+                # The record is committed in one assignment and ``_pos`` follows it:
+                # an interrupt (Ctrl-C) between the two leaves the read-through due,
+                # and ``tell`` and the next read go by the record. The other order
+                # would leave ``_pos`` at the target with the inner still behind it.
+                owing = self._owing()
                 self._leave(
-                    self._owing()._replace(
+                    owing._replace(
                         held=b"",
                         held_before_verdict=False,
                         resume=None,
                         read_through=(target, left_at),
-                        rewound=kept is not None,
+                        rewound=owing.kept is not None,
                     )
                 )
+                del owing
+                self._pos = target
                 if planned is not None:
                     raise planned
                 return target
@@ -1273,15 +1319,19 @@ class MemberVerifier:
             # relative to where the inner is, so a target before 0 is the inner's to
             # clamp or refuse, as it would be with no deferred seek.
             offset = target - due[1]
+        moved = False
         try:
             result = inner.seek(offset, whence)
-        except BaseException:
-            # Any raise, Ctrl-C included: the state follows the inner, which may
-            # have moved before the raise.
-            self._note_raised_seek(inner, seek_from)
+            moved = True
+            self._inner_needs_seek = False
+            self.note_seek(result)
+        except BaseException as exc:
+            # Any raise of the inner's seek, Ctrl-C included: the state follows the
+            # inner, which may have moved before the raise. So does an interrupt
+            # after it returned, before the new position was recorded here.
+            if not moved or is_interrupt(exc):
+                self._note_raised_seek(inner, seek_from)
             raise
-        self._inner_needs_seek = False
-        self.note_seek(result)
         if planned is not None:
             raise planned
         return result
@@ -1296,15 +1346,17 @@ class MemberVerifier:
         """
         self._raised_seek_noted = False
         seek_from = self._inner_position_if_owing(inner)
+        moved = False
         try:
             result = decode_to(inner, target)
-        except BaseException:
-            # Any raise, Ctrl-C included: the state follows the inner, which may
-            # have moved before the raise.
-            self._note_raised_seek(inner, seek_from)
+            moved = True
+            self._inner_needs_seek = False
+            self.note_seek(result)
+        except BaseException as exc:
+            # As in ``seek``: the state follows the inner.
+            if not moved or is_interrupt(exc):
+                self._note_raised_seek(inner, seek_from)
             raise
-        self._inner_needs_seek = False
-        self.note_seek(result)
         return result
 
     def _seek_target(self, offset: int, whence: int) -> int | None:
@@ -1346,10 +1398,23 @@ class MemberVerifier:
                 self._hash_span(at, piece)
                 at += len(piece)
             result = inner.seek(target)
-        except BaseException:
+        except BaseException as exc:
             # Still due: a retry reads the rest of the gap through the hashers, from
             # where this one stopped, then lands on the caller's target (also when
             # only the last seek failed). ``tell()`` reports the target meanwhile.
+            if is_interrupt(exc):
+                # An interrupt (Ctrl-C) can land after the inner gave a piece and
+                # before ``at`` counted it. The retry must read on from where the
+                # inner is: a piece recorded at the old ``at`` would be hashed as
+                # other bytes, a digest verdict on sound data. Past the frontier
+                # nothing is hashed (``_hash_span``), so the digest waits for a seek
+                # back; where the inner cannot say, the hashers take no more.
+                try:
+                    at = inner.tell()
+                except Exception:  # noqa: BLE001 - the interrupt propagates
+                    self._hash_torn = True
+                else:
+                    self._furthest_read_pos = max(self._furthest_read_pos, at)
             self._leave(self._owing()._replace(read_through=(target, at)))
             raise
         self._pos = result
