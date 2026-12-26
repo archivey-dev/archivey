@@ -574,10 +574,12 @@ old comment, any unknown type) is stepped over by its sizes only after its CRC16
 unchecked bytes, so a FILE header with one damaged bit in it arrives here: until
 2026-12-26 it was stepped over with its data, and the member was lost with no error,
 where `unrar t` exits 3. Its type is not one that rule 3 follows, so the listing ends
-there. The two exceptions are `unrar`'s (`ReadHeader15`): an old AV (0x76) or signature
-(0x79) block is not checked, because old writers left its CRC16 unset, and a standalone
-old comment's CRC16 covers its 13 fixed bytes. A FILE header whose type byte turned
-into 0x76 is therefore still stepped over, as in `unrar`.
+there. The three exceptions are `unrar`'s (`ReadHeader15`): an old AV (0x76) or
+signature (0x79) block is not checked, because old writers left its CRC16 unset; an old
+Unix-owner block (0x77 with sub type `UO_HEAD`, 0x101, from RAR 2.x) is not checked,
+because its CRC16 also covers the owner and group names, which follow the header outside
+its size; and a standalone old comment's CRC16 covers its 13 fixed bytes. A FILE header
+whose type byte turned into 0x76 is therefore still stepped over, as in `unrar`.
 
 *A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
 packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC

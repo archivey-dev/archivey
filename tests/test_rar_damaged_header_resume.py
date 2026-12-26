@@ -1311,8 +1311,25 @@ def _rar3_old_comment_block(packed: bytes) -> bytes:
     return struct.pack("<H", zlib.crc32(fixed) & 0xFFFF) + fixed + packed
 
 
+def _rar3_old_unix_owner_block(owner: bytes, group: bytes) -> bytes:
+    """An old Unix-owner block (type 0x77, sub type ``UO_HEAD`` 0x101), as RAR 2.x
+    wrote it: the names follow the header as its data, outside the header size, and
+    the CRC16 covers them all the same."""
+    names = owner + group
+    header = struct.pack(
+        "<BHHIHBHH", 0x77, 0x8000, 18, len(names), 0x101, 0, len(owner), len(group)
+    )
+    return struct.pack("<H", zlib.crc32(header + names) & 0xFFFF) + header + names
+
+
 @pytest.mark.parametrize("bit", range(8))
-@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    "pipe",
+    [
+        pytest.param(False, id="file"),
+        pytest.param(True, id="pipe", marks=requires_binary("unrar")),
+    ],
+)
 def test_rar4_a_damaged_type_byte_is_a_damaged_header(bit: int, pipe: bool) -> None:
     """A FILE header whose type byte is damaged fails its CRC16 like any other, so the
     listing ends there in ``CorruptionError``. Without the check the block is stepped
@@ -1353,13 +1370,17 @@ def test_rar4_salvage_searches_on_past_a_damaged_type_byte() -> None:
         pytest.param(_rar3_block(0x76, b"av", crc=0), id="old-av-unset-crc"),
         pytest.param(_rar3_block(0x79, b"sign", crc=0), id="old-sign-unset-crc"),
         pytest.param(_rar3_old_comment_block(b"abc"), id="old-comment"),
+        pytest.param(
+            _rar3_old_unix_owner_block(b"root", b"wheel"), id="old-unix-owner"
+        ),
     ],
 )
 def test_rar4_a_sound_block_of_another_type_is_stepped_over(block: bytes) -> None:
     """Blocks the walk does not read are stepped over when their CRC16 passes. An old
     AV or signature block is stepped over whatever its CRC16, since old writers did
-    not set it, and a standalone old comment block's CRC16 covers its 13 fixed bytes
-    only (both as in ``unrar``)."""
+    not set it, a standalone old comment block's CRC16 covers its 13 fixed bytes
+    only, and an old Unix-owner block's CRC16 also covers the names after its header,
+    so it is not checked (all three as in ``unrar``)."""
     archive = _parse(
         _rar3_start()
         + _rar3_stored("a.txt", b"a")

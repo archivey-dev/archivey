@@ -129,6 +129,15 @@ _RAR3_ENDARC = 0x7B
 _RAR3_UNCHECKED_BLOCKS = frozenset({0x76, 0x79})
 
 
+#: The old sub block (0x77) and its Unix-owner sub type (``UO_HEAD``). RAR 2.x left
+#: the owner and group names out of the header size and put them in the CRC16, so
+#: ``unrar`` does not check that one either. The sub type follows the common header
+#: and the 4-byte data size.
+_RAR3_OLD_SERVICE = 0x77
+_RAR3_OLD_UNIX_OWNER = 0x101
+_RAR3_OLD_SERVICE_SUBTYPE = slice(11, 13)
+
+
 #: Where the CRC16 of a standalone old comment block stops: after the common header and
 #: the unpacked size, version, method and comment CRC16.
 _RAR3_OLD_COMMENT_CRC_END = 13
@@ -1285,13 +1294,22 @@ class _Rar3Walk:
     def _check_skipped_block(self, block: _Rar3Block) -> None:
         """Check the CRC16 of a block the walk steps over, as ``unrar`` checks it.
 
-        It covers the whole header, with the two exceptions ``unrar`` makes: an old AV
-        or signature block is not checked, since old writers left its CRC16 unset, and
-        a standalone old comment block is checked over its fixed fields, since the
-        packed comment that follows them is counted in the header size.
+        It covers the whole header, with the three exceptions ``unrar`` makes
+        (``ReadHeader15``): an old AV or signature block is not checked, since old
+        writers left its CRC16 unset; an old Unix-owner block is not checked, since
+        its CRC16 also covers the names that follow the header; and a standalone old
+        comment block is checked over its fixed fields, since the packed comment that
+        follows them is counted in the header size.
         """
         block_type = block.block_type
         if block_type in _RAR3_UNCHECKED_BLOCKS:
+            return
+        if (
+            block_type == _RAR3_OLD_SERVICE
+            and block.header_size >= _RAR3_OLD_SERVICE_SUBTYPE.stop
+            and int.from_bytes(block.hdata[_RAR3_OLD_SERVICE_SUBTYPE], "little")
+            == _RAR3_OLD_UNIX_OWNER
+        ):
             return
         end = block.header_size
         if block_type == _RAR3_OLD_COMMENT:
