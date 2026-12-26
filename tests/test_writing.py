@@ -724,7 +724,8 @@ def test_format_choice(tmp_path: Path) -> None:
         create_archive(tmp_path / "out.bin")
     with pytest.raises(ArchiveyUsageError, match="create_stream"):
         create_archive(tmp_path / "out.gz", "gz")
-    with pytest.raises(UnsupportedFeatureError, match="cannot write"):
+    # The endings a caller types, not the names of the enum.
+    with pytest.raises(UnsupportedFeatureError, match=r"\.7z files yet.*\.tar\.gz"):
         create_archive(tmp_path / "out.7z", "7z")
     with pytest.raises(UnsupportedFeatureError, match="cannot write"):
         create_archive(tmp_path / "out", "tar.lz4")
@@ -734,7 +735,13 @@ def test_format_choice(tmp_path: Path) -> None:
         create_archive(tmp_path / "out.tgz", level=10)
     with pytest.raises(ArchiveyUsageError):
         create_archive(tmp_path / "out.tgz", level=True)
+    for ending in ("tgz", "tbz", "tbz2", "txz", "tzst", "tar"):
+        with pytest.raises(ArchiveyUsageError, match="names an archive"):
+            create_stream(tmp_path / f"out.{ending}")
     assert os.listdir(tmp_path) == []
+    # The caller may have a TAR to compress.
+    create_stream(tmp_path / "out.tgz", "gz").close()
+    create_stream(tmp_path / "out.tar.gz").close()
 
 
 # -- create_stream ----------------------------------------------------------------------

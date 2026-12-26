@@ -70,8 +70,7 @@ class WriteBackend:
         """``moment`` as microseconds since 1970. Exact: no float is involved.
 
         A time without a zone, such as one read from a ZIP, is this machine's local
-        time, as
-        extraction reads it, or UTC in reproducible output."""
+        time, as extraction reads it, or UTC in reproducible output."""
         if moment is None:
             return None
         if moment.tzinfo is None:

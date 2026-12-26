@@ -96,15 +96,14 @@ _ARCHIVE_SUFFIXES: Final[Mapping[str, ArchiveFormat]] = {
 }
 _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
     ".gz": StreamFormat.GZIP,
-    ".tgz": StreamFormat.GZIP,
     ".bz2": StreamFormat.BZIP2,
-    ".tbz2": StreamFormat.BZIP2,
-    ".tbz": StreamFormat.BZIP2,
     ".xz": StreamFormat.XZ,
-    ".txz": StreamFormat.XZ,
     ".zst": StreamFormat.ZSTD,
-    ".tzst": StreamFormat.ZSTD,
 }
+
+
+def _ending(fmt: ArchiveFormat) -> str:
+    return f".{fmt.file_extension()}"
 
 
 def _readable_format(path: str) -> ArchiveFormat | None:
@@ -197,8 +196,8 @@ def create_archive(
         )
     if fmt.container != ContainerFormat.TAR:
         raise UnsupportedFeatureError(
-            f"archivey cannot write {fmt.display_name} yet. It can write "
-            f"{', '.join(dict.fromkeys(f.display_name for f in _ARCHIVE_SUFFIXES.values()))}."
+            f"archivey cannot write {_ending(fmt)} files yet. It can write "
+            f"{', '.join(dict.fromkeys(map(_ending, _ARCHIVE_SUFFIXES.values())))}."
         )
     if compression is not None:
         raise _tar_compression_error(call)
@@ -528,6 +527,15 @@ def create_stream(
     replace = coerce_overwrite(overwrite, call=call)
     destination_path(dest, call=call)
     if format is None:
+        path = destination_path(dest, call=call)
+        ending = os.path.splitext(path or "")[1].lower()
+        if ending in _ARCHIVE_SUFFIXES and ending not in _STREAM_SUFFIXES:
+            # A ".tgz" that holds no TAR would open in no tool.
+            raise _UsageValueError(
+                f"{call} compresses one stream, and {quoted(ending)} names an archive. "
+                f"Use create_archive(), or pass format= if the data is an archive "
+                f"already."
+            )
         stream = _format_from_name(dest, _STREAM_SUFFIXES, call=call)
     else:
         fmt = coerce_stream_or_archive_format(format, call=call)
