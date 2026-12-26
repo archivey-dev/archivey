@@ -86,17 +86,18 @@ baseline, fastest of three runs each:
 | `tar_open_list` | 2.6 ms | 1.99× | 2.8 ms | 2.05× |
 | `zip_open_list` | 1.4 ms | 9.31× | 1.5 ms | 10.23× |
 
-In the table, every time moved by -2 to +8%, except two small archives that list in under
-2 ms and take 0.1 ms longer (+11%), and `tar_read_all` (+12%, 0.9 ms), whose peer slowed
-down as much. It was within 5% in the three earlier runs of 0.7.0, at `3ffcea85`,
+In the table, every time moved by -2 to +8%, except two small archives that list in
+under 2 ms and take 0.1 ms longer (+11%), and `tar_read_all` (+12%, 0.9 ms), whose peer
+slowed down as much. It was within 5% in the three earlier runs of 0.7.0, at `3ffcea85`,
 `e3cb3d9d` and `c70d2be6`. Outside the table, reading an encrypted RAR is faster
 (`rar_encrypted_read_all`, 47.3 ms to 28.8 ms), and so is `tarbz2_read_all_accel_on`
 (98.8 ms to 71.8 ms), with rapidgzip 0.17.0.
 
 The comparison flagged one case slower: `z_zeros_read_all`, 128 MiB of zeros in a `.Z`
-file, 99.4 ms to 134.1 ms. The rounds of 0.6.2 spread from 99 to 172 ms and those of 0.7.0
-from 134 to 142 ms. At `c70d2be6` the two took the same time (132.5 and 137.5 ms), as they
-did in four alternating sets of nine reads on another machine. So it is counted as noise.
+file, 99.4 ms to 134.1 ms. The rounds of 0.6.2 spread from 99 to 172 ms and those of
+0.7.0 from 134 to 142 ms. At `c70d2be6` the two took the same time (132.5 and 137.5 ms),
+as they did in four alternating sets of nine reads on another machine. So it is counted
+as noise.
 
 ### 0.6.2 against 0.6.1 (2026-12-15)
 
