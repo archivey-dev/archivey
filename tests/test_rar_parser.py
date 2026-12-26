@@ -1575,3 +1575,34 @@ def test_a_large_rar4_member_whose_low_size_word_is_all_ones_has_a_known_size() 
     (member,) = parse_rar_archive(io.BytesIO(data)).members
     assert member.file_size == 0x1FFFFFFFF
     assert not member.size_unknown
+
+
+@pytest.mark.parametrize("long_block", [True, False])
+@pytest.mark.parametrize("block_type", [0x77, 0x78])
+def test_an_old_block_is_stepped_over_by_its_data_size_whatever_its_flag(
+    block_type: int, long_block: bool, tmp_path: Path
+) -> None:
+    # unrar reads the data size of an old sub block (0x77) and of an old recovery
+    # record (0x78) without looking at LONG_BLOCK (``ReadHeader15``). Stepping over
+    # the header alone read the block's data as the next header.
+    from tests.conftest import unrar_cli_refusal
+    from tests.rar_util import write_rar29_stored
+
+    archive = write_rar29_stored([("a.txt", b"hello world")])
+    first_file = 7 + 13  # the marker, then MAIN
+    assert archive[first_file + 2] == 0x74
+    data = bytes(40)
+    body = struct.pack("<IH", len(data), 0x100) + bytes(8)
+    block = _rar3_block(block_type, 0x8000 if long_block else 0, body) + data
+    raw = archive[:first_file] + block + archive[first_file:]
+
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert [member.name for member in reader.members()] == ["a.txt"]
+
+    if unrar_cli_refusal() is None:  # the oracle, where it is installed
+        path = tmp_path / "old-block.rar"
+        path.write_bytes(raw)
+        listed = subprocess.run(
+            ["unrar", "lb", str(path)], capture_output=True, text=True, check=True
+        )
+        assert listed.stdout.split() == ["a.txt"]

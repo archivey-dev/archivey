@@ -56,6 +56,7 @@ from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, ParamSpec, TypeVa
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticContext,
@@ -94,6 +95,7 @@ from archivey.formats import (
     ReaderSource,
     SequentialFormatHandler,
     SequentialReader,
+    _TakenBytes,
     _TakenView,
     _view_of_taken,
 )
@@ -325,6 +327,11 @@ class _PluginAdapter(BaseArchiveReader):
         self._nested_iterators: weakref.WeakSet[Iterator[MemberSpan]] = (
             weakref.WeakSet()
         )
+        # The ``take()`` streams that archivey reads for the plugin: one an inner
+        # reader was given as it is (a pipe, where no view of the bytes can be had),
+        # and one given to ``ReaderContext.decompress``, whose decoder reads it. The
+        # plugin cannot end one of these itself (``_take_span_checked``).
+        self._takes_given_inward: weakref.WeakSet[_TakenBytes] = weakref.WeakSet()
         # An indexed reader's inner archives (``_RECORDS_NESTS``): the members the
         # listing took from one, by member id, with the inner archive and the
         # member's place in it, so ``open_member`` reaches it again
@@ -678,6 +685,7 @@ class _PluginAdapter(BaseArchiveReader):
         ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
         for a stream format too, and bzip2 and LZMA Alone end at their first stream.
         ``block`` is :meth:`_decompress_block`'s: ``LZ4`` is then one raw block."""
+        taken = data if isinstance(data, _TakenBytes) else None
         # Full-count here, where a plugin's stream enters the codec layer: STORED hands
         # it straight through, and no codec below would refuse an over-read for it.
         data = _full_count(data)
@@ -732,6 +740,11 @@ class _PluginAdapter(BaseArchiveReader):
             params=params,
             collector=self._diagnostics_collector,
         )
+        if taken is not None:
+            # The decoder reads the take from here on, and how far is not the
+            # plugin's to say (``_take_span_checked``). Only now: a refusal above
+            # opened no decoder, and the take is still the plugin's to finish.
+            self._takes_given_inward.add(taken)
         # A decoder over a view reads the view's span.
         hint = read_span_hint(data)
         if hint is not None:
@@ -1336,6 +1349,8 @@ class _PluginAdapter(BaseArchiveReader):
         # reader does not own its source, so the view is closed here, however the
         # read ends.
         data = _view_of_taken(data)
+        if isinstance(data, _TakenBytes):
+            self._takes_given_inward.add(data)
         try:
             yield from self._spans_of_inner(
                 backend_cls,
@@ -2510,16 +2525,24 @@ class _Layer:
     only) gives member data views of it, at the offsets ``forward`` counts.
     ``drawn`` says a decode stage under ``stream`` draws every byte it decodes from
     the config's budget, skipped members' bytes too, so its members draw nothing more.
+    ``codecs`` holds the codec stream of each ``decompress()`` layer its bytes come
+    through, outermost first (none for the archive's own bytes).
     """
 
-    __slots__ = ("drawn", "forward", "shared", "stream")
+    __slots__ = ("codecs", "drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
+        self,
+        stream: ReadAheadStream,
+        shared: SharedSource | None,
+        *,
+        drawn: bool,
+        codecs: tuple[BinaryIO, ...] = (),
     ) -> None:
         self.stream = stream
         self.shared = shared
         self.drawn = drawn
+        self.codecs = codecs
         self.forward: ForwardStream
 
 
@@ -2959,6 +2982,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         # started over reads through the ones it opened before.
         self._layer_streams: list[BinaryIO] = []
         self._layer_sources: dict[tuple[int, int, StreamFormat], SharedSource] = {}
+        # Each one's codec stream, under the same key.
+        self._layer_codecs: dict[tuple[int, int, StreamFormat], BinaryIO] = {}
         # What the walk decodes on the reader's behalf, held to
         # ``decoder_limits.max_ratio`` while listing too (``_ratio_guarded``): the
         # layers' decoded bytes, each layer by its number, and the members' decoded
@@ -2984,6 +3009,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         self._segment_done: list[bool] = []
         self._segment_levels_lock = threading.Lock()
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
+        # The ``ForwardStream.decompress`` layers the listing walk decodes members
+        # through (a plugin's compressed payload), in the order met, each with its
+        # codec stream (``_streams_members_sit_in``).
+        self._walk_layer_codecs: list[tuple[StreamFormat, BinaryIO]] = []
         # A streaming walk over a source that can seek and is not compressed: where
         # the walk's first byte is on the source (``_decompress_layer``).
         self._walk_start: int | None = None
@@ -3422,6 +3451,18 @@ class SequentialReaderAdapter(_PluginAdapter):
                 layer.forward._seek_fn = stream.seek
         return layer
 
+    @override
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        """The outer codec, then each ``decompress()`` layer of the listing walk, as a
+        compressed TAR names its one stream."""
+        streams: list[tuple[StreamFormat, BinaryIO | None]] = []
+        if self._compressed:
+            streams.append((self._format.stream, self._codec_stream))
+        streams.extend(self._walk_layer_codecs)
+        return streams
+
     def _decompress_layer(
         self,
         walk: _Walk,
@@ -3489,6 +3530,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 collector=self._diagnostics_collector,
             )
             self._layer_streams.append(decoded)
+            self._note_walk_layer_codec(walk, stream_format, decoded)
+            layer_codec = decoded
             decoded = self._guarded_layer(self._budget_drawn(decoded, stage=True))
             assert self._source is not None
             buffered = ReadAheadStream(
@@ -3517,9 +3560,13 @@ class SequentialReaderAdapter(_PluginAdapter):
                     repeat_verdict=False,
                 )
                 self._layer_streams.append(decoded)
+                self._layer_codecs[key] = decoded
                 shared = self._layer_sources[key] = SharedSource(
                     self._guarded_layer(self._budget_drawn(decoded, stage=True))
                 )
+            # A walk started over meets the layer it opened the first time.
+            layer_codec = self._layer_codecs[key]
+            self._note_walk_layer_codec(walk, stream_format, layer_codec)
             layer = self._random_access_layer(
                 walk,
                 shared,
@@ -3527,8 +3574,33 @@ class SequentialReaderAdapter(_PluginAdapter):
                 stream_format=stream_format,
                 layer_name=stream_format.name.lower(),
             )
+        layer.codecs = (*parent.codecs, layer_codec)
         walk.layer = layer
         return layer.forward
+
+    @override
+    def _stream_holds_member(
+        self, codec: BinaryIO | None, member: ArchiveMember
+    ) -> bool:
+        """The outer codec holds every member. A ``decompress()`` layer's holds the
+        members the walk read from it or from a layer inside it: one stored before
+        the switch never passed through its stream."""
+        if codec is self._codec_stream:
+            return True
+        record = member._raw
+        return not isinstance(record, _Span) or any(
+            codec is held for held in record.layer.codecs
+        )
+
+    def _note_walk_layer_codec(
+        self, walk: _Walk, stream_format: StreamFormat, codec: BinaryIO
+    ) -> None:
+        """Keep the codec stream of a ``decompress()`` layer the listing walk reads
+        its members through (``_streams_members_sit_in``)."""
+        if walk is self._listing_walk and all(
+            codec is not known for _format, known in self._walk_layer_codecs
+        ):
+            self._walk_layer_codecs.append((stream_format, codec))
 
     def _guarded_layer(self, decoded: BinaryIO) -> BinaryIO:
         """A ``decompress()`` layer's decoded stream, held to the ratio with the
@@ -3828,6 +3900,26 @@ class SequentialReaderAdapter(_PluginAdapter):
                 f"{name}.walk() yielded {quoted(member.name)} with checked=True and no "
                 "data: stored bytes are checked against the span's digests"
             )
+        taken = layer.forward._taken
+        if data is None and length and taken is not None:
+            if isinstance(taken, _TakenView) or taken in self._takes_given_inward:
+                # An inner reader (``open_nested``) or a decoder (``decompress``)
+                # was handed these bytes, and the plugin has no call left that ends
+                # the take: a view refuses its reads, and the inner reader or the
+                # decoder may have stopped short of the end (a tar's end padding,
+                # bytes after the inner archive's end). The walk stands at the
+                # take's end, as ``take()`` promises.
+                layer.forward._end_take()
+            elif taken.end > layer.forward.offset:
+                # The stored bytes would start inside the taken range, and the read of
+                # them would end the take and move past it first.
+                left = taken.end - layer.forward.offset
+                raise self._plugin_error(
+                    f"{name}.walk() yielded {quoted(member.name)} with data_length "
+                    f"{length} while the stream of its last take() still holds {left} "
+                    "bytes that the walk has not read: read or skip them first, so "
+                    "that the data starts where the walk stands"
+                )
         # A directory's data is its declared size too: it stays a DIRECTORY, a read
         # delivers the bytes and the listing reports them (_report_listed). Decoded
         # data has no stored length to check the size against: its size is the one
@@ -4556,6 +4648,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                     # Innermost first: a layer reads the one it was opened over.
                     streams, self._layer_streams = self._layer_streams, []
                     self._layer_sources.clear()
+                    self._layer_codecs.clear()
+                    self._walk_layer_codecs.clear()
                     # Every stream is closed even when one close raises. The first
                     # error propagates and each later one is added to it as a note:
                     # ExitStack would keep only the last, with no __context__.
@@ -4948,12 +5042,6 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
     check_requires(plugin.__name__, plugin.requires)
     if plugin.probe is not None and not callable(plugin.probe):
         raise ArchiveyUsageError(f"{plugin.__name__}.probe must be callable or None")
-    for ext in plugin.extensions:
-        if not ext.startswith(".") or len(ext) < 2:
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: extension {ext!r} must be a dot followed by at "
-                "least one character"
-            )
     for magic in plugin.magic:
         if magic.offset < 0 or not magic.data:
             raise ArchiveyUsageError(
@@ -4972,9 +5060,18 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
 
 def _check_entry(who: str, entry: HandlerEntry) -> None:
     """Refuse a format of ``who`` (a handler, or an installed package) that archivey
-    cannot take beside the ones it has: its name or a ``format=`` spelling is another's,
-    or a signature of a sequential format ends too late."""
+    cannot take beside the ones it has: an extension is no end of a file name, its name
+    or a ``format=`` spelling is another's, or a signature of a sequential format ends
+    too late."""
     fmt = entry.format
+    for ext in entry.extensions:
+        # A further dot is legal here, where a codec's extension refuses it: ``.tar.gz``
+        # is a format's. A separator is in no file's last name component, for either.
+        if not ext.startswith(".") or len(ext) < 2 or "/" in ext or "\\" in ext:
+            raise ArchiveyUsageError(
+                f"{who}: extension {ext!r} must be a dot followed by at least one "
+                "character, with no path separator"
+            )
     get_registry().check_new_name(who, fmt.container)
     for each in (fmt, *(compressed_formats(fmt) if entry.sequential else ())):
         clash = plugin_spelling_clash(each)
@@ -5128,8 +5225,30 @@ def register_found(
         registry, replace(entry, refines=tuple(ours)), provider=provider, load=load
     )
     return [
-        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
-        for ext, owner in left_out.items()
+        *(
+            f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+            for ext, owner in left_out.items()
+        ),
+        *unreached_signatures(who, entry.magic),
+    ]
+
+
+def unreached_signatures(who: str, magic: Iterable[tuple[int, bytes]]) -> list[str]:
+    """What to tell the author of each signature that ends past the far window.
+
+    Detection reads ``max_far_bytes`` for a signature further in, and archivey's three
+    budgets all set it to the end of an ISO image's. A signature that ends later is
+    kept, and matches only under a budget a caller builds with a wider window, so it is
+    a problem to report and no reason to refuse the format.
+    """
+    window = BALANCED_BUDGET.max_far_bytes
+    return [
+        f"{who}: its signature 0x{data.hex()} at offset {offset} ends at byte "
+        f"{offset + len(data)}, past the {window} bytes detection reads for a "
+        "signature by default, so it finds the format only when the caller's "
+        "detection budget sets a wider max_far_bytes"
+        for offset, data in magic
+        if offset + len(data) > window
     ]
 
 

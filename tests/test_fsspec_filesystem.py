@@ -567,6 +567,95 @@ def test_a_symlink_to_the_root_is_a_directory(memfs: Any, tmp_path: Path) -> Non
             assert fs.cat(f"{link}/f") == b"A"
 
 
+def _zip_with_a_symlink_with_no_target() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("docs/readme.txt", b"hello")
+        for name in ("docs/link", "deep/sub/link"):
+            link = zipfile.ZipInfo(name)
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            archive.writestr(link, b"")
+    return buffer.getvalue()
+
+
+def _tar_with_a_symlink_with_no_target() -> bytes:
+    return _tar_entries(
+        [("file", "docs/readme.txt", b"hello"), ("sym", "docs/link", "")]
+        + [("sym", "deep/sub/link", "")]
+    )
+
+
+_JUNCTIONS = Path(__file__).parent / "fixtures" / "external" / "junction"
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        _zip_with_a_symlink_with_no_target,
+        _tar_with_a_symlink_with_no_target,
+        # Written by 7-Zip on Windows: a directory symlink and a junction, each with
+        # no target recorded.
+        (_JUNCTIONS / "junction_7zip_snl.7z").read_bytes,
+        (_JUNCTIONS / "junction_7zip_snl.zip").read_bytes,
+    ],
+    ids=["zip", "tar", "7zip-7z", "7zip-zip"],
+)
+def test_a_symlink_with_no_target_is_left_out_as_extraction_leaves_it(
+    tmp_path: Path, archive: Callable[[], bytes]
+) -> None:
+    """Extraction writes nothing for it, not even its parents. The tree once read
+    the missing target as an empty one, which names the link's own directory, and
+    listed the link as that directory."""
+    data = archive()
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        unrecorded = [
+            member.name for member in reader.members() if member.link_target_unrecorded
+        ]
+        reader.extract_all(dest)
+    assert unrecorded
+    with ArchiveyFileSystem(io.BytesIO(data)) as fs:
+        assert _listed(fs) == _written(dest)
+        assert _tree_paths(fs) == set(_written(dest))
+        for name in unrecorded:
+            assert not fs.exists(name)
+            with pytest.raises(FileNotFoundError):
+                fs.ls(name)
+
+
+def test_a_symlink_whose_target_was_not_read_is_not_called_refused(
+    tmp_path: Path,
+) -> None:
+    """With ``read_link_targets=False`` a ZIP symlink's target stays unread in the
+    listing. Extraction reads it and writes the link, so the tree, which leaves the
+    link out, must not say that extraction would not write it."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("d/f.txt", b"hello")
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        archive.writestr(link, b"d/f.txt")
+    data = buffer.getvalue()
+    config = ArchiveyConfig(read_link_targets=False)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        reader.extract_all(dest)
+    # Windows writes the target with its own separator.
+    assert os.readlink(dest / "link").replace("\\", "/") == "d/f.txt"
+    with ArchiveyFileSystem(io.BytesIO(data), config=config) as fs:
+        assert not fs.exists("link")
+        assert fs.cat("d/f.txt") == b"hello"
+        [report] = [
+            d
+            for d in fs.reader.diagnostics.retained
+            if d.code is DiagnosticCode.MEMBER_PATH_REFUSED
+        ]
+    assert "read_link_targets" in report.message
+    assert "would not write" not in report.message
+
+
 @pytest.mark.parametrize("policy", list(ExtractionPolicy))
 def test_tree_matches_extraction_on_links_and_collisions(
     memfs: Any, tmp_path: Path, policy: ExtractionPolicy

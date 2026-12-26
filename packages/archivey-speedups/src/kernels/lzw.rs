@@ -267,8 +267,9 @@ impl LzwState {
     }
 
     /// Rebuild a decoder from `save`'s bytes, refusing anything a decoder could not
-    /// have saved: no dictionary entry can point forward, and nothing larger than the
-    /// largest table is allocated.
+    /// have saved: no dictionary entry can point forward, the clear code is no entry's
+    /// prefix and not the previous code, only a 9-bit stream waits at its full table,
+    /// and nothing larger than the largest table is allocated.
     pub fn load(r: &mut Reader<'_>) -> crate::kernels::error::Result<Self> {
         let finished = r.bool()?;
         let truncation = if r.bool()? {
@@ -320,6 +321,10 @@ impl LzwState {
                 if prefix >= i {
                     return r.bad("a dictionary entry that points forward");
                 }
+                // An entry's prefix was the previous code, and a clear leaves none.
+                if b && prefix == CLEAR_CODE {
+                    return r.bad("a dictionary entry with the clear code as its prefix");
+                }
                 let i = i as usize;
                 d.prefix[i] = prefix;
                 d.suffix[i] = r.u8()?;
@@ -342,9 +347,19 @@ impl LzwState {
             {
                 return r.bad("a code reader out of range");
             }
+            // Its expansion is empty, which the next code not in the table yet
+            // would repeat and then read the first byte of.
+            if b && d.prev_code == Some(CLEAR_CODE) {
+                return r.bad("a previous code that is the clear code");
+            }
             d.current_mask = (1 << d.code_width) - 1;
             d
         };
+        // Set only where the code width has reached a maximum of 9 bits. Leaving that
+        // stop moves to 10-bit codes, which a larger table left full would not fit.
+        if at_fill && (d.max_width != INITIAL_CODE_WIDTH || d.code_width != INITIAL_CODE_WIDTH) {
+            return r.bad("a wait at a full nine-bit table that is not one");
+        }
         d.at_nine_bit_fill = at_fill;
         d.seg_comp = seg_comp;
         d.seg_decomp = seg_decomp;

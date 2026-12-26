@@ -25,6 +25,7 @@ fork is read in pieces through its extents, never as a whole.
 from __future__ import annotations
 
 import io
+import re
 import stat
 import struct
 from bisect import bisect_right
@@ -111,6 +112,10 @@ SPECIAL_FILES = {
     stat.S_IFBLK: "block_device",
     stat.S_IFSOCK: "socket",
 }
+
+
+# The name of a hard link's inode file in the private folder: its number in decimal.
+_INODE_NAME = re.compile("iNode(0|[1-9][0-9]*)")
 
 
 class Fork(NamedTuple):
@@ -772,11 +777,12 @@ def read_catalog(
     # read again in the second pass's order, so a link may find none.
     inodes: dict[int, Entry] = {}
     for entry in inode_records:
-        if entry.name.startswith("iNode"):
-            try:
-                inodes[int(entry.name[5:])] = entry
-            except ValueError:
-                pass
+        # The Mac prints the link's number as "iNode%d" and looks that name up, so
+        # only that spelling is the inode. int() would also take "17 ", "+17", "017",
+        # "1_7" and other scripts' digits, and a second record would then replace the
+        # data of every link to inode 17.
+        if match := _INODE_NAME.fullmatch(entry.name):
+            inodes[int(match[1])] = entry
     bad_threads: tuple[int, ...] = ()
     # A pass stopped by a damaged node has not read the later threads, so every later
     # folder would look like it had none: the cross-check runs on a whole pass only.
@@ -909,7 +915,7 @@ def read_attributes(
         for key, data in tree.leaf_records():
             if len(key) < 14:
                 raise CorruptionError("an HFS+ attribute key is shorter than 14 bytes")
-            cnid, _, length = struct.unpack_from(">IIH", key, 4)
+            cnid, start_block, length = struct.unpack_from(">IIH", key, 4)
             if 14 + 2 * length > len(key):
                 bad.add(cnid)
                 continue
@@ -957,10 +963,15 @@ def read_attributes(
                     blocks = sum(count for _, count in extents)
                 else:
                     extents, blocks = kept
+                # The key holds the fork blocks before this record, as a key of
+                # the extents overflow file does. A record that does not go on
+                # where the extents so far end (one repeated, or one missing
+                # before it) would put other blocks into the value.
+                continues = start_block == blocks
                 extents += added
                 blocks += sum(count for _, count in added)
-                if blocks > existing.fork.total_blocks:
-                    # More blocks than the fork has: the attribute is damaged and
+                if not continues or blocks > existing.fork.total_blocks:
+                    # Or more blocks than the fork has. The attribute is damaged and
                     # dropped, so its later extent records find nothing to grow.
                     bad.add(cnid)
                     del attrs[name]

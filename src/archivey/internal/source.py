@@ -98,7 +98,10 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # ``archive_stream`` imports nothing back from the source boundary (this module, the
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
-from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.archive_stream import (
+    ArchiveStreamImpl,
+    raise_if_closed_source,
+)
 from archivey.internal.streams.callers_source import (
     from_source_callback,
     mark_source_read,
@@ -648,6 +651,16 @@ class ArchiveSource(ReadOnlyIOStream):
         object stays open when the archive closes. Without ``pipe`` an
         :class:`ArchiveSource` is returned as it is.
         """
+        # A file object closed before the open is the caller's mistake: the caller
+        # gets the usage error that a read of a closed source gives, not what
+        # measuring the object would raise.
+        raise_if_closed_source(stream)
+        return cls._for_stream(stream, pipe=pipe, length=length)
+
+    @classmethod
+    def _for_stream(
+        cls, stream: BinaryIO, *, pipe: bool, length: int | None
+    ) -> ArchiveSource:
         raise_if_text_stream(stream)
         if pipe and is_seekable(stream):
             view = PipeView(stream, owns=False, name=source_name(stream))

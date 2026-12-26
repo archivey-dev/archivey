@@ -15,6 +15,7 @@ from __future__ import annotations
 import binascii
 import contextlib
 import io
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -1660,3 +1661,123 @@ def test_unrar_places_the_extra_area_the_same_way(
     else:
         assert result.returncode == 0, output
         assert f"Type: {expected_type}" in output, output
+
+
+def _rar5_block(block_type: int, body: bytes, extra: bytes, data: bytes) -> bytes:
+    flags = (1 if extra else 0) | (2 if data else 0)
+    header = _vint(block_type) + _vint(flags)
+    if extra:
+        header += _vint(len(extra))
+    if data:
+        header += _vint(len(data))
+    header += body + extra
+    sized = _vint(len(header)) + header
+    return binascii.crc32(sized).to_bytes(4, "little") + sized + data
+
+
+def _rar5_record(record_type: int, payload: bytes) -> bytes:
+    record = _vint(record_type) + payload
+    return _vint(len(record)) + record
+
+
+def _redirect_record(kind: int, target: bytes) -> bytes:
+    return _rar5_record(5, _vint(kind) + _vint(0) + _vint(len(target)) + target)
+
+
+def _version_record(number: int) -> bytes:
+    return _rar5_record(4, _vint(0) + _vint(number))
+
+
+def _one_stored_member(tmp_path: Path, extra: bytes) -> Path:
+    """A RAR5 archive of ``a.txt`` (stored, ``AAAA\\n``) with ``extra`` as its extra
+    area."""
+    data = b"AAAA\n"
+    name = b"a.txt"
+    body = _vint(0x04) + _vint(len(data)) + _vint(0o644)
+    body += binascii.crc32(data).to_bytes(4, "little")
+    body += _vint(0) + _vint(1) + _vint(len(name)) + name
+    path = tmp_path / "records.rar"
+    path.write_bytes(
+        b"Rar!\x1a\x07\x01\x00"
+        + _rar5_block(1, _vint(0), b"", b"")
+        + _rar5_block(2, body, extra, data)
+        + _rar5_block(5, _vint(0), b"", b"")
+    )
+    return path
+
+
+def _unrar_listing(path: Path) -> dict[str, str]:
+    """The ``Name``, ``Type`` and ``Target`` lines of ``unrar lt`` for the one member."""
+    out = subprocess.run(
+        ["unrar", "lt", str(path)], capture_output=True, text=True, check=False
+    ).stdout
+    fields = {}
+    for line in out.splitlines():
+        key, _, value = line.strip().partition(": ")
+        if key in ("Name", "Type", "Target"):
+            fields[key] = value.strip()
+    return fields
+
+
+@pytest.mark.parametrize(
+    ("records", "kind", "target", "unrar_type"),
+    [
+        pytest.param([(1, b"x"), (0, b"y")], MemberType.FILE, None, "File", id="none"),
+        pytest.param(
+            [(0, b"y"), (1, b"x")],
+            MemberType.SYMLINK,
+            "x",
+            "Unix symbolic link",
+            id="link-last",
+        ),
+        pytest.param(
+            [(4, b"b.txt"), (1, b"x")],
+            MemberType.SYMLINK,
+            "x",
+            "Unix symbolic link",
+            id="two-links",
+        ),
+    ],
+)
+def test_the_last_of_two_redirection_records_decides(
+    tmp_path: Path,
+    records: list[tuple[int, bytes]],
+    kind: MemberType,
+    target: str | None,
+    unrar_type: str,
+) -> None:
+    """No writer stores two redirection records. ``unrar`` lets the last one decide,
+    and a record of type 0 after a link's makes the member a file whose data it
+    extracts, so the listing must not call that member a link with no data."""
+    extra = b"".join(_redirect_record(k, t) for k, t in records)
+    path = _one_stored_member(tmp_path, extra)
+    with open_archive(path) as archive:
+        (member,) = archive.members()
+        assert (member.type, member.link_target) == (kind, target)
+        if kind is MemberType.FILE:
+            assert archive.read(member) == b"AAAA\n"
+    if shutil.which("unrar") is not None:
+        assert _unrar_listing(path)["Type"] == unrar_type
+
+
+@pytest.mark.parametrize(
+    ("numbers", "name", "skipped"),
+    [
+        ([2, 0], "a.txt;2", False),
+        ([0, 2], "a.txt;2", False),
+        ([1, 2], "a.txt;1", True),
+    ],
+)
+def test_a_second_file_version_record(
+    tmp_path: Path, numbers: list[int], name: str, skipped: bool
+) -> None:
+    """A version record with the number 0 changes nothing, as in ``unrar``. A second
+    number keeps the first and is reported: ``unrar`` writes both into the name
+    (``a.txt;1;2``), and no writer stores two."""
+    path = _one_stored_member(tmp_path, b"".join(map(_version_record, numbers)))
+    with open_archive(path) as archive:
+        (member,) = archive.members()
+        codes = [d.code for d in archive.diagnostics.retained]
+        assert member.name == name
+        assert archive.read(member) == b"AAAA\n"
+    assert (DiagnosticCode.MEMBER_HEADER_RECORD_SKIPPED in codes) is skipped

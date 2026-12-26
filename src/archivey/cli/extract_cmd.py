@@ -117,6 +117,7 @@ def run_extract(
     dest: str | None,
     patterns: list[str],
     exclude: list[str],
+    exact: bool = False,
     policy: str,
     overwrite: str,
     password: str | None,
@@ -144,7 +145,7 @@ def run_extract(
         reject_empty_path(dest, arg="--dest")
     err = err if err is not None else sys.stderr
     pwd: PasswordInput = resolve_password(password)
-    selection = MemberSelection(patterns, exclude)
+    selection = MemberSelection(patterns, exclude, exact=exact)
     pred = selection.predicate
     policy_enum = from_cli_choice(ExtractionPolicy, policy)
     overwrite_enum = from_cli_choice(OverwritePolicy, overwrite)

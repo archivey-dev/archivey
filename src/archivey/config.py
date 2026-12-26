@@ -351,6 +351,7 @@ class ExtractionLimits:
     max_entries: int | None = 262_144
     """Most entries one extraction may create: files, directories and links.
 
+    A directory that no member names, created for a member under it, counts too.
     Crossing it stops the whole extraction, even under ``on_problem="continue"``.
 
     It also bounds, separately, how many times one extraction rechecks a symlink
