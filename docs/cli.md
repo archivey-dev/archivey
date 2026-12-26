@@ -205,9 +205,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
 
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`.
-- `create --exclude` matches in every folder when the pattern has no `/`, as in `tar`: `.git` leaves
-  out each folder of that name. A pattern with a `/` is matched from the top, as
-  [below](#choosing-members). One that matches nothing prints a warning.
+- `--exclude` works as it does [below](#choosing-members). `create` warns about one that matches
+  nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
   `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
   such as a damaged member over 1 MB, nothing is written either way. `--exclude` that file to
@@ -236,8 +235,12 @@ work on the members that match:
   `docs.txt`.
 
 `--exclude PATTERN` leaves out the members it matches, even ones a pattern selected, and can be
-given more than once. On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't
-expand them first.
+given more than once. Without a `/`, it matches in every folder, as in `tar` and `.gitignore`:
+`--exclude .git` leaves out each folder of that name, and `--exclude '*.pyc'` every `.pyc` file.
+With a `/`, it matches from the top, like the patterns above. So `/docs` leaves out only the top
+`docs`.
+
+On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't expand them first.
 
 With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
 `archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
@@ -253,8 +256,8 @@ a NUL character (`\u0000` in the JSON).
 
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
 matches or `--exclude` leaves nothing, `test`, `extract`, `hash` and `cat` exit with `1`; `list`
-exits with `0`. From Python, the same matching is `members=match_glob(pattern, with_contents=True)`
-from `archivey.paths`.
+exits with `0`. From Python, `members=match_glob(pattern, with_contents=True)` from `archivey.paths`
+selects as the patterns do.
 
 ## JSON for scripts
 

@@ -197,7 +197,7 @@ def run_create(
     if _is_single_stream(archive, options):
         return _compress(archive, paths, exclude, options, sink)
     err = err if err is not None else sys.stderr
-    excludes = [(text, compile_patterns([_at_any_depth(text)])[0]) for text in exclude]
+    excludes = [(text, compile_patterns([text], exclude=True)[0]) for text in exclude]
     matched: set[str] = set()
 
     def keep(member: ArchiveMember) -> ArchiveMember | None:
@@ -219,16 +219,6 @@ def run_create(
                 print(f"warning: --exclude matched nothing: {text!r}", file=err)
 
     return _write(archive, options, sink, config, fill)
-
-
-def _at_any_depth(pattern: str) -> str:
-    """An ``--exclude`` of ``create``: one without a ``/`` matches in every folder, as
-    in ``tar`` and ``.gitignore``. Kept to the top, ``.git`` would leave the ones below
-    in an archive that is meant to be published."""
-    separators = "/" if os.sep == "/" else "/" + os.sep
-    if any(s in pattern.rstrip(separators) for s in separators) or not pattern:
-        return pattern
-    return f"**/{pattern}"
 
 
 def _compress(

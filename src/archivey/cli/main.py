@@ -107,7 +107,7 @@ examples:
   archivey x archive.zip                extract safely (into ./archive/ if needed)
   archivey x archive.zip -d out         extract into out/ (use -d . for cwd)
   archivey x archive.zip '*.py'         extract matching members only
-  archivey x archive.zip --exclude 't*' extract all except exclude patterns
+  archivey x archive.zip --exclude '*.o' leave out .o files, in every folder
   archivey x archive.zip --dry-run      run every check and read, write nothing
   archivey x data.tar.zst --outer       decompress only: write data.tar
 """
@@ -378,8 +378,8 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="PATTERN",
         help=(
-            "glob exclude pattern, matched like the includes (repeatable; exclude "
-            "wins over include)"
+            "leave out what matches, even what a pattern selected; without a / it "
+            "matches in every folder, and /docs only at the top (repeatable)"
         ),
     )
     parser.add_argument(
@@ -876,7 +876,7 @@ def _add_create_verb(
         metavar="PATTERN",
         help=(
             "leave out what matches, by its name in the archive; without a / it "
-            "matches in every folder (repeatable)"
+            "matches in every folder, and /docs only at the top (repeatable)"
         ),
     )
     p_create.add_argument(
