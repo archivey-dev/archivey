@@ -64,39 +64,39 @@ separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are le
 because the default does not use one at this corpus size. The rows are the same cases as
 in [0.2.0 release figures](#020-release-figures-2026-10-21).
 
-### 0.7.0 against 0.6.2 (2026-12-25)
+### 0.7.0 against 0.6.2 (2026-12-26)
 
-Run 51846174098, `main` at `e3cb3d9d` as the candidate and the `v0.6.2` tag as the
+Run 51992876472, `main` at `70cd5aa9` as the candidate and the `v0.6.2` tag as the
 baseline, fastest of three runs each:
 
 | Case | archivey 0.6.2 | ratio 0.6.2 | archivey 0.7.0 | ratio 0.7.0 |
 | --- | ---: | ---: | ---: | ---: |
-| `gzip_read_all` | 40.4 ms | 1.08× | 40.6 ms | 1.08× |
-| `tar_read_all` | 10.6 ms | 3.36× | 10.5 ms | 3.54× |
-| `tarbz2_read_all_accel_off` | 134.0 ms | 1.21× | 133.1 ms | 1.16× |
-| `targz_read_all_accel_off` | 24.9 ms | 1.88× | 25.7 ms | 1.94× |
-| `zip_extract` | 48.3 ms | 2.27× | 49.5 ms | 2.33× |
-| `zip_read_all` | 25.4 ms | 2.23× | 26.5 ms | 2.33× |
-| `rar_many_open_list` | 34.7 ms | 2.47× | 35.9 ms | 2.52× |
-| `rar_nonsolid_open_list` | 9.9 ms | 2.75× | 10.5 ms | 2.83× |
-| `rar_open_list` | 1.6 ms | 10.53× | 1.7 ms | 11.35× |
-| `sevenzip_many_open_list` | 146.3 ms | 1.52× | 145.6 ms | 1.53× |
-| `sevenzip_nonsolid_open_list` | 22.7 ms | 1.52× | 22.6 ms | 1.51× |
-| `sevenzip_open_list` | 2.1 ms | 2.78× | 2.3 ms | 2.99× |
-| `tar_open_list` | 4.4 ms | 2.97× | 4.5 ms | 2.99× |
-| `zip_open_list` | 1.9 ms | 9.89× | 2.1 ms | 10.82× |
+| `gzip_read_all` | 34.7 ms | 1.07× | 35.2 ms | 1.07× |
+| `tar_read_all` | 7.5 ms | 2.68× | 8.4 ms | 2.70× |
+| `tarbz2_read_all_accel_off` | 122.2 ms | 1.17× | 121.9 ms | 1.17× |
+| `targz_read_all_accel_off` | 19.2 ms | 1.74× | 19.7 ms | 1.78× |
+| `zip_extract` | 37.0 ms | 2.26× | 37.5 ms | 2.28× |
+| `zip_read_all` | 19.4 ms | 2.03× | 20.2 ms | 2.12× |
+| `rar_many_open_list` | 25.2 ms | 2.25× | 26.4 ms | 2.38× |
+| `rar_nonsolid_open_list` | 7.4 ms | 2.57× | 7.6 ms | 2.67× |
+| `rar_open_list` | 1.2 ms | 10.92× | 1.3 ms | 12.02× |
+| `sevenzip_many_open_list` | 116.8 ms | 1.61× | 115.0 ms | 1.61× |
+| `sevenzip_nonsolid_open_list` | 17.4 ms | 1.56× | 17.3 ms | 1.56× |
+| `sevenzip_open_list` | 1.6 ms | 2.87× | 1.8 ms | 3.10× |
+| `tar_open_list` | 2.6 ms | 1.99× | 2.8 ms | 2.05× |
+| `zip_open_list` | 1.4 ms | 9.31× | 1.5 ms | 10.23× |
 
-In the table, every time moved by -1 to +5%, except `rar_nonsolid_open_list` (+6%) and
-three small archives that list in about 2 ms and take 0.1 to 0.2 ms longer (+6 to +11%).
-An earlier run the same day, at `3ffcea85`, gave the same picture. Outside the table,
-reading an encrypted RAR is faster (`rar_encrypted_read_all`, 54.0 ms to 33.0 ms), and so
-is `tarbz2_read_all_accel_on` (112.7 ms to 85.7 ms), with rapidgzip 0.17.0.
+In the table, every time moved by -2 to +8%, except two small archives that list in under
+2 ms and take 0.1 ms longer (+11%), and `tar_read_all` (+12%, 0.9 ms), whose peer slowed
+down as much. It was within 5% in the three earlier runs of 0.7.0, at `3ffcea85`,
+`e3cb3d9d` and `c70d2be6`. Outside the table, reading an encrypted RAR is faster
+(`rar_encrypted_read_all`, 47.3 ms to 28.8 ms), and so is `tarbz2_read_all_accel_on`
+(98.8 ms to 71.8 ms), with rapidgzip 0.17.0.
 
 The comparison flagged one case slower: `z_zeros_read_all`, 128 MiB of zeros in a `.Z`
-file, 123.9 ms to 184.0 ms. The rounds of each version spread widely (124 to 199 ms for
-0.6.2, 184 to 198 ms for 0.7.0), the earlier run had 168.2 ms against 189.6 ms, and four
-alternating sets of nine reads on another machine gave the two versions the same time. So
-it is counted as noise.
+file, 99.4 ms to 134.1 ms. The rounds of 0.6.2 spread from 99 to 172 ms and those of 0.7.0
+from 134 to 142 ms. At `c70d2be6` the two took the same time (132.5 and 137.5 ms), as they
+did in four alternating sets of nine reads on another machine. So it is counted as noise.
 
 ### 0.6.2 against 0.6.1 (2026-12-15)
 

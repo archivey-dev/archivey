@@ -195,14 +195,19 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 - `DiagnosticPolicy.STRICT` refuses more damaged files: a RAR5 name in broken UTF-8, and a
   ZIP that two tools can read as two different archives. The sections of the packages list
   theirs.
+- An error that your own stream raises while archivey reads it comes out as itself. A
+  `ValueError` or `zlib.error` was reported as a damaged archive. `except ArchiveyError`
+  does not catch it. An `EOFError` still means that the data ends early, and now opening
+  an archive reports it as `TruncatedError` too.
+- `max_entries` also counts the folders extraction makes on the way to a file.
 - With `seekable_members=True`, a compressed member that is read backwards keeps what it
   decodes, first in memory and then in a temporary file.
 - A file replaced on a web server, Amazon S3 or Google Cloud Storage while archivey reads
   it raises `SourceChangedError` when the new one has the same length too, if the server
   gives an `ETag` or a date.
-- `[seekable]` needs rapidgzip 0.17.0 or later, and `[recommended]` needs pyppmd 1.3.3
-  or later, which fixes crashes on damaged data. With an older pyppmd, every PPMd member
-  of a 7z fails with `TruncatedError`.
+- `[seekable]` needs rapidgzip 0.17.0 or later. Where archivey decodes PPMd with pyppmd,
+  it needs 1.3.3 or later, which fixes crashes on damaged data. With an older one, every
+  PPMd member of a 7z fails with `TruncatedError`.
 - On Windows, extraction treats a junction in the destination as a symlink.
 - Under the default `"strict"` policy, an extracted folder keeps the group and other
   permissions the archive stores, without write access, and without setuid, setgid or
@@ -214,6 +219,13 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 
 ### Fixed
 
+- `read()`, `open()` and `get()` of a file by its name returned wrong bytes with no error
+  from a damaged `.tar.gz`, `.tar.zst` or `.tar.lz4`. They now raise the checksum error,
+  as listing the archive does. When other damage ends the listing after the file, they
+  return its bytes and report `DIGEST_UNVERIFIABLE`.
+- After a damaged block in a solid RAR, reading the files in order or extracting them no
+  longer fails for the blocks that follow. A damaged header in a RAR 1.5 to 4 archive
+  raises `CorruptionError`; its file was left out of the list with no error.
 - With `overwrite="replace"`, a symlink member that cannot be created no longer deletes
   the file it would have replaced.
 - Many other bugs, most found by sweeps of the new code, extraction and the Windows
@@ -221,12 +233,12 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 
 ### Performance
 
-Against 0.6.2, timed beside it on the same runner on 2026-12-25 at commit `e3cb3d9d`, the
-standard benchmark cases read and list in about the same time: most moved by less than 5%.
+Against 0.6.2, timed beside it on the same runner on 2026-12-26 at commit `70cd5aa9`, the
+standard benchmark cases read and list in about the same time: most moved by 5% or less.
 Opening a small archive takes 0.1 to 0.2 ms longer, about 10% of the time to list a very
-small one. archivey takes 1.1 to 3.5 times as long as the standard library or reference
-reader to read, and 1.5 to 11.4 times as long to list; the listing ratios above 3 are
-archives that list in about 2 ms. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the
+small one. archivey takes 1.1 to 2.7 times as long as the standard library or reference
+reader to read, and 1.6 to 12.0 times as long to list; the listing ratios above 3 are
+archives that list in under 2 ms. [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) has the
 full table.
 
 - `import archivey` takes about a third less time: each format's reader loads when a call
