@@ -11,6 +11,7 @@ import contextlib
 import functools
 import gzip
 import io
+import linecache
 import lzma
 import random
 import sys
@@ -20,15 +21,23 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from types import FrameType
-from typing import Any
+from types import FrameType, ModuleType
+from typing import Any, BinaryIO
 
 import pytest
 
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal import bomb_tracker
+from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.zip import forward_reader as zip_forward_reader
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams import decompressor_stream
+from archivey.internal.streams import (
+    decompressor_stream,
+    kept_ranges,
+    readahead,
+    verify,
+)
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
@@ -658,3 +667,186 @@ def test_an_interrupt_on_any_line_before_damage_keeps_the_order(
             if ran[0] < line:
                 break
     assert line > 10
+
+
+# The layers above the decoder count positions of their own. The tests below interrupt
+# a call of the public stream on each line of one of those layers in turn.
+
+_LAYER_DATA = random.Random(86).randbytes(30_000)
+_LAYER_MEMBERS = {"a.bin": b"a" * 4000, "b.bin": _LAYER_DATA, "c.bin": b"c" * 3000}
+
+
+@contextmanager
+def _interrupt_in(module: ModuleType, line: int) -> Iterator[list[int]]:
+    """Raise :class:`_Interrupt` before the ``line``-th line of ``module`` that runs
+    inside this block; gives how many lines ran. A ``with`` line and a line that names
+    a lock do not count: a trace function can raise between a lock's ``__enter__`` and
+    its block, where no signal handler runs."""
+    path, ran = module.__file__, [0]
+    assert path is not None
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        if frame.f_code.co_filename != path:
+            return None
+        if event == "line":
+            text = linecache.getline(path, frame.f_lineno).strip()
+            if text.startswith("with ") or "lock" in text.lower():
+                return each_line
+            ran[0] += 1
+            if ran[0] == line:
+                raise _Interrupt
+        return each_line
+
+    before = sys.gettrace()
+    sys.settrace(each_line)
+    try:
+        yield ran
+    finally:
+        sys.settrace(before)
+
+
+class _LayerPipe(io.RawIOBase):
+    """A source that cannot seek."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: Any, /) -> int:
+        return self._inner.readinto(b)
+
+
+def _layer_zip() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+        for name, data in _LAYER_MEMBERS.items():
+            archive.writestr(name, data)
+    return out.getvalue()
+
+
+def _layer_tar(mode: str) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode=mode) as archive:
+        for name, data in _LAYER_MEMBERS.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+@contextmanager
+def _whole_stream(raw: bytes) -> Iterator[BinaryIO]:
+    with open_stream(io.BytesIO(raw), config=_NO_ACCELERATOR) as stream:
+        yield stream
+
+
+@contextmanager
+def _member_of_pass(raw: bytes, *, pipe: bool) -> Iterator[BinaryIO]:
+    """The stream of ``b.bin`` in a ``stream_members()`` pass over ``raw``."""
+    source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+    with open_archive(
+        source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
+    ) as reader:
+        for member, stream in reader.stream_members():
+            if member.name == "b.bin":
+                assert stream is not None
+                yield stream
+                return
+        raise AssertionError("b.bin not found")
+
+
+@contextmanager
+def _member_opened(raw: bytes) -> Iterator[BinaryIO]:
+    """``open("b.bin")`` of a reader with ``seekable_members=True``."""
+    with (
+        open_archive(
+            io.BytesIO(raw), seekable_members=True, config=_NO_ACCELERATOR
+        ) as reader,
+        reader.open("b.bin") as stream,
+    ):
+        yield stream
+
+
+def _size_then_back(stream: BinaryIO) -> object:
+    stream.seek(0, io.SEEK_END)
+    return stream.seek(5)
+
+
+# name: (the layer's module, how the stream is opened, the calls that are interrupted)
+_LAYERS: dict[
+    str,
+    tuple[
+        ModuleType,
+        Callable[[], contextlib.AbstractContextManager[BinaryIO]],
+        list[Callable[[BinaryIO], object]],
+    ],
+] = {
+    "ratio guard of open_stream()": (
+        bomb_tracker,
+        lambda: _whole_stream(gzip.compress(_LAYER_DATA)),
+        [lambda s: s.read(9_000), lambda s: s.read()],
+    ),
+    "read buffer of a TAR pass": (
+        readahead,
+        lambda: _member_of_pass(_layer_tar("w"), pipe=False),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+    "TAR walk on a pipe": (
+        tar_parser,
+        lambda: _member_of_pass(_layer_tar("w"), pipe=True),
+        [lambda s: [s.read(3_000) for _ in range(6)]],
+    ),
+    "ZIP on a pipe": (
+        zip_forward_reader,
+        lambda: _member_of_pass(_layer_zip(), pipe=True),
+        [lambda s: (s.read(9_000), s.read(20))],
+    ),
+    "kept ranges of a compressed TAR": (
+        kept_ranges,
+        lambda: _member_opened(_layer_tar("w:gz")),
+        [lambda s: s.read(), lambda s: s.read(9_000)],
+    ),
+    "verifier seek": (
+        verify,
+        lambda: _member_opened(_layer_zip()),
+        [_size_then_back],
+    ),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("layer", _LAYERS)
+def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> None:
+    """Each layer between the decoder and the caller counts the bytes it passed on. An
+    interrupt between its read of the layer below and that count must not leave it
+    behind: the reads that follow return the bytes from ``tell()`` on, or raise."""
+    module, opened, calls = _LAYERS[layer]
+    wrong: list[str] = []
+    for call in calls:
+        for line in range(1, 100_000):
+            with opened() as stream:
+                interrupted = False
+                with _interrupt_in(module, line) as ran:
+                    try:
+                        call(stream)
+                    except _Interrupt:
+                        interrupted = True
+                if ran[0] < line:
+                    break
+                if not interrupted:
+                    continue
+                try:
+                    at = stream.tell()
+                    rest = stream.read()
+                except Exception:  # noqa: BLE001, S112 - raising again keeps the rule
+                    continue
+                if rest != _LAYER_DATA[at:]:
+                    wrong.append(
+                        f"line {line}: tell()={at}, then {len(rest)} bytes that are "
+                        f"not the {len(_LAYER_DATA) - at} from there"
+                    )
+        assert line > 5, "the call never ran the module"
+    assert not wrong, wrong

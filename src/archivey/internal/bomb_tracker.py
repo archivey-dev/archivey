@@ -559,62 +559,81 @@ class _RatioCheck:
             raise err
 
     def read(self, n: int = -1, /) -> bytes:
-        self._raise_held()
-        if self._unread:
-            return self._read_unread(n)
-        # The bound is at least a step, so a read of at most a step needs no ``_room``.
-        if n is not None and 0 <= n and (n <= _GUARD_STEP or n <= self._room()):
-            data = read_blocking(self._inner, n)
-            if data:  # an empty read past the end reached nothing
+        try:
+            self._raise_held()
+            if self._unread:
+                return self._read_unread(n)
+            # The bound is at least a step, so a read of at most a step needs no ``_room``.
+            if n is not None and 0 <= n and (n <= _GUARD_STEP or n <= self._room()):
+                data = read_blocking(self._inner, n)
+                if data:  # an empty read past the end reached nothing
+                    self._pos += len(data)
+                    self._check(self._pos)
+                return data
+            parts: list[bytes] = []
+            left = -1 if n is None or n < 0 else n
+            while left != 0:
+                step = self._step(left)
+                try:
+                    data = read_blocking(self._inner, step)
+                except BaseException as e:
+                    # A stop from ``on_source_read`` raises from this read: it is the
+                    # caller's, not a decoder error that waits behind the bytes gathered
+                    # before it. Those bytes are dropped, and the position stays past
+                    # them, which is safe: every later read raises the stop again.
+                    if not parts or from_source_callback(e):
+                        raise
+                    if (
+                        self._holds_errors
+                        and left >= 0
+                        and isinstance(e, Exception)
+                        and not from_callers_source(e)
+                    ):
+                        self._held = e
+                        break
+                    # A read to the end, whose caller expects every byte from this one
+                    # call (``readall()`` drops the bytes of a read the next one raises
+                    # after); a stream that raises from the call that meets the error;
+                    # an interrupt; the caller's source failing, which may not fail
+                    # again: raise now, and keep the bytes for the retry. The frame's
+                    # own references go first: the raise's traceback keeps the frame.
+                    self._unread = b"".join(parts)
+                    parts.clear()
+                    data = b""
+                    raise
+                if not data:
+                    break
+                parts.append(data)
                 self._pos += len(data)
                 self._check(self._pos)
-            return data
-        parts: list[bytes] = []
-        left = -1 if n is None or n < 0 else n
-        while left != 0:
-            step = self._step(left)
-            try:
-                data = read_blocking(self._inner, step)
-            except BaseException as e:
-                # A stop from ``on_source_read`` raises from this read: it is the
-                # caller's, not a decoder error that waits behind the bytes gathered
-                # before it. Those bytes are dropped, and the position stays past
-                # them, which is safe: every later read raises the stop again.
-                if not parts or from_source_callback(e):
-                    raise
-                if (
-                    self._holds_errors
-                    and left >= 0
-                    and isinstance(e, Exception)
-                    and not from_callers_source(e)
-                ):
-                    self._held = e
+                if step < 0:
                     break
-                # A read to the end, whose caller expects every byte from this one
-                # call (``readall()`` drops the bytes of a read the next one raises
-                # after); a stream that raises from the call that meets the error;
-                # an interrupt; the caller's source failing, which may not fail
-                # again: raise now, and keep the bytes for the retry. The frame's
-                # own references go first: the raise's traceback keeps the frame.
-                self._unread = b"".join(parts)
-                parts.clear()
-                data = b""
-                raise
-            if not data:
-                break
-            parts.append(data)
-            self._pos += len(data)
-            self._check(self._pos)
-            if step < 0:
-                break
-            if left > 0 and len(data) < step:
-                # A full-count decoder's short read is its end; its error, if any,
-                # comes from the next read, as when the call went to it whole. A read
-                # to the end goes on to that read.
-                break
-            if left > 0:
-                left -= len(data)
-        return b"".join(parts)
+                if left > 0 and len(data) < step:
+                    # A full-count decoder's short read is its end; its error, if any,
+                    # comes from the next read, as when the call went to it whole. A read
+                    # to the end goes on to that read.
+                    break
+                if left > 0:
+                    left -= len(data)
+            return b"".join(parts)
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                self._after_interrupt()
+            raise
+
+    def _after_interrupt(self) -> None:
+        """Count from where the decoder stands, after an interrupt (Ctrl-C) stopped a
+        read. It can land between the decoder's read and the line that counts its
+        bytes: the bytes are lost to the caller, and the position must still say
+        where the next read starts. Bytes kept for a retry (``_unread``) sit right
+        before the counted position, so they go when it moves."""
+        try:
+            position = self._inner.tell()
+        except Exception:  # noqa: BLE001 - an unknown position: the count stands
+            return
+        if position != self._pos:
+            self._pos = position
+            self._unread = b""
 
     def _read_unread(self, n: int) -> bytes:
         """``read(n)`` that returns the bytes a failed read kept first (``_unread``),
@@ -754,9 +773,15 @@ class _RatioCheck:
         if self._unread:
             # The kept bytes first; ``read(need)`` waits for no more than ``need``.
             return self._read_unread(min(max(need, len(self._unread)), n))
-        data = cast("_ReadsAhead", self._inner).read_ahead(need, n)
+        try:
+            data = cast("_ReadsAhead", self._inner).read_ahead(need, n)
+            if data:
+                self._pos += len(data)
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                self._after_interrupt()
+            raise
         if data:
-            self._pos += len(data)
             self._check(self._pos)
         return data
 
