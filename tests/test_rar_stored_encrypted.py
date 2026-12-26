@@ -12,13 +12,15 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import struct
 import subprocess
+import zlib
 from pathlib import Path
 
 import pytest
 
 from archivey import ArchiveyConfig, open_archive
-from archivey.config import RarDecompressor, RarOptions
+from archivey.config import PasswordInput, RarDecompressor, RarOptions
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
@@ -27,7 +29,9 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
+from archivey.internal.backends.rar.crypto import _rar3_key_iv, _rar3_s2k
 from tests.conftest import requires, requires_binary, requires_unrar_cli
+from tests.rar_util import _rar3_block, replace_password_checks
 
 _RAR = Path(__file__).parent / "fixtures" / "rar"
 _RAR5 = _RAR / "encryption_stored_sizes__.rar"
@@ -114,10 +118,12 @@ def test_rar5_wrong_password_is_refused_before_any_byte(
 def test_rar4_wrong_password_fails_at_the_checksum(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """RAR 2.9-4 records no password check, so the CRC at the end is the test."""
+    """RAR 2.9-4 records no password check, so the CRC at the end is the test.
+
+    It cannot tell a wrong password from damage, so the error names both."""
     _refuse_processes(monkeypatch)
     with open_archive(_RAR4, config=_NONE, password="wrong") as archive:
-        with pytest.raises(CorruptionError, match="Digest mismatch"):
+        with pytest.raises(EncryptionError, match="may be wrong, or the data damaged"):
             archive.read("size_3000.bin")
         # A read abandoned before that check is reported, as for a read by unrar.
         with archive.open("size_3000.bin") as stream:
@@ -137,6 +143,29 @@ def test_password_list_picks_the_right_one(
         assert archive.read("size_3001.bin") == _payload(3001)
 
 
+@pytest.mark.parametrize("password", [["wrong", "password"], lambda _: "password"])
+@requires("cryptography")
+def test_blake2sp_member_without_a_password_check_judges_the_candidates(
+    monkeypatch: pytest.MonkeyPatch, password: PasswordInput
+) -> None:
+    """``rar -htb`` records a BLAKE2sp and no CRC32: it tells the right password from a
+    wrong one as a CRC32 does, with no program."""
+    data = replace_password_checks(
+        (_RAR / "encryption_blake2sp.rar").read_bytes(), "password"
+    )
+    _refuse_processes(monkeypatch)
+    with open_archive(io.BytesIO(data), password="password") as reader:
+        expected = [reader.read(m) for m in reader.members()]
+    assert any(expected)
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        assert [reader.read(m) for m in reader.members()] == expected
+    with (
+        open_archive(io.BytesIO(data), password=["wrong", "no"]) as reader,
+        pytest.raises(EncryptionError, match="any of the passwords"),
+    ):
+        reader.read(reader.members()[0])
+
+
 @requires("cryptography")
 @pytest.mark.parametrize("path", [_RAR5, _RAR4], ids=["rar5", "rar4"])
 def test_no_password_is_refused(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -149,9 +178,16 @@ def test_no_password_is_refused(monkeypatch: pytest.MonkeyPatch, path: Path) -> 
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("path", [_RAR5, _RAR4], ids=["rar5", "rar4"])
+@pytest.mark.parametrize(
+    ("path", "error", "match"),
+    [
+        pytest.param(_RAR5, CorruptionError, "Digest mismatch", id="rar5"),
+        # Nothing confirmed the password, so the damage could be a wrong one.
+        pytest.param(_RAR4, EncryptionError, "or the data damaged", id="rar4"),
+    ],
+)
 def test_damaged_ciphertext_fails_the_checksum(
-    monkeypatch: pytest.MonkeyPatch, path: Path
+    monkeypatch: pytest.MonkeyPatch, path: Path, error: type[Exception], match: str
 ) -> None:
     _refuse_processes(monkeypatch)
     with open_archive(path, config=_NONE, password="password") as archive:
@@ -166,7 +202,7 @@ def test_damaged_ciphertext_fails_the_checksum(
         open_archive(
             io.BytesIO(bytes(data)), config=_NONE, password="password"
         ) as archive,
-        pytest.raises(CorruptionError, match="Digest mismatch"),
+        pytest.raises(error, match=match),
     ):
         archive.read("size_3000.bin")
 
@@ -354,3 +390,56 @@ def test_encrypted_rar4_symlinks_extract(tmp_path: Path) -> None:
         archive.extract_all(tmp_path)
     assert (tmp_path / "symlink_to_file1.txt").read_bytes() == b"Hello, world!"
     assert os.readlink(tmp_path / "subdir_link") == "subdir"
+
+
+def _rar4_stored(name: bytes, data: bytes, key: bytes, iv: bytes, salt: bytes) -> bytes:
+    """A stored RAR 2.9-4 member encrypted under ``key`` and ``iv``."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    packed = encryptor.update(data + bytes(-len(data) % 16)) + encryptor.finalize()
+    fixed = struct.pack(
+        "<LLBLLBBHL",
+        len(packed),
+        len(data),
+        3,  # Unix
+        zlib.crc32(data),
+        1 << 21 | 1 << 16,
+        29,
+        0x30,  # stored
+        len(name),
+        0o100644,
+    )
+    flags = 0x8000 | 0x0004 | 0x0400  # LONG_BLOCK, PASSWORD, SALT
+    return _rar3_block(0x74, flags, fixed + name + salt) + packed
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("candidates", ["one", "list"])
+def test_a_rar4_password_with_an_emoji_reads_members_of_either_writer(
+    monkeypatch: pytest.MonkeyPatch, candidates: str
+) -> None:
+    """``rar`` for Linux hashes the low 16 bits of a character above U+FFFF; a program
+    with 16-bit characters hashes its two UTF-16 units. One archive can hold members
+    of both, here with an empty and a one-byte member, whose CRC32 proves little."""
+    _refuse_processes(monkeypatch)
+    password = "\U0001f600pw"
+    units = [ord(char) & 0xFFFF for char in password]
+    data = b"Rar!\x1a\x07\x00" + _rar3_block(0x73, 0, bytes(6))
+    expected = {}
+    contents = (b"", b"x", b"stored and encrypted\n", b"written elsewhere\n")
+    for index, content in enumerate(contents):
+        salt = bytes([index]) * 8
+        if index == 3:
+            key, iv = _rar3_s2k(password, salt)
+        else:
+            key, iv = _rar3_key_iv(struct.pack(f"<{len(units)}H", *units), salt)
+        data += _rar4_stored(b"%d.txt" % index, content, key, iv, salt)
+        expected[f"{index}.txt"] = content
+    data += _rar3_block(0x7B, 0x4000, b"")
+    given: PasswordInput = password if candidates == "one" else ["wrong", password]
+    with open_archive(io.BytesIO(data), config=_NONE, password=given) as archive:
+        for name, content in expected.items():
+            assert archive.read(name) == content
+        read = {m.name: s.read() for m, s in archive.stream_members() if s is not None}
+    assert read == expected

@@ -88,5 +88,5 @@ introduces a native RAR reader. 192 KB once is the cheaper side of that trade.
   exceptions" a one-line answer rather than a convention, so a future format cannot
   drift into being committed without an explicit edit here.
 - **Four tests still shell out to `rar a` at runtime** and skip on every CI leg. Closing
-  that residue is the same move again and is an idea in `dev-docs/IDEAS.md`; the
+  that residue is the same move again and is not planned; the
   inventory is `tests/fixtures/rar/README.md` §"Tests that still need the `rar` writer".

@@ -26,6 +26,7 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.format_adapter import registration_scope
+from tests.memory_util import wait_for_finalizer
 from tests.test_format_api import _ENTRIES, TOYA, ToyHandler, ToyReader, build_toya
 
 CLOSED = "after the archive reader has been closed"
@@ -618,6 +619,7 @@ def test_a_sibling_dropped_inside_a_read_closes_after_the_read(gated: Path) -> N
         thread.join(TIMEOUT)
         assert not thread.is_alive(), "the collector's close waited on the read"
         assert out == [b"\x00"]
+        wait_for_finalizer(lambda: "stream close docs/a.txt" in _HOOKS.events)
         # Once, and not under the read's handle lock. Where the collector finalizes
         # each layer of the dropped stream on its own (a free-threaded build, or a
         # cycle), the plugin's own stream may close itself before the callback
@@ -662,6 +664,9 @@ def test_a_sibling_dropped_inside_a_read_then_reader_closed_closes_once(
     thread.join(TIMEOUT)
     assert not thread.is_alive(), "the collector's close waited on the read"
     assert len(out) == 1 and isinstance(out[0], ValueError), out
+    # When PyPy closes the sibling on another thread, ``reader.close()`` leaves the
+    # shutdown to that close, so the plugin's close is the last event.
+    wait_for_finalizer(lambda: "plugin close" in _HOOKS.events)
     closes = [e for e in _HOOKS.events if "close" in e]
     assert sorted(closes[:2]) == ["stream close b.bin", "stream close docs/a.txt"]
     assert closes[2:] == ["plugin close"]

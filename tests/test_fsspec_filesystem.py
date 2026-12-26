@@ -1,8 +1,9 @@
-"""``archivey.fsspec.ArchiveyFileSystem``, the ``archivey://`` protocol (``fsspec-integration``).
+"""``archivey.fsspec.ArchiveyFileSystem``, the ``archivey://`` protocol.
 
-The tree is the extraction view of the member names (design D3, DR-23a): these tests
-check it against what ``extract_all`` writes, and the file system's lifetime, pickling,
-links, errors and the consumers that motivate it.
+The tree is the extraction view of the member names
+(``dev-docs/topics/remote-archives.md``, DR-23a): these tests check it against what
+``extract_all`` writes, and the file system's lifetime, pickling, links, errors and the
+consumers that motivate it.
 """
 
 from __future__ import annotations
@@ -20,9 +21,9 @@ import time
 import warnings
 import weakref
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
@@ -43,6 +44,8 @@ from archivey.internal.reader_state import LifecycleState  # noqa: E402
 from tests.conftest import case_sensitive  # noqa: E402
 from tests.memory_util import traced_peak  # noqa: E402
 
+T = TypeVar("T")
+
 
 def _collect() -> None:
     """Collect garbage. PyPy can need more than one collection to free a cycle that
@@ -50,6 +53,17 @@ def _collect() -> None:
     references to it."""
     for _ in range(3):
         gc.collect()
+
+
+def _made_with_no_garbage_around(make: Callable[[], T]) -> T:
+    """``make()``, once the garbage other tests left is collected.
+
+    A collection that starts while ``make()`` runs calls their finalizers from its
+    frame. When one raises, pytest keeps the exception until the test ends, and its
+    traceback keeps ``make()``'s frame with every local in it, so what ``make()``
+    dropped would never be collected."""
+    _collect()
+    return make()
 
 
 @pytest.fixture
@@ -149,10 +163,14 @@ def test_a_chained_url_takes_its_options_by_protocol_name(
     URL the options under its protocol name: a policy and a config reach the file
     system, and a refusal reaches ``on_diagnostic`` and the log."""
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
+    config = ArchiveyConfig(max_retained_diagnostic_references=0)
     with fsspec.open(
         f"archivey://etc/y::{hostile}",
-        archivey={"policy": "standard", "config": config},
+        archivey={
+            "policy": "standard",
+            "config": config,
+            "on_diagnostic": lambda d: seen.append(d.code),
+        },
     ) as f:
         assert f.read() == b"absolute"  # rerooted under STANDARD, refused under STRICT
     assert DiagnosticCode.MEMBER_PATH_REFUSED in seen
@@ -422,6 +440,58 @@ _SYMLINKS_BY_WRITTEN_PATH = {
         ],
         ExtractionPolicy.STRICT,
     ),
+    # A ``..`` does not take back a step the disk cannot make: into a name nothing
+    # wrote, or into a file. A trailing ``/`` or ``/.`` asks for a directory.
+    "back from a missing name": (
+        [("file", "f", b"A"), ("sym", "s", "gone/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a name written later": (
+        [
+            ("sym", "s", "later/../f"),
+            ("sym", "via", "s"),
+            ("file", "f", b"A"),
+            ("dir", "later", ""),
+        ],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a file": (
+        [("file", "f", b"A"), ("sym", "s", "f/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "through a broken link": (
+        [
+            ("file", "f", b"A"),
+            ("sym", "s", "f/../f"),
+            ("sym", "t", "gone/../f"),
+            ("sym", "via-s", "s"),
+            ("sym", "via-s-again", "s"),
+            ("sym", "via-t", "t"),
+        ],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a link to a file": (
+        [("file", "f", b"A"), ("sym", "l", "f"), ("sym", "s", "l/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "a file named as a directory": (
+        [
+            ("file", "f", b"A"),
+            ("sym", "slash", "f/"),
+            ("sym", "dot", "f/."),
+            ("sym", "via", "slash"),
+        ],
+        ExtractionPolicy.TRUSTED,
+    ),
+    "a directory named as one": (
+        [
+            ("file", "d/f", b"A"),
+            ("sym", "slash", "d/"),
+            ("sym", "dot", "d/."),
+            ("sym", "back", "d/../d/f"),
+        ],
+        ExtractionPolicy.TRUSTED,
+    ),
 }
 
 
@@ -497,6 +567,95 @@ def test_a_symlink_to_the_root_is_a_directory(memfs: Any, tmp_path: Path) -> Non
             assert fs.cat(f"{link}/f") == b"A"
 
 
+def _zip_with_a_symlink_with_no_target() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("docs/readme.txt", b"hello")
+        for name in ("docs/link", "deep/sub/link"):
+            link = zipfile.ZipInfo(name)
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            archive.writestr(link, b"")
+    return buffer.getvalue()
+
+
+def _tar_with_a_symlink_with_no_target() -> bytes:
+    return _tar_entries(
+        [("file", "docs/readme.txt", b"hello"), ("sym", "docs/link", "")]
+        + [("sym", "deep/sub/link", "")]
+    )
+
+
+_JUNCTIONS = Path(__file__).parent / "fixtures" / "external" / "junction"
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        _zip_with_a_symlink_with_no_target,
+        _tar_with_a_symlink_with_no_target,
+        # Written by 7-Zip on Windows: a directory symlink and a junction, each with
+        # no target recorded.
+        (_JUNCTIONS / "junction_7zip_snl.7z").read_bytes,
+        (_JUNCTIONS / "junction_7zip_snl.zip").read_bytes,
+    ],
+    ids=["zip", "tar", "7zip-7z", "7zip-zip"],
+)
+def test_a_symlink_with_no_target_is_left_out_as_extraction_leaves_it(
+    tmp_path: Path, archive: Callable[[], bytes]
+) -> None:
+    """Extraction writes nothing for it, not even its parents. The tree once read
+    the missing target as an empty one, which names the link's own directory, and
+    listed the link as that directory."""
+    data = archive()
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        unrecorded = [
+            member.name for member in reader.members() if member.link_target_unrecorded
+        ]
+        reader.extract_all(dest)
+    assert unrecorded
+    with ArchiveyFileSystem(io.BytesIO(data)) as fs:
+        assert _listed(fs) == _written(dest)
+        assert _tree_paths(fs) == set(_written(dest))
+        for name in unrecorded:
+            assert not fs.exists(name)
+            with pytest.raises(FileNotFoundError):
+                fs.ls(name)
+
+
+def test_a_symlink_whose_target_was_not_read_is_not_called_refused(
+    tmp_path: Path,
+) -> None:
+    """With ``read_link_targets=False`` a ZIP symlink's target stays unread in the
+    listing. Extraction reads it and writes the link, so the tree, which leaves the
+    link out, must not say that extraction would not write it."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("d/f.txt", b"hello")
+        link = zipfile.ZipInfo("link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        archive.writestr(link, b"d/f.txt")
+    data = buffer.getvalue()
+    config = ArchiveyConfig(read_link_targets=False)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data), config=config) as reader:
+        reader.extract_all(dest)
+    # Windows writes the target with its own separator.
+    assert os.readlink(dest / "link").replace("\\", "/") == "d/f.txt"
+    with ArchiveyFileSystem(io.BytesIO(data), config=config) as fs:
+        assert not fs.exists("link")
+        assert fs.cat("d/f.txt") == b"hello"
+        [report] = [
+            d
+            for d in fs.reader.diagnostics.retained
+            if d.code is DiagnosticCode.MEMBER_PATH_REFUSED
+        ]
+    assert "read_link_targets" in report.message
+    assert "would not write" not in report.message
+
+
 @pytest.mark.parametrize("policy", list(ExtractionPolicy))
 def test_tree_matches_extraction_on_links_and_collisions(
     memfs: Any, tmp_path: Path, policy: ExtractionPolicy
@@ -539,6 +698,46 @@ def test_tree_matches_extraction_on_links_and_collisions(
         # Every path ``info`` answers, not only those ``find`` walks to: ``find``
         # does not descend into a file, so it alone misses ``p/q``.
         assert cached == set(written)
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize("kind", ["sym", "hard"])
+def test_a_symlink_target_is_checked_from_the_stored_name_too(
+    memfs: Any, tmp_path: Path, policy: ExtractionPolicy, kind: str
+) -> None:
+    r"""``c\d -> ../x`` leaves the destination from the name ``c\d``, and not from
+    the ``c/d`` that ``STANDARD`` writes it as. Extraction refuses it for the first.
+    On Windows both names are ``c/d``, so only ``STRICT``, which takes no backslash,
+    refuses it."""
+    entries: list[tuple[str, str, bytes | str]] = [("file", "x", b"hi")]
+    if kind == "sym":
+        entries.append(("sym", "c\\d", "../x"))
+    else:
+        entries += [("sym", "e/s", "../x"), ("hard", "c\\d", "e/s")]
+    data = _tar_entries(entries)
+    memfs.pipe("/d/bs.tar", data)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(dest, policy=policy, on_problem="continue")
+    with ArchiveyFileSystem("memory://d/bs.tar", policy=policy) as fs:
+        assert _listed(fs) == _written(dest)
+        kept = os.name == "nt" and policy is not ExtractionPolicy.STRICT
+        assert fs.exists("c") == kept
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_backslash_in_a_name_or_a_target_is_read_as_the_disk_reads_it(
+    memfs: Any, tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    data = _tar_entries(
+        [("file", "p\\q", b"hi"), ("file", "p/r", b"r"), ("sym", "l", "p\\q")]
+    )
+    memfs.pipe("/d/sep.tar", data)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(dest, policy=policy, on_problem="continue")
+    with ArchiveyFileSystem("memory://d/sep.tar", policy=policy) as fs:
+        assert _listed(fs) == _written(dest)
 
 
 def test_a_name_nested_far_past_the_recursion_limit_is_listed(memfs: Any) -> None:
@@ -898,6 +1097,7 @@ def test_close_closes_the_reader(hostile: str) -> None:
     fs.close()  # a second close does nothing
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_dropped_urls_leave_no_reader_open(memfs: Any) -> None:
     """``cachable = False`` and the finalizer: fsspec's instance cache would otherwise
     keep every reader for the life of the process (design D3, DR-9a)."""
@@ -1294,8 +1494,9 @@ def test_a_build_overtaken_by_close_reports_no_more_refusals(
     and the listing raises the closed error, not a diagnostic."""
     memfs.pipe("/d/late-refusal.zip", _zip_bytes([("ok", b"x"), ("../up", b"y")]))
     seen: list[DiagnosticCode] = []
-    config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))
-    fs = ArchiveyFileSystem("memory://d/late-refusal.zip", config=config)
+    fs = ArchiveyFileSystem(
+        "memory://d/late-refusal.zip", on_diagnostic=lambda d: seen.append(d.code)
+    )
     real_view = fs._view
 
     def close_on_first(member: Any, *args: Any) -> Any:
@@ -1318,12 +1519,15 @@ def test_a_close_at_the_refusal_reports_nothing_and_raises_the_closed_error(
     memfs.pipe("/d/at-refusal.zip", _zip_bytes([("ok", b"x"), ("../up", b"y")]))
     seen: list[DiagnosticCode] = []
     config = ArchiveyConfig(
-        on_diagnostic=lambda d: seen.append(d.code),
         diagnostic_policy=DiagnosticPolicy(
             raise_on={DiagnosticCode.MEMBER_PATH_REFUSED}
         ),
     )
-    fs = ArchiveyFileSystem("memory://d/at-refusal.zip", config=config)
+    fs = ArchiveyFileSystem(
+        "memory://d/at-refusal.zip",
+        config=config,
+        on_diagnostic=lambda d: seen.append(d.code),
+    )
     real_view = fs._view
 
     def close_inside_view(member: Any, *args: Any) -> Any:
@@ -1349,12 +1553,15 @@ def test_a_close_during_a_refusal_raises_the_closed_error(memfs: Any) -> None:
             holder[0].close()
 
     config = ArchiveyConfig(
-        on_diagnostic=close_on_refusal,
         diagnostic_policy=DiagnosticPolicy(
             raise_on={DiagnosticCode.MEMBER_PATH_REFUSED}
         ),
     )
-    holder.append(ArchiveyFileSystem("memory://d/in-refusal.zip", config=config))
+    holder.append(
+        ArchiveyFileSystem(
+            "memory://d/in-refusal.zip", config=config, on_diagnostic=close_on_refusal
+        )
+    )
     with pytest.raises(ArchiveyUsageError):
         holder[0].ls("")
 
@@ -1408,7 +1615,7 @@ def test_a_callbacks_own_error_is_not_replaced_by_the_closed_error(memfs: Any) -
     holder.append(
         ArchiveyFileSystem(
             "memory://d/outer.zip",
-            config=ArchiveyConfig(on_diagnostic=close_then_list_inner),
+            on_diagnostic=close_then_list_inner,
         )
     )
     with pytest.raises(DiagnosticRaisedError) as caught:
@@ -1435,7 +1642,7 @@ def test_a_callbacks_own_raise_of_its_diagnostic_is_not_replaced(memfs: Any) -> 
     holder.append(
         ArchiveyFileSystem(
             "memory://d/own.zip",
-            config=ArchiveyConfig(on_diagnostic=close_then_raise),
+            on_diagnostic=close_then_raise,
         )
     )
     with pytest.raises(DiagnosticRaisedError) as caught:
@@ -1443,6 +1650,7 @@ def test_a_callbacks_own_raise_of_its_diagnostic_is_not_replaced(memfs: Any) -> 
     assert caught.value is mine[0]
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collected(
     memfs: Any,
 ) -> None:
@@ -1455,8 +1663,7 @@ def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collecte
         # Returns the reader's state, not the reader: the reader's config holds the
         # callback, which holds the file system.
         box: dict[str, ArchiveyFileSystem] = {}
-        config = ArchiveyConfig(on_diagnostic=lambda _d: box)
-        fs = ArchiveyFileSystem("memory://d/reading.zip", config=config)
+        fs = ArchiveyFileSystem("memory://d/reading.zip", on_diagnostic=lambda _d: box)
         box["fs"] = fs  # the callback now keeps the file system alive
         stream = fs.reader.open("a")
         reading, release = threading.Event(), threading.Event()
@@ -1484,12 +1691,13 @@ def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collecte
         assert not worker.is_alive()
         return weakref.ref(fs), fs.reader._state  # type: ignore[attr-defined]
 
-    fs_ref, state = make()
+    fs_ref, state = _made_with_no_garbage_around(make)
     assert state.lifecycle is LifecycleState.TEARDOWN_COMPLETE
     _collect()
     assert fs_ref() is None
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> None:
     """A file system whose ``on_diagnostic`` callback refers to it, closed, then
     dropped: collection frees it. The close leaves nothing that keeps it alive."""
@@ -1497,17 +1705,17 @@ def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> N
 
     def make() -> weakref.ref[ArchiveyFileSystem]:
         box: dict[str, ArchiveyFileSystem] = {}
-        config = ArchiveyConfig(on_diagnostic=lambda _d: box)
-        fs = ArchiveyFileSystem("memory://d/cycle.zip", config=config)
+        fs = ArchiveyFileSystem("memory://d/cycle.zip", on_diagnostic=lambda _d: box)
         box["fs"] = fs  # the callback now keeps the file system alive
         fs.close()
         return weakref.ref(fs)
 
-    fs_ref = make()
+    fs_ref = _made_with_no_garbage_around(make)
     _collect()
     assert fs_ref() is None
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_an_interrupted_close_still_closes_the_reader_on_collection(
     memfs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1536,6 +1744,7 @@ def test_an_interrupted_close_still_closes_the_reader_on_collection(
         reader.members()
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_close_beside_a_peers_unfinished_close_keeps_the_finalizer(
     memfs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1583,6 +1792,7 @@ def test_a_close_beside_a_peers_unfinished_close_keeps_the_finalizer(
         stream.read(1)
 
 
+@pytest.mark.usefixtures("no_old_garbage")
 def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
     memfs: Any,
 ) -> None:
@@ -1593,8 +1803,7 @@ def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
 
     def make() -> weakref.ref[ArchiveyFileSystem]:
         box: dict[str, ArchiveyFileSystem] = {}
-        config = ArchiveyConfig(on_diagnostic=lambda _d: box)
-        fs = ArchiveyFileSystem("memory://d/late.zip", config=config)
+        fs = ArchiveyFileSystem("memory://d/late.zip", on_diagnostic=lambda _d: box)
         box["fs"] = fs  # the callback now keeps the file system alive
 
         def interrupt() -> None:  # lands after teardown completed, before the detach
@@ -1612,7 +1821,7 @@ def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
         fs.close()  # the retry
         return weakref.ref(fs)
 
-    fs_ref = make()
+    fs_ref = _made_with_no_garbage_around(make)
     _collect()
     assert fs_ref() is None
 

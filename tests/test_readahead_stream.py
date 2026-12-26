@@ -332,3 +332,27 @@ def test_a_bounded_read_interrupted_keeps_the_buffered_bytes() -> None:
     with pytest.raises(KeyboardInterrupt):
         stream.read(100)
     assert stream.read(100) == data[504:604]
+
+
+@pytest.mark.parametrize("held", [0, 5])
+def test_over_an_archives_own_bytes_a_large_read_brings_the_next_header(
+    held: int,
+) -> None:
+    """The read of a member also fills the buffer behind it, so a streaming pass over
+    many members makes one read of its source, or one range request, for each. A member
+    past 64 KiB is read alone: the result would have to be copied out."""
+    data = bytes(range(256)) * 1000
+    asked: list[int] = []
+
+    class _Counts(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            asked.append(-1 if n is None else n)
+            return super().read(n)
+
+    stream = ReadAheadStream(_Counts(data), 512, holds_errors=False)
+    assert stream.read(512 - held) == data[: 512 - held]
+    assert stream.read(2000 + held) == data[512 - held : 2512]
+    assert stream.read(512) == data[2512:3024]
+    assert asked == [512, 2512]
+    assert stream.read(65_537) == data[3024 : 3024 + 65_537]
+    assert asked == [512, 2512, 65_537]

@@ -29,6 +29,7 @@ from archivey import (
 from archivey.config import AcceleratorMode, ProcessIsolation
 from archivey.exceptions import ArchiveyUsageError
 from archivey.types import MemberStreams
+from tests.conftest import requires
 
 pytestmark = pytest.mark.concurrent_reader
 
@@ -159,6 +160,7 @@ def test_multithread_single_file_gz(tmp_path: Path) -> None:
         assert results == [raw, raw]
 
 
+@requires("archivey_disk_images")
 def test_multithread_iso_open_read(tmp_path: Path) -> None:
     pytest.importorskip("pycdlib")
     # Build a tiny ISO via pycdlib.
@@ -730,10 +732,10 @@ def test_callbacks_run_on_the_calling_thread(tmp_path: Path) -> None:
     }
 
     def work() -> int:
-        config = ArchiveyConfig(
-            on_diagnostic=lambda _d: seen["diagnostic"].add(threading.get_ident())
-        )
-        with open_archive(path, config=config) as reader:
+        with open_archive(
+            path,
+            on_diagnostic=lambda _d: seen["diagnostic"].add(threading.get_ident()),
+        ) as reader:
             reader.members()
 
             def keep(member: ArchiveMember) -> ArchiveMember:
@@ -772,8 +774,7 @@ def test_shared_listing_runs_its_callbacks_on_the_building_thread(
 
     workers = 4
     barrier = threading.Barrier(workers)
-    config = ArchiveyConfig(on_diagnostic=record)
-    with open_archive(path, concurrent_operations=True, config=config) as reader:
+    with open_archive(path, concurrent_operations=True, on_diagnostic=record) as reader:
 
         def first_touch() -> int:
             barrier.wait()
@@ -799,11 +800,15 @@ def test_child_process_decode_reports_on_the_calling_thread() -> None:
         # checks that the child's thread and pipe never reach the caller's callback.
         process_isolation=ProcessIsolation.NATIVE_DECODERS,
         use_rapidgzip=AcceleratorMode.OFF,
-        on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code)),
     )
 
     def work() -> int:
-        with open_stream(io.BytesIO(blob), seekable=True, config=config) as stream:
+        with open_stream(
+            io.BytesIO(blob),
+            seekable=True,
+            config=config,
+            on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code)),
+        ) as stream:
             stream.read()
             stream.seek(0)  # discards everything decoded: a rewind report
             stream.read(10)
@@ -821,12 +826,13 @@ def test_collected_stream_reports_on_the_thread_that_frees_it() -> None:
         Path(__file__).parent / "fixtures" / "zipcrypto" / "check_byte_collision.zip"
     )
     callers: list[tuple[int, DiagnosticCode]] = []
-    config = ArchiveyConfig(
-        on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code))
-    )
     # A wrong password that passes stored.txt's check byte: a partial read under it
     # reports ENCRYPTED_MEMBER_UNVERIFIED when the stream closes.
-    with open_archive(fixture, password="wrong896", config=config) as reader:
+    with open_archive(
+        fixture,
+        password="wrong896",
+        on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code)),
+    ) as reader:
 
         def leak() -> list[BinaryIO]:
             stream = reader.open("stored.txt")
@@ -850,10 +856,11 @@ def test_stream_in_a_cycle_reports_on_the_collecting_thread() -> None:
         Path(__file__).parent / "fixtures" / "zipcrypto" / "check_byte_collision.zip"
     )
     callers: list[tuple[int, DiagnosticCode]] = []
-    config = ArchiveyConfig(
-        on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code))
-    )
-    with open_archive(fixture, password="wrong896", config=config) as reader:
+    with open_archive(
+        fixture,
+        password="wrong896",
+        on_diagnostic=lambda d: callers.append((threading.get_ident(), d.code)),
+    ) as reader:
         stream = reader.open("stored.txt")
         stream.read(16)
         cycle: list[object] = [stream]

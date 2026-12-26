@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 import pytest
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.streams.verification import find_frame_watch
 from archivey.internal.streams.verify import MemberVerifier, VerifyingStream
 from archivey.types import ArchiveMember, HashAlgorithm, MemberType
@@ -99,6 +99,95 @@ def test_a_relative_seek_back_while_a_seek_is_deferred_counts_from_the_target() 
     assert inner.tell() == 50
     assert stream.read(10) == _DATA[50:60]
     assert stream.read() == _DATA[60:]
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "no-size"])
+@pytest.mark.parametrize("offset", [-20_000, -500])
+def test_a_seek_from_the_end_after_a_deferred_seek(offset: int, declared: bool) -> None:
+    """Before the start is the start, as on ``io.BytesIO``, not a negative position the
+    inner refuses."""
+    stream, _ = _verifying(expected_size=len(_DATA) if declared else None)
+    stream.seek(1000)
+    target = max(len(_DATA) + offset, 0)
+    assert stream.seek(offset, io.SEEK_END) == target
+    assert stream.read() == _DATA[target:]
+
+
+@pytest.mark.parametrize("extra", [-100, 100], ids=["short", "long"])
+@pytest.mark.parametrize("read_first", [0, 3000])
+def test_a_seek_back_from_the_end_counts_from_the_declared_size(
+    read_first: int, extra: int
+) -> None:
+    """Whatever length the inner has: the reads end at the declared size."""
+    stream, _ = _verifying(expected_size=len(_DATA) + extra)
+    stream.read(read_first)
+    assert stream.seek(-8000, io.SEEK_END) == len(_DATA) + extra - 8000
+    assert stream.read(10) == _DATA[len(_DATA) + extra - 8000 :][:10]
+
+
+def test_a_seek_to_the_end_after_a_deferred_seek_finds_the_data_s_end() -> None:
+    """As it does with no deferred seek before it."""
+    stream, _ = _verifying(expected_size=len(_DATA) + 100)
+    assert stream.seek(0, io.SEEK_END) == len(_DATA)
+    stream, _ = _verifying(expected_size=len(_DATA) + 100)
+    stream.seek(1000)
+    assert stream.seek(0, io.SEEK_END) == len(_DATA)
+
+
+class _SpentUntilSought(_DecodingInner):
+    """Its ``SEEK_END`` raises, and so does every read until a seek restarts it, as a
+    decoder stream over cut data does."""
+
+    spent = False
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self.spent = whence == io.SEEK_END
+        if self.spent:
+            raise TruncatedError("cut")
+        return super().seek(offset, whence)
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.spent:
+            raise TruncatedError("cut")
+        return super().read(size)
+
+
+def test_a_seek_after_one_that_raised_reaches_the_inner() -> None:
+    """Deferred, it would leave the inner to repeat its error over readable bytes."""
+    stream = VerifyingStream(
+        _SpentUntilSought(_DATA), {HashAlgorithm.CRC32: _crc(_DATA)}
+    )
+    with pytest.raises(TruncatedError):
+        stream.seek(0, io.SEEK_END)
+    assert stream.seek(75) == 75
+    assert stream.read(100) == _DATA[75:175]
+
+
+def test_a_seek_is_deferred_again_once_the_inner_has_moved() -> None:
+    """A ``decode_to`` that returned moved the inner as a seek does: the next forward
+    seek keeps the checksum."""
+    inner = _SpentUntilSought(_DATA)
+    stream = VerifyingStream(inner, {HashAlgorithm.CRC32: _crc(_DATA)})
+    stream.read(200)
+    inner.spent = True
+    with pytest.raises(TruncatedError):
+        stream.read(10)
+    moved_to = stream.decode_to(100)
+    stream.seek(1000)
+    assert inner.tell() == moved_to
+    assert stream.read(10) == _DATA[1000:1010]
+
+
+def test_a_seek_back_after_an_over_run_reads_the_prefix_again() -> None:
+    """Also with a digest that would not match: the over-run is the verdict, and it
+    comes again from the read that reaches the end, not from the first one."""
+    stream, _ = _verifying(crc=bytes(4), expected_size=len(_DATA) - 1)
+    with pytest.raises(CorruptionError, match="exceeds its declared size"):
+        stream.read()
+    stream.seek(75)
+    assert stream.read(100) == _DATA[75:175]
+    with pytest.raises(CorruptionError, match="exceeds its declared size"):
+        stream.read()
 
 
 def test_a_deferred_seek_past_an_unknown_end_lands_on_its_target() -> None:

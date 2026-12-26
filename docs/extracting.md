@@ -134,12 +134,11 @@ and the files already written stay on disk.
     let a caller that never looks at the report miss that something was left out. GNU tar, `unrar
     x` and `7z x` do the same: they extract what they can, then exit with an error.
 
-Until 0.6.0, three arguments did this job: `on_error`, `on_blocked` and `abort_on`. They still work
-in the 0.6 releases, with a `DeprecationWarning`, and 0.7.0 removes them. Two `abort_on` events
-have no `on_problem` value. Instead of `"name_collision"`, keep the default `overwrite="error"`: a
-member whose name lands on a file already written under another spelling then fails. A name stored
-twice is not one (the later copy replaces the earlier, which is `SUPERSEDED`), and two directories
-at one path merge. Instead of `"name_sanitized"`, read `ExtractionResult.rewrites` in the report.
+To notice when two members land on one name, keep the default `overwrite="error"`: a member whose
+name lands on a file already written under another spelling then fails. A name stored twice is not
+one (the later copy replaces the earlier, which is `SUPERSEDED`), and two directories at one path
+merge. To notice a name that was changed to be written, read `ExtractionResult.rewrites` in the
+report.
 
 Each of these strings is also an enum value, so `policy=archivey.ExtractionPolicy.STRICT` works as
 well as `policy="strict"`. The enums are `ExtractionPolicy`, `OverwritePolicy` and `OnProblem`. The
@@ -158,9 +157,13 @@ is written to `out/`. What's already in `out/` is looked at, though: the tempora
 empty copy of each file, folder and symlink there that a member's path runs into. That costs a
 listing of each folder of `out/` the extraction goes into, not a copy of everything in it. So the
 report shows what extracting into `out/` as it is now would do, with the path each member would be
-written to.
-A member that would clash with a file already in `out/` fails under the default `overwrite="error"`,
-as it would for real, and is skipped, replaced or renamed under the other policies.
+written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
+drive or network share that doesn't take links: there the real run can still fail a member.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
+link whose relative target leaves the destination and comes back through that symlink's name, such
+as `../out/x`. A member that would clash with a file already in `out/` fails under the default
+`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
+policies.
 
 ## What each policy does with unusual members
 
@@ -207,6 +210,8 @@ The rest depend on the policy:
   writes it as `hi%ED%A0%80`. `"trusted"` writes it as 7-Zip does, which some filesystems refuse.
 - **`line\nbreak`, with a control character such as a newline:** `"strict"` refuses it.
   `"standard"` writes it as `line%0Abreak`. `"trusted"` writes it as is.
+- **`del\x7f`, with DEL or one of the controls U+0080 to U+009F:** `"strict"` refuses it.
+  `"standard"` and `"trusted"` write it as is, since every filesystem takes these characters.
 - **`what?.txt`, with a character Windows doesn't allow:** `"strict"` and `"standard"` write it as
   `what%3F.txt`. `"trusted"` writes it as is.
 - **`back\slash` in a TAR:** `"strict"` refuses it. `"standard"` writes it as `slash` in a folder
@@ -217,7 +222,7 @@ The rest depend on the policy:
   `"strict"` and `"standard"`, the second one counts as a file already there. `"trusted"` writes
   both, if the disk tells them apart. If it does not, the second one meets the first one's
   file, and the `overwrite` option decides as for any file already there: with
-  `overwrite="replace"` it lands on that file, and both results say `extracted`.
+  `overwrite="replace"` it takes that file's place, and the first result says `overwritten`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and
@@ -238,6 +243,8 @@ policy.
     because each one means a different name somewhere else: a backslash is a folder on Windows
     and a character on Linux, a newline splits the name across two lines of a listing, and bytes
     that aren't UTF-8 have no spelling every system shares. Archive tools disagree on them too.
+    It also refuses DEL and the controls U+0080 to U+009F: no listing shows them, and some
+    terminals run U+009B as the start of a command.
 
     Under `"standard"` a name that isn't valid UTF-8 is percent-escaped instead: Linux writes it as
     is, but macOS refuses it. `%E9` is the byte's value, as in URLs, and a `%` in a rewritten name is
@@ -333,6 +340,12 @@ symlinks apart. Archivey makes a directory link when the target is already a dir
 archive lists its members up front (ZIP, 7z, RAR and ISO do). Otherwise, as with a TAR archive or a
 pipe, a link starts as a file link, and when the run ends archivey remakes any link whose target
 turned out to be a directory.
+
+A junction already in the destination counts as a symlink to a folder. With `overwrite="replace"` a
+member of the same name replaces the junction, and the folder it points to stays as it is. A folder
+in the archive with the junction's name is a clash too, as it is with a symlink. A member that only
+has the junction in its path is written through it, if the junction leads to a folder inside the
+destination.
 
 Windows normally refuses paths of 260 characters or more unless its `LongPathsEnabled` setting is
 on. Archivey gets around the limit by handing Windows long paths in its extended form

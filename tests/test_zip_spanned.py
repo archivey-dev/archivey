@@ -202,9 +202,10 @@ def _refused_with_format_confirmed(
     failure under an unconfirmed format: the end record that names the set is a ZIP's,
     though the last part starts inside member data and only its name chose ZIP."""
     diagnostics: list[Diagnostic] = []
-    config = ArchiveyConfig(on_diagnostic=diagnostics.append, **kwargs)  # type: ignore[arg-type]
     with pytest.raises(TruncatedError, match=match) as excinfo:
-        open_archive(source, config=config)  # type: ignore[arg-type]
+        open_archive(
+            source, on_diagnostic=diagnostics.append, config=ArchiveyConfig(**kwargs)
+        )  # type: ignore[arg-type]
     error = excinfo.value
     assert type(error) is TruncatedError
     assert error.format_unconfirmed is False
@@ -253,6 +254,31 @@ def test_infozip_set_with_the_zip_not_last_is_refused(order: tuple[str, ...]) ->
         [_FIXTURE / name for name in order],
         r"3 parts were given, but the end record is not in the last part: the parts "
         r"are out of order",
+    )
+
+
+@pytest.mark.parametrize("zip64", [False, True])
+@pytest.mark.parametrize("zip_at", [0, 2])
+def test_set_with_the_zip_far_from_the_end_is_refused(
+    tmp_path: Path, zip_at: int, zip64: bool
+) -> None:
+    """With more after the .zip than the end record search reads (the parts of a real
+    ``zip -s`` set are 64 KiB or more), no end record was found, and the members the
+    local headers of some parts hold were listed as the archive."""
+    members = {f"f{n}.bin": bytes([n + 1]) * 50_000 for n in range(6)}
+    paths = _write_set(tmp_path, _span(_stdlib_zip(members), 70_000, zip64=zip64))
+    assert len(paths) == 5
+    assert _contents(paths) == members
+    order = paths[:-1]
+    order.insert(zip_at, paths[-1])
+    _refused_with_format_confirmed(
+        order,
+        r"5 parts were given, but the end record is not in the last part: the parts "
+        r"are out of order",
+    )
+    _refused_with_format_confirmed(
+        order[:-1],
+        r"spanned set of 5 parts, and 4 parts were given\. Pass every part",
     )
 
 

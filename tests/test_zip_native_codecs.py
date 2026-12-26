@@ -10,6 +10,7 @@ import io
 import lzma
 import struct
 import subprocess
+import types
 import zipfile
 import zlib
 from pathlib import Path
@@ -22,6 +23,7 @@ from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     PackageNotInstalledError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.internal.streams import codecs as codecs_module
@@ -251,6 +253,7 @@ def test_zip_deflate64_without_inflate64_raises(
 
 
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_zip_ppmd_without_pyppmd_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -271,7 +274,11 @@ def test_zip_zstd_without_backend_raises(monkeypatch: pytest.MonkeyPatch) -> Non
     # presence is gated.
     compressed = b"not-real-zstd"  # never decoded — open fails on missing backend first
     data = _build_minimal_zip(b"z.txt", compressed, b"x" * 10, 93)
-    monkeypatch.setattr(codecs_module.deps, "zstd", None)
+    monkeypatch.setattr(
+        codecs_module.deps,
+        "zstd",
+        codecs_module.deps.LazyOptional("backports.zstd", present=False),
+    )
     with open_archive(io.BytesIO(data)) as ar:
         (member,) = ar.members()
         with pytest.raises(PackageNotInstalledError):
@@ -352,7 +359,8 @@ def _zip_lzma_body(props: bytes) -> bytes:
 
 
 def test_zip_lzma_lc_lp_over_four_is_unsupported() -> None:
-    """format-zip: an LZMA member liblzma cannot decode is unsupported, not corrupt,
+    """An LZMA member liblzma cannot decode is unsupported, not corrupt
+    (``dev-docs/formats/zip.md``, Compressed data),
     as for a 7z LZMA coder; the same shared check decides both."""
     data = _build_minimal_zip(
         b"lc8.txt", _zip_lzma_body(_LZMA_LC8_PROPS), _PAYLOAD, method=14
@@ -761,3 +769,73 @@ def test_zip_ppmd_member_without_an_end_mark_is_corrupt(
                 with ar.open(member) as stream:
                     while stream.read(chunk):
                         pass
+
+
+def _read_without_speedups(data: bytes, *, pipe: bool) -> bytes:
+    from archivey import FormatPolicy
+    from archivey.types import OptionalLibrary
+    from tests.streams_util import NonSeekableBytesIO
+
+    config = ArchiveyConfig(
+        formats=FormatPolicy(
+            exclude_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+        )
+    )
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe, config=config) as ar:
+        parts = [s.read() for _, s in ar.stream_members() if s is not None]
+    return b"".join(parts)
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_zip_empty_ppmd_member_reads_as_empty_with_pyppmd(pipe: bool) -> None:
+    # A pipe gives the decoder no packed size, so the member's input is handed over at
+    # the end of the data, when the declared output (none) is already complete. The end
+    # check must still see those bytes: they are the end mark.
+    import pyppmd
+
+    enc = pyppmd.Ppmd8Encoder(6, 16 << 20, 0)
+    body = _zip_ppmd_header(0) + enc.encode(b"") + enc.flush(True)
+    data = _build_minimal_zip(b"empty", body, b"", 98)
+    assert _read_without_speedups(data, pipe=pipe) == b""
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    ("stream", "error"),
+    [
+        (bytes.fromhex("ff00ff00"), TruncatedError),
+        (bytes.fromhex("ff00ff0000") + b"x", CorruptionError),
+        (bytes(20), CorruptionError),
+        (b"", TruncatedError),
+    ],
+    ids=["cut", "one-byte-more", "long-surplus", "no-input"],
+)
+def test_zip_empty_ppmd_member_with_a_bad_stream_fails_with_pyppmd(
+    pipe: bool, stream: bytes, error: type[Exception]
+) -> None:
+    # The same member with a stream that is not the empty one: cut inside its five
+    # bytes, or with input after its end mark. A file and a pipe refuse it alike.
+    data = _build_minimal_zip(b"empty", _zip_ppmd_header(0) + stream, b"", 98)
+    with pytest.raises(error) as caught:
+        _read_without_speedups(data, pipe=pipe)
+    assert isinstance(caught.value, TruncatedError) is (error is TruncatedError)
+
+
+@pytest.mark.parametrize("method", [8, 12, 14, 93, 98])
+def test_every_members_params_have_its_method(method: int) -> None:
+    """Each branch that sets a method's own settings, and the ones with none."""
+    from archivey.internal.backends.zip.reader import ZipReader
+
+    reader = object.__new__(ZipReader)
+    bodies = {
+        14: b"\x09\x14\x05\x00" + bytes((0x5D,)) + (1 << 16).to_bytes(4, "little")
+    }
+    bodies[98] = ((8 - 1) | (1 << 4)).to_bytes(2, "little")
+    loc = types.SimpleNamespace(flags=0x2)
+    params = reader._member_codec_params(
+        loc, io.BytesIO(bodies.get(method, b"")), method=method, size=10, keyed=False
+    )
+    assert (params.method_id, params.method_flags) == (method, 0x2)

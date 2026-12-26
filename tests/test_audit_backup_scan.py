@@ -44,6 +44,7 @@ from archivey.internal import detection
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.streams import codecs as codecs_module
 from archivey.types import CompressionAlgorithm, HashAlgorithm
+from tests import moved_formats
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
@@ -53,7 +54,7 @@ from tests.zip_aes_fixture import build_aes_zip
 # The Alone probe checks the 13-byte header, then decodes a sample and requires output.
 # A range coder fed zero bytes decodes zero literals without error, so any header that
 # passes the gate and is followed by a zero run used to be accepted. Random blobs, which
-# the spec's "0 in 20 000" measurement used, never contain such runs; real files often do.
+# the old "0 in 20 000" measurement used, never contain such runs; real files often do.
 # The probe now refuses a zero run at the start of the range-coder data.
 
 _SYNCSAFE_MASK = 0x7F
@@ -142,7 +143,7 @@ def test_ole_file_with_an_archive_extension_still_gets_the_extension_guess(
     path = tmp_path / "mislabelled.br"
     path.write_bytes(_ole_header() + b"\0" * (64 * 1024))
     info = archivey.detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "extension"
 
 

@@ -135,40 +135,6 @@ def test_detect_format_calls_its_on_diagnostic(tmp_path: Path) -> None:
     assert DiagnosticCode.FORMAT_EXTENSION_CONFLICT in _codes(seen)
 
 
-def test_the_config_field_warns_and_still_decides(tmp_path: Path) -> None:
-    seen: list[Diagnostic] = []
-    with pytest.warns(DeprecationWarning, match=r"on_diagnostic=") as caught:
-        config = ArchiveyConfig(on_diagnostic=seen.append)
-    assert caught[0].filename == __file__
-    with open_archive(_empty_zip(tmp_path), config=config) as reader:
-        assert list(reader) == []
-    assert _codes(seen) == [_EMPTY]
-
-
-def test_archiveys_copies_of_a_config_do_not_warn_again(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
-    with pytest.warns(DeprecationWarning):
-        config = ArchiveyConfig(on_diagnostic=lambda _d: None)
-    recwarn.clear()
-    with open_archive(_empty_zip(tmp_path), config=config, on_source_read=print):
-        pass
-    assert not [w for w in recwarn if issubclass(w.category, DeprecationWarning)]
-
-
-def test_the_keyword_wins_over_the_config_field(tmp_path: Path) -> None:
-    from_config: list[Diagnostic] = []
-    from_keyword: list[Diagnostic] = []
-    with pytest.warns(DeprecationWarning):
-        config = ArchiveyConfig(on_diagnostic=from_config.append)
-    with open_archive(
-        _empty_zip(tmp_path), config=config, on_diagnostic=from_keyword.append
-    ) as reader:
-        assert list(reader) == []
-    assert _codes(from_keyword) == [_EMPTY]
-    assert from_config == []
-
-
 @pytest.mark.parametrize("own_config", [False, True])
 def test_a_parent_child_without_callbacks_inherits_the_parents(
     tmp_path: Path, own_config: bool
@@ -247,9 +213,7 @@ def test_a_callback_that_cannot_be_called_is_refused(
         function(path, **{keyword: "not a function"})
 
 
-def test_a_copy_of_the_readers_config_does_not_warn_after_a_keyword_open(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_a_copy_of_the_readers_config_keeps_the_calls_callback(tmp_path: Path) -> None:
     import dataclasses
 
     seen: list[SourceProgress] = []
@@ -262,5 +226,4 @@ def test_a_copy_of_the_readers_config_does_not_warn_after_a_keyword_open(
         # The config a plugin reader gets as ``ReaderContext.config``.
         carried = cast("Any", reader)._config
         copy = dataclasses.replace(carried, max_read_through=4096)
-    assert not [w for w in recwarn if issubclass(w.category, DeprecationWarning)]
-    assert copy.on_diagnostic is carried.on_diagnostic
+    assert copy._on_diagnostic is carried._on_diagnostic is not None

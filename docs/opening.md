@@ -3,37 +3,8 @@
 ## What you can open
 
 `open_archive` takes a path, a binary file object or a folder. A folder opens like an archive of the
-files inside it. For a 7z or RAR archive split into several volumes, the path of any one of them is
-enough, and archivey finds the others. If it can't find them by name, such as volumes you hold as
-open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into `.zip.001`,
-`.zip.002` and so on opens the same way. So does any archive cut into pieces named `.part1`,
-`.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
-`lean.tar.gz.part14` (or from `.part00`, as `split -d` numbers them) open as the one `lean.tar.gz`
-they were cut from, whatever its format. If a part of a numbered set like these (`.7z.001`,
-`.zip.001`, `.tar.gz.part01`) is missing, opening raises `TruncatedError` naming it, rather than
-reading a shorter archive. The names cannot show two cases. The first part of a set numbered from
-`.part00` may be missing: such a set cannot be told from one numbered from `.part01`, so it fails
-when it is read (`CorruptionError`). The last parts may be missing: parts 1 to 5 look like a whole
-set. The archive then ends early, and reading it raises `TruncatedError` where the format shows the
-cut, as a TAR always does (for a TAR, naming the last part when the files are listed; a TAR written
-without its end marker looks the same, and reads if you join the parts into one file). A gzip file
-cut between two of its concatenated members cannot show it, and reads short. A first part found
-alone (`x.tar.gz.part01`, `x.zip.001`) is read as the start of the file that was cut: you see the
-files it holds, then the error comes where it ends, and a whole archive that is merely named like a
-first part reads with no error, except a TAR written without its end marker, which raises as a cut
-one does; open it with `ArchiveyConfig(discover_volumes=False)` to read it as the one file it is. A
-7z archive keeps its index at the end, so its first part alone fails at open. A later part found
-alone (`x.tar.gz.part03`) is refused the same way as a gap; pass `format=` to read it as that one
-file. The volumes of a GNU `tar -M` set open the same ways, as a list or by `.partN` names
-([TAR](formats.md#tar-and-compressed-tar)). A RAR set with a volume missing still opens, as `unrar`
-would, but `members()` raises `TruncatedError` naming the missing volume, and so does reading a
-member with data in it. A part archivey finds on its own that is a symbolic link is refused with
-`OpenError`; pass the parts as a list to read it. If listing the folder fails with an `OSError`,
-such as no permission to list it, archivey finds no other volumes: the path opens alone, and a
-missing part is reported as above. Any other error from the listing is raised as is.
-`ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only the file it
-names ([Security](security.md#hardening) says when that is worth it). A remote archive is never
-searched: pass its volumes as a list ([Remote archives](remote.md#archives-in-several-volumes)).
+files inside it. An archive split into several files opens too, as [Archives in several
+files](#archives-in-several-files) describes.
 
 A file object is read from its current position to its end, so an archive that starts partway
 through a larger file opens as is. Bytes after the archive don't stop it opening. Any that aren't
@@ -48,6 +19,49 @@ seek ([Remote archives](remote.md)).
 ??? note "Why not refuse bytes after the archive?"
     They aren't part of any member, so every member is still read correctly. GNU gzip and bzip2 also
     decompress such a file and only warn, though `xz` refuses it.
+
+### Archives in several files
+
+For a 7z, RAR, ARJ or CAB archive split into several volumes, the path of any one of them is enough,
+and archivey finds the others. A ZIP split by 7-Zip into `.zip.001`, `.zip.002` and so on opens the
+same way. So does any archive cut into pieces named `.part1`, `.part2` and so on, as `split` or a
+download site leaves it: `lean.tar.gz.part01` through `lean.tar.gz.part14` (or from `.part00`, as
+`split -d` numbers them) open as the one `lean.tar.gz` they were cut from, whatever its format. The
+volumes of a GNU `tar -M` set open by `.partN` names too ([TAR](formats.md#tar-and-compressed-tar)).
+
+If archivey can't find the volumes by name, such as volumes you hold as open file objects, pass a
+list of them, in order. A remote archive is never searched, so it needs the list too ([Remote
+archives](remote.md#archives-in-several-volumes)).
+
+When part of a set is missing:
+
+- **A part in the middle.** In a numbered set like these (`.7z.001`, `.zip.001`, `.tar.gz.part01`),
+  opening raises `TruncatedError` naming the part, rather than reading a shorter archive.
+- **The first part of a set numbered from `.part00`.** The names can't show this, since what is left
+  looks like a set numbered from `.part01`. It fails when it is read, with `CorruptionError`.
+- **The last parts.** The names can't show this either: parts 1 to 5 look like a whole set. The
+  archive ends early, and reading it raises `TruncatedError` where the format shows the cut. A TAR
+  always does, naming the last part when the files are listed. A gzip file cut between two of its
+  concatenated members can't show it, and reads short.
+- **All but the first part** (only `x.tar.gz.part01` or `x.zip.001` is there). It is read as the
+  start of the file that was cut: you see the files it holds, then the error comes where it ends. A
+  7z archive keeps its index at the end, so its first part alone fails at open.
+- **All but a later part** (only `x.tar.gz.part03` is there). It is refused as a gap is. Pass
+  `format=` to read it as that one file.
+- **A volume of a RAR set.** The archive still opens, as with `unrar`, but `members()` raises
+  `TruncatedError` naming the missing volume, and so does reading a member with data in it.
+
+A whole archive that is merely named like a first part reads with no error. The exception is a TAR
+written without its end marker, which looks the same as a cut one and raises. To read that file on
+its own, open it with `ArchiveyConfig(discover_volumes=False)`. If it is a set of parts whose TAR
+has no end marker, join the parts into one file.
+
+`discover_volumes=False` turns the search off, so a path opens only the file it names
+([Security](security.md#hardening) says when that is worth it). With the search on, a part archivey
+finds that is a symbolic link is refused with `OpenError`; pass the parts as a list to read it. If
+listing the folder fails with an `OSError`, such as no permission to list it, archivey finds no
+other volumes: the path opens alone, and a missing part is reported as above. Any other error from
+the listing is raised as is.
 
 ## Format
 
@@ -68,9 +82,11 @@ detection found, so `False` is not proof that nothing comes first: a file named 
 whose first bytes are neither an archive signature nor a program or `#!` header is taken at its
 name's word, with no search for leading bytes. For a signed Windows
 program, `payload_end` is where its signature starts, and archivey reads the archive only up to
-there. A file in no format archivey knows raises `FormatDetectionError`. The confidence grade is
-for a person reading it and may change between releases, so decide what to do from the format,
-not the grade.
+there. A file in no format archivey knows raises `FormatDetectionError`. If you lowered
+`detection_budget`, look at the error's `unavailable_tiers`: a step with the reason
+`TierSkipReason.BUDGET_EXHAUSTED` means a larger budget may still find a format. The confidence
+grade is for a person reading it and may change between releases, so decide what to do from the
+format, not the grade.
 
 ## Single compressed files
 
@@ -131,6 +147,17 @@ opened and the attempt number. When the password is needed to read an encrypted 
 which 7z and RAR support, `PasswordRequest.member` is `None`. Return a password to try, or `None` to
 give up, which raises `EncryptionError`.
 
+In most encrypted archives, only the data is encrypted: they open and list without a password, and
+reading a member needs one. To find out before you read, check the members:
+
+```python
+with archivey.open_archive("secret.zip") as archive:
+    needs_password = any(member.is_encrypted for member in archive.members())
+```
+
+`archive.info.is_encrypted` answers a different question: whether the members list itself is
+encrypted. It's `False` for an archive like this one.
+
 Archivey hands a RAR password to `unrar` only when the read needs one, and `unrar` would cut a
 password at a line break or a NUL character. So when the password that reaches `unrar` contains
 either, archivey raises `UnsupportedFeatureError` for the archive. It doesn't move on to the next
@@ -164,11 +191,45 @@ with archivey.open_archive("old.zip", config=config) as archive:
     ...
 ```
 
+If you don't know it, `fallback_encoding="auto"` guesses the encoding of each archive from the names
+in it:
+
+```python
+config = archivey.ArchiveyConfig(fallback_encoding="auto")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    for member in archive:
+        print(member.name, member.name_encoding)  # 資料/説明書.txt cp932
+```
+
+The guess is good at Japanese, Chinese, Korean, Russian, Greek and other scripts that aren't Latin,
+where a few names usually settle it. It rarely settles the accented letters of Western European
+languages, because several encodings turn the same few bytes into believable letters. When the names
+don't settle it, they are decoded as they would be without the option. archivey guesses each name
+from the names listed up to it, so the first ones, often a short folder name, can stay undecoded in
+an archive whose other names come out right. A guess can also be wrong. `member.name_encoding` says
+what it was, and `member.raw_name` still has the stored bytes. Comments and user names are never
+guessed.
+
+To get those first names too, open the archive again with the encoding guessed for the others.
+The three encodings skipped here are the formats' own, used where nothing was guessed:
+
+```python
+import collections
+
+not_guessed = (None, "cp437", "windows-1252", "surrogateescape")
+with archivey.open_archive("unknown.zip", config=config) as archive:
+    guesses = collections.Counter(
+        m.name_encoding for m in archive if m.name_encoding not in not_guessed
+    )
+if guesses:
+    encoding = guesses.most_common(1)[0][0]
+    config = archivey.ArchiveyConfig(fallback_encoding=encoding)
+```
+
 Each name a fallback decoded, the format's or yours, gets a `MEMBER_NAME_FALLBACK_ENCODING`
 diagnostic on its member, whose context names the codec used. Those are the names another
 `fallback_encoding` could change, so a program can look for them to decide whether to ask which
-encoding the archive uses. `open_archive(encoding=)` did the same for one call before 0.6.0; it
-still works with a `DeprecationWarning`.
+encoding the archive uses.
 
 A RAR5 name is declared UTF-8, so no fallback applies to it: bytes that are not UTF-8 stay as
 surrogate escapes, with no such diagnostic, and a form no RAR writer makes gets
@@ -229,15 +290,16 @@ decompressing anything. A CRC-32 is four big-endian bytes, so one you computed c
 `zlib.crc32(data).to_bytes(4, "big")`. It is a read-only mapping, not always a `dict`: copy it
 with `dict(member.hashes)` to change it.
 
-- **CRC-32** (`HashAlgorithm.CRC32`): ZIP, 7z and ARJ files, RAR5 files that store one, and `.lz`
-  files read from a source that can seek.
+- **CRC-32** (`HashAlgorithm.CRC32`): ZIP, 7z, RAR and ARJ files that store one, and `.lz` files
+  read from a source that can seek.
 - **BLAKE2sp**: RAR5 files that store one.
 - **MD5**: Debian package files listed in `DEBIAN/md5sums`.
-- **MD5, SHA-1 or a SHA-2 digest**: XAR files, and the files of a macOS installer package outside
-  its payloads.
-- **None:** TAR, SquashFS, CPIO, LHA, ar, RPM, the files in a macOS installer package's payloads,
-  directories, and every other single compressed file. Many of them still check their data as it is
-  read, with a checksum per block, or per file in a form `member.hashes` doesn't hold.
+- **MD5, SHA-1 or a SHA-2 digest**: RPM and XAR files, and the files of a macOS installer package
+  outside its payloads. Most RPM packages use SHA-256, and old ones MD5.
+- **None:** TAR, ISO, SquashFS, DMG, CAB, CPIO, LHA, ar, makeself, the files in a macOS installer
+  package's payloads, directories, and every other single compressed file. Many of them still check
+  their data as it is read, with a checksum per block, or per file in a form `member.hashes` doesn't
+  hold.
 
 When a format stores none, compute one while reading. A dedupe index can key every member by its
 CRC-32, read from the archive when it's stored and computed otherwise, so the same file in a ZIP
@@ -270,15 +332,30 @@ both members before counting them as the same file.
 ## Format-specific fields
 
 `ArchiveMember.extra` and `ArchiveInfo.extra` hold what only some formats store, such as
-`extra["gzip.original_filename"]` or `extra["deb.package"]`. Both are dicts, typed so that a type
-checker knows each documented key's type. The format sections mention a key only when it matters
-for that format. The full list is on [`MemberExtra` and
-`ArchiveInfoExtra`](api.md#members-and-archive-details).
+`extra["gzip.original_filename"]` or `extra["deb.package"]`. Both are dicts. The same keys are also
+constants, and a type checker knows the type of a value you read with one. A key is where its format
+is: `GzipExtra.ORIGINAL_FILENAME` in `archivey.types`, and `DebExtra.PACKAGE` in
+`archivey_package_formats`. The format sections mention a key only when it matters for that format.
+The full lists are on [`MemberExtra` and `ArchiveInfoExtra`](api.md#members-and-archive-details),
+and under [Format packages](api.md#format-packages).
 
 Some `ArchiveInfo.extra` keys come from data further into the archive, which archivey doesn't
 read when it opens the file. `extra["deb.package"]` is one: it is in a compressed tar inside the
 package. Those keys are filled in as the archive is listed, so read `archive.info` after
 `archive.members()`, or after your loop over the members has finished.
+
+To get them without listing the whole package, loop over `archive.stream_members()` and stop once
+`"deb.package"` is in `archive.info.extra`:
+
+```python
+with archivey.open_archive("package.deb") as archive:
+    for member, stream in archive.stream_members():
+        if "deb.package" in archive.info.extra:
+            break
+    print(archive.info.extra.get("deb.package"), archive.info.extra.get("deb.version"))
+```
+
+These details are near the start of the package, so the loop stops before it unpacks the files.
 
 ## macOS sidecar files
 
@@ -326,73 +403,101 @@ UPLOADS = ArchiveyConfig(formats=FormatPolicy.COMMON)
 # ZIP, and TAR with or without gzip or xz. Nothing else opens.
 ZIP_OR_TAR = ArchiveyConfig(formats=FormatPolicy(only={C.ZIP, C.TAR, S.GZIP, S.XZ}))
 
-# Everything except RAR, and no plugin formats.
-NO_RAR = ArchiveyConfig(formats=FormatPolicy(exclude={C.RAR}, plugins=False))
+# Everything except RAR, and no code but archivey's own.
+NO_RAR = ArchiveyConfig(formats=FormatPolicy(exclude={C.RAR}, providers={"archivey"}))
 ```
 
 A file in a format the policy turns off raises `UnsupportedFeatureError`, and the message says
 which entry would let it open. `format=` doesn't get around it. `detect_format` still reports
-what a file is, and `config.formats.allows(info.format)` tells you whether it would open. A plugin
-format that's turned off isn't detected at all, so its code doesn't run.
+what a file is, and `config.formats.allows(info.format)` tells you whether it would open.
+
+`providers=` lists whose code may run: `"archivey"` for archivey's own, and the package name of each
+[plugin](adding-a-format.md) you accept. Any other plugin's format isn't detected at all, since
+recognising it can run its code. `only=` and `exclude=` don't go that far: a plugin's format they
+refuse is still recognised, then refused. `detect_format(path).provider` says which package reads a
+file's format. A plugin package counts as soon as it's installed, so list the ones you accept if
+other software shares your environment.
 
 `FormatPolicy.COMMON` is a preset for files you didn't make, such as uploads. It opens ZIP, TAR,
 RAR and 7z, and gzip, bzip2, xz and zstd, as a whole file or around a TAR. It refuses ZIP members
 compressed with Shrink, Implode, Reduce or DCL Implode, methods only PKZIP 1.x and earlier wrote.
 Everything else is refused: disk images, packages, cabinets, the rarer compressions, plugin
 formats, and any format a later release adds. Their readers and their pure-Python decoders then
-never run on what you're sent. To add a format, build on it:
-`FormatPolicy(only=FormatPolicy.COMMON.only | {S.LZ4}, exclude=FormatPolicy.COMMON.exclude)`.
+never run on what you're sent, and no plugin's code runs either. To add a format, build on it, which
+keeps every other setting. A format one of archivey's packages reads needs that package in
+`providers=` too:
+
+```python
+import dataclasses
+
+COMMON = FormatPolicy.COMMON
+COMMON_AND_LZ4 = dataclasses.replace(
+    COMMON,
+    only=COMMON.only | {S("lz4")},
+    providers=COMMON.providers | {"archivey-compressors"},
+)
+```
 
 `exclude_libraries=` turns off optional packages for the call, even when they're installed:
 
 ```python
 from archivey.types import OptionalLibrary as L
 
-NO_PPMD = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.PYPPMD, "inflate64"}))
+NO_DEFLATE64 = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.INFLATE64, "lz4"}))
 ```
 
-archivey then reads as if those packages weren't there. A PPMd member raises
-`PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
-file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
-to the standard library. The error's `missing` names the package, and its `reason` says the policy
-turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary] member or its
-value, and any other name is refused, so a typo can't leave a package on. The setting only affects
-calls made with that config: other calls in the same program, on any thread, still use the package.
-`format_availability(fmt, config=...)` and `list_supported_formats(config=...)` answer with the
-excluded packages counted as missing. A plugin reader that imports a package itself honours the setting
-only if it checks `config.formats.allows_library(name)` itself.
+archivey then reads as if those packages weren't there, and doesn't import them. A Deflate64 member
+raises `PackageNotInstalledError` when you open it, while the other members can still be read; a
+`.lz4` file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO`
+falls back to the standard library. The error's `missing` names the package, and its `reason` says
+the policy turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary]
+constant or a package's import name, which can be one only a plugin uses. The call refuses a name
+that neither archivey nor a registered plugin declares, so a typo can't leave a package on.
+`archivey.core.list_known_libraries()` lists the names archivey and the registered plugins declare.
+The setting only affects calls made with that config: other calls in the same program, on any
+thread, still use the package. `format_availability(fmt, config=...)` and
+`list_supported_formats(config=...)` answer with the excluded packages counted as missing. A plugin
+reader that imports a package itself honours the setting only if it checks
+`config.formats.allows_library(name)` itself.
 
-`only_libraries=` is the allowlist form, as `only=` is of `exclude=`: every optional package it
-doesn't list is turned off, including any that a later archivey release adds. `only_libraries=set()`
-runs with no optional package. On Python 3.14 that also turns off the standard library's
-`compression.zstd`, which is listed as an optional package; list it to keep zstd:
+`only_libraries=` is the allowlist form, as `only=` is of `exclude=`: every package it doesn't list
+is turned off, including a plugin's and any that a later archivey release adds.
+`only_libraries=set()` runs with no optional package. On Python 3.14 that also turns off the
+standard library's `compression.zstd`, which is listed as an optional package; list it to keep zstd:
 
 ```python
 STDLIB_ONLY = ArchiveyConfig(formats=FormatPolicy(only_libraries=set()))
 WITH_AES = ArchiveyConfig(formats=FormatPolicy(only_libraries={L.CRYPTOGRAPHY}))
 ```
 
-It covers archivey's own optional packages, not a plugin's own modules: `plugins=False` turns
-plugins off. Zstandard comes from `compression.zstd` on Python 3.14 and `backports.zstd` before
-that, so list both to keep zstd on every version.
+A plugin's format that needs a package reads as not available until you list that package. This list
+also takes any other installed package, for a plugin that uses one it doesn't declare. Other
+standard library modules stay on. Zstandard comes from `compression.zstd` on Python 3.14 and
+`backports.zstd` before that, so list both to keep zstd on every version.
 
 `only=` and `exclude=` check the file you open, not what's inside it. `S.XZ` there means a file
 compressed with xz as a whole, such as a `.xz` or `.tar.xz` file, not the xz codec: a ZIP member
 compressed with xz can still be read under `exclude={S.XZ}`, because the file is a ZIP.
+
 A [`CompressionAlgorithm`][archivey.types.CompressionAlgorithm] in `exclude=` reaches further: it
 turns that decoder off, for a file compressed with it as a whole and for every member compressed
-with it. `exclude={CompressionAlgorithm.XZ}` refuses a `.xz` or `.tar.xz` file and still lists an
-xz-compressed ZIP member, but opening, reading or extracting that member raises
-`UnsupportedFeatureError` before anything is decoded. Every xz stream holds LZMA2 data, so
-`exclude={CompressionAlgorithm.LZMA2}` refuses all of that too, and a 7z LZMA2 member as well;
-`exclude={CompressionAlgorithm.XZ}` leaves the 7z member open. A format that compresses data inside
-itself without naming the method on each member, such as a `.deb` with a `data.tar.xz`, an RPM
-package or a SquashFS image, doesn't open at all when you exclude that method. An xz block can run
-a BCJ or Delta filter ahead of LZMA2, and only its header says so, so
-`exclude={CompressionAlgorithm.BCJ}` or `{CompressionAlgorithm.DELTA}` stops a read at the first
-block that uses that filter, with `UnsupportedFeatureError`; xz data whose blocks don't use it reads
-as usual. `only=` takes no
-methods. `plugins=False`, `exclude_libraries=` and `only_libraries=` are different, since they turn
-off the code that decodes, wherever it runs. Under `plugins=False`, no plugin codec or plugin format
-runs in the call, even for a member or an archive inside an archive: reading a member that needs one
-raises `UnsupportedFeatureError`.
+with it. `only=` takes no methods. For example:
+
+- `exclude={CompressionAlgorithm.XZ}` refuses a `.xz` or `.tar.xz` file. It still lists an
+  xz-compressed ZIP member, but opening, reading or extracting that member raises
+  `UnsupportedFeatureError` before anything is decoded. A 7z LZMA2 member can still be read.
+- `exclude={CompressionAlgorithm.LZMA2}` refuses all of that and the 7z member as well, since every
+  xz stream holds LZMA2 data.
+- `exclude={CompressionAlgorithm.BCJ}` or `{CompressionAlgorithm.DELTA}` also covers xz data, where
+  a block can run one of these filters ahead of LZMA2. Only the block's header says so, so a read
+  stops with `UnsupportedFeatureError` at the first block that uses the filter. Xz data whose blocks
+  don't use it reads as usual.
+
+A format that compresses data inside itself without naming the method on each member, such as a
+`.deb` with a `data.tar.xz`, an RPM package or a SquashFS image, doesn't open at all when you
+exclude that method.
+
+`providers=`, `exclude_libraries=` and `only_libraries=` are different, since they turn off the code
+that decodes, wherever it runs. No codec or format from a provider you didn't list runs in the call,
+even for a member or an archive inside an archive: reading a member that needs one raises
+`UnsupportedFeatureError`.

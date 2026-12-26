@@ -20,7 +20,9 @@ The access-shape rule and the seeks it allows: ``dev-docs/topics/detection.md`` 
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
 
@@ -32,10 +34,15 @@ from archivey.detection_cost import (
 )
 from archivey.internal.caller_stop import as_raised_to_caller
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.source import (
     ArchiveSource,
+    raise_if_source_ended_early,
     seek_is_expensive,
+    seek_to_is_cheap,
     seeks_to_end_are_cheap,
 )
 from archivey.internal.streams.streamtools import (
@@ -44,12 +51,12 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
-from archivey.types import CompressionAlgorithm, OptionalLibrary
+from archivey.types import CompressionAlgorithm
 
 if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
-# Default amount detection peeks (``format-detection``'s DETECTION_LIMIT). A peek grows
+# Default amount detection peeks (``dev-docs/topics/detection.md`` §2). A peek grows
 # past it on demand — 32 774 bytes when the ISO probe is triggered — so this is the
 # typical case, not a cap on what a non-seekable source's replay prefix may hold.
 DETECTION_LIMIT = 4096
@@ -58,6 +65,17 @@ DETECTION_LIMIT = 4096
 # buffering [0, N). 1 MiB covers a second link after a 4- or 5-nibble first block; a
 # 6-nibble first block (up to 16 MiB) is declined (``None`` → cannot disprove).
 PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE = 1 << 20
+
+
+@contextmanager
+def _source_end_translated() -> Generator[None, None, None]:
+    """An ``EOFError`` of the source as ``TruncatedError``, for the reads and seeks of a
+    caller's stream that has no :class:`ArchiveSource` to map its own."""
+    try:
+        yield
+    except EOFError as exc:
+        raise_if_source_ended_early(exc)
+        raise
 
 
 class CandidateView(Protocol):
@@ -70,6 +88,29 @@ class CandidateView(Protocol):
     """
 
     def __call__(self, end: int, start: int = 0, /) -> bytes: ...
+
+
+class RefinementPeek:
+    """The ``peek`` detection gives a ``refines`` check: ``peek(end)``, and where the
+    check has to decode what it reads (:func:`peek_isolation`, for archivey's own
+    packages: the plugin guide documents ``peek(end)`` alone)."""
+
+    __slots__ = ("_view", "isolation")
+
+    def __init__(self, view: Callable[..., bytes], isolation: ProcessIsolation) -> None:
+        self._view = view
+        self.isolation = isolation
+
+    def __call__(self, end: int, start: int = 0, /) -> bytes:
+        return self._view(end, start)
+
+
+def peek_isolation(peek: object) -> ProcessIsolation:
+    """The caller's ``process_isolation`` for a ``refines`` check that decodes what
+    ``peek`` gives it; the default for a ``peek`` detection did not make."""
+    if isinstance(peek, RefinementPeek):
+        return peek.isolation
+    return ProcessIsolation.KNOWN_CRASHES
 
 
 #: What :meth:`PrefixWorkspace.seek_view` reads on its first peek: more than a 7z
@@ -93,11 +134,12 @@ class PrefixWorkspace:
         receipt: MutableDetectionCostReceipt | None = None,
         *,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
-        excluded_libraries: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded_libraries: LibrariesOff = NO_EXCLUSIONS,
         excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
         decoder_limits: DecoderLimits = DecoderLimits(),
         collector: DiagnosticCollector | None = None,
         name: str | None = None,
+        salvage: bool = False,
     ) -> None:
         self._budget = budget
         # The caller's ``process_isolation``: where the probes' trial decodes run.
@@ -108,6 +150,10 @@ class PrefixWorkspace:
         # and the source's display name for it. ``None``: only logged.
         self.collector = collector
         self.name = name
+        # Whether the config asks for salvage mode, and whether the inner-container
+        # probe then met damage in a compressed stream's first decoded bytes.
+        self.salvage = salvage
+        self.inner_head_damaged = False
         # The (tier, stream format) pairs already reported, so a step that refuses
         # once per candidate reports once per pass.
         self.cap_refusals_reported: set[tuple[str, str]] = set()
@@ -122,6 +168,8 @@ class PrefixWorkspace:
         self._receipt = (
             receipt if receipt is not None else MutableDetectionCostReceipt()
         )
+        # How much of this source's far window ``charge_far`` has charged.
+        self._far_charged = 0
         self._buf = bytearray()
         self._closed = False
         # A random-access handle: a path's own (owned, closed on exit) or a seekable
@@ -489,7 +537,9 @@ class PrefixWorkspace:
         :data:`PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE` and :attr:`read_ceiling`, and return
         ``None`` past that cap (recorded as ``BUDGET_EXHAUSTED``). Short/empty on EOF.
         A seek read that starts inside the prefix takes that part from the prefix, so
-        the bytes are not fetched twice.
+        the bytes are not fetched twice. A range that starts past the end of the source
+        gives ``b""`` without a seek: a header's 64-bit field can name a position that
+        no file has, and the seek there raises an untyped error.
         """
         if offset < 0 or length < 0:
             return None
@@ -507,12 +557,22 @@ class PrefixWorkspace:
                 self._receipt.prefix_bytes += held - offset
                 rest = self._read_at_via_seek(handle, held, end - held)
                 return bytes(self._buf[offset:held]) + rest
+            if self._past_the_end(offset, length):
+                return b""
             return self._read_at_via_seek(handle, offset, length)
 
         if end > min(PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE, self.read_ceiling):
             self.record_skip("content_probe_read_at", TierSkipReason.BUDGET_EXHAUSTED)
             return None
         return self.peek_range(offset, length)
+
+    def _past_the_end(self, offset: int, length: int) -> bool:
+        """Whether no byte is at ``offset``: past the known size, or, whatever the size,
+        a range past the largest position a stream can take."""
+        remaining = self.remaining_known()
+        if remaining is not None and offset >= remaining:
+            return True
+        return (self._entry_pos or 0) + offset + length > sys.maxsize
 
     def _cheap_random_access_handle(self) -> BinaryIO | None:
         """Handle for O(1) probe seeks, or ``None`` to fall back to capped buffering.
@@ -521,9 +581,7 @@ class PrefixWorkspace:
         are treated as cheap. :class:`~archivey.ArchiveStream` is not, under any
         pass-through layer or in a volume list (``seek_is_expensive``): many codecs
         service a backward restore by re-decoding, so probes prefer the capped buffer
-        path there. Richer "is this seek cheap?" pricing is
-        an idea in ``dev-docs/IDEAS.md`` ("Price detection in round trips, not
-        bytes").
+        path there.
         """
         if self._handle is None or seek_is_expensive(self._handle):
             return None
@@ -546,14 +604,22 @@ class PrefixWorkspace:
     def _read_at_via_seek(self, handle: BinaryIO, offset: int, length: int) -> bytes:
         assert self._entry_pos is not None
         entry = self._entry_pos
+        # The handle must leave the cursor at the end of the prefix buffer —
+        # `_fetch_forward` assumes that; an interrupted probe must not splice the
+        # next ensure from the probe offset.
         restore = entry + len(self._buf)
-        handle.seek(entry + offset)
-        try:
-            data = read_exact(handle, length)
-        finally:
-            # The handle must leave the cursor at the end of the prefix buffer —
-            # `_fetch_forward` assumes that; an interrupted probe must not splice the
-            # next ensure from the probe offset.
+        with _source_end_translated():
+            try:
+                handle.seek(entry + offset)
+                data = read_exact(handle, length)
+            except BaseException as exc:
+                try:
+                    handle.seek(restore)
+                except Exception as restore_exc:  # noqa: BLE001 - the first error wins
+                    as_raised_to_caller(exc).add_note(
+                        f"restoring the source also failed: {restore_exc}"
+                    )
+                raise
             handle.seek(restore)
         self._receipt.unique_bytes_read += len(data)
         return data
@@ -615,8 +681,36 @@ class PrefixWorkspace:
             )
         return self._read_at_via_seek(handle, origin, end - origin)
 
-    def charge_far(self, nbytes: int) -> None:
-        self._receipt.far_bytes += nbytes
+    def read_near_tail(self, offset: int, length: int, *, tier: str) -> bytes | None:
+        """The ``length`` bytes at ``offset``, for a record a :meth:`read_tail` span
+        named and does not hold, or ``None`` when that read is not cheap.
+
+        Any source :meth:`read_tail` reads qualifies, where the seek to ``offset``
+        decodes nothing either. :meth:`read_at` takes fewer: it buffers a remote
+        source and a stored member from the front, up to its cap. A refusal records
+        ``tier`` as ``CAPABILITY_UNAVAILABLE``. Short or empty at the end of the source.
+        """
+        if offset + length <= len(self._buf):
+            return self.read_at(offset, length)
+        handle = self._cheap_tail_handle()
+        if handle is not None:
+            assert self._entry_pos is not None
+            held = len(self._buf)
+            start = max(offset, held)
+            if seek_to_is_cheap(handle, self._entry_pos + start):
+                rest = self._read_at_via_seek(handle, start, offset + length - start)
+                return bytes(self._buf[offset:held]) + rest
+        self.record_skip(tier, TierSkipReason.CAPABILITY_UNAVAILABLE)
+        return None
+
+    def charge_far(self, end: int) -> None:
+        """Charge the far window from the source's start up to ``end``. The built-in
+        far signatures and the plugins' are matched against one window at two steps:
+        what an earlier step of this pass charged is not charged again. The mark is the
+        workspace's, as a receipt can sum the passes over two sources."""
+        if end > self._far_charged:
+            self._receipt.far_bytes += end - self._far_charged
+            self._far_charged = end
 
     def charge_scanned(self, nbytes: int) -> None:
         self._receipt.scanned_bytes += nbytes
@@ -650,7 +744,8 @@ class PrefixWorkspace:
                 if self._owns_handle:
                     handle.close()
                 else:
-                    handle.seek(self._entry_pos)
+                    with _source_end_translated():
+                        handle.seek(self._entry_pos)
         finally:
             if self._owned_source is not None:
                 self._owned_source.close()
@@ -678,6 +773,13 @@ class PrefixWorkspace:
             )
 
     def _fetch_forward(self, nbytes: int, *, arrived: bool) -> tuple[bytes, bool]:
+        """:meth:`_read_forward`, with an ``EOFError`` of the source as
+        ``TruncatedError``: :class:`ArchiveSource` maps its own, and ``detect_format``
+        reads a caller's stream without one."""
+        with _source_end_translated():
+            return self._read_forward(nbytes, arrived=arrived)
+
+    def _read_forward(self, nbytes: int, *, arrived: bool) -> tuple[bytes, bool]:
         """The next bytes after the buffer, and whether the source has ended.
 
         Up to ``nbytes`` bytes. Without ``arrived``, or from a random-access handle,

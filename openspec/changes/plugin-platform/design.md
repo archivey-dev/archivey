@@ -88,7 +88,7 @@ Read on 2026-11-24.
   little of their code would move.
 - New diagnostic codes for plugins.
 - A `--plugin` option for the CLI. Installed packages are found without one.
-- Moving rapidgzip, compress-utils or cramjam onto the codec registry's priority rule.
+- Moving rapidgzip or compress-utils onto the codec registry's priority rule.
   Possible later; nothing here needs it.
 - Declaring the plugin API stable. That stays the maintainer's call.
 
@@ -128,9 +128,11 @@ trailer = { offset = -512, hex = "6b6f6c79" }      # "koly"
 preempts = ["bz2", "xz"]
 handler = "archivey_dmg.reader:DmgHandler"
 
-[[codec]]
-name = "lzfse"
-decoder = "archivey_dmg.lzfse:LzfseCodec"
+[[codec]]                                          # a compressed file type (§6)
+name = "toz"
+extensions = [".tzz"]                              # besides .toz
+signatures = [{ offset = 0, hex = "544f5a0001" }]
+handler = "archivey_toz.codec:TozHandler"
 ```
 
 - A format entry carries what `FormatHandler` declares as class attributes today:
@@ -243,20 +245,23 @@ Rules:
   **Breaking:**. A server that wants our packages and nobody else's writes
   `providers={"archivey", "archivey-disk-images"}`.
 - **Libraries (ruling R5).** `only_libraries` cannot be computed by subtracting from an
-  open type, so it is defined directly: under `only_libraries` a library may be used when it is
-  listed, whoever requires it. Today a plugin's own module stays enabled under
-  `only_libraries`; that exception goes, since core no longer knows which modules are
-  a plugin's (**Breaking:** in step 2). A name in either library set is checked when a
-  call starts, against the libraries that core, the hint table and the installed
-  manifests declare, so a typo is still an error and cannot leave a library on, and
-  a policy that excludes `brotli` stays valid on an install without the compressors
-  (review F7). Method names in `exclude=` are checked against the same three sets.
-  No library constant leaves core: every one of the 15 `OptionalLibrary` members
-  names a library that core's own extras install, so they stay, and a package's
-  constant for a library is the same value. `OptionalLibrary` stays a
-  type that extends `str` (ruling R8), and each package exports a constant for every
-  library it uses (`archivey_dmg.CRYPTOGRAPHY`-style names beside core's
-  `OptionalLibrary.PYPPMD`), so a caller rarely types a library name at all.
+  open type, so it is defined directly: under `only_libraries` a library may be used
+  when it is listed, whoever requires it. Today a plugin's own module stays enabled
+  under `only_libraries`; that exception goes, since core no longer knows which modules
+  are a plugin's (**Breaking:** in step 2). A name in either library set is checked when
+  a call starts, against the libraries that core, the hint table and the installed
+  manifests declare, so a typo is still an error and cannot leave a library on, and a
+  policy that excludes `brotli` stays valid on an install without the compressors
+  (review F7). `only_libraries` also takes an installed top-level package that nothing
+  declares, since a plugin may import one through `require_library`; `exclude_libraries`
+  refuses it, since excluding it would turn nothing off (maintainer, 2026-12-22). Method
+  names in `exclude=` are checked against the same three sets. No library constant
+  leaves core: every one of the 15 `OptionalLibrary` members names a library that core's
+  own extras install, so they stay, and a package's constant for a library is the same
+  value. `OptionalLibrary` stays a type that extends `str` (ruling R8), and each package
+  exports a constant for every library it uses (`archivey_dmg.CRYPTOGRAPHY`-style names
+  beside core's `OptionalLibrary.PYPPMD`), so a caller rarely types a library name at
+  all.
 - **Container and stream names share one namespace (ruling R10).** A name is a
   container or a stream, never both. The registry refuses a container name that a
   stream already owns, and the reverse, and the hint table reserves a name for both
@@ -289,7 +294,9 @@ Rules:
   `CompressionAlgorithm` (the four legacy ZIP methods, LZX, LZH, ARJ_FAST, QUANTUM,
   LZFSE, LZVN, ADC, and those of R11). The warning needs a class-level hook that
   both type checkers accept, and core's own code (`FormatPolicy.COMMON`) names the
-  moved methods by string so that importing archivey does not warn.
+  moved methods by string so that importing archivey does not warn. A format's class of
+  `extra` keys (`DmgExtra`) is in its package too (maintainer, 2026-12-25: archivey's
+  packages define what a third party's would).
 
 ### 3. Discovery and loading
 
@@ -509,14 +516,14 @@ to no data phase, and its rule is today's, kept:
   bytes (the two-byte magic, and a name of the declared size that ends in NUL). Core
   runs it wherever the package's probe would run, so recognition is the same on every
   install and under every provider policy, and a missing or barred package means a
-  refusal with the hint, never another reading and never a good file refused. The
-  package's handler names the same function, published in `archivey.formats`, so
-  there is one implementation. The bar for such a check is high: arithmetic over the
-  bytes detection already holds, no decoding, no reading, a few lines, and only where
-  the alternative is a second reading of the same file. Brotli does not qualify (its
-  probe decodes) and does not need it (nothing else reads an unnamed Brotli stream).
-  UDIF needs none: its `koly` trailer and encrypted headers are data, declared by the
-  DMG reader today and listed in the hint table after the move.
+  refusal with the hint, never another reading and never a good file refused. As built,
+  core keeps its probe in place when the package fills the format, so the package names
+  none and there is one implementation, with no public name. The bar for such a check is
+  high: arithmetic over the bytes detection already holds, no decoding, no reading, a
+  few lines, and only where the alternative is a second reading of the same file. Brotli
+  does not qualify (its probe decodes) and does not need it (nothing else reads an
+  unnamed Brotli stream). UDIF needs none: its `koly` trailer and encrypted headers are
+  data, declared by the DMG reader today and listed in the hint table after the move.
 
 **Detect first, judge after (ruling R9).** Every format of an allowed provider takes
 part in detection, whatever the format policy says, and the format policy judges the
@@ -626,6 +633,13 @@ What the ten readers import from `archivey.internal` today, and how each is reso
   arithmetic over bytes the scan already holds, with one chance in 2^32 of a false
   match. The package's validator starts from the same function, published in
   `archivey.formats`.
+  *Done differently (task 4.8):* core runs both checks on every install, with the
+  package and without it, and the entry in the hint table is where they are declared.
+  Two copies would have to agree on every candidate, or one file would be two things on
+  two installs; a manifest key has no user then, and can still be added for an outside
+  plugin. CAB, found inside installers since #2285, has its check here in the same way.
+  LHA's check is core's too: the names alone find the usage text of a stub that
+  lists them.
 - AES and key-derivation primitives and the password error, used by makeself, DMG, ARJ:
   no crypto facade (ruling R29). A package checks for `cryptography` with the generic
   `ReaderContext.require_library("cryptography", purpose=...)` and then calls it
@@ -753,7 +767,7 @@ Seven couplings sit outside the readers (reviews AG7 and F2), and no step may fi
 them by breaking:
 
 - `format_policy.py` holds two tables that name moved formats: `_STREAM_METHODS`
-  (stream format to its method, so that `exclude={CompressionAlgorithm.LZ4}` also
+  (stream format to its method, so that `exclude={CompressionAlgorithm("lz4")}` also
   refuses a `.lz4` file) and `_DECODES_WITH` (LZFSE also decodes LZVN). Both become
   data on the codec entry: which method a stream facet runs, and which other methods
   a decoder also decodes.
@@ -883,24 +897,34 @@ the rule is exercised and not hidden by it.
 ### 6. Codecs
 
 ```toml
-[[codec]]
-name = "shrink"
-decoder = "archivey_legacy_formats.zip_methods:ShrinkCodec"
-methods = { zip = [1] }        # a vacant slot in ZIP's method namespace
-# native = "somelib:Decompressor"   a native decoder object, for process isolation
-# isolation = "known_crashes"       the lowest setting that isolates it (bzip3)
-# requires = ["somelib"]            without it the format is unavailable
-# speedups = ["fastlib"]            without it the package's Python decoder runs
-# stream = { extensions = [".lzo"], hex = "..." }   for a file format of its own
+[[codec]]                      # a compressed file type, alone or around a TAR
+name = "lzo"                   # its StreamFormat; .lzo is its extension
+signatures = [{ offset = 0, hex = "894c5a4f000d0a1a0a" }]
+handler = "archivey_compressors.lzop:LzopHandler"
+speedups = ["compress_utils"]  # without it the package's Python decoder runs
+# requires = ["somelib"]       without it the format is unavailable
+
+[[method]]                     # a method that only containers use
+name = "shrink"                # its CompressionAlgorithm
+handler = "archivey_legacy_formats.zip_methods:ShrinkHandler"
 ```
 
-- **Method binding.** The ZIP reader reads method 1 and asks the registry for
-  `("zip", 1)`. With the package installed it gets the decoder. Without it, the hint
-  table names the method and the package, and the member lists and refuses to read with
-  that hint. 7z coder ids use the `"7z"` namespace. A plugin container may open a
-  namespace of its own.
-- **Stream facet.** What `CodecHandler` declares today: the single-file format and the
-  `.tar.<ext>` pair.
+This is the shape as built (maintainer, 2026-12-23: approved the public names
+`[[codec]]`, `[[method]]` and `ProviderInfo.methods` on a decision card in the project
+thread of this change). `native`, its error names and its isolation floor are
+attributes of the handler (task 4.6a).
+
+- **Method binding.** core's own table (`format_table.CORE_CODECS`) says which ZIP
+  method or 7z coder is which codec, and which package decodes a codec that left core
+  (`CodecEntry.package`). The manifest names the method by its algorithm alone, with no
+  namespace and no number. With the package installed the ZIP reader gets its decoder
+  for method 1. Without it the member lists, and reading it raises the package's hint.
+- **A `[[method]]` is taken only from the package that core's table names for it.**
+  Binding a vacant ZIP method number or 7z coder id from an outside package, and a
+  namespace of a plugin container's own, are for later; both only add keys.
+- **A compressed file type** has the keys of a `[[format]]` that apply to it: the
+  extensions, the signatures and the probe, at the top level of the table. archivey
+  reads it alone and as the outside of a TAR (`.tar.<ext>`).
 - **By name from a reader.** `ReaderContext.decompress(data, "<name>", ...)` takes a
   string. The caller's limits and `FormatPolicy` apply inside the call, the same for
   every codec. An option asks for one stream with nothing after it, which xar needs.
@@ -985,10 +1009,9 @@ caller keeps such a package out.
 member that already decoded. Priority alone would allow that, so eligibility comes
 first:
 
-- **A vacant slot may be filled.** The owner of a method namespace (ZIP's reader for
-  `"zip"`) says which numbers it decodes itself. Any other number is vacant unless the
-  hint table reserves it (§4), and one package may fill it: legacy ZIP Shrink at
-  `("zip", 1)`. A slot has one owner, like a name.
+- **A slot that core keeps for a package is filled by that package only**: ZIP's Shrink
+  by `archivey-legacy-formats`. A slot has one owner, like a name. A method that core
+  does not know at all is vacant; no package can fill one yet (above).
 - **An occupied slot or an existing name is replaced only with consent.** A second
   implementation is eligible when the owner of the name lists it or when the calling
   program selects it in its policy. An unlisted package that claims a higher priority
@@ -1001,7 +1024,8 @@ first:
 - **An allow-list keeps its decoder set.** Under `only={ZIP}` the decoders that may run
   are the ones ZIP's owner approved, before and after an unrelated wheel is installed.
 
-Tests: a vacant slot with and without its provider; an unrelated distribution claiming
+Tests: a slot core keeps for a package, with and without that package; a method core
+does not know (refused); an unrelated distribution claiming
 a higher priority for a stock method (refused, reported, the stock decoder runs); a
 test wheel that the owner lists, and its fallback.
 
@@ -1087,7 +1111,7 @@ for formats (rulings R6 and R7) and one for compressions (R11); sizes measured o
   stays bound in core, where the decoder is.
 - `archivey-speedups`: the Rust kernels, a library that archivey imports and not a
   plugin (§6). It is `archivey-codecs` on main today, never published; R12 renames it
-  before its first release, with the extra `[speedups]` and the library name
+  before its first release, with the library name
   `archivey_speedups`, so that it is not taken for the package that adds compressors.
   The rename is its own change, outside this plan's steps.
 
@@ -1296,7 +1320,7 @@ and the evidence in front of him (review round A):
 - **R21. All four breaking trims ship in 0.6.0** (decision 10; maintainer,
   2026-11-27): one extraction error setting, the tiered root namespace, the smaller
   `ArchiveyConfig`, and the diagnostic-code audit
-  (`review/direction-2026-11/assessment.md`, items 4 to 7). They are a separate
+  (`review/archive/2026-12-04-direction/assessment.md`, items 4 to 7). They are a separate
   change and share no files with step 0. The root tiering lands before step 2, so
   that a root name step 2 retypes moves once.
 
@@ -1495,6 +1519,5 @@ For the next rounds of this plan. None blocks the start of step 0.
     before `.Z`: `archivey.formats` has `BlockStart`, `RestartableDecompressor`
     (`block_starts()`), `CodecCall.restart` and the `CodecHandler` flags
     `restart_points` and `holds_back_errors`; core's five block codecs use them. The
-    rule is in the format-plugins spec ("A codec whose stream is a run of blocks
-    restarts a seek at a block"): of two blocks at one output offset the later is the
-    seek point, on every pass.
+    rule is in `docs/adding-a-format.md` ("Seeking to a block"): of two blocks at one
+    output offset the later is the seek point, on every pass.

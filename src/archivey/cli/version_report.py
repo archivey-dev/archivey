@@ -1,13 +1,14 @@
 """``archivey --version -v``: which formats this install reads, and what would add more.
 
-The report has three parts. Archive formats and compression formats are listed
-separately, by support level. A container read inside a compression (``tar.zst``) is
-not listed: its support is the weaker of its two parts, so one sentence names the
-containers that pair up, and only a pair whose support differs from its parts is
-printed on its own. Last, everything missing or slower is grouped by the command that
+The report has up to four parts. Archive formats and compression formats are listed
+separately, by support level. A container read inside a compression (``tar.zst``) is not
+listed: its support is the weaker of its two parts, so one sentence names the containers
+that pair up, and only a pair whose support differs from its parts is printed on its
+own. The installed plugin packages come next, when there are any, each with what it adds
+or why it does not. Last, everything missing or slower is grouped by the command that
 installs it, each command once, in the form that fits how the CLI was installed
-(:func:`install_command`). A command run from an environment made for the library
-alone (``uvx archivey``) is pointed at ``archivey-cli``.
+(:func:`install_command`). A command run from an environment made for the library alone
+(``uvx archivey``) is pointed at ``archivey-cli``.
 
 ``format_availability`` finds optional packages without importing them, so it counts a
 package that is installed but fails to import as present, where a read treats it as
@@ -40,7 +41,8 @@ from archivey import (
     format_availability,
 )
 from archivey.cli.format import format_format_label
-from archivey.core import list_known_formats
+from archivey.core import list_known_formats, list_known_libraries
+from archivey.formats import ProviderInfo, ProviderStatus, list_providers
 from archivey.types import (
     FormatAvailability,
     FormatSupport,
@@ -60,6 +62,7 @@ _PIP_INSTALL = "pip install "
 
 #: The PyPI name of each optional package whose import name differs from it.
 _DISTRIBUTIONS: dict[str, str] = {
+    OptionalLibrary.ARCHIVEY_SPEEDUPS: "archivey-speedups",
     OptionalLibrary.BZIP3: "bzip3",
     OptionalLibrary.COMPRESS_UTILS: "compress-utils",
     OptionalLibrary.GOOGLE_CRC32C: "google-crc32c",
@@ -131,20 +134,24 @@ def install_command(advice: str, install: Install) -> str:
     which is not the one ``uvx`` or ``pipx`` made for the CLI. Other advice (an
     external program, a reason the package is not used) is returned unchanged. A
     requirement with an extra is quoted in every form, as zsh would expand the brackets.
+    uv takes one requirement for each ``--with``.
     """
     if not advice.startswith(_PIP_INSTALL):
         return advice
-    requirement = advice.removeprefix(_PIP_INSTALL).strip()
-    if "[" in requirement:
-        requirement = f'"{requirement}"'
+    requirements = [
+        f'"{requirement}"' if "[" in requirement else requirement
+        for requirement in advice.removeprefix(_PIP_INSTALL).split()
+    ]
+    together = " ".join(requirements)
     if install.installer == "pip":
-        return _PIP_INSTALL + requirement
+        return _PIP_INSTALL + together
     tool = install.distribution
+    with_each = " ".join(f"--with {requirement}" for requirement in requirements)
     if install.installer == "uvx":
-        return f"uvx --with {requirement} {tool}"
+        return f"uvx {with_each} {tool}"
     if install.installer == "uv-tool":
-        return f"uv tool install --with {requirement} {tool}"
-    return f"pipx inject {tool} {requirement}"
+        return f"uv tool install {with_each} {tool}"
+    return f"pipx inject {tool} {together}"
 
 
 def cli_package_hint(install: Install) -> str | None:
@@ -269,6 +276,27 @@ def _format_line(fmt: ArchiveFormat, availability: FormatAvailability) -> list[s
     return [f"  {text}"]
 
 
+def _provider_lines(providers: Sequence[ProviderInfo]) -> list[str]:
+    """Each installed plugin package: its formats and compression methods, or its state,
+    and what is wrong."""
+    lines: list[str] = []
+    for provider in providers:
+        state = (
+            ", ".join(
+                [
+                    *(format_format_label(f) for f in provider.formats),
+                    *(f"{method.value} (method)" for method in provider.methods),
+                ]
+            )
+            if provider.status is ProviderStatus.LOADED
+            else provider.status.value
+        )
+        lines += _wrapped(f"  {provider.name} {provider.version}: ", [state], 4)
+        for problem in provider.problems:
+            lines += _wrapped("    ", [problem], 6)
+    return lines
+
+
 def _groups(
     formats: Sequence[ArchiveFormat], avail: dict[ArchiveFormat, FormatAvailability]
 ) -> dict[str, _Group]:
@@ -332,7 +360,7 @@ def unimportable_packages(skip: Collection[str] = ()) -> dict[OptionalLibrary, s
     failure, as it does when a codec imports the package.
     """
     broken: dict[OptionalLibrary, str] = {}
-    for library in OptionalLibrary:
+    for library in list_known_libraries():
         if library in skip:
             continue
         try:
@@ -424,6 +452,10 @@ def print_version_report(*, version: str, verbose: bool, out: TextIO) -> None:
         lines += ["", "combinations that differ from their parts"]
         for fmt in outliers:
             lines += _format_line(fmt, avail[fmt])
+
+    providers = list_providers()
+    if providers:
+        lines += ["", "plugin packages", *_provider_lines(providers)]
 
     groups = _groups([*containers, *streams, *outliers], avail)
     if groups:

@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
-import warnings
 import weakref
 from collections.abc import ItemsView, Iterator
 from dataclasses import dataclass, field
@@ -29,21 +28,25 @@ from fsspec.archive import AbstractArchiveFileSystem
 from fsspec.core import OpenFile
 from fsspec.mapping import FSMap
 
-from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
+from archivey.config import ArchiveyConfig, PasswordInput
 from archivey.core import open_archive
 from archivey.diagnostics import DiagnosticCode, OnDiagnostic, PathRefusedContext
-from archivey.exceptions import DiagnosticRaisedError, FilterRejectionError
-from archivey.internal.arg_checks import check_config
+from archivey.exceptions import (
+    DiagnosticRaisedError,
+    FilterRejectionError,
+    _UsageTypeError,
+)
 from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.internal.caller_stop import each_step_public, public_methods
-from archivey.internal.config_copy import copy_config_quietly
 from archivey.internal.enum_args import coerce_enum
 from archivey.internal.extraction import hardlink_chain_end
 from archivey.internal.filters import (
     check_universal,
     collision_key,
+    disk_spelled,
     extraction_view,
     is_rooted_link_target,
+    policy_transform,
     resolve_or_raise_on_loop,
 )
 from archivey.internal.overrides import override
@@ -121,8 +124,9 @@ class _Node:
         self.kind = kind
         # A directory's entries by component; a file and a link have none.
         self.children: dict[str, _Node] | None = {} if kind == "dir" else None
-        # A symlink's target, as the components a walk takes: ``""`` and ``"."``,
-        # which a walk skips, are left out.
+        # A symlink's target, as the components a walk takes. ``""`` and ``"."`` do
+        # not move a walk and are left out, but for one ``"."`` at the end, which
+        # asks for a directory there (``f/`` and ``f/.`` lead nowhere for a file).
         self.target: list[str] | None = None
         # The member's ``info()``, without its ``"name"``; ``None`` for a directory
         # that no member names.
@@ -131,9 +135,9 @@ class _Node:
         self.read_as: ArchiveMember | None = None
         # A directory's collision key, as the start of a longer path's key.
         self.key: _KeyNode | None = None
-        # A link's walk, kept: the node its target leads to and the links followed
-        # on the way (``_Tree._follow``).
-        self.leads_to: tuple[_Node, int] | None = None
+        # A link's walk, kept: the node its target leads to, the links followed on
+        # the way, and ``_Walk.broken`` (``_Tree._follow``).
+        self.leads_to: tuple[_Node, int, bool] | None = None
         # Any other walk of the link, or its refusal, with the hops before it.
         self.held: tuple[int, _Walk | _Refusal] | None = None
         # The links whose held walk followed this link's held walk.
@@ -215,6 +219,24 @@ class _Tree:
             if view.type is MemberType.SYMLINK
             else "file"
         )
+        if kind == "link" and view.link_target is None:
+            # Extraction writes nothing for it, claims no name and makes no parent
+            # (``LINK_TARGET_UNAVAILABLE``, or a failure when the target was recorded
+            # and could not be read). An empty target text would resolve to the
+            # link's own directory.
+            if view._link_target_unread:
+                # Stored as member data that the listing did not read. Extraction
+                # reads it and writes the link, so this is no refusal of its.
+                return _Refusal(
+                    "its target was not read "
+                    "(ArchiveyConfig.read_link_targets is False)",
+                    unmodelled=True,
+                )
+            return _Refusal(
+                "the archive records no target for it"
+                if view.link_target_unrecorded
+                else "its target could not be read"
+            )
         existing = None if missing else parent.child(last)
         claim: _KeyNode | None = None
         if kind == "dir":
@@ -246,7 +268,10 @@ class _Tree:
             # Its ``target`` stays ``None``.
             self.links.append(node)
         elif kind == "link":
-            node.target = [part for part in target.split("/") if part not in ("", ".")]
+            parts = target.split("/")
+            node.target = [part for part in parts if part not in ("", ".")]
+            if parts[-1] in ("", "."):
+                node.target.append(".")
             # A link that leads out through a link made before it is refused before
             # anything is written. One that loops is found only once it is made, so
             # it is removed, and the parents made for it stay.
@@ -284,8 +309,9 @@ class _Tree:
 
         ``collision_key`` folds each segment on its own, so a path's key is its
         directory's key followed by the key of the rest. It drops separators only at
-        the end of the whole path: a last component of only backslashes drops them,
-        and then the empty segments before it.
+        the end of the whole path: a last component of only backslashes, where the
+        policy reads them as separators (:meth:`_segments`), drops them, and then the
+        empty segments before it.
         """
         key = self._dir_key(parent)
         for part in missing:
@@ -312,9 +338,10 @@ class _Tree:
     def _segments(self, part: str) -> list[str]:
         """The key of the component ``part`` inside a longer path, split at ``/``.
 
-        ``collision_key`` reads a backslash as a separator, so one component can give
-        several segments. The ``/x`` keeps a trailing one, which ``collision_key``
-        drops only at the end of the whole path, and is cut off again.
+        ``collision_key`` reads a backslash as a separator, except under ``TRUSTED``
+        outside Windows, so one component can give several segments. The ``/x`` keeps a
+        trailing one, which ``collision_key`` drops only at the end of the whole path,
+        and is cut off again.
         """
         return collision_key(part + "/x", self._policy)[:-2].split("/")
 
@@ -333,20 +360,21 @@ class _Tree:
     def written(self, name: str) -> _Node | None:
         """The node ``name`` leads to on the disk extraction writes, every symlink on
         the way followed, the last one too; ``None`` for a loop, a way out, or a path
-        that nothing wrote."""
-        spot = self._resolve(self.root, name, final=True)
-        if isinstance(spot, _Refusal) or spot[1]:
-            return None
-        return spot[0]
+        that nothing wrote or the disk cannot walk (``_Walk.broken``)."""
+        return self._reached(self.root, name.split("/"))
 
-    def link_destination(self, link: _Node) -> _Spot | None:
-        """Where ``link`` leads once every member is written, as the destination
-        resolves its target text, or ``None`` for a loop or a way out."""
+    def link_destination(self, link: _Node) -> _Node | None:
+        """The node ``link`` leads to once every member is written, as the destination
+        resolves its target text; ``None`` as for :meth:`written`."""
         if link.target is None:
             return None  # a target from the filesystem root, kept as stored
-        parent = cast("_Node", link.parent)
-        walked = self._walk(parent, link.target, final=True, hops=0, deps=_Deps())
-        return None if isinstance(walked, _Refusal) else (walked.node, walked.missing)
+        return self._reached(cast("_Node", link.parent), link.target)
+
+    def _reached(self, start: _Node, parts: list[str]) -> _Node | None:
+        walked = self._walk(start, parts, final=True, hops=0, deps=_Deps())
+        if isinstance(walked, _Refusal) or walked.missing or walked.broken:
+            return None
+        return walked.node
 
     def _resolve(
         self, start: _Node, name: str, *, final: bool = False
@@ -375,10 +403,20 @@ class _Tree:
         """``_resolve``'s walk of the components ``parts`` from ``start``, with
         ``hops`` links followed before it. Without ``final`` the components are a
         member's parent, which no link may be part of. ``deps`` collects what the
-        result depends on."""
+        result depends on.
+
+        A step the disk cannot make, back out of a missing name or on from a file,
+        marks the walk ``broken`` and does not end it: extraction resolves a link's
+        target by its text there, so the rest still decides whether it leaves the
+        destination."""
         node = start
         missing: list[str] = []
+        broken = False
         for part in parts:
+            if part in ("", ".", "..") and (
+                node.kind == "file" or (part == ".." and missing)
+            ):
+                broken = True
             if part in ("", "."):
                 continue
             if part == "..":
@@ -414,11 +452,12 @@ class _Tree:
                     return followed
                 node, missing = followed.node, list(followed.missing)
                 hops = followed.hops
+                broken = broken or followed.broken
                 continue
             if child.kind == "file" and not final:
                 return _Refusal("a parent of it is a file")
             node = child
-        return _Walk(node, missing, hops)
+        return _Walk(node, missing, hops, broken)
 
     def _follow(
         self, link: _Node, parent: _Node, *, hops: int, deps: _Deps
@@ -444,10 +483,10 @@ class _Tree:
             return _LOOP
         kept = link.leads_to
         if kept is not None:
-            node, used = kept
+            node, used, broken = kept
             if hops + used > _MAX_SYMLINK_HOPS:
                 return _LOOP  # where the walk itself would have stopped
-            return _Walk(node, [], hops + used)
+            return _Walk(node, [], hops + used, broken)
         held = link.held
         if held is not None and held[0] == hops:
             deps.links.append(link)
@@ -458,7 +497,7 @@ class _Tree:
         )
         self._kept_final.append(link)
         if isinstance(walked, _Walk) and not inner.absent and not inner.links:
-            link.leads_to = (walked.node, walked.hops - hops)
+            link.leads_to = (walked.node, walked.hops - hops, walked.broken)
             return walked
         link.held = (hops, walked)
         for absent in inner.absent:
@@ -487,6 +526,9 @@ class _Walk:
     node: _Node
     missing: list[str]
     hops: int
+    # The path took a ``..`` out of a missing name or a file, or went on from a file
+    # with ``.`` or a trailing ``/``. On disk it leads nowhere, wherever its text does.
+    broken: bool = False
 
 
 @dataclass
@@ -505,6 +547,19 @@ def _info(node: _Node, name: str) -> dict[str, Any]:
     return {"name": name, **node.entry}
 
 
+def _slashed(view: ArchiveMember) -> ArchiveMember:
+    """``view`` with ``/`` as its only separator. ``TRUSTED`` keeps a backslash in a
+    name and a symlink's target, and Windows reads it as a separator there. A hard
+    link's target is a member name, not a path, and stays."""
+    name = view.name.replace(os.sep, "/")
+    target = view.link_target
+    if target is not None and view.type is MemberType.SYMLINK:
+        target = target.replace(os.sep, "/")
+    if (name, target) == (view.name, view.link_target):
+        return view
+    return view.replace(name=name, link_target=target)
+
+
 class ArchiveyFileSystem(AbstractArchiveFileSystem):
     """A read-only ``fsspec`` file system over one archive, protocol ``archivey``.
 
@@ -520,9 +575,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     The archive is opened once, with ``seekable_members=True`` and
     ``concurrent_operations=True``, and the reader is :attr:`reader`. ``format``,
     ``password``, ``config`` and ``on_diagnostic`` are :func:`~archivey.open_archive`'s,
-    so a chained URL's options can carry each of them. ``encoding`` is
-    deprecated since 0.6.0: it warns and sets ``config``'s ``fallback_encoding``, and
-    archivey 0.7.0 removes it.
+    so a chained URL's options can carry each of them.
 
     **The tree is what extraction writes.** Each path is the relative path
     ``reader.extract_all(dest, policy=policy)`` gives the member, into an empty
@@ -533,27 +586,30 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
     hard link to a refused member, a member whose name collides with one before it (the
     policy's collision key: ``README`` and ``readme`` collide under ``STRICT`` and
     ``STANDARD``), a path under a file, a symlink that loops or leads out through
-    another link, and a symlink whose target is over 4096 bytes, which ``symlink()``
-    refuses on Linux and readers refuse when the target is stored as member data. Each
-    is a ``MEMBER_PATH_REFUSED`` diagnostic on ``fs.reader.diagnostics``. A duplicate
-    name shows its current entry, unless a member between the two copies took the name
-    first (see the earlier copy under "Not modelled" below). A member under one of the
-    archive's own symlinks is left out too, as extraction refuses to write through a
-    symlink it created: ``l/y`` under ``l -> d``. Paths are compared as on a
-    case-sensitive disk; only files and links collide by the policy's key. Not modelled:
-    what a non-empty destination decides (``overwrite=``, existing files), what the
-    destination's file system cannot hold (a reserved name under ``TRUSTED`` on Windows,
-    case folded by the disk, a link Windows keeps because it collapses ``..`` before
-    following links), where a symlink whose target starts at ``/`` leads (the tree has
-    no destination path, so it follows no such link and leaves out a symlink whose
-    target runs through one, even when extraction would follow it back into the
-    destination), a link that a later member makes lead out, the earlier copy of a
-    duplicate name (extraction writes it until the later copy replaces it, and a member
-    between the two copies can meet it on disk; the tree places that member as if the
-    earlier copy were not there, so it can list that member where extraction refuses it,
-    and leave out the later copy), and ``filter=``. A hard link to a symlink is that
-    symlink, with its target read from the hard link's own directory, as extraction (and
-    GNU tar) write it.
+    another link, a symlink with no target (none recorded, as for a directory symlink
+    written by 7-Zip, or one that could not be read), and a symlink whose target is over
+    4096 bytes, which ``symlink()`` refuses on Linux and readers refuse when the target
+    is stored as member data. Each is a ``MEMBER_PATH_REFUSED`` diagnostic on
+    ``fs.reader.diagnostics``. A duplicate name shows its current entry, unless a member
+    between the two copies took the name first (see the earlier copy under "Not
+    modelled" below). A member under one of the archive's own symlinks is left out too,
+    as extraction refuses to write through a symlink it created: ``l/y`` under
+    ``l -> d``. Paths are compared as on a case-sensitive disk; only files and links
+    collide by the policy's key. Not modelled: what a non-empty destination decides
+    (``overwrite=``, existing files), what the destination's file system cannot hold (a
+    reserved name under ``TRUSTED`` on Windows, case folded by the disk, a link Windows
+    keeps because it collapses ``..`` before following links), where a symlink whose
+    target starts at ``/`` leads (the tree has no destination path, so it follows no
+    such link and leaves out a symlink whose target runs through one, even when
+    extraction would follow it back into the destination), a symlink whose target the
+    listing did not read (``ArchiveyConfig.read_link_targets`` is ``False``; extraction
+    reads it and writes the link, the tree leaves the link out), a link that a later
+    member makes lead out, the earlier copy of a duplicate name (extraction writes it
+    until the later copy replaces it, and a member between the two copies can meet it on
+    disk; the tree places that member as if the earlier copy were not there, so it can
+    list that member where extraction refuses it, and leave out the later copy), and
+    ``filter=``. A hard link to a symlink is that symlink, with its target read from the
+    hard link's own directory, as extraction (and GNU tar) write it.
 
     A symlink's target text is resolved among the written paths, as the destination
     resolves it once every member is written: the symlink is listed as what it
@@ -592,12 +648,17 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         target_options: dict[str, Any] | None = None,
         format: ArchiveFormat | str | None = None,  # open_archive's name
         password: PasswordInput = None,
-        encoding: str | None = None,
         config: ArchiveyConfig | None = None,
         on_diagnostic: OnDiagnostic | None = None,
         policy: ExtractionPolicy | ExtractionPolicyStr = ExtractionPolicy.STRICT,
         **kwargs: Any,
     ) -> None:
+        if "encoding" in kwargs:
+            # fsspec keeps any keyword it does not know, so this one would be ignored.
+            raise _UsageTypeError(
+                "ArchiveyFileSystem() takes no encoding=: pass "
+                "config=ArchiveyConfig(fallback_encoding=...)."
+            )
         super().__init__(**kwargs)
         self.policy = coerce_enum(
             policy, ExtractionPolicy, call="ArchiveyFileSystem()", param="policy="
@@ -613,22 +674,6 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
             )
         else:
             source = fo
-        if encoding is not None:
-            # Checked before the copy below, which would otherwise take a value that
-            # is not a config.
-            check_config(config, call="ArchiveyFileSystem(config=…)")
-            warnings.warn(
-                "ArchiveyFileSystem(encoding=) is deprecated: pass "
-                "config=ArchiveyConfig(fallback_encoding=...). archivey 0.7.0 removes "
-                "it.",
-                DeprecationWarning,
-                # This ``__init__``, then fsspec's caching metaclass ``__call__``.
-                stacklevel=3,
-            )
-            config = copy_config_quietly(
-                DEFAULT_ARCHIVEY_CONFIG if config is None else config,
-                fallback_encoding=encoding,
-            )
         reader = open_archive(
             cast("Any", source),
             format=cast("Any", format),
@@ -946,6 +991,8 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                     refused_ids.add(member.member_id)
                     self._report_refused(member, exc.raw_message)
                     continue
+                if os.sep != "/":
+                    view = _slashed(view)
                 name = view.name.rstrip("/")
                 if not name or name == ".":
                     continue
@@ -969,9 +1016,8 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         reached, even when the archive holds a member of that name."""
         for link in tree.links:
             entry = cast("dict[str, Any]", link.entry)
-            spot = tree.link_destination(link)
             # The end of a resolve is never a link: the last one is followed too.
-            reached = spot[0] if spot is not None and not spot[1] else None
+            reached = tree.link_destination(link)
             if reached is None:
                 entry.update(type="other", size=None)
                 continue
@@ -992,7 +1038,7 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
         hardlink_ends: dict[int, ArchiveMember | None],
     ) -> ArchiveMember:
         """``member`` as extraction writes it, or ``FilterRejectionError``."""
-        view = extraction_view(member, self.policy)
+        view = self._checked_view(member, root)
         if view.type is MemberType.HARDLINK:
             # A hard link to a symlink is a second name for the symlink, written as a
             # symlink with its target, as extraction's ``_as_written`` does (and GNU
@@ -1008,24 +1054,15 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                 # Made a symlink before the policy runs, as ``_as_written`` runs
                 # before ``_transform``: every target step (STRICT's trim, ``\`` as
                 # ``/``, the target refusals, ``disk_spelled``) then reaches it.
-                view = extraction_view(
+                view = self._checked_view(
                     member.replace(
                         type=MemberType.SYMLINK,
                         link_target=direct.link_target,
                         link_target_member=None,
                     ),
-                    self.policy,
+                    root,
                 )
-        if view.type is MemberType.SYMLINK:
-            # Where its target points: a target that leaves the destination is refused
-            # whatever the destination is.
-            check_universal(
-                view,
-                root,
-                dest_resolved=True,
-                rooted_link_targets=self.policy is ExtractionPolicy.TRUSTED,
-            )
-        elif view.type is MemberType.HARDLINK:
+        if view.type is MemberType.HARDLINK:
             # Extraction links to the file an earlier member was written to: with no
             # such member (none of that name, or only a later one, as hard links point
             # backward) or one that is not a file, it writes nothing.
@@ -1045,6 +1082,30 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                     link_target=member.link_target,
                 )
         return view
+
+    def _checked_view(self, member: ArchiveMember, root: Path) -> ArchiveMember:
+        """``extraction_view`` of ``member``, with a symlink's target checked too: one
+        that leaves the destination is refused whatever the destination is.
+
+        The target is read from the link's directory, which the name policy can
+        change (``c\\d`` is written as ``c/d``), so it is checked from the name before
+        the policy and from a name the policy rewrote, as extraction checks it."""
+        if member.type is not MemberType.SYMLINK:
+            return extraction_view(member, self.policy)
+        stored = disk_spelled(policy_transform(member, self.policy)[0])
+        self._check_symlink(stored, root)
+        view = extraction_view(member, self.policy)
+        if (view.name, view.link_target) != (stored.name, stored.link_target):
+            self._check_symlink(view, root)
+        return view
+
+    def _check_symlink(self, view: ArchiveMember, root: Path) -> None:
+        check_universal(
+            view,
+            root,
+            dest_resolved=True,
+            rooted_link_targets=self.policy is ExtractionPolicy.TRUSTED,
+        )
 
     @staticmethod
     def _entry(member: ArchiveMember, view: ArchiveMember) -> dict[str, Any]:

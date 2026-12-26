@@ -16,9 +16,9 @@ one member at open and decodes it through ``open_codec_stream``, like a member o
 any other archive.
 
 The backend is codec-agnostic; adding a standalone codec is "add codec + enum +
-detection" — no new backend class (see ``format-single-file-compressors``). Basic
-ZST/LZ4 read is already here; remaining seekable-index / accelerator work for those
-codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native frame index").
+detection" — no new backend class (see ``dev-docs/formats/single-file.md``). Basic
+ZST/LZ4 read is already here, with the seek points ``dev-docs/formats/zstd-lz4.md``
+lists.
 """
 
 from __future__ import annotations
@@ -37,7 +37,12 @@ from archivey.cost import (
     StreamCapability,
 )
 from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticContext
-from archivey.exceptions import ArchiveyError, StreamNotSeekableError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    StreamNotSeekableError,
+)
+from archivey.internal.backends.single_file_salvage import SegmentMembers
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
@@ -60,6 +65,7 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.salvage import emit_salvage_unavailable
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.callers_source import from_source_callback
@@ -75,6 +81,7 @@ from archivey.internal.streams.codecs.lzip_decoder import (
     last_member_is_the_whole_file,
     peek_index_summary,
 )
+from archivey.internal.streams.codecs.segments import StreamSegment, segment_codec
 from archivey.internal.streams.codecs.xz_decoder import (
     last_stream_is_the_whole_file,
 )
@@ -96,7 +103,6 @@ from archivey.types import (
     CompressionMethod,
     MemberStreams,
     MemberType,
-    PluginStream,
     StreamFormat,
 )
 
@@ -114,7 +120,7 @@ _TAIL_PEEK = 64 * 1024
 def _compression_exts() -> frozenset[str]:
     """Lowercased standalone-compression extensions, for the "strip vs append
     .uncompressed" rule in member-name inference. Read from the codecs registered now.
-    (The combined ``tar.gz``/``.tgz`` names are a format-detection concern, not
+    (The combined ``tar.gz``/``.tgz`` names are detection's concern, not
     single-file naming.)"""
     return frozenset(ext.lower() for c in single_file_codecs() for ext in c.extensions)
 
@@ -153,8 +159,7 @@ class _IndexReportRecorder(DiagnosticCollector):
         member: ArchiveMember | None = None,
         attach_to_member: bool = False,
         logger: logging.Logger | None = None,
-        escalate_as: type[BaseException] | None = None,
-        escalate_message: str | None = None,
+        escalate_as: Callable[..., BaseException] | None = None,
         escalate_kwargs: dict[str, object] | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> Diagnostic:
@@ -167,7 +172,6 @@ class _IndexReportRecorder(DiagnosticCollector):
                 attach_to_member=attach_to_member,
                 logger=logger,
                 escalate_as=escalate_as,
-                escalate_message=escalate_message,
                 escalate_kwargs=escalate_kwargs,
                 checkpoint=checkpoint,
             )
@@ -185,13 +189,13 @@ class _IndexReportRecorder(DiagnosticCollector):
 
 
 def _stream_compression(
-    stream: StreamFormat | PluginStream,
+    stream: StreamFormat,
 ) -> tuple[CompressionMethod, ...]:
     """The one member's ``compression``: the method a ZIP or 7z member compressed the
     same way lists. Empty for a stream no ``CompressionAlgorithm`` member names
     (uu, base64, a plugin codec): ``UNKNOWN`` means a method archivey
     cannot decode, and these decode."""
-    method = stream_methods().get(stream) if isinstance(stream, StreamFormat) else None
+    method = stream_methods().get(stream)
     return () if method is None else (CompressionMethod(method),)
 
 
@@ -202,7 +206,8 @@ def _infer_member_name(archive_name: str | None) -> str:
     a one-word suffix in ``_SUFFIX_REPLACEMENTS`` is swapped (``a.tgz`` gives
     ``a.tar``), and any other name gets ``.uncompressed`` appended. With no usable
     source name (a pipe, a nameless stream) the member is called ``data``. The full
-    table, edge cases included, is in the ``format-single-file-compressors`` spec.
+    table, edge cases included, is in ``dev-docs/formats/single-file.md``, Member name
+    rules.
     """
     return infer_member_name_from_archive(
         archive_name,
@@ -310,7 +315,7 @@ class SingleFileReader(BaseArchiveReader):
         self._seek_index: PrebuiltIndex | None = None
         self._member = self._build_member(archive_name)
 
-        # Concurrent/re-entrant member open (no ``_first_stream`` scratch):
+        # Concurrent/re-entrant member open:
         # - Path source: each open hands the path to the codec (independent FD).
         #   Concurrent opens are naturally isolated — same shape as ZIP path.
         # - Seekable stream: SharedSource.view(0) + a fresh codec per open, so interleaved
@@ -328,6 +333,50 @@ class SingleFileReader(BaseArchiveReader):
             # Non-seekable: validation probes a copy when detection's peek holds the
             # whole source, else waits for the first read (see _validate_at_open).
             self._pending_parts = self._open_codec_parts()
+        # Salvage mode: the later segments of a damaged stream, listed as members.
+        self._segments = self._segment_members(archive_name)
+        if self._segments is not None:
+            # The listing decodes the stream to find them.
+            self._MEMBER_LIST_UPFRONT = False
+
+    def _segment_members(self, archive_name: str | None) -> SegmentMembers | None:
+        """What lists the later segments in salvage mode, or ``None`` without salvage.
+        Also ``None``, with ``SALVAGE_UNAVAILABLE``, for a codec that has no segment
+        search and for a reader that only goes forward (an archive nested in one)."""
+        state = self._salvage_mode
+        if not state.enabled:
+            return None
+        codec = segment_codec(self._codec)
+        forward_only = self._streaming or not self._seekable
+        if codec is None or forward_only:
+            state.enabled = False
+            if not state.repeat:
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    archive_name=archive_name,
+                    format_name=self._format.display_name,
+                    reason=(
+                        "no_salvage_search" if codec is None else "forward_only_reader"
+                    ),
+                )
+            return None
+        shared = self._shared
+        if shared is None:
+            # A path source shares one handle here, which the search and every segment
+            # read; the default member keeps its own.
+            assert self._source is not None  # always set in __init__
+            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+        elif self._trusted_source_size() is None:
+            # One count of what every decode reads, the live ratio's denominator.
+            shared = SharedSource(self._wrap_compressed_input(shared.view(0)))
+        return SegmentMembers(
+            self,
+            self._codec,
+            codec,
+            shared,
+            self._codec_config,
+            _IndexReportRecorder(),
+        )
 
     @override
     def _validate_at_open(self) -> None:
@@ -352,6 +401,9 @@ class SingleFileReader(BaseArchiveReader):
         anything (``StreamCodec.check_accelerator``), so rapidgzip absent or no child
         process possible fails at open. ``AUTO`` is left to the read, which resolves it
         against the config the registry prepares.
+
+        The probe reaches the end of an empty stream, and does not report the bytes
+        after it: the member read does.
         """
         held: bytes | None = None
         if not self._seekable:
@@ -359,6 +411,31 @@ class SingleFileReader(BaseArchiveReader):
             held = self._source.held_rest()
             if held is None:
                 return
+        try:
+            self._probe_first_byte(held)
+        except CorruptionError as exc:
+            segments = self._segments
+            if segments is None or from_source_callback(exc):
+                raise
+            if self._starts_with_magic():
+                segments.damaged_start(exc)
+            elif self._salvage_mode.lost_start:
+                segments.find_lost_start(exc)
+            else:
+                raise
+        else:
+            if self._segments is not None:
+                self._segments.forget_watch()
+
+    def _starts_with_magic(self) -> bool:
+        """Whether the source starts as the codec's streams do, so the open's error is
+        damage to the first unit and not a lost start."""
+        magics = self._stream_codec.magic
+        header = self._peek_header(max(m.offset + len(m.magic) for m in magics))
+        return any(header.startswith(m.magic, m.offset) for m in magics)
+
+    def _probe_first_byte(self, held: bytes | None) -> None:
+        """Decode one byte with the standard library (:meth:`_validate_at_open`)."""
         # Inside probe_streams an error raises where the decoder meets it: no bytes
         # handed back before it and no second decode to find them, so damage at the
         # start fails the open here. The one-byte read asks the decoder for one byte.
@@ -368,7 +445,9 @@ class SingleFileReader(BaseArchiveReader):
                 self._open_codec_parts(
                     attribute_member=False,
                     accelerated=False,
+                    report_trailing_data=False,
                     held=None if held is None else io.BytesIO(held),
+                    watched=True,
                 )
             ) as probe,
         ):
@@ -517,8 +596,7 @@ class SingleFileReader(BaseArchiveReader):
         member stream answers it from the same declared length. A ZIP member that holds
         fewer bytes than it declares is refused with ``TruncatedError`` only after its
         payload is decoded, so for a nested archive ``max_extracted_bytes`` is the bound
-        that holds (spec ``safe-extraction``, "Archive-wide decompression ratio for
-        solid containers").
+        that holds (``dev-docs/topics/extraction.md`` §6).
 
         The absolute ``SEEK_END`` is the member's length, not the handle's, because the
         source reaching a reader is already normalized to begin at offset 0 — a caller
@@ -682,7 +760,38 @@ class SingleFileReader(BaseArchiveReader):
 
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
-        yield self._member
+        if self._segments is not None:
+            yield from self._segments.members(self._member)
+        else:
+            yield self._member
+
+    @override
+    def _pass_reads_through_walk(self) -> bool:
+        # In salvage mode the listing decodes the data to find the next segment, so a
+        # pass shares its decode with the listing.
+        return self._segments is not None
+
+    @override
+    def _open_member_in_walk(self, member: ArchiveMember) -> MemberStreamParts:
+        return self._open_salvaged(member, watched=True)
+
+    def _open_salvaged(
+        self, member: ArchiveMember, *, watched: bool
+    ) -> MemberStreamParts:
+        """The data of a member the salvage listing gave. ``watched``: the walk learns
+        from the read where the member's segment ends."""
+        segments = self._segments
+        assert segments is not None
+        segment = member._raw
+        if not isinstance(segment, StreamSegment):
+            return self._open_codec_parts(watched=watched)
+        return self._member_parts(
+            segments.open(segment, member.name, watched=watched),
+            member.name,
+            size=member.size,
+            verify_member=member if member.size is None else None,
+            fill_size=member.size is None,
+        )
 
     def _open_codec_parts(
         self,
@@ -690,6 +799,8 @@ class SingleFileReader(BaseArchiveReader):
         attribute_member: bool = True,
         accelerated: bool = True,
         held: BinaryIO | None = None,
+        report_trailing_data: bool = True,
+        watched: bool = False,
     ) -> MemberStreamParts:
         """Open a fresh decompression stream over the source, as the member's parts.
 
@@ -702,13 +813,24 @@ class SingleFileReader(BaseArchiveReader):
         source is passed through as a path (the codec opens an independent handle — the
         same concurrent-open shape as ZIP path-source), except under measurement, where it
         shares one handle too so its seeks stay visible. A non-seekable source is read
-        once, forward-only. ``held`` replaces the source with a copy of the bytes the
-        source still holds, for the open-time probe of a non-seekable source.
+        once, forward-only. ``watched``: in salvage mode, the listing learns from this
+        read where the first segment ends. ``held`` replaces the source with a copy of
+        the bytes the source still holds, for the open-time probe of a non-seekable
+        source.
+        ``report_trailing_data=False`` leaves the data after the stream to the member's
+        own reads to report, for the probe, which can reach the end of an empty stream.
         """
         member_name = self._member.name if attribute_member else None
+        watch = (
+            self._segments.watch(None)
+            if watched and self._segments is not None
+            else None
+        )
 
         def stamp(exc: ArchiveyError) -> None:
             self._stamp_error_context(exc, member_name)
+            if watch is not None:
+                watch.note(exc)
 
         src = self._source
         assert src is not None  # always set in __init__
@@ -719,6 +841,8 @@ class SingleFileReader(BaseArchiveReader):
         # source always has a cheap ``stat`` size, so the path branch needs none.
         if held is not None:
             codec_source = held
+        elif self._shared is not None and self._segments is not None:
+            codec_source = self._segments.input()
         elif self._shared is not None:
             # Whole-source view + fresh codec per open (no per-member byte range for a
             # single-file archive). The view is non-owning; the SharedSource outlives it.
@@ -737,6 +861,8 @@ class SingleFileReader(BaseArchiveReader):
                 stamp(exc)
                 raise
             config = without_accelerators(config)
+        if not report_trailing_data:
+            config = replace(config, report_trailing_data=False)
         if self._seek_index is not None:
             config = replace(config, seek_index=self._seek_index)
         raw = open_codec_stream(
@@ -746,6 +872,8 @@ class SingleFileReader(BaseArchiveReader):
             stamp=stamp,
             collector=self._diagnostics_collector,
         )
+        if watch is not None:
+            watch.attach(raw)
         # The parts carry the reader's diagnostic collector/operation id. The handle
         # that serves them collapses the codec's own ArchiveStream into itself. A
         # member with no recorded size takes the length of the first read from the
@@ -762,10 +890,15 @@ class SingleFileReader(BaseArchiveReader):
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        if self._segments is not None:
+            with self._translated_errors(member.name):
+                return self._open_salvaged(member, watched=False)
         if self._seekable:
             # Reentrant: every open builds a fresh codec (path → independent FD; stream →
-            # SharedSource view). No per-open scratch on self.
-            return self._open_codec_parts()
+            # SharedSource view). No per-open scratch on self. A codec can read the source
+            # as it opens (gzip's length field), so a closed source can show here.
+            with self._translated_errors(member.name):
+                return self._open_codec_parts()
 
         # Non-seekable: serve the one-shot stream opened at init; a second open fails loudly.
         if self._pending_parts is not None:
@@ -782,8 +915,13 @@ class SingleFileReader(BaseArchiveReader):
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
+        salvaging = self._segments is not None
         cost = CostReceipt(
-            listing_cost=ListingCost.INDEXED,  # exactly one member, always
+            # Exactly one member, except in salvage mode, where finding a later
+            # segment decodes the stream.
+            listing_cost=(
+                ListingCost.REQUIRES_DECOMPRESSION if salvaging else ListingCost.INDEXED
+            ),
             access_cost=AccessCost.DIRECT,  # one member -> no solid-block dependency
             stream_capability=(
                 StreamCapability.SEEKABLE
@@ -796,7 +934,7 @@ class SingleFileReader(BaseArchiveReader):
             format=self._format,
             format_version=None,
             is_solid=False,
-            member_count=1,
+            member_count=None if salvaging else 1,
             comment=None,
             is_encrypted=False,
             is_multivolume=self._volume_count > 1,
@@ -827,7 +965,7 @@ class SingleFileBackend(ReadBackend):
     each single-file codec when asked (``RAW_STREAMS``), and the detector reads the
     magic, extensions and content probes from the codecs too, so adding a standalone
     codec is a single ``StreamCodec`` subclass, or a ``register_codec()`` call (see
-    ``compressed-streams`` / ``format-detection``).
+    ``dev-docs/formats/single-file.md`` and ``dev-docs/topics/detection.md``).
     """
 
     FORMATS: tuple[ArchiveFormat, ...] = ()
@@ -835,6 +973,8 @@ class SingleFileBackend(ReadBackend):
     # A compressed stream decodes front-to-back, so open_pipe() works on a
     # non-seekable source. Random access always needs a seekable source.
     SUPPORTS_STREAMING_NON_SEEKABLE = True
+    # For the codecs with a segment search; the reader reports the others itself.
+    SUPPORTS_SALVAGE = True
 
     @override
     def open_read(

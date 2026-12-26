@@ -135,7 +135,7 @@ def test_lzip_surfaces_crc32_without_declaring_seekable_members(
 ) -> None:
     """F1 (fixed): a dedupe caller doing a plain ``open_archive`` gets the CRC-32.
 
-    ``format-single-file-compressors`` promises the lzip CRC-32 from the index on a
+    ``dev-docs/formats/single-file.md`` promises the lzip CRC-32 from the index on a
     seekable source; the gate used to be the caller's ``seekable_members`` flag, so the
     founding dedupe use case (`VISION.md` "hashes without decompression") missed it on
     the default open.
@@ -203,10 +203,11 @@ def test_gzip_reports_no_crc32_on_either_decoder(tmp_path: Path) -> None:
 def test_directory_report_peek_returns_none(streaming: bool, tmp_path: Path) -> None:
     """F6 (fixed, spec side): the directory backend has no upfront index to peek at.
 
-    `access-mode-and-cost` used to list "Leading (directory, ISO)" as offering a complete
-    report in both modes, which the directory backend never did. The **spec** was the
-    thing that was wrong: the filesystem walk is lazy, so before it there is nothing to
-    peek at. The table now has a scan-based row.
+    The `access-mode-and-cost` spec, now removed, used to list "Leading (directory,
+    ISO)" as offering a complete report in both modes, which the directory backend never
+    did. The **spec** was the thing that was wrong: the filesystem walk is lazy, so
+    before it there is nothing to peek at. `dev-docs/topics/access-modes.md` §1 has the
+    rule.
     """
     from archivey.cost import ListingCost
 
@@ -371,7 +372,7 @@ def _names_with_and_without_encoding(path: Path) -> tuple[list[str], list[str]]:
         base = [m.name for m in reader.members()]
     # No backend applies ``encoding=`` to a valid UTF-8 name, ASCII included, so a
     # difference here needs a name whose bytes are not valid UTF-8.
-    with open_archive(path, encoding="cp500") as reader:
+    with open_archive(path, config=ArchiveyConfig(fallback_encoding="cp500")) as reader:
         alt = [m.name for m in reader.members()]
     return base, alt
 
@@ -401,48 +402,12 @@ def _legacy_name_archive(key: str, tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("key", ["zip", "tar"])
-def test_encoding_argument_is_applied(key: str, tmp_path: Path) -> None:
-    """F2 (guardrail): the backends that consume ``encoding=`` still consume it, for a
+def test_fallback_encoding_is_applied(key: str, tmp_path: Path) -> None:
+    """F2 (guardrail): the backends that consume ``fallback_encoding`` still consume it, for a
     name whose bytes are not valid UTF-8 (a valid UTF-8 name, ASCII included, is
-    UTF-8 whatever ``encoding=`` says)."""
+    UTF-8 whatever the fallback says)."""
     base, alt = _names_with_and_without_encoding(_legacy_name_archive(key, tmp_path))
     assert base != alt
-
-
-@pytest.mark.parametrize("key", ["7z", "dir"])
-def test_unusable_encoding_argument_is_recorded(key: str, tmp_path: Path) -> None:
-    """F2 (fixed): the discard is queryable — but the entry point stays permissive.
-
-    The review recommended refusing (the `#225`/P8 rule generalised). The maintainer
-    chose the softer option, and O5 then supplied the principle behind it: `encoding=`
-    is a **resource offered for use if needed**, not an assertion about this archive,
-    and the batch caller who passes one configuration across heterogeneous input should
-    not have it fail on the ISO in the middle.
-
-    The names come out unchanged, but that alone cannot show the argument was
-    discarded: no backend applies ``encoding=`` to a valid UTF-8 name, and these
-    formats cannot portably hold one that is not (7z names are UTF-16). The
-    diagnostic is what tells "discarded" from "applied to nothing".
-    """
-    from archivey.diagnostics import DiagnosticCode
-
-    path = _archive("basic", key, tmp_path)
-    with open_archive(path) as reader:
-        base = [m.name for m in reader.members()]
-    with open_archive(path, encoding="cp500") as reader:
-        assert [m.name for m in reader.members()] == base
-        assert reader.diagnostics.counts[DiagnosticCode.ENCODING_ARGUMENT_UNUSED] == 1
-
-
-@pytest.mark.parametrize("key", ["zip", "tar", "iso"])
-def test_usable_encoding_argument_is_not_recorded(key: str, tmp_path: Path) -> None:
-    """F2 (guardrail): a backend that consumes `encoding=` must stay silent about it."""
-    from archivey.diagnostics import DiagnosticCode
-
-    path = _archive("basic", key, tmp_path)
-    with open_archive(path, encoding="cp500") as reader:
-        reader.members()
-        assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in reader.diagnostics.counts
 
 
 # ---------------------------------------------------------------------------
@@ -1170,21 +1135,16 @@ def test_every_block_aligned_zero_length_is_a_valid_empty_tar(
 
 
 # ---------------------------------------------------------------------------
-# O2a — a solid out-of-order open() deliberately says nothing
+# O2a — a small compressed TAR read out of order says nothing
 # ---------------------------------------------------------------------------
 
 
-def test_solid_out_of_order_open_emits_nothing(tmp_path: Path) -> None:
-    """O2a (guardrail): the silence is the decision, not an omission.
+def test_small_tar_gz_out_of_order_reads_emit_nothing(tmp_path: Path) -> None:
+    """A compressed TAR read out of order reports nothing when the rewind is small.
 
-    Three separate reviews have proposed adding a warning here. The answer is no, and
-    `access-mode-and-cost` now says so: `cost.access_cost == SOLID` is on the receipt at
-    open, before the caller does anything — a *better* signal than the rewind case gets,
-    and that one only emits because it has no open-time signal at all. Emitting per
-    `open()` would also produce one occurrence per member on exactly the workload that
-    provokes it.
-
-    Pinned so a fourth review that adds one breaks a test instead of a decision.
+    ``cost.access_cost == SOLID`` said so at open, and ``STREAM_REWIND_REDECOMPRESSES``
+    comes only once a rewind decodes about 1 MiB again. A solid 7z or RAR is different:
+    it reports ``SOLID_OPEN_REDECOMPRESSES`` once, at any size.
     """
     from archivey.cost import AccessCost
 

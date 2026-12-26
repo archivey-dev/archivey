@@ -23,8 +23,8 @@ its package).
    volumes, a raw CD sector image, or a recognised-only format (none is built in).
 5. Pick the backend (``_backend_for_source``): refuse a non-seekable source for a
    format that needs to seek in either mode, look up the backend
-   (``PackageNotInstalledError``), emit the ``password=`` / ``encoding=``
-   diagnostics, and refuse a non-seekable source outside ``open_pipe()``.
+   (``PackageNotInstalledError``), emit the ``password=`` diagnostic, and
+   refuse a non-seekable source outside ``open_pipe()``.
 6. Open: rebase the source, then ``backend.open_read(...)`` over the payload region
    that detection found.
 
@@ -34,17 +34,18 @@ archive container.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import io
 import os
 import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, cast, overload
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NoReturn, cast, overload
 
 # ``ArchiveyConfig`` and ``FormatInfo`` are imported ``X as X``: this module's signatures
-# name them, so they stay bound here (see ``_MOVED_IN_0_6``), and the alias tells a type
-# checker that ``from archivey.core import ArchiveyConfig`` still works.
+# name them, so they stay bound here, and the alias tells a type checker
+# that ``from archivey.core import ArchiveyConfig`` still works.
 from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG as _DEFAULT_CONFIG,
     ArchiveyConfig as ArchiveyConfig,  # noqa: PLC0414
@@ -73,7 +74,6 @@ from archivey.internal.arg_checks import (
     check_callable,
     check_config,
     check_count,
-    check_encoding,
     check_instance,
     check_path_not_empty,
     raise_if_text_stream,
@@ -85,7 +85,7 @@ from archivey.internal.backends.zip.detect import (
 )
 from archivey.internal.caller_stop import public_boundary
 from archivey.internal.config import stream_config_from_archivey
-from archivey.internal.config_copy import config_with_callbacks, copy_config_quietly
+from archivey.internal.config_copy import config_with_callbacks
 from archivey.internal.detection import (
     detect_format,
     detect_format_into,
@@ -101,11 +101,10 @@ from archivey.internal.format_args import (
 )
 from archivey.internal.format_provenance import FormatProvenance, stamp_error_context
 from archivey.internal.format_table import (
-    MAKESELF_MAGIC,
     handler_entry,
     load as load_entry_path,
+    script_signatures,
 )
-from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
 from archivey.internal.password import _PasswordCandidates
@@ -115,6 +114,7 @@ from archivey.internal.registry import (
     format_availability,
     get_registry,
     list_known_formats,
+    list_known_libraries,
     list_supported_formats,
 )
 from archivey.internal.remote import (
@@ -131,8 +131,8 @@ from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
     codec_for_stream_format,
     open_codec_stream,
-    single_file_codec,
 )
+from archivey.internal.streams.codecs.base import put_back
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     is_stream,
@@ -140,6 +140,7 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.internal.volumes import (
     OpenSourceInput,
+    ReportReads,
     ResolvedSource,
     SourceItem,
     first_volume_for_stub,
@@ -148,6 +149,7 @@ from archivey.internal.volumes import (
     is_source_sequence,
     resolve_source,
 )
+from archivey.internal.warning_site import caller_stacklevel
 from archivey.reader import ArchiveReader, ArchiveStream, ForwardArchiveReader
 from archivey.terminal import display_path
 from archivey.types import (
@@ -155,66 +157,23 @@ from archivey.types import (
     ContainerFormat,
     MemberStreams,
     OnSourceRead,
-    PluginStream,
     StreamFormat,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    # ``X as X`` re-exports the names in ``_MOVED_IN_0_6`` below for type checkers,
-    # which do not run ``__getattr__``.
-    from archivey.config import (
-        DEFAULT_ARCHIVEY_CONFIG as DEFAULT_ARCHIVEY_CONFIG,  # noqa: PLC0414
-        AcceleratorMode as AcceleratorMode,  # noqa: PLC0414
-        DecoderLimits,
-        ExtractionLimits as ExtractionLimits,  # noqa: PLC0414
-        ListingLimits as ListingLimits,  # noqa: PLC0414
-    )
-    from archivey.detection import (
-        DetectionConfidence as DetectionConfidence,  # noqa: PLC0414
-    )
+    from archivey.config import DecoderLimits
     from archivey.formats import FormatHandler
     from archivey.internal.base_reader import BaseArchiveReader, ReadBackend
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
-    from archivey.types import (
-        FormatAvailability as FormatAvailability,  # noqa: PLC0414
-        FormatSupport as FormatSupport,  # noqa: PLC0414
-        MissingComponent as MissingComponent,  # noqa: PLC0414
-    )
-
-#: The names this module's ``__all__`` listed until 0.6.0 that it does not define, and
-#: the module each is imported from now. ``__getattr__`` below still serves them, with
-#: a ``DeprecationWarning``, for the 0.6 series (DR-12a); 0.7.0 deletes this table.
-#: Two more left ``__all__`` and are not here: ``ArchiveyConfig`` and ``FormatInfo``.
-#: This module's signatures name them, so they stay bound here
-#: (``typing.get_type_hints`` reads the module's globals) and ``__getattr__`` never sees
-#: them; they import with no warning through 0.6, and ``tests/test_root_tiers.py`` holds
-#: them there.
-_MOVED_IN_0_6: dict[str, str] = {
-    "AcceleratorMode": "archivey.config",
-    "DEFAULT_ARCHIVEY_CONFIG": "archivey.config",
-    "ExtractionLimits": "archivey.config",
-    "ListingLimits": "archivey.config",
-    "DetectionConfidence": "archivey.detection",
-    "FormatAvailability": "archivey.types",
-    "FormatSupport": "archivey.types",
-    "MissingComponent": "archivey.types",
-}
-
-
-def __getattr__(name: str) -> object:
-    """Serve the names that left this module in 0.6.0, with a ``DeprecationWarning``."""
-    from archivey.internal.moved_names import moved_name
-
-    return moved_name(__name__, _MOVED_IN_0_6, name)
-
 
 __all__ = [
     "detect_format",
     "format_availability",
     "list_known_formats",
+    "list_known_libraries",
     "list_supported_formats",
     "open_archive",
     "open_stream",
@@ -259,10 +218,11 @@ def _program_resources(
     return ProgramResources(archive_source, size)
 
 
-def _name_makeself(
+def _name_script_archive(
     exc: ArchiveyError, archive_source: ArchiveSource, format: ArchiveFormat
 ) -> None:
-    """Say so in ``exc`` when a forced ``format=`` failed on a makeself archive.
+    """Say so in ``exc`` when a forced ``format=`` failed on an archive that starts with
+    a script of its own format (makeself).
 
     A makeself ``.run`` holds compressed TARs behind its shell header, so
     ``format=TAR_GZ`` fails at byte 0 and does not look for them: the same file must
@@ -272,25 +232,28 @@ def _name_makeself(
     out of a diagnostic's delivery or a read callback, is left as raised.
     """
     if (
-        format.container is ContainerFormat.MAKESELF
-        or not isinstance(exc, CorruptionError)
+        not isinstance(exc, CorruptionError)
         or from_source_callback(exc)
         or not archive_source.seekable()
     ):
         return
+    scripts = script_signatures()
     try:
         position = archive_source.tell()
         archive_source.seek(0)
-        head = archive_source.read(len(MAKESELF_MAGIC))
+        head = archive_source.read(max(map(len, scripts), default=0))
         archive_source.seek(position)
     except (OSError, ValueError):
         return
-    if head != MAKESELF_MAGIC:
+    found = next(
+        (fmt for magic, fmt in scripts.items() if head.startswith(magic)), None
+    )
+    if found is None or found.container == format.container:
         return
+    name = found.container.value
     message = (
-        f"{exc.raw_message.rstrip('.')}. The file is a makeself archive: open it "
-        "with format=ArchiveFormat.MAKESELF, or with no format=, to read the TARs "
-        "after its shell header"
+        f"{exc.raw_message.rstrip('.')}. The file is a {name} archive: open it with "
+        f'format="{name}", or with no format=, to read the files behind its script'
     )
     _set_message(exc, message)
 
@@ -340,7 +303,8 @@ def _refuse_unjoined_volume_names(
     misleading answer; the name gives a clear one. A joined set (more than one volume)
     passes.
     """
-    if resolved.volume_count != 1:
+    # A folder is never a part, whatever its name (``backup.part2``, ``a.z01``).
+    if resolved.volume_count != 1 or resolved.source.is_directory:
         return
     # Numbered parts are joined for ZIP and 7z. An explicit other format=
     # must be honoured or refused as a format conflict, not rewritten as a
@@ -391,10 +355,16 @@ def _follow_stub_volume(
     alt = first_volume_for_stub(stub)
     if alt is None:
         return None
-    resolved = resolve_source(alt)
+    reporter = slot.current.reporter
+    resolved = resolve_source(
+        alt,
+        report=None
+        if reporter is None
+        else ReportReads(reporter.callback, reporter.step, reporter.nest_level),
+    )
     try:
         # The split set is the archive's file now: it reports as the stub did.
-        resolved.source.report_reads_like(slot.current)
+        resolved.source.report_reads_like(slot.current, after=resolved.reported)
         if format is not None:
             try:
                 info = detect_format(
@@ -436,11 +406,10 @@ def open_archive(
     *,
     format: ArchiveFormat | str | None = None,
     streaming: Literal[False] = False,
-    pipe: Literal[False] | None = None,
+    pipe: Literal[False] = ...,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
-    encoding: str | None = None,
     config: ArchiveyConfig | None = None,
     on_diagnostic: OnDiagnostic | None = None,
     on_source_read: OnSourceRead | None = None,
@@ -455,11 +424,10 @@ def open_archive(
     *,
     format: ArchiveFormat | str | None = None,
     streaming: bool,
-    pipe: bool | None = None,
+    pipe: bool = ...,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
-    encoding: str | None = None,
     config: ArchiveyConfig | None = None,
     on_diagnostic: OnDiagnostic | None = None,
     on_source_read: OnSourceRead | None = None,
@@ -478,7 +446,6 @@ def open_archive(
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
-    encoding: str | None = None,
     config: ArchiveyConfig | None = None,
     on_diagnostic: OnDiagnostic | None = None,
     on_source_read: OnSourceRead | None = None,
@@ -487,17 +454,21 @@ def open_archive(
 ) -> ForwardArchiveReader: ...
 
 
+# What the deprecated ``pipe=`` holds when the caller left it out, so that ``None`` is
+# refused as the wrong type it is.
+_LEFT_OUT: Any = object()
+
+
 @public_boundary
 def open_archive(
     source: OpenSourceInput,
     *,
     format: ArchiveFormat | str | None = None,
     streaming: bool = False,
-    pipe: bool | None = None,
+    pipe: bool = _LEFT_OUT,
     seekable_members: bool = False,
     concurrent_operations: bool = False,
     password: PasswordInput = None,
-    encoding: str | None = None,
     config: ArchiveyConfig | None = None,
     on_diagnostic: OnDiagnostic | None = None,
     on_source_read: OnSourceRead | None = None,
@@ -559,9 +530,6 @@ def open_archive(
     **Settings.** ``config`` holds how archivey handles the archive: limits, policies,
     accelerators and encodings. ``None`` uses
     :data:`~archivey.config.DEFAULT_ARCHIVEY_CONFIG`. One config can serve every call.
-    ``encoding`` is deprecated since 0.6.0 in favour of the config's
-    ``fallback_encoding``; it warns, applies to this call alone, and goes in 0.7.0. A
-    format that does not read it records ``ENCODING_ARGUMENT_UNUSED``.
 
     **Callbacks.** ``on_diagnostic`` is called with each diagnostic the policy collects
     or raises, detection's included. ``on_source_read`` is called with a
@@ -627,11 +595,13 @@ def open_archive(
         FileNotFoundError: The path does not exist. Other ``OSError`` from reading the
             source is not wrapped either.
     """
-    if pipe is not None:
+    if pipe is _LEFT_OUT:
+        pipe = False
+    else:
         check_bool(pipe, call="open_archive(pipe=…)")
         warnings.warn(
             "open_archive(pipe=) is deprecated: call archivey.open_pipe(source) to read "
-            "a source as a pipe, and leave pipe= out otherwise. archivey 0.8.0 removes "
+            "a source as a pipe, and leave pipe= out otherwise. archivey 0.9.0 removes "
             "it.",
             DeprecationWarning,
             stacklevel=caller_stacklevel(),
@@ -641,11 +611,10 @@ def open_archive(
         source,
         format=format,
         streaming=streaming,
-        pipe=bool(pipe),
+        pipe=pipe,
         seekable_members=seekable_members,
         concurrent_operations=concurrent_operations,
         password=password,
-        encoding=encoding,
         config=config,
         on_diagnostic=on_diagnostic,
         on_source_read=on_source_read,
@@ -669,11 +638,13 @@ def open_pipe(
     """Open an archive that can be read only once: a pipe, a socket, an HTTP response.
 
     The source is read once, front to back, from its current position to its end, and
-    never seeks. Nothing is copied to disk or held in memory to make up for that. A
-    source that could seek (a path, an open file, a ``BytesIO``) is read the same way,
-    so code can be tested with a file and give the results it gives with a pipe. For a
-    source that can seek, :func:`~archivey.open_archive` reads more formats and knows
-    each member in full from the start; prefer it.
+    never seeks. Archivey does not copy the whole of it to disk or memory to make up for
+    that. Reading a compressed RAR member needs a writable temporary folder: ``unrar``
+    gets what arrives in temporary volumes, one on disk at a time. A source that could
+    seek (a path, an open file, a ``BytesIO``) is read the same way, so code can be
+    tested with a file and give the results it gives with a pipe. For a source that can
+    seek, :func:`~archivey.open_archive` reads more formats and knows each member in
+    full from the start; prefer it.
 
     The reader makes one pass over the members, like ``open_archive(streaming=True)``:
     use ``stream_members()``, iteration or ``extract_all()``. Fewer formats can be read
@@ -705,7 +676,6 @@ def open_pipe(
         seekable_members=False,
         concurrent_operations=False,
         password=password,
-        encoding=None,
         config=config,
         on_diagnostic=on_diagnostic,
         on_source_read=on_source_read,
@@ -724,7 +694,6 @@ def _open(
     seekable_members: bool,
     concurrent_operations: bool,
     password: PasswordInput,
-    encoding: str | None,
     config: ArchiveyConfig | None,
     on_diagnostic: OnDiagnostic | None,
     on_source_read: OnSourceRead | None,
@@ -747,18 +716,8 @@ def _open(
         on_source_read=on_source_read,
         source_read_step=source_read_step,
         parent=parent,
-        encoding=encoding,
         password=password,
     )
-    if encoding is not None:
-        warnings.warn(
-            "open_archive(encoding=) is deprecated: pass "
-            "config=ArchiveyConfig(fallback_encoding=...), which nested opens inherit. "
-            "archivey 0.7.0 removes it.",
-            DeprecationWarning,
-            stacklevel=caller_stacklevel(),
-        )
-
     if config is not None:
         effective_config = config
     elif parent is not None:
@@ -792,24 +751,11 @@ def _open(
             else None
         ),
     )
-    # The deprecated ``encoding=`` replaces the config's fallback for this call alone;
-    # only that argument is checked for use (``ENCODING_ARGUMENT_UNUSED``).
-    encoding_argument = encoding
-    if encoding is None:
-        encoding = effective_config.fallback_encoding
     # Collector is created before detection so open + detect share one budget /
     # occurrence order, and reader.diagnostics covers both.
     collector = collector_from_config(effective_config)
     if pipe:
         _refuse_volume_list_as_pipe(source)
-    resolved = resolve_source(
-        source,
-        discover_volumes=effective_config.discover_volumes,
-        max_read_through=effective_config.max_read_through,
-        pipe=pipe,
-    )
-    if pipe:
-        resolved = _read_as_pipe(resolved)
     # A reader reports its source's reads to this call's ``on_source_read``, or else to
     # its parent's (``_source_reads``); a ``parent=`` reader's reports say how deep it
     # is; each reader counts reads of its own source.
@@ -818,10 +764,26 @@ def _open(
         source_read_step,
         None if parent is None else cast("BaseArchiveReader", parent)._source_reads,
     )
-    if source_reads is not None:
-        resolved.source.report_reads(
+    report = (
+        None
+        if source_reads is None
+        else ReportReads(
             *source_reads,
             0 if parent is None else cast("BaseArchiveReader", parent)._nest_level + 1,
+        )
+    )
+    resolved = resolve_source(
+        source,
+        discover_volumes=effective_config.discover_volumes,
+        max_read_through=effective_config.max_read_through,
+        pipe=pipe,
+        report=report,
+    )
+    if pipe:
+        resolved = _read_as_pipe(resolved)
+    if report is not None:
+        resolved.source.report_reads(
+            report.callback, report.step, report.nest_level, after=resolved.reported
         )
     slot = _SourceSlot(resolved.source)
     try:
@@ -833,8 +795,6 @@ def _open(
                 streaming=streaming,
                 pipe=pipe,
                 passwords=passwords,
-                encoding=encoding,
-                encoding_argument=encoding_argument,
                 config=effective_config,
                 collector=collector,
                 member_streams=member_streams,
@@ -955,7 +915,6 @@ def _check_open_arguments(
     on_source_read: OnSourceRead | None,
     source_read_step: int | None,
     parent: ForwardArchiveReader | None,
-    encoding: str | None,
     password: PasswordInput,
 ) -> ArchiveFormat | None:
     """Refuse the arguments of ``function`` that are wrong on their own or together,
@@ -984,8 +943,7 @@ def _check_open_arguments(
     check_callable(on_diagnostic, call=f"{function}(on_diagnostic=…)")
     check_callable(on_source_read, call=f"{function}(on_source_read=…)")
     check_count(source_read_step, call=f"{function}(source_read_step=…)")
-    _check_parent(parent)
-    check_encoding(encoding, call=f"{function}(encoding=…)")
+    _check_parent(parent, function)
     _PasswordCandidates.from_input(password)
     if function == "open_pipe":
         mode = "open_pipe()"
@@ -1029,25 +987,25 @@ def _check_open_arguments(
     return format
 
 
-def _check_parent(parent: object) -> None:
-    """Refuse an ``open_archive(parent=)`` that is not a reader ``open_archive``
+def _check_parent(parent: object, function: str) -> None:
+    """Refuse a ``parent=`` of ``function`` that is not a reader archivey
     returned, or whose nest is already as deep as a nest may go."""
     # Imported here: ``base_reader`` imports this module's neighbours.
     from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.nesting import MAX_NESTED_DEPTH
 
-    check_instance(parent, ForwardArchiveReader, call="open_archive(parent=…)")
+    check_instance(parent, ForwardArchiveReader, call=f"{function}(parent=…)")
     if parent is None:
         return
     if not isinstance(parent, BaseArchiveReader):
         raise _UsageTypeError(
-            "open_archive(parent=…) takes a reader open_archive returned, but got "
-            f"a {type(parent).__name__} built some other way."
+            f"{function}(parent=…) takes a reader that open_archive() or open_pipe() "
+            f"returned, but got a {type(parent).__name__} built some other way."
         )
     if parent._nest_level >= MAX_NESTED_DEPTH:
         raise UnsupportedFeatureError(
             f"archive nested more than {MAX_NESTED_DEPTH} archives deep: "
-            f"open_archive(parent=…) names a reader already {parent._nest_level} "
+            f"{function}(parent=…) names a reader already {parent._nest_level} "
             "archives inside its outermost one"
         )
 
@@ -1096,24 +1054,22 @@ def _note_unused_arguments(
     *,
     archive_name: str | None,
     passwords: _PasswordCandidates,
-    encoding: str | None,
     collector: DiagnosticCollector,
     replacement: type[FormatHandler] | None,
 ) -> None:
-    """Emit the ``password=`` / ``encoding=`` hygiene diagnostics for ``backend_cls``.
+    """Emit the ``password=`` hygiene diagnostic for ``backend_cls``.
 
     Reads only class attributes, so it runs for a backend whose optional package is
     missing too. Both access-mode refusals call it first, so a refused open reports the
     same hygiene whichever half refuses it.
 
     For a ``replacement`` reader the text names the reader, not the format: ZIP, 7z
-    and RAR carry encryption and the built-in reader applies ``encoding=``, so what
-    cannot use the argument is the plugin.
+    and RAR carry encryption, so what cannot use the argument is the plugin.
     """
     fmt_name = resolved_format.display_name
-    # `password=` and `encoding=` are *resources offered for use if needed*, not
-    # assertions about this archive, so a backend that cannot use one is a diagnostic
-    # rather than a refusal (``archive-reading`` §"assertion vs resource"). `format=` is
+    # `password=` is a *resource offered for use if needed*, not an
+    # assertion about this archive, so a backend that cannot use one is a diagnostic
+    # rather than a refusal (`dev-docs/topics/reading-members.md`). `format=` is
     # the assertion, and ``_decide_format`` still refuses it for a directory path.
     if passwords.has_concrete_passwords() and not backend_cls.SUPPORTS_PASSWORD:
         # Every form opens alike: none is refused. Only a concrete value is recorded,
@@ -1139,32 +1095,6 @@ def _note_unused_arguments(
             context=UnusedArgumentContext(
                 archive_name=archive_name,
                 argument="password",
-                format=fmt_name,
-                reason=reason,
-            ),
-        )
-
-    if encoding is not None and not backend_cls.USES_ENCODING:
-        # Only the caller's explicit encoding: an open that passed none asked for nothing.
-        if replacement is not None:
-            message = (
-                f"encoding={encoding!r} was supplied for {fmt_name}, but "
-                f"{replacement.__name__} reads it (ArchiveyConfig.formats.replace) and "
-                "does not apply one; the value will not be applied."
-            )
-            reason = "replacement reader does not apply a caller-supplied encoding"
-        else:
-            message = (
-                f"encoding={encoding!r} was supplied for {fmt_name}, which decodes "
-                "member names without it; the value will not be applied."
-            )
-            reason = "backend decodes member names without a caller-supplied encoding"
-        collector.emit(
-            code=DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
-            message=message,
-            context=UnusedArgumentContext(
-                archive_name=archive_name,
-                argument="encoding",
                 format=fmt_name,
                 reason=reason,
             ),
@@ -1283,9 +1213,20 @@ def _decide_format(
             if followed is None:
                 raise
             resolved = followed
-            detected = detect_format_into(
-                slot.current, config=config, collector=collector
-            )
+            try:
+                detected = detect_format_into(
+                    slot.current, config=config, collector=collector
+                )
+            except FormatDetectionError as volume_exc:
+                if not from_source_callback(volume_exc):
+                    # Both passes missed. The error lists what either one left out, as
+                    # ``detect_format``'s does, which shares one receipt between them.
+                    volume_exc.unavailable_tiers = tuple(
+                        dict.fromkeys(
+                            exc.unavailable_tiers + volume_exc.unavailable_tiers
+                        )
+                    )
+                raise
         return _FormatDecision(
             resolved=resolved,
             format=detected.format,
@@ -1353,7 +1294,8 @@ def _refuse_unopenable_format(
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
-    # and whose (disk, offset) pairs the ZIP parser moves into the join. A set named
+    # and whose (disk, offset) pairs the ZIP parser moves into the join. ARJ's
+    # and CAB's readers go from one volume of the join to the next. A set named
     # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
     # so it is read whatever its format; so is a GNU ``tar -M`` set once the headers
     # between its volumes are dropped (``volumes._stitched_tar_volumes``).
@@ -1365,6 +1307,8 @@ def _refuse_unopenable_format(
             ContainerFormat.SEVEN_Z,
             ContainerFormat.RAR,
             ContainerFormat.ZIP,
+            ContainerFormat("arj"),
+            ContainerFormat("cab"),
         )
     ):
         raise UnsupportedFeatureError(
@@ -1373,23 +1317,27 @@ def _refuse_unopenable_format(
             archive_name=archive_name,
         )
 
-    # The entry's ``before_open`` check, ahead of the backend, so the answer names what
-    # the bytes are (ISO: a raw CD sector image the built-in reader cannot read, Mode 2
-    # Form 2 or an unknown mode, and any raw image for a replacement reader, since only
-    # the built-in reader strips the sectors). A non-seekable source is left to the
-    # read-once refusal in _backend_for_source, which is also ahead of it.
-    entry = handler_entry(resolved_format)
+    # What a replacement reader cannot be given: an ISO's raw CD sectors, which only
+    # archivey's own reader strips. A non-seekable source is left to the read-once
+    # refusal in _backend_for_source.
+    entry = handler_entry(resolved_format) if replacement is not None else None
     if (
         entry is not None
-        and entry.before_open is not None
+        and entry.refused_for_replacement is not None
         and archive_source.seekable()
     ):
+        assert replacement is not None
         check = cast(
-            "Callable[[BinaryIO, str | None, bool], str | None]",
-            load_entry_path(entry.before_open),
+            "Callable[[bytes], str | None]",
+            load_entry_path(entry.refused_for_replacement),
         )
-        what = check(archive_source, archive_name, replacement is not None)
-        if what is not None and replacement is not None:
+        start = archive_source.tell()
+        try:
+            head = archive_source.read(64)
+        finally:
+            archive_source.seek(start)
+        what = check(head)
+        if what is not None:
             _refuse_for_replacement(replacement, what, resolved_format, archive_name)
 
     # A backend with ``READ_IMPLEMENTED`` false (none is built in) is registered so
@@ -1413,7 +1361,6 @@ def _backend_for_source(
     *,
     pipe: bool,
     passwords: _PasswordCandidates,
-    encoding_argument: str | None,
     config: ArchiveyConfig,
     collector: DiagnosticCollector,
 ) -> type[ReadBackend]:
@@ -1423,7 +1370,7 @@ def _backend_for_source(
     format that cannot be read as a pipe, before the availability check; the mode
     half refuses a source that cannot seek outside ``open_pipe()``, after it. Under
     ``open_pipe()`` the source never seeks (``_read_as_pipe``), so only the capability
-    half applies. Both emit the ``password=`` / ``encoding=`` diagnostics first.
+    half applies. Both emit the ``password=`` diagnostic first.
     Raises ``PackageNotInstalledError`` when the backend's optional package is
     missing.
     """
@@ -1449,8 +1396,8 @@ def _backend_for_source(
     # pipe cannot be read.
     #
     # The argument-hygiene diagnostics still run first, as they do ahead of the mode
-    # half below: a refused open reports the same ``password=`` / ``encoding=``
-    # diagnostics whichever half refuses it. They read only class attributes, so they
+    # half below: a refused open reports the same ``password=``
+    # diagnostic whichever half refuses it. They read only class attributes, so they
     # need no optional package.
     needs_seek = (
         not replacement_backend(replacement).SUPPORTS_STREAMING_NON_SEEKABLE
@@ -1469,7 +1416,6 @@ def _backend_for_source(
             resolved_format,
             archive_name=archive_name,
             passwords=passwords,
-            encoding=encoding_argument,
             collector=collector,
             replacement=replacement,
         )
@@ -1511,7 +1457,6 @@ def _backend_for_source(
         resolved_format,
         archive_name=archive_name,
         passwords=passwords,
-        encoding=encoding_argument,
         collector=collector,
         replacement=replacement,
     )
@@ -1548,8 +1493,6 @@ def _open_resolved(
     streaming: bool,
     pipe: bool,
     passwords: _PasswordCandidates,
-    encoding: str | None,
-    encoding_argument: str | None,
     config: ArchiveyConfig,
     collector: DiagnosticCollector,
     member_streams: MemberStreams,
@@ -1586,7 +1529,6 @@ def _open_resolved(
         replacement,
         pipe=pipe,
         passwords=passwords,
-        encoding_argument=encoding_argument,
         config=config,
         collector=collector,
     )
@@ -1638,7 +1580,7 @@ def _open_resolved(
     try:
         # A backend that reads its index while it is built can take a change of a
         # remote object for damage it salvages or reports; the open ends with the
-        # change instead (``fsspec-integration`` design D7).
+        # change instead (``dev-docs/topics/remote-archives.md``).
         with raising_source_change(archive_source.remote_sources):
             # Only the backend's build sees the parent and the salvage request, so
             # detection's callbacks cannot join the nest; the first reader built
@@ -1658,7 +1600,7 @@ def _open_resolved(
                     format=resolved_format,
                     streaming=streaming,
                     passwords=passwords,
-                    encoding=encoding,
+                    encoding=config.fallback_encoding,
                     archive_name=archive_name,
                     config=config,
                     collector=collector,
@@ -1690,7 +1632,7 @@ def _open_resolved(
         if reader is not None:
             reader.close()
         if isinstance(exc, ArchiveyError) and reader is None and detected is None:
-            _name_makeself(exc, archive_source, resolved_format)
+            _name_script_archive(exc, archive_source, resolved_format)
         if isinstance(exc, ArchiveyError) and (
             reader is None or isinstance(exc, SourceChangedError)
         ):
@@ -1715,7 +1657,7 @@ def _open_resolved(
 def open_stream(
     source: SourceItem,
     *,
-    format: StreamFormat | PluginStream | ArchiveFormat | str | None = None,
+    format: StreamFormat | ArchiveFormat | str | None = None,
     seekable: bool = False,
     config: ArchiveyConfig | None = None,
     on_diagnostic: OnDiagnostic | None = None,
@@ -1724,7 +1666,7 @@ def open_stream(
 ) -> ArchiveStream:
     """Open a single-file compressed stream and return a decompressing stream.
 
-    This is the compressed-streams entry point for a bare ``.gz`` / ``.bz2`` / ``.xz`` /
+    This is the entry point for a bare ``.gz`` / ``.bz2`` / ``.xz`` /
     … payload (no archive container). ``seekable`` is the same capability
     :func:`open_archive` spells ``seekable_members``; concurrency is not a concept here
     — the call returns exactly one stream — so there is no counterpart to
@@ -1740,9 +1682,9 @@ def open_stream(
     built. A sequential read can still use an accelerator: ``AUTO`` picks rapidgzip for
     a large gzip or bzip2 that qualifies
     (:attr:`~archivey.ArchiveyConfig.use_rapidgzip`), and ``ON`` asks for it. Set it
-    to ``OFF`` to keep it out. Pass ``seekable=True`` to opt into the
-    seekable-decompressor-streams contract (native indexes, demand-driven accelerator
-    ``AUTO``, loud slow rewinds on the non-accelerated path).
+    to ``OFF`` to keep it out. Pass ``seekable=True`` to opt into
+    seeking: native indexes, the accelerator under ``AUTO``, and a diagnostic for a
+    seek back that decompresses much of the stream again.
 
     ``format`` accepts a :class:`~archivey.StreamFormat`, a raw-stream
     :class:`~archivey.ArchiveFormat` (e.g. ``ArchiveFormat.GZ``), a compressed-tar
@@ -1868,11 +1810,13 @@ def open_stream(
         # seek-index accelerator reading the source itself — must not mistake a legal
         # short ``read(n)`` for a truncated stream.
         codec_input = ArchiveSource.for_stream(source)
-        # The mid-stream origin contract: the payload starts where the caller left it.
-        codec_input.rebase_to_current_position()
     source_reads = _source_reads(on_source_read, source_read_step, None)
     if source_reads is not None:
         codec_input.report_reads(*source_reads)
+    # The mid-stream origin contract: the payload starts where the caller left a stream
+    # (a path or an ``OpenFile`` is at 0). After the reports are set up, which count
+    # from the start of the file.
+    codec_input.rebase_to_current_position()
     # The returned stream owns the source from here, as a reader does: closing it closes
     # the source (which never closes the caller's object), and so does any refusal
     # before there is a stream to close.
@@ -1887,7 +1831,7 @@ def open_stream(
 
 def _open_stream_from_source(
     codec_input: ArchiveSource,
-    format: StreamFormat | PluginStream | ArchiveFormat | None,
+    format: StreamFormat | ArchiveFormat | None,
     seekable: bool,
     effective_config: ArchiveyConfig,
     collector: DiagnosticCollector,
@@ -1923,14 +1867,13 @@ def _open_stream_from_source(
         effective_config, opened_format, source_name(codec_input)
     )
 
-    if single_file_codec(stream_format) is None:
-        # Only a PluginStream member can get here: every StreamFormat but UNCOMPRESSED
-        # has a built-in codec. Refused as open_archive refuses it.
-        raise UnsupportedFeatureError(
-            f"No codec registered for {stream_format!r}: call "
-            "archivey.formats.register_codec() with its CodecHandler first.",
-            source_format=opened_format,
+    if get_registry().knows_unusable_name(stream_format):
+        # The name of an installed package that cannot be used: this raises with why.
+        get_registry().reader_for_format(
+            ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
         )
+    if get_registry().knows_unusable_name(opened_format.container):
+        get_registry().reader_for_format(opened_format)
     codec = codec_for_stream_format(stream_format)
     # The codec stream is the whole source, so bytes after its end are reported.
     stream_config = replace(
@@ -1960,7 +1903,14 @@ def _open_stream_from_source(
         seekable=seekable and source_is_seekable,
         on_close=codec_input.close,
     )
-    _hold_stream_to_ratio(stream, codec_input, effective_config.decoder_limits)
+    try:
+        _hold_stream_to_ratio(stream, codec_input, effective_config.decoder_limits)
+    except BaseException:
+        # The source can fail its look at the end. The decoder is open already, and the
+        # error's traceback would keep it.
+        with contextlib.suppress(Exception):
+            stream.close()
+        raise
     return stream
 
 
@@ -2020,26 +1970,29 @@ def _hold_stream_to_ratio(
 def _seek_end_length(source: ArchiveSource) -> int | None:
     """The absolute end offset of a source whose seeks are cheap, or ``None`` when it
     refuses the seek. A path is measured on a handle of its own; a stream's position
-    is restored, since the codec may already be reading it."""
-    try:
-        if source.path is not None:
+    is restored, since the codec may already be reading it. A seek back that fails
+    raises: the codec would read on from the end."""
+    if source.path is not None:
+        try:
             with open(source.path, "rb") as f:
                 return f.seek(0, io.SEEK_END)
-        pos = source.tell()
-        try:
-            return source.seek(0, io.SEEK_END)
-        finally:
-            source.seek(pos)
+        except OSError:
+            return None
+    pos = source.tell()
+    try:
+        return source.seek(0, io.SEEK_END)
     except OSError:
         return None
+    finally:
+        put_back(source, pos)
 
 
 def _resolve_stream_format(
-    format: StreamFormat | PluginStream | ArchiveFormat | None,
+    format: StreamFormat | ArchiveFormat | None,
     open_source: ArchiveSource,
     collector: DiagnosticCollector,
     config: ArchiveyConfig,
-) -> tuple[ArchiveFormat, StreamFormat | PluginStream]:
+) -> tuple[ArchiveFormat, StreamFormat]:
     """Map open_stream's ``format=`` argument (or auto-detect) to the format the source
     is and the StreamFormat to decode.
 
@@ -2048,7 +2001,7 @@ def _resolve_stream_format(
     (``coerce_stream_or_archive_format``), so falling through here means the caller
     asked for auto-detection.
     """
-    if isinstance(format, (StreamFormat, PluginStream)):
+    if isinstance(format, StreamFormat):
         return ArchiveFormat(ContainerFormat.RAW_STREAM, format), format
     if isinstance(format, ArchiveFormat):
         # An UNKNOWN container never reaches here: open_stream refuses it before any I/O.
@@ -2069,7 +2022,7 @@ def _resolve_stream_format(
     # The caller says the source is a compressed stream, so a probe answers only which
     # codec it is, never whether it is an archive: every probe runs, whatever its name.
     if not config.always_probe_content:
-        config = copy_config_quietly(config, always_probe_content=True)
+        config = replace(config, always_probe_content=True)
     detected = detect_format_into(open_source, config=config, collector=collector)
     outer = outer_stream_format(detected.format)
     if outer is None:

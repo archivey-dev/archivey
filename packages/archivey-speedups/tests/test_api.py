@@ -6,6 +6,8 @@ from __future__ import annotations
 import io
 import os
 import random
+import struct
+from typing import Any
 
 import pytest
 
@@ -23,12 +25,14 @@ from archivey_speedups import (
     adc,
     bcj2,
     crc16_arc,
+    crc32c,
     filters,
     lzfse,
     lzo1x,
     lzvn,
     lzw,
     lzx,
+    snappy,
     zipcrypto,
 )
 
@@ -46,15 +50,19 @@ def test_kernels_table() -> None:
         "adc": 1,
         "arm64": 1,
         "bcj2": 1,
+        "brotli": 1,
         "crc16_arc": 1,
+        "crc32c": 1,
         "lzfse": 1,
         "lzh": 2,
         "lzo1x": 1,
         "lzvn": 1,
         "lzw": 1,
         "lzx": 2,
+        "ppmd": 1,
         "riscv": 1,
-        "zip_legacy": 1,
+        "snappy": 1,
+        "zip_legacy": 2,
         "zipcrypto": 1,
     }
 
@@ -92,6 +100,70 @@ def test_crc16_reads_any_buffer() -> None:
 
     words = array.array("I", [1, 2])
     assert crc16_arc(words) == crc16_arc(words.tobytes())
+
+
+# ── CRC-32C ───────────────────────────────────────────────────────────────────────
+
+
+def test_crc32c_check_value() -> None:
+    # The CRC catalogue's check value, for CRC-32/ISCSI.
+    assert crc32c(b"123456789") == 0xE3069283
+
+
+def test_crc32c_goes_on_from_a_value() -> None:
+    a, b = b"hello ", b"world" * 50_000
+    assert crc32c(b, crc32c(a)) == crc32c(a + b)
+    assert crc32c(bytearray(b), crc32c(a)) == crc32c(a + b)
+    for value in (0x1_0000_0000, -1, 2**64):
+        with pytest.raises(
+            ValueError, match="^CRC-32C value is outside 0 to 0xFFFFFFFF$"
+        ):
+            crc32c(b"", value)
+
+
+# ── Snappy ─────────────────────────────────────────────────────────────────────────
+
+# A raw Snappy block for b"abcabcab": its size, a 3-byte literal, then 5 bytes copied
+# from 3 back.
+_SNAPPY = bytes([8, 2 << 2]) + b"abc" + bytes([(5 - 4) << 2 | 1, 3])
+
+
+def test_snappy_sizes() -> None:
+    assert snappy.decompress(_SNAPPY, out_size=8) == b"abcabcab"
+    assert snappy.decompress(bytearray(_SNAPPY), max_size=65536) == b"abcabcab"
+    with pytest.raises(CorruptDataError, match="decodes to 8 bytes, not 9"):
+        snappy.decompress(_SNAPPY, out_size=9)
+    for size in ("out_size", "max_size"):
+        with pytest.raises(CorruptDataError, match="declares 8 .* more than 7"):
+            snappy.decompress(_SNAPPY, **{size: 7})
+    for kwargs in ({}, {"out_size": 8, "max_size": 8}):
+        with pytest.raises(TypeError, match="exactly one of out_size= and max_size="):
+            snappy.decompress(_SNAPPY, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        (b"", "no valid decoded-length varint"),
+        (b"\x80" * 6, "no valid decoded-length varint"),
+        (_SNAPPY[:4], "ends inside a literal"),
+        (_SNAPPY[:-1], "ends inside a copy"),
+        (b"\x08\xf4\x00", "ends inside a literal length"),
+        (b"\x07" + _SNAPPY[1:], "decodes past its declared length"),
+        (b"\x09" + _SNAPPY[1:], "decodes to 8 bytes, not the 9 it declares"),
+        (_SNAPPY[:-1] + b"\x04", "copy offset 4 is outside the 3 bytes"),
+        (_SNAPPY[:-1] + b"\x00", "copy offset 0 is outside the 3 bytes"),
+    ],
+)
+def test_snappy_damage(block: bytes, error: str) -> None:
+    with pytest.raises(CorruptDataError, match=error):
+        snappy.decompress(block, max_size=65536)
+
+
+def test_snappy_allocates_by_its_input_not_its_declared_size() -> None:
+    """Seven bytes that declare 4 GiB are refused without allocating that."""
+    with pytest.raises(CorruptDataError, match="not the 4294967295 it declares"):
+        snappy.decompress(b"\xff\xff\xff\xff\x0f\x00a", max_size=2**64 - 1)
 
 
 # ── LZO1X ──────────────────────────────────────────────────────────────────────────
@@ -230,6 +302,68 @@ def test_state_from_another_kernel_is_refused() -> None:
         filters.RiscvDecoder.from_state(state)
     with pytest.raises(UnsupportedDataError):
         zipcrypto.Decryptor.from_state(state)
+
+
+def _made_lzw_state(
+    *,
+    at_fill: bool = False,
+    max_width: int = 16,
+    entries: list[tuple[int, int]] | None = None,
+    previous: int | None = None,
+    code_width: int = 9,
+) -> bytes:
+    """A saved block-mode LZW decoder state with these fields, in the layout
+    ``kernels/lzw.rs`` ``save`` writes. The header (magic, kernel, revision) is a real
+    state's, so this follows a revision bump."""
+    head = lzw.Decompressor(max_width=max_width, block_mode=True).getstate()[:8]
+    entries = entries or []
+    size = 257 + len(entries)
+    # finished, truncation, nine-bit setting, at_fill, need_header
+    body = bytes([0, 0, 2 if at_fill else 0, at_fill, 0])
+    body += struct.pack("<4Q", 0, 0, 0, 0) + b"\0"  # segment counters, skip reason
+    body += bytes([max_width, 1]) + struct.pack("<II", size, size)
+    body += b"".join(struct.pack("<IB", prefix, suffix) for prefix, suffix in entries)
+    body += struct.pack("<QB", 0, 0)  # bit buffer
+    body += b"\0" if previous is None else b"\1" + struct.pack("<I", previous)
+    body += bytes([code_width]) + struct.pack("<QQ", 0, 0)  # code width, era counters
+    body += struct.pack("<I", 0) + b"\0" + struct.pack("<4Q", 0, 0, 0, 0)
+    return head + body
+
+
+def test_lzw_state_helper_writes_a_state_that_loads() -> None:
+    """The layout above is the kernel's: a possible state loads and decodes."""
+    state = _made_lzw_state(entries=[(97, 98)], previous=98)
+    d = lzw.Decompressor.from_state(state)
+    # 9-bit codes 257 ("ab") and 258, the entry the first one adds: "b" then "a".
+    assert d.decompress(struct.pack("<I", 257 | 258 << 9)[:3]) == b"abba"
+
+
+@pytest.mark.parametrize(
+    ("fields", "data", "refusal"),
+    [
+        # The clear code is never the previous code: a clear leaves none. The next
+        # code not in the table yet would repeat its expansion, which is empty.
+        ({"previous": 256}, b"\x01\x01", "previous code that is the clear code"),
+        # Nor is it an entry's prefix, which is the previous code of its time.
+        ({"entries": [(256, 0)]}, b"\x01\x01", "the clear code as its prefix"),
+        # Only a 9-bit stream stops at a full table to learn whether it widens. With
+        # 16 bits, leaving that stop restarts the code count over a table left full.
+        (
+            {"at_fill": True, "entries": [(0, 0)] * (60000 - 257)},
+            bytes(40000),
+            "nine-bit table",
+        ),
+        ({"at_fill": True, "max_width": 9, "code_width": 10}, b"", "nine-bit table"),
+    ],
+    ids=["previous-clear", "prefix-clear", "fill-at-16-bits", "fill-after-widening"],
+)
+def test_lzw_state_no_decoder_could_save_is_corrupt(
+    fields: dict[str, Any], data: bytes, refusal: str
+) -> None:
+    """Loaded, the first and third made ``decompress`` index past a table: a panic,
+    which is no ``CodecError``."""
+    with pytest.raises(CorruptDataError, match=refusal):
+        lzw.Decompressor.from_state(_made_lzw_state(**fields)).decompress(data)
 
 
 @pytest.mark.parametrize("cut", [0, 1, 5, 20])

@@ -30,7 +30,6 @@ from archivey.exceptions import CorruptionError, DiagnosticRaisedError, Truncate
 from archivey.internal.streams.codecs.base import _SKIPPABLE_FRAME
 from archivey.internal.streams.codecs.bzip2_codec import _BZIP2_STREAMS
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
-from archivey.internal.streams.codecs.lz4_codec import LEGACY_MAGIC
 from archivey.internal.streams.codecs.lzip_decoder import (
     _SIZE_FIELD as _LZIP_SIZE_FIELD,
 )
@@ -179,6 +178,7 @@ def test_a_pipe_reads_and_reports_the_same(suffix: str) -> None:
 
 
 @requires("brotli")
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_brotli_on_a_pipe_cannot_tell_appended_bytes_from_damage() -> None:
     """``brotli`` fails the same way on both; telling them apart re-reads the source."""
     source = NonSeekableBytesIO(_brotli(_PAYLOAD) + _JUNK)
@@ -190,18 +190,24 @@ def test_brotli_on_a_pipe_cannot_tell_appended_bytes_from_damage() -> None:
 
 
 def _brotli_rejects_before_ending(data: bytes) -> bool:
-    """Whether a byte-at-a-time decode fails before the stream says it ended."""
+    """Whether a byte-at-a-time decode fails before the stream says it ended.
+
+    A decode in larger pieces goes first. It fails wherever the byte-at-a-time one
+    does, so the slow decode runs only on data that can answer yes: callers try many
+    flips, and most of them decode without an error."""
     import brotli
 
-    decompressor = brotli.Decompressor()
-    try:
-        for index in range(len(data)):
-            decompressor.process(data[index : index + 1])
-            if decompressor.is_finished():
-                return False
-    except brotli.error:
-        return True
-    return False
+    for step in (4096, 1):
+        decompressor = brotli.Decompressor()
+        try:
+            for index in range(0, len(data), step):
+                decompressor.process(data[index : index + step])
+                if decompressor.is_finished():
+                    return False
+        except brotli.error:
+            continue
+        return False
+    return True
 
 
 @requires("brotli")
@@ -230,14 +236,16 @@ def test_brotli_damage_is_still_corruption(tmp_path: Path) -> None:
 
 @requires("brotli")
 @pytest.mark.parametrize("chunk", [-1, 65536])
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_brotli_replay_keeps_output_the_library_held_back(
     tmp_path: Path, chunk: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``brotli`` holds output back even without a limit, so a replay starts only from a
     point where a call returned nothing; compressible data over many pieces shows it.
     The replayed region stays one piece long, not the whole file."""
+    from archivey_compressors import brotli_codec as decompress
+
     from archivey.formats import NativeError
-    from archivey.internal.streams.codecs import brotli_codec as decompress
 
     regions: list[int] = []
     start_replay = decompress.BrotliDecompressor._start_replay
@@ -1098,7 +1106,7 @@ def test_the_random_junk_is_near_no_magic() -> None:
         b"LZIP",
         b"\x28\xb5\x2f\xfd",
         b"\x04\x22\x4d\x18",
-        LEGACY_MAGIC,
+        b"\x02\x21\x4c\x18",
         _SKIPPABLE_FRAME,
         (b"B", b"Z", b"h", b"123456789"),
     )
@@ -1296,6 +1304,7 @@ def _format(suffix: str):  # returns an ArchiveFormat
 
 
 @requires("brotli")
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_brotli_small_reads_hold_one_block_of_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1303,8 +1312,7 @@ def test_brotli_small_reads_hold_one_block_of_output(
     block. The decompressor decodes no more while it still holds output: what it holds
     stays one call's overshoot however many small reads come."""
     import brotli
-
-    from archivey.internal.streams.codecs import brotli_codec
+    from archivey_compressors import brotli_codec
 
     held: list[int] = []
     decompress = brotli_codec.BrotliDecompressor.decompress
@@ -1357,3 +1365,31 @@ def test_brotli_damage_keeps_the_output_decoded_before_it(tmp_path: Path) -> Non
                 got.extend(data)
         counts.append(len(got))
     assert len(set(counts)) == 1, counts
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(
+    "compress", [gzip.compress, bz2.compress, lzma.compress], ids=["gz", "bz2", "xz"]
+)
+def test_the_open_does_not_report_what_follows_an_empty_stream(
+    compress: Callable[[bytes], bytes], strict: bool
+) -> None:
+    """The one-byte check at open reaches the end of an empty stream. What follows it
+    is the member read's to report, or to raise under a strict policy."""
+    codes: list[DiagnosticCode] = []
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy.STRICT if strict else DiagnosticPolicy()
+    )
+    with open_archive(
+        io.BytesIO(compress(b"") + b"junk\n"),
+        config=config,
+        on_diagnostic=lambda diagnostic: codes.append(diagnostic.code),
+    ) as reader:
+        (member,) = reader.members()
+        assert codes == []
+        if strict:
+            with pytest.raises(DiagnosticRaisedError):
+                reader.read(member)
+        else:
+            assert reader.read(member) == b""
+    assert codes == [DiagnosticCode.ARCHIVE_TRAILING_DATA]

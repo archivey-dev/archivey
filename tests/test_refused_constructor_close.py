@@ -13,8 +13,10 @@ skips an instance already marked closed: ``close()`` must not raise either way.
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import io
+import pkgutil
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 
@@ -38,6 +40,7 @@ from archivey.internal.streams.decompressor_stream import (
 )
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.volumes import ConcatenatedFile
+from tests.conftest import has_package
 from tests.streams_util import ShortReadNonSeekable
 
 T = TypeVar("T")
@@ -249,7 +252,7 @@ _REFUSALS_TESTED_ABOVE = {
     "archivey.internal.backends.zip.aes.WinZipAesDecryptStream",
 }
 _CLOSE_STATE_FIRST = {
-    "archivey.internal.backends.arj_reader._Degarbled": (
+    "archivey_legacy_formats.arj._Degarbled": (
         "__init__ only assigns _view and _key, so it cannot raise before close() reads them"
     ),
     "archivey.internal.backends.rar.forward_reader._ForwardMemberStream": (
@@ -283,6 +286,9 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.sevenzip.reader._FolderEndCheck": (
         "no __init__ of its own; close() is DelegatingStream's"
     ),
+    "archivey.internal.backends.sevenzip.reader._LentFolder": (
+        "assigns every field close() reads before DelegatingStream.__init__"
+    ),
     "archivey.internal.backends.rar.reader._SolidPassPipe": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
@@ -305,6 +311,9 @@ _CLOSE_STATE_FIRST = {
         "DelegatingStream.__init__ first; close() reads nothing assigned after it"
     ),
     "archivey.internal.bomb_tracker.DecodeRatioGuard": "plain assignments only",
+    "archivey.internal.streams.streamtools.binaryio._CallersRaw": (
+        "plain assignments only"
+    ),
     "archivey.internal.streams.counting.CountingReader": "plain assignments only",
     "archivey.internal.streams.counting.OutputCountingStream": "plain assignments only",
     "archivey.internal.streams.counting.BudgetDrawStream": "plain assignments only",
@@ -375,10 +384,22 @@ _CLOSE_STATE_FIRST = {
 }
 
 
+# The packages of formats beside archivey (``archivey_legacy_formats``), where
+# installed.
+_FORMAT_PACKAGES = sorted(
+    path.name
+    for path in Path(__file__).parents[1].glob("packages/archivey-*/src/archivey_*")
+    if has_package(path.name)
+)
+
+
 def _archivey_iobase_classes() -> dict[str, type]:
     from tests.test_stream_bases import _import_all_archivey_modules
 
     _import_all_archivey_modules()
+    for package in map(importlib.import_module, _FORMAT_PACKAGES):
+        for module in pkgutil.walk_packages(package.__path__, f"{package.__name__}."):
+            importlib.import_module(module.name)
     found: dict[str, type] = {}
     stack: list[type] = [io.IOBase]
     while stack:
@@ -387,7 +408,8 @@ def _archivey_iobase_classes() -> dict[str, type]:
             if name not in found:
                 found[name] = sub
                 stack.append(sub)
-    return {name: cls for name, cls in found.items() if name.startswith("archivey.")}
+    roots = {"archivey", *_FORMAT_PACKAGES}
+    return {name: cls for name, cls in found.items() if name.split(".")[0] in roots}
 
 
 def _survives_close_before_init(cls: type) -> bool:
@@ -411,7 +433,9 @@ def _survives_close_before_init(cls: type) -> bool:
 
 def test_refused_constructor_close_inventory() -> None:
     classes = _archivey_iobase_classes()
-    listed = _REFUSALS_TESTED_ABOVE | set(_CLOSE_STATE_FIRST)
+    roots = {"archivey", *_FORMAT_PACKAGES}
+    state_first = {n for n in _CLOSE_STATE_FIRST if n.split(".")[0] in roots}
+    listed = _REFUSALS_TESTED_ABOVE | state_first
     assert not (_REFUSALS_TESTED_ABOVE & set(_CLOSE_STATE_FIRST))
     assert not listed - set(classes), "listed classes that no longer exist"
 
@@ -427,8 +451,6 @@ def test_refused_constructor_close_inventory() -> None:
         f"{unclassified}"
     )
     stale = sorted(
-        name
-        for name in _CLOSE_STATE_FIRST
-        if _survives_close_before_init(classes[name])
+        name for name in state_first if _survives_close_before_init(classes[name])
     )
     assert not stale, f"these need no entry any more: {stale}"

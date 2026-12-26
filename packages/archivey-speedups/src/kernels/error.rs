@@ -12,6 +12,8 @@ pub enum DecodeError<E = std::convert::Infallible> {
     Unsupported(String),
     /// The caller passed a bad argument (Python `ValueError`).
     Value(String),
+    /// The memory the data asks for cannot be allocated (Python `MemoryError`).
+    Memory(String),
     /// The input callback failed; the error passes through unchanged.
     Source(E),
 }

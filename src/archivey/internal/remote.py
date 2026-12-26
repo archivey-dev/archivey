@@ -1,22 +1,24 @@
 """Remote sources: an ``fsspec.core.OpenFile`` read through archivey's own fetch planner.
 
 ``open_archive()``, ``open_stream()`` and ``detect_format()`` accept the unentered
-object ``fsspec.open(url, **options)`` returns (``openspec`` change
-``fsspec-integration``, design D1). archivey never enters it and, unless it carries a
-``compression`` (:func:`open_decompressed`), opens no file object from it: every byte
+object ``fsspec.open(url, **options)`` returns (``dev-docs/topics/remote-archives.md``;
+the design numbers below are those of the archived ``fsspec-integration`` change).
+archivey never enters it and, unless it carries a ``compression``
+(:func:`open_decompressed`), opens no file object from it: every byte
 comes from one range request at a time on the ``OpenFile``'s file system, through
 :class:`RangeSource`, so fsspec's file caches are never in the path. Over fsspec's HTTP
 file system, when the installed fsspec has what the adapter needs, a request goes
 through :mod:`archivey.internal._http_range`, which reads the answer only as far as
-the range and checks it; otherwise, and over any other file system, it is
+the range and checks it. Over S3 and Google Cloud Storage it asks for the version seen
+at open (:mod:`archivey.internal._store_versions`). Otherwise it is
 ``fs.cat_file(path, start, end)``, which may read a whole answer into memory first.
-The size comes from one ``fs.size(path)`` at open and is a fact.
+The size comes from one request at open and is a fact.
 :func:`~archivey.internal.volumes.resolve_source` builds the :class:`RangeSource` (one per
 volume of a set, all drawing on one :class:`WindowPool`) and wraps it in an
 :class:`~archivey.internal.source.ArchiveSource`, so detection and the backends read it
 as any other seekable source.
 
-A change of the object that a fetch catches stays caught (design D7): the
+A change of the object that a fetch catches stays caught: the
 :class:`RangeSource` raises :class:`~archivey.exceptions.SourceChangedError` on every later read,
 and :func:`source_change` gives the error that ends the operation, so a handler that
 takes the first one for damage to the archive cannot turn it into a result.
@@ -61,6 +63,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import re
 import sys
 import threading
 from collections.abc import Generator
@@ -79,7 +82,8 @@ from archivey.internal.streams.streamtools.binaryio import resolve_seek
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
-    from archivey.internal._http_range import RangeRequest
+    from archivey.internal._http_range import RangeRequest, Validator
+    from archivey.internal._store_versions import StoredObject
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.read_progress import SourceReadReporter
     from archivey.internal.source import ArchiveSource
@@ -91,8 +95,9 @@ class PlannerConstants:
 
     They are constants, not :class:`~archivey.ArchiveyConfig` fields, because none of
     them grows with the archive, the number of volumes or the number of open streams:
-    the pool bound is the same for every reader (DR-9), which is what the spec
-    promises. ``planner_constants`` swaps them for tests and the benchmark only.
+    the pool bound is the same for every reader (DR-9), which is what
+    ``dev-docs/topics/remote-archives.md`` promises. ``planner_constants`` swaps them
+    for tests and the benchmark only.
     """
 
     min_fetch: int = 64 * 1024
@@ -172,6 +177,19 @@ def check_open_file(of: Any) -> None:
 _QUERY_DROPPED_SCHEMES = frozenset({"http", "https"})
 
 
+# A host name or a bracketed IPv6 address, with or without a port.
+_HOST_PORT = re.compile(r"(?:\[[^\]]*\]|[^:]*)(?::[0-9]*)?")
+
+
+def _split_authority(rest: str) -> tuple[str, str]:
+    """What follows ``://`` as the authority, without its ``user:password@``, and what
+    is after it."""
+    end = min(
+        (at for stop in "/?#" if (at := rest.find(stop)) != -1), default=len(rest)
+    )
+    return rest[:end].rpartition("@")[2], rest[end:]
+
+
 def display_url(url: str) -> str:
     """``url`` as archivey shows it in a message, a name or a diagnostic.
 
@@ -183,13 +201,18 @@ def display_url(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    end = len(rest)
-    for stop in "/?#":
-        at = rest.find(stop)
-        if at != -1:
-            end = min(end, at)
-    authority, tail = rest[:end], rest[end:]
-    authority = authority.rpartition("@")[2]
+    authority, tail = _split_authority(rest)
+    if "@" in tail and _HOST_PORT.fullmatch(authority) is None:
+        # Not "host:port", so a raw "?", "#" or "/" in the password ended it early: the
+        # user part runs to the last "@" before the path, or the last of all. A password
+        # of digits before such a character, or a user name alone, reads as "host:port",
+        # and is shown: nothing tells it from a host with an "@" in its path or query.
+        before_path, slash, path = rest.partition("/")
+        if "@" in before_path:
+            rest = before_path.rpartition("@")[2] + slash + path
+        else:
+            rest = rest.rpartition("@")[2]
+        authority, tail = _split_authority(rest)
     if scheme.lower() in _QUERY_DROPPED_SCHEMES:
         for stop in "?#":
             tail = tail.partition(stop)[0]
@@ -674,6 +697,12 @@ SHORT_RANGE_FLOOR = 4096
 SHORT_RANGE_REQUESTS = 8
 
 
+# Addresses a source remembers the version of: a server that redirects each request to
+# a new one must not grow the record without end. Answers from later ones are not
+# compared, and ``SOURCE_CHANGE_UNDETECTABLE`` is recorded for any redirect.
+MAX_ADDRESSES = 32
+
+
 MAX_PENDING_HINTS = 8
 """Hints a range source keeps at once: one per member stream read side by side, for
 up to this many streams. A hint lost past it costs only the fetch it would have saved."""
@@ -683,9 +712,10 @@ class RangeSource(io.RawIOBase):
     """A seekable, full-count, read-only stream over ``(fs, path, size)``.
 
     Every byte comes from a range request (:meth:`_cat`: the HTTP adapter in
-    :mod:`archivey.internal._http_range`, or ``fs.cat_file(path, start, end)``) through
-    the :class:`WindowPool`. ``read(n)`` returns ``n`` bytes unless the end comes first.
-    ``close()`` drops this source's windows and closes nothing of the caller's.
+    :mod:`archivey.internal._http_range`, a request for one version of the object, or
+    ``fs.cat_file(path, start, end)``) through the :class:`WindowPool`. ``read(n)``
+    returns ``n`` bytes unless the end comes first. ``close()`` drops this source's
+    windows and closes nothing of the caller's.
 
     Once a fetch has seen the object change, every later read raises
     :class:`~archivey.exceptions.SourceChangedError` again, a read a window still holds too
@@ -700,6 +730,7 @@ class RangeSource(io.RawIOBase):
         size: int,
         pool: WindowPool,
         max_read_through: int,
+        stored: StoredObject | None = None,
     ) -> None:
         super().__init__()
         self.fs = fs
@@ -717,6 +748,19 @@ class RangeSource(io.RawIOBase):
         from archivey.internal._http_range import bounded_http_cat
 
         self._bounded_cat: RangeRequest | None = bounded_http_cat(fs)
+        # The version each address first answered with, over HTTP. More than one
+        # address when a URL redirects to one of several mirrors, which name versions
+        # each their own way.
+        self._validators: dict[str, Validator] = {}
+        # On a store whose versions archivey reads: a request for the one seen at open.
+        self._versioned_cat = None if stored is None else stored.cat
+        # Whether a replacement of the same length would be noticed: a store named the
+        # version (``stored``), or over HTTP the answer that gave the size did and came
+        # from the address asked for, which makes it likely. A server that redirects may
+        # send the next request to an address with nothing to compare against.
+        # ``SOURCE_CHANGE_UNDETECTABLE`` is decided from this before any range is read,
+        # so what the range answers name is not counted.
+        self.names_versions = self._versioned_cat is not None
         # What :meth:`fetch` has asked the file system for: one per request (a
         # request sent again counts again), and the bytes the file system returned.
         # Read by ``--track-io`` (``IoStats``).
@@ -735,7 +779,8 @@ class RangeSource(io.RawIOBase):
         pool: WindowPool,
         max_read_through: int,
     ) -> RangeSource:
-        """Check ``of`` and learn its size, with one ``fs.size`` call."""
+        """Check ``of`` and learn its size, and its version where the store
+        names one, with one request."""
         check_open_file(of)
         compression = open_file_compression(of)
         if compression is not None:
@@ -746,15 +791,37 @@ class RangeSource(io.RawIOBase):
                 f"fsspec OpenFile compression={compression!r} is not supported in a "
                 f"volume list: open each part without compression="
             )
+        # Lazy: the HTTP adapter imports this module for ``display_url``.
+        from archivey.internal._http_range import bounded_http_cat
+        from archivey.internal._store_versions import stored_object
+
         fs = of.fs
         path = of.path
-        size = fs.size(path)
+        # fsspec's HTTP file system answers both from the same one request.
+        info = None if bounded_http_cat(fs) is None else fs.info(path)
+        stored = stored_object(fs, path) if info is None else None
+        if info is not None:
+            size = info.get("size")
+        elif stored is not None:
+            size = stored.size
+        else:
+            size = fs.size(path)
         if not isinstance(size, int) or size < 0:
             raise OSError(
                 f"fsspec file system gave no size for {display_url(str(path))!r}: "
                 f"{size!r}"
             )
-        return cls(fs, path, size=size, pool=pool, max_read_through=max_read_through)
+        source = cls(
+            fs,
+            path,
+            size=size,
+            pool=pool,
+            max_read_through=max_read_through,
+            stored=stored,
+        )
+        if info is not None:
+            source._version_at_open(info)
+        return source
 
     @property
     def name(self) -> str:
@@ -832,11 +899,15 @@ class RangeSource(io.RawIOBase):
         :class:`~archivey.exceptions.SourceChangedError` rather than hand on bytes of another
         object. Over HTTP an answer that names the object's size (a ``206`` or ``416``
         in ``Content-Range``, a whole answer in ``Content-Length``) is also checked
-        against the size at open, so a longer replacement raises it too. A replacement
-        of the same length returns the full range and is not detected without a pinned
-        version (not implemented yet), nor is a longer one on a file system whose
-        answers name no size; ``SOURCE_CHANGE_UNDETECTABLE`` says so at open.
-        The change is kept (:attr:`change`): this source raises it again from then on.
+        against the size at open, so a longer replacement raises it too, and the
+        ``ETag`` and ``Last-Modified`` of each answer are checked against the first
+        one's (:class:`~archivey.internal._http_range.Validator`), so one of the same
+        length does. On S3 and Google Cloud Storage each request is held to the version
+        seen at open, so any replacement raises it. Without those a replacement of the
+        same length returns the full range and is not detected, nor is a longer one on a
+        file system whose answers name no size; ``SOURCE_CHANGE_UNDETECTABLE`` says so
+        at open. The change is kept (:attr:`change`): this source raises it again from
+        then on.
         """
         return self.fetch_window(start, end, start, end)[1]
 
@@ -897,7 +968,7 @@ class RangeSource(io.RawIOBase):
         if bounded is None:
             if progress is not None:
                 progress.request_started(base + start, base + end)
-            data = cast(bytes, self.fs.cat_file(self.path, start=start, end=end))
+            data = self._cat_file(start, end)
             self.fetch_count += 1
             self.bytes_fetched += len(data)
             if progress is not None:
@@ -958,6 +1029,7 @@ class RangeSource(io.RawIOBase):
                     f"gave its size as {answer.total} bytes, {self.size} at open"
                 )
                 self._raise_if_changed()
+            self._check_validator(answer.validator)
             pieces.append(answer.data)
             pos += len(answer.data)
             if answer.kind == "whole":
@@ -980,6 +1052,57 @@ class RangeSource(io.RawIOBase):
                         f"bytes each and reached only {pos}"
                     )
         return start, b"".join(pieces), False
+
+    def _cat_file(self, start: int, end: int) -> bytes:
+        """The answer of a file system other than fsspec's HTTP one."""
+        if self._versioned_cat is None:
+            return cast(bytes, self.fs.cat_file(self.path, start=start, end=end))
+        from archivey.internal._store_versions import ObjectReplacedError
+
+        try:
+            return self._versioned_cat(start, end)
+        except ObjectReplacedError as exc:
+            self.change = (
+                f"{self.url}: the object changed while it was read: the store has "
+                f"another version of it than at open, or has deleted it"
+            )
+            raise SourceChangedError(self.change) from exc
+
+    def _version_at_open(self, info: dict[str, Any]) -> None:
+        """Keep the version that fsspec's HTTP ``info`` names."""
+        from archivey.internal._http_range import asked_address, validator_of
+
+        etag, modified = info.get("ETag"), info.get("Last-Modified")
+        asked = asked_address(self.fs.encode_url(self.path))
+        address = info.get("url")
+        named = (
+            validator_of(address, etag, modified) if isinstance(address, str) else None
+        )
+        self.names_versions = named is not None and named.address == asked
+        # Older fsspec releases leave ``Last-Modified`` out, and an ``ETag`` alone is
+        # not held against an answer that has both: the first range answer is kept then.
+        if named is not None and named.modified is not None:
+            self._check_validator(named)
+
+    def _check_validator(self, validator: Validator | None) -> None:
+        """Hold an answer to the version its address gave first, or keep it as that."""
+        if validator is None:
+            return
+        first = self._validators.get(validator.address)
+        if first is None:
+            if len(self._validators) < MAX_ADDRESSES:
+                self._validators[validator.address] = validator
+        elif validator.differs(first):
+            self.change = (
+                f"{self.url}: the object changed while it was read: the server names "
+                f"another version of it (ETag or Last-Modified) than at first"
+            )
+            self._raise_if_changed()
+
+    @property
+    def over_http(self) -> bool:
+        """Whether requests go through archivey's HTTP adapter."""
+        return self._bounded_cat is not None
 
     def _raise_if_changed(self) -> None:
         # A new exception each time: one instance raised from several places would
@@ -1107,25 +1230,30 @@ def emit_source_change_undetectable(
 ) -> None:
     """Record ``SOURCE_CHANGE_UNDETECTABLE`` once for a remote ``source``.
 
-    Read by range (``remote_sources``): archivey pins no object version and sends no
-    ``If-Match`` yet (design D7, tiers 1 and 2), so every file system gets tier 3, and
-    a fetch catches a change of length only. Read through fsspec's decompressing file
-    (``fsspec_decompressed``): archivey checks nothing, because every read goes through
-    fsspec's file and its cache, never through a fetch it can compare with the size
-    seen at open. A local source records nothing.
+    Read by range (``remote_sources``): over HTTP each answer's ``ETag`` and
+    ``Last-Modified`` are compared, so nothing is recorded when every part has given one
+    with no redirect. Nor is anything on a store whose version of the object each fetch
+    is held to (:mod:`archivey.internal._store_versions`). Elsewhere a fetch catches a
+    shorter object only. Read through fsspec's
+    decompressing file (``fsspec_decompressed``): archivey checks nothing, because every
+    read goes through fsspec's file and its cache, never through a fetch it can compare
+    with the size seen at open. A local source records nothing.
     """
     ranges = source.remote_sources
     decompressed = source.fsspec_decompressed
-    if ranges:
-        protocol = protocol_of(ranges[0].fs)
+    unguarded = next((r for r in ranges if not r.names_versions), None)
+    if unguarded is not None:
+        protocol = protocol_of(unguarded.fs)
         message = (
-            f"{archive_name or ranges[0].url} is read by range requests over "
-            f"{protocol or 'fsspec'}, and archivey cannot pin one version of the "
-            f"object: a replacement of the same length while it is read would not "
+            f"{archive_name or unguarded.url} is read by range requests over "
+            f"{protocol or 'fsspec'}, and archivey cannot tell one version of the "
+            f"object from another: a replacement of the same length while it is read would not "
             f"be detected"
         )
         reason = (
-            "archivey implements no version pinning or If-Match for this file system"
+            "the server redirects, or gave no ETag or Last-Modified to compare"
+            if unguarded.over_http
+            else "archivey found no version of the object it can check on this file system"
         )
     elif decompressed is not None:
         protocol = decompressed.protocol

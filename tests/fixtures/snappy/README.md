@@ -10,4 +10,4 @@ then copy the new file from the profile's `storage/default/<origin>/cache/morgue
 (await caches.open('snappy-test')).put('/snappy-test', new Response('hello snappy '.repeat(1000)))
 ```
 
-Used by `tests/test_snappy_framed.py`.
+Used by `packages/archivey-compressors/tests/test_snappy_framed.py`.

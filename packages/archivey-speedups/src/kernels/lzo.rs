@@ -1,5 +1,5 @@
 //! LZO1X block decoder: a line-by-line port of archivey's
-//! `lzo1x_decompress_python` (`internal/streams/codecs/lzo_decoder.py`). Every error
+//! `lzo1x_decompress_python` (`packages/archivey-compressors`). Every error
 //! message matches the Python one, so the two are interchangeable.
 
 use crate::kernels::error::{corrupt, Result};

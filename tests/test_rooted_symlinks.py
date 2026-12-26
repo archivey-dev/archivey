@@ -5,7 +5,7 @@ A root filesystem or an initramfs image holds hundreds of these
 /usr/share/zoneinfo/...``). GNU tar, cpio and unsquashfs write them as stored, so under
 ``TRUSTED`` archivey does too. ``STRICT`` and ``STANDARD`` keep refusing them. Under
 every policy no member is written through a link that leads out: the member's parent
-must resolve inside the destination (``safe-extraction`` spec).
+must resolve inside the destination (``dev-docs/topics/extraction.md``).
 """
 
 from __future__ import annotations

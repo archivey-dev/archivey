@@ -26,6 +26,7 @@ import uuid
 import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 SECTOR = 512
@@ -1595,8 +1596,8 @@ def dmg_of(
 
 # ── Encrypted images (encrcdsa v2) ───────────────────────────────────────────────────
 
-# The field values every hdiutil fixture holds (macOS 26); ``dmg_encrypted`` documents
-# the layout.
+# The field values every hdiutil fixture holds (macOS 26);
+# ``archivey_dmg.encrypted_image`` documents the layout.
 ENCRYPTED_HEADER = struct.Struct(">8s7I16sIQQI")
 KEY_ENTRY = struct.Struct(">IQQ")
 PASSWORD_BLOB = struct.Struct(">4I32sI32s5I")
@@ -1728,3 +1729,67 @@ def encrypt_dmg(
         encryptor = Cipher(algorithms.AES(aes_key), modes.CBC(iv)).encryptor()
         out += encryptor.update(padded[number * block_size : (number + 1) * block_size])
     return bytes(out)
+
+
+# ── A sample image, and the tables of any image ──────────────────────────────────────
+
+SAMPLE_TEXT = b"The quick brown fox jumps over the lazy dog.\n" * 4000
+SAMPLE_BIG = bytes(range(256)) * 1200
+
+
+def sample_tree() -> list[Node]:
+    nodes = [
+        Node(
+            "hello.txt",
+            data=b"hello dmg\n",
+            mtime=1_600_000_000,
+            xattrs={"com.example.small": b"v", "user.big": b"x" * 5000},
+        ),
+        Node("frag.bin", data=SAMPLE_BIG, fragment=12),
+        Node("sub dir/first.txt", data=b"linked content\n"),
+        Node("other/second.txt", kind="hardlink", target="sub dir/first.txt"),
+        Node("link", kind="symlink", target="hello.txt"),
+        Node("empty", kind="dir"),
+        Node("fifo", kind="fifo"),
+        Node("rsrc.txt", data=b"data fork", resource_fork=b"resource fork bytes"),
+    ]
+    for kind in (3, 4, 7, 8, 9, 10, 11, 12):
+        data = SAMPLE_TEXT[:300] if kind in (3, 7, 9, 11) else SAMPLE_TEXT
+        nodes.append(Node(f"comp/t{kind}.txt", data=data, compression=kind))
+    for kind in (4, 8, 10, 12):
+        nodes.append(Node(f"comp/big{kind}.bin", data=SAMPLE_BIG, compression=kind))
+    return nodes
+
+
+def sample_image(nodes: list[Node] | None = None, **options: object) -> bytes:
+    hfs = {"name": "Vol", "attributes_in_fork": ("user.big",)}
+    hfs.update(options.pop("hfs_options", {}))  # type: ignore[arg-type]
+    return dmg_of(sample_tree() if nodes is None else nodes, hfs_options=hfs, **options)  # type: ignore[arg-type]
+
+
+def blkx_tables(path: Path) -> list[tuple[int, list[tuple[int, int, int, int]]]]:
+    """Each ``blkx`` table of a UDIF image: its CRC-32 and its runs as (type, sectors,
+    stored offset, stored length). Just enough of UDIF for these tests."""
+    data = path.read_bytes()
+    koly = data[-512:]
+    assert koly[:4] == b"koly"
+    (data_fork,) = struct.unpack_from(">Q", koly, 24)
+    xml_off, xml_len = struct.unpack_from(">QQ", koly, 216)
+    plist = plistlib.loads(data[xml_off : xml_off + xml_len])
+    tables = []
+    for entry in plist["resource-fork"]["blkx"]:
+        mish = entry["Data"]
+        assert mish[:4] == b"mish"
+        (data_off,) = struct.unpack_from(">Q", mish, 24)
+        ck_type, ck_bits = struct.unpack_from(">II", mish, 64)
+        assert (ck_type, ck_bits) == (2, 32)
+        (crc,) = struct.unpack_from(">I", mish, 72)
+        (count,) = struct.unpack_from(">I", mish, 200)
+        runs = []
+        for i in range(count):
+            kind, _c, _sec, sectors, off, length = struct.unpack_from(
+                ">IIQQQQ", mish, 204 + 40 * i
+            )
+            runs.append((kind, sectors, data_fork + data_off + off, length))
+        tables.append((crc, runs))
+    return tables

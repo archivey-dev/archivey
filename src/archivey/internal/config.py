@@ -20,9 +20,12 @@ from archivey.config import (
     ProcessIsolation,
 )
 from archivey.exceptions import ResourceLimitError
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.overrides import override
-from archivey.types import CompressionAlgorithm, OptionalLibrary
+from archivey.types import CompressionAlgorithm
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -88,12 +91,7 @@ class StreamConfig:
 
     use_indexed_bzip2: AcceleratorMode = AcceleratorMode.AUTO
     """Whether a bzip2 stream may go through rapidgzip's bzip2 decoder: the caller's
-    ``ArchiveyConfig.use_rapidgzip``, or the deprecated ``use_indexed_bzip2`` while it
-    is set."""
-
-    bzip2_setting: str = "use_rapidgzip"
-    """The name of the caller's setting that :attr:`use_indexed_bzip2` came from, for
-    the messages that tell the caller what to change."""
+    ``ArchiveyConfig.use_rapidgzip``."""
 
     compressed_input_size: int | None = None
     """The known compressed byte length of the source (path size, slice length, …),
@@ -184,7 +182,7 @@ class StreamConfig:
     says: one read of it can hold several whole members before the damage, which a
     lost decoder call would take with it."""
 
-    excluded_libraries: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    excluded_libraries: LibrariesOff = NO_EXCLUSIONS
     """The packages the caller's ``FormatPolicy`` turns off (``FormatPolicy._libraries_off``,
     from ``exclude_libraries`` and ``only_libraries``): a codec whose package it names
     opens as if the package were not installed."""
@@ -213,6 +211,11 @@ class StreamConfig:
     is a stream that ends there. Other codecs hold nothing back and ignore it. Restart
     points are not kept."""
 
+    child_stream: object | None = field(default=None, compare=False)
+    """Under ``NATIVE_DECODERS``, an object that stands for the one stream this config
+    decodes (``open_codec_stream`` sets it), so the decoder children of a file of many
+    tiny units count them as one decoder (``decoder_child.MAX_DECODERS_PER_CHILD``)."""
+
     @property
     def natives(self) -> Natives:
         """The native decoders ``process_isolation`` selects: in a child process
@@ -220,7 +223,7 @@ class StreamConfig:
         # Imported here: the codecs package imports this module.
         from archivey.internal.streams.codecs.isolated import natives_for
 
-        return natives_for(self.process_isolation)
+        return natives_for(self.process_isolation, self.child_stream)
 
     @property
     def records_restart_points(self) -> bool:
@@ -257,14 +260,7 @@ def stream_config_from_archivey(
         seekable=seekable,
         refuse_input_after_end=refuse_input_after_end,
         use_rapidgzip=config.use_rapidgzip,
-        use_indexed_bzip2=(
-            config.use_rapidgzip
-            if config.use_indexed_bzip2 is None
-            else config.use_indexed_bzip2
-        ),
-        bzip2_setting=(
-            "use_rapidgzip" if config.use_indexed_bzip2 is None else "use_indexed_bzip2"
-        ),
+        use_indexed_bzip2=config.use_rapidgzip,
         decoder_limits=config.decoder_limits,
         process_isolation=config.process_isolation,
         redecode_before_damage=(

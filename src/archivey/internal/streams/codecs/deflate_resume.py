@@ -175,6 +175,8 @@ class DeflateResumeDecoder(BaseDecoder):
     ``base`` is the codec's own decoder, which every other seek point recreates.
     ``corruption`` maps a ``zlib.error`` the way the base decoder does, and
     ``truncated`` is the message the base decoder gives a truncation.
+    ``compressed_offset`` is where the point lies in the source, for
+    :attr:`damaged_unit_bit`.
     """
 
     def __init__(
@@ -185,8 +187,11 @@ class DeflateResumeDecoder(BaseDecoder):
         corruption: Callable[[zlib.error], Exception],
         truncated: str,
         natives: Natives = IN_PROCESS,
+        compressed_offset: int | None = None,
     ) -> None:
         self._decomp = _resume_decompressor(resume, natives)
+        self._compressed_offset = compressed_offset
+        self._failed = False
         self._base = base
         self._corruption = corruption
         self._truncated = truncated
@@ -207,7 +212,11 @@ class DeflateResumeDecoder(BaseDecoder):
         data = self._decomp.unconsumed_tail + self._spliced(chunk)
         if not data:
             return DecodeOut(b"")
-        out = _inflate(self._decomp, data, max_length, self._corruption)
+        try:
+            out = _inflate(self._decomp, data, max_length, self._corruption)
+        except Exception:
+            self._failed = True
+            raise
         if self._decomp.eof:
             raise ResumeReachedStreamEnd
         return DecodeOut(out)
@@ -216,8 +225,18 @@ class DeflateResumeDecoder(BaseDecoder):
         out = _inflate_rest(self._decomp, self._corruption)
         if self._decomp.eof:
             raise ResumeReachedStreamEnd
+        self._failed = True
         self._pending_error = TruncatedError(self._truncated)
         return DecodeOut(out)
+
+    @property
+    def damaged_unit_bit(self) -> int | None:
+        """Once a decode failed, the source bit of the resume point. This decoder never
+        leaves the stream or member the point lies in, so that is the one that failed:
+        it starts before the point, and the next one lies after it. Else ``None``."""
+        if not self._failed or self._compressed_offset is None:
+            return None
+        return 8 * self._compressed_offset
 
     @property
     def finished(self) -> bool:

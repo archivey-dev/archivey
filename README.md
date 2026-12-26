@@ -10,10 +10,11 @@ It can't create or change archives yet.
 - **One interface for every format:** ZIP, TAR (plain or compressed with any of the
   single-file formats below), 7z, RAR, ISO 9660, SquashFS, CPIO, ar (static libraries,
   `.deb`), RPM packages, makeself `.run` installers, Microsoft cabinets, XAR, macOS
-  `.pkg` installers and `.xip` files (with the files their payloads hold), LHA (`.lzh`),
-  ARJ, plain directories, and single-file streams (gzip, bzip2, bzip3, xz, lzip, LZMA,
-  zstd, lz4, Firefox's mozlz4, LZO, Snappy, zlib, Brotli, Unix compress).
-  List members, read one, or stream them all in one pass, the same way for each.
+  `.pkg` installers and `.xip` files (with the files their payloads hold), macOS disk
+  images (`.dmg`), LHA (`.lzh`), ARJ, plain directories, and single-file streams (gzip,
+  bzip2, bzip3, xz, lzip, LZMA, zstd, lz4, Firefox's mozlz4, LZO, Snappy, zlib, Brotli,
+  Unix compress). List members, read one, or stream them all in one pass, the same way
+  for each.
 - **Automatic format detection** from the file's content, so a misnamed file still opens.
 - **Safe extraction by default:** path traversal, symlink and hardlink escapes, special
   files and archive bombs are blocked unless you opt out.
@@ -43,7 +44,7 @@ It can't create or change archives yet.
 
 The API is not frozen until 1.0, but no large changes are expected. Until then, a removed or
 renamed name warns for one minor release before it goes ([versioning and
-stability](https://archivey-dev.github.io/archivey/how-it-is-built/#versioning-and-stability)).
+stability](https://archivey-dev.github.io/archivey/versioning/)).
 
 ## Install and use
 
@@ -90,18 +91,21 @@ Coding agents can read the docs as Markdown, starting from
 
 ## How it is built
 
-Almost all of archivey's code, tests and documentation are written by AI coding agents
-(Claude Code and Cursor). The maintainer designs the library, makes the decisions,
-directs the work and reviews the code, especially the architecture and the tricky parts.
-Changes are tested on Linux, macOS and Windows and reviewed by a separate AI session
-that reads them from zero, and several reviews of the whole codebase hunt for bugs,
-unclear or dead code, and API problems. If you are wary of AI-written code, that is
-reasonable: [How it is built](https://archivey-dev.github.io/archivey/how-it-is-built/) says
-how changes are made and checked, and what the process does not promise.
+Almost all of archivey's code, tests and documentation are written by AI coding agents,
+mostly Claude Code. The maintainer designed the library, sets the rules the agents
+follow and makes the decisions that matter to users, but doesn't read most changes
+before they are merged. Every change is reviewed by a separate AI session, and the
+riskiest ones get more passes, many of them with a model from another company. Code
+changes are tested on Linux, macOS and Windows, and agents regularly search the whole
+codebase for bugs. If you are wary of AI-written code, that is reasonable: [How it is
+built](https://archivey-dev.github.io/archivey/how-it-is-built/) says how changes are
+made and checked, and what the process does not promise.
 
 ## Contributing and security
 
 - **[CONTRIBUTING.md](https://github.com/archivey-dev/archivey/blob/main/CONTRIBUTING.md)** — coding / testing standards
-- **[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md)** — priorities and trade-offs; authoritative contracts live in `openspec/specs/`
+- **[VISION.md](https://github.com/archivey-dev/archivey/blob/main/VISION.md)** —
+  priorities and trade-offs; the rules behind each format live in the [maintainer
+  handbook](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/README.md)
 - **[SECURITY.md](https://github.com/archivey-dev/archivey/blob/main/SECURITY.md)** — private vulnerability reporting
 - **[Issues](https://github.com/archivey-dev/archivey/issues/new/choose)** — bug reports and feature requests, each with its own form

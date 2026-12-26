@@ -1,9 +1,9 @@
 """The limit calls ``ReaderContext`` gives a reader that decodes or keeps data outside
 the walk and the member streams: a declared decoder allocation, a table kept for as
 long as the reader is open, bytes decoded to skip, and a listing-time checksum
-claim. CAB's reader is the first to use them; ``tests/test_cab.py`` runs them through
+claim. CAB's reader is the first to use them; ``test_cab.py`` runs them through
 real cabinets. ``require_library`` and ``spanning_check`` came with makeself's port;
-``tests/test_makeself.py`` runs them through real installers."""
+``test_makeself.py`` runs them through real installers."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from archivey import (
     ResourceLimitError,
 )
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.exceptions import PluginError
 from archivey.formats import CodecCall, ReaderContext
 from archivey.internal import registry
 from archivey.internal.callback_scope import is_own_refusal
@@ -93,9 +94,9 @@ def test_a_counted_allocation_says_what_it_is_counted_from() -> None:
 
 @pytest.mark.parametrize("declared", [-1, 1.5, True])
 def test_a_declared_allocation_must_be_a_count(declared: object) -> None:
-    with pytest.raises(ArchiveyUsageError, match="check_decoder_memory"):
+    with pytest.raises(PluginError, match="check_decoder_memory"):
         _context().check_decoder_memory(declared, what="x")  # type: ignore[arg-type]
-    with pytest.raises(ArchiveyUsageError, match="check_decoder_memory"):
+    with pytest.raises(PluginError, match="check_decoder_memory"):
         CodecCall().check_decoder_memory(declared, what="x")  # type: ignore[arg-type]
 
 
@@ -143,7 +144,7 @@ def test_the_kept_metadata_error_carries_the_readers_refusal_stamp() -> None:
 
 def test_the_kept_metadata_error_needs_a_limit() -> None:
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=None))
-    with pytest.raises(ArchiveyUsageError, match="max_metadata_bytes"):
+    with pytest.raises(PluginError, match="max_metadata_bytes"):
         _context(config).metadata_limit_error("detail")
 
 
@@ -212,7 +213,7 @@ def test_a_marked_member_is_verifiable_to_its_checksum() -> None:
 @pytest.mark.parametrize("declared", [-1, True, 1.5])
 def test_a_declared_allocation_must_be_an_int_of_0_or_more(declared: object) -> None:
     usage = ResourceUsageRecorder()
-    with pytest.raises(ArchiveyUsageError, match="check_decoder_memory"):
+    with pytest.raises(PluginError, match="check_decoder_memory"):
         _context(usage=usage).check_decoder_memory(declared, what="x")  # type: ignore[arg-type]
     assert usage._decoder_memory == 0
 
@@ -220,7 +221,7 @@ def test_a_declared_allocation_must_be_an_int_of_0_or_more(declared: object) -> 
 @pytest.mark.parametrize("n", [-1, True, 1.5])
 def test_a_skip_count_must_be_an_int_of_0_or_more(n: object) -> None:
     decoder = _Decoder(100, 30)
-    with pytest.raises(ArchiveyUsageError, match="skip_decoded"):
+    with pytest.raises(PluginError, match="skip_decoded"):
         _context().skip_decoded(decoder.read, n)  # type: ignore[arg-type]
     assert decoder.asks == []
 
@@ -296,7 +297,7 @@ def test_a_library_the_policy_turns_off_is_refused_without_an_import(
 
 @pytest.mark.parametrize("name", ["", "a b", ".x", 3])
 def test_a_library_name_must_be_an_import_name(name: object) -> None:
-    with pytest.raises(ArchiveyUsageError, match="require_library"):
+    with pytest.raises(PluginError, match="require_library"):
         _context().require_library(name, purpose="x")  # type: ignore[arg-type]
 
 

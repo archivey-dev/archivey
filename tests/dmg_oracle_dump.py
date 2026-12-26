@@ -1,4 +1,5 @@
-"""Print what another DMG reader finds in an image, as JSON, for tests/test_dmg_oracles.py.
+"""Print what another DMG reader finds in an image, as JSON, for the DMG package's
+test_dmg_oracles.py.
 
 usage: python dmg_oracle_dump.py {dpp,libyal} IMAGE
 

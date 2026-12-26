@@ -137,6 +137,12 @@ jobs:
           export ARCHIVEY_FUZZ_BUDGET_SEEK_MEMBER=$((10 * scale))
           export ARCHIVEY_FUZZ_BUDGET_EXTRACT_DIFF=$((15 * scale))
           export ARCHIVEY_FUZZ_BUDGET_TINY_LIMITS=$((8 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SALVAGE_BZIP2=$((10 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SALVAGE_XZ=$((10 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SALVAGE_GZIP=$((10 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SALVAGE_LZIP=$((10 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SALVAGE_ZSTD=$((10 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_SALVAGE_LZ4=$((10 * scale))
           echo "Full budgets (scale=$scale): sevenzip_header=$ARCHIVEY_FUZZ_BUDGET_SEVENZIP_HEADER zip=$ARCHIVEY_FUZZ_BUDGET_ZIP rar=$ARCHIVEY_FUZZ_BUDGET_RAR unix_compress=$ARCHIVEY_FUZZ_BUDGET_UNIX_COMPRESS"
           uv run --python 3.12 --no-sync python -m tests.atheris_fuzz
 

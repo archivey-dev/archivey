@@ -25,10 +25,6 @@ _ZIP_MASK_ENCRYPTED = 0x1
 # end-of-stream marker. When it is clear there is no marker, and APPNOTE 4.4.4 says the
 # decoder stops at the declared uncompressed size.
 _ZIP_MASK_LZMA_EOS_MARKER = 0x2
-# ZIP general-purpose bits 1 and 2 on an Implode (method 6) member: an 8 KiB window
-# (else 4 KiB), and three Shannon-Fano trees (else two, with literals stored as bytes).
-_ZIP_MASK_IMPLODE_8K_WINDOW = 0x2
-_ZIP_MASK_IMPLODE_3_TREES = 0x4
 # ZIP general-purpose bit 5: the body is PKWARE "compressed patched data", a patch
 # against some other file rather than the file itself. Nothing implements it; stdlib
 # zipfile refuses it too.
@@ -43,15 +39,15 @@ _ZIP_MASK_STRONG_ENCRYPTION = 0x40
 # than raising, matching the open-ended CompressionAlgorithm contract.
 _ZIP_COMPRESSION_ALGOS: dict[int, CompressionAlgorithm] = {
     0: CompressionAlgorithm.STORED,
-    1: CompressionAlgorithm.SHRINK,
-    2: CompressionAlgorithm.REDUCE,
-    3: CompressionAlgorithm.REDUCE,
-    4: CompressionAlgorithm.REDUCE,
-    5: CompressionAlgorithm.REDUCE,
-    6: CompressionAlgorithm.IMPLODE,
+    1: CompressionAlgorithm("shrink"),
+    2: CompressionAlgorithm("reduce"),
+    3: CompressionAlgorithm("reduce"),
+    4: CompressionAlgorithm("reduce"),
+    5: CompressionAlgorithm("reduce"),
+    6: CompressionAlgorithm("implode"),
     8: CompressionAlgorithm.DEFLATE,
     9: CompressionAlgorithm.DEFLATE64,
-    10: CompressionAlgorithm.DCL_IMPLODE,
+    10: CompressionAlgorithm("dcl_implode"),
     12: CompressionAlgorithm.BZIP2,
     14: CompressionAlgorithm.LZMA,
     # 20: Zstandard's id in APPNOTE 6.3.7, deprecated for 93 in 6.3.8; same data.

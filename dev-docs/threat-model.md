@@ -43,6 +43,12 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
   accelerators, `unrar` / `rar` / `unar`) are trusted not to be malicious, but not
   trusted to be robust on hostile input. Their failures should surface as typed errors;
   where that cannot hold, it is an [accepted non-guarantee](#4-accepted-non-guarantees).
+- **An installed plugin package** is trusted code, as any dependency is. Its probe can
+  run by default, on any file that core's signals leave unidentified and that has the
+  plugin's extension. A caller bars it with `FormatPolicy(providers=)`, which
+  `FormatPolicy.COMMON` sets, or for the process with `ARCHIVEY_PLUGIN_AUTOLOAD=0`. That
+  a barred package runs no code, and that an allowed package's name runs only that
+  package's files, is defended.
 
 ## 2. Trust boundaries
 
@@ -52,10 +58,11 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 | Parsers to decoders | Compressed streams, declared decoder parameters; on POSIX, a read-only descriptor of the archive file for a rapidgzip child that reads a member's byte range itself (the child's copy outlives the parent's handle, so the parent checks before each call that its own source is still open) | `DecoderLimits` checked before allocation; crash-prone native decoders in a child process ([errors](#errors-are-typed-and-honest)) |
 | archivey to external programs | Archive path, member selection, password | RARLAB `unrar` / `rar`, or `unar` under `"auto"`; fixed argv; a member name only inside an include-mask switch, or an entry index ([external programs](#external-programs-get-a-fixed-command-line)) |
 | archivey to the destination | Names, link targets, modes, data | `check_universal` and the extraction coordinator ([extraction](#extraction-stays-in-the-destination), [names](#names-are-safe-on-the-target-filesystem)) |
+| Installed packages to archivey | A plugin package's entry point, its manifest, and the module paths in it | Entry points are listed and the manifest read as a file, nothing imported. A module path runs only after the call's policy allows the package, from a file the package's own distribution lists, and only when no other distribution has the same top-level name (`internal/discovery.py`) |
 | archivey to a terminal or log | Messages carrying archive-derived text | Escaped at construction ([terminal](#attacker-bytes-reaching-a-terminal-are-inert)) |
 | Directory source to other processes | The tree between listing and reading | No-follow opens and identity checks ([directory sources](#directory-sources-changed-concurrently)) |
 | Caller to fsspec, through `archivey://` | A `str` archive location given to `ArchiveyFileSystem`, which fsspec opens with whatever protocol it names; a URL chained on `::` | Not defended: the location is trusted caller input, unlike a `str` given to `open_archive`, which is only ever a local path. A member name belongs in the path given to `open()`, never formatted into a URL, where a `::` in it would name a protocol of its own (`ArchiveyFileSystem` docstring). The tree holds only paths extraction under the file system's policy writes |
-| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`); one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
+| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`) or another version (`ETag`, `Last-Modified`), and on S3 and Google Cloud Storage any replacement does (`ETag`, generation); where answers name no version, one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
 | Caller to archivey | Recursion into nested archives the caller opens, time budgets | Bounded when the caller links each level with `open_archive(parent=)`: the nest is held to one `max_members` total, `max_ratio` of the outermost archive's size (each reader's one-pass high-water mark, summed) and an optional `max_nest_decoded_bytes`, and each level keeps its own limits ([nested-archive amplification](#nested-archive-amplification)); not defended for archives the caller opens unlinked, nor for time |
 
 ## 3. Defended properties
@@ -141,6 +148,16 @@ resolve through it back into the destination.
 - A superseded copy is taken back where it was written, never where its name leads
   now (`_take_back_written`): a later member may have re-pointed a caller's symlink on
   that name, to a directory of the caller's or, under `TRUSTED`, one outside.
+- A folder gets its mode, times and owner at the end of the run, and only when the entry
+  at its path is still the folder the run made (`_apply_directory_metadata`: device and
+  inode). On POSIX it is opened without following a symlink and changed through that
+  descriptor, so a later member that put a link there cannot aim the change elsewhere.
+- A hard link is made only from a path that still is the regular file this run wrote,
+  asked just before `os.link` (`_source_path_current`), since `os.link` follows a
+  symlink that a later member put there.
+- An empty file that holds a hard link's place is filled only while it is still that
+  file (`_holds_placeholder`: regular, empty, same device and inode), at the place where
+  it was physically made. One that cannot be filled is removed (`_remove_placeholder`).
 
 **Residual.** A local process racing the destination (out of scope, §1). A hard kill, or a removal the filesystem
 refuses (logged), can leave `.archivey-tmp-*` files, or a pipe ZIP's staging directory of them,
@@ -294,7 +311,10 @@ bytes. The outcome is the same on every platform. ADR
   Win32 would merge them.
 - `STRICT` refuses a name holding a `\`, a control character 0x01 to 0x1F, a non-UTF-8
   byte or a lone surrogate (`_reject_unportable_name`): each reads as another name on
-  another OS or in another reader (ADR 0013 amendment, 2026-10-31).
+  another OS or in another reader (ADR 0013 amendment, 2026-10-31). It also refuses DEL
+  and the C1 controls, U+007F to U+009F (maintainer ruling 2026-12-26): no listing shows
+  them and U+009B is a CSI to a terminal that reads C1. Every file system stores them,
+  so `STANDARD` has no portable spelling to write and keeps them, as `TRUSTED` does.
 - Two classes of character are percent-escaped (`_sanitize_portable_name`: `%XX`,
   literal `%` as `%25`), a deterministic and reversible spelling: non-UTF-8 bytes, and
   the characters Win32 refuses in a name, `<>"|?*` and the controls 0x01 to 0x1F. Under
@@ -308,14 +328,13 @@ bytes. The outcome is the same on every platform. ADR
   passes through (`foo\x` and `foo. /x` both become `foo/x`), and the first check saw
   only the stored spelling, so a `foo` symlink in the destination that leaves it was
   not checked on the path actually written.
-- `collision_key` casefolds, NFC-normalizes and trims a trailing dot or space from each
-  segment. The coordinator (`_register_collision_key`, `_resolve_collision`,
-  `_derive_free_name`) treats a collision as an event: `OverwritePolicy` applies,
-  `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises the clobbered member's
-  result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is visible.
-  `ExtractionReport.results` is the only record.
-  The deprecated `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
-  `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
+- `collision_key` ignores case and Unicode normalization (`folded_name`) and trims a
+  trailing dot or space from each segment. The coordinator (`_register_collision_key`,
+  `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
+  `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
+  the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
+  visible. `ExtractionReport.results` is the only record: only
+  `OverwritePolicy.ERROR` makes a collision a failure, and a rewritten name is never one.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
   `ExtractionError` naming the member (`_typed_os_error` in `internal/extraction.py`).
@@ -361,6 +380,13 @@ bytes. The outcome is the same on every platform. ADR
 
 `TRUSTED` keys collisions on the exact path and writes faithful bytes; the local OS
 decides.
+
+Under every policy, `internal/spellings.py` maps each name on a member's path to the
+spelling this run first used for that entry, where the disk makes the two one entry,
+before anything looks at the path. The run's records (what it wrote, which directory it
+renamed, what a hard link can link to) are by path, so without it a case variant would
+be missed by each of them. Each name costs a fixed number of lookups, so an archive of
+many variants of one name stays linear (`tests/test_spellings.py`).
 
 **Residual.** Directories are not in the collision map, because they merge structurally,
 so a file `Foo` against a directory `foo/` is OS-dependent (ADR 0013). The public
@@ -408,32 +434,31 @@ data its pass keeps for link targets beside it.
   XAR checks `max_members` while it parses the table of contents, and weighs against
   `max_metadata_bytes` both the decoded table's size (from the header, before
   decoding) and every full path it builds there, since nested directories make the
-  paths grow with the square of the depth before any member exists (`xar_reader.py`).
-  ISO weighs the UDF tree's directory data and File Entries in its image-wide
-  `max_metadata_bytes` sum, and every full UDF path as it builds it in a separate sum
-  held to the same cap, for the same reason (`udf.py`, `iso_reader.py`).
-  Before parsing, XAR refuses a table of contents that holds a NUL byte (so not UTF-8,
-  such as UTF-16, which expat would read in a way the scan cannot see) and a tag of
-  more than 65 536 pieces (characters outside quotes, or whole quoted values), since
-  expat builds a tag's attributes before any handler can weigh them.
-  makeself weighs its shell header against `max_metadata_bytes` as it reads it, at open,
-  and refuses a header that lists more payloads than `max_members`; it parses the header
-  in one pass and keeps only the variables it uses; the header is parsed, never run
-  (`makeself_reader.py`).
-  CAB weighs the block tables it keeps, one per folder read, against
-  `max_metadata_bytes` as they are read, at 256 bytes a block: folders may all name one
-  run of block headers, so the tables are not bounded by the file (`cab_reader.py`).
-  A ZIP read from a pipe has no directory at open: its forward pass charges
-  `max_members` on each local header as it yields the member, and again on the
-  directory's entries after the last member, whose text it weighs against
-  `max_metadata_bytes` as it arrives (`zip/forward_reader.py`). Until the directory
-  says which members are links, the pass also keeps the data of every member short
-  enough to be one (4096 bytes decoded, 8 KiB of an unread encrypted member's
-  ciphertext, a reparse buffer's start of longer data). That is files' data, which a
-  file read never holds, so it is bounded separately rather than inside the listing
-  budget: at most `max_metadata_bytes` of it, the longest dropped first
-  (`ZipForwardReader._hold`). A piped listing can therefore hold about twice
-  `max_metadata_bytes`, 128 MiB at the defaults, plus one member's kept data while
+  paths grow with the square of the depth before any member exists
+  (`archivey_package_formats/xar.py`). ISO weighs the UDF tree's directory data and File
+  Entries in its image-wide `max_metadata_bytes` sum, and every full UDF path as it
+  builds it in a separate sum held to the same cap, for the same reason (`udf.py`,
+  `archivey_disk_images/iso.py`). Before parsing, XAR refuses a table of contents that
+  holds a NUL byte (so not UTF-8, such as UTF-16, which expat would read in a way the
+  scan cannot see) and a tag of more than 65 536 pieces (characters outside quotes, or
+  whole quoted values), since expat builds a tag's attributes before any handler can
+  weigh them. makeself weighs its shell header against `max_metadata_bytes` as it reads
+  it, at open, and refuses a header that lists more payloads than `max_members`; it
+  parses the header in one pass and keeps only the variables it uses; the header is
+  parsed, never run (`archivey_package_formats/makeself.py`). CAB weighs the block
+  tables it keeps, one per folder read, against `max_metadata_bytes` as they are read,
+  at 256 bytes a block: folders may all name one run of block headers, so the tables are
+  not bounded by the file (`archivey_package_formats/cab.py`). A ZIP read from a pipe
+  has no directory at open: its forward pass charges `max_members` on each local header
+  as it yields the member, and again on the directory's entries after the last member,
+  whose text it weighs against `max_metadata_bytes` as it arrives
+  (`zip/forward_reader.py`). Until the directory says which members are links, the pass
+  also keeps the data of every member short enough to be one (4096 bytes decoded, 8 KiB
+  of an unread encrypted member's ciphertext, a reparse buffer's start of longer data).
+  That is files' data, which a file read never holds, so it is bounded separately rather
+  than inside the listing budget: at most `max_metadata_bytes` of it, the longest
+  dropped first (`ZipForwardReader._hold`). A piped listing can therefore hold about
+  twice `max_metadata_bytes`, 128 MiB at the defaults, plus one member's kept data while
   the drop runs. A link whose data was dropped is listed without its target
   (`SYMLINK_TARGET_UNAVAILABLE`, `reason="target_data_dropped"`). A ZIP file whose end
   record sits behind more trailing bytes than the end-record search reads is walked
@@ -516,7 +541,7 @@ data its pass keeps for link targets beside it.
   are not FILE never become members; their bound is `_RAR5_QO_PAYLOAD_MAX` (16 MiB,
   `internal/backends/rar/rar5.py`) and their parse is linear.
 - ISO checks both caps while its parsers build the trees, inside `open_archive`
-  (`internal/backends/iso9660.py`, `udf.py`). Every directory tree of the image is
+  (`archivey_disk_images/iso9660.py`, `udf.py`). Every directory tree of the image is
   parsed there, several times its stored size in Python objects per record, so the
   post-open tracker came too late (with `pycdlib`, 3000 records under `max_members=10`
   peaked at about 18 times the image). The parser counts, per volume descriptor tree,
@@ -674,13 +699,13 @@ less per stored byte than a minimal ISO 9660 record.
 `::test_rar3_compressed_comments_over_metadata_budget_refused_before_decode`,
 `::test_rar5_qo_non_file_records_parse_in_linear_time`; `tests/test_link_target_cap.py`;
 `tests/test_tar_header_memory.py`;
-`tests/test_iso.py::test_listing_limits_count_records_as_the_trees_are_parsed`,
+`packages/archivey-disk-images/tests/test_iso.py::test_listing_limits_count_records_as_the_trees_are_parsed`,
 `::test_listing_limits_count_directory_record_bytes_at_open`;
 `tests/test_audit2_iso_dir_detect.py::test_iso_listing_limits_bound_the_memory_spent_at_open`,
 `::test_iso_shared_continuation_area_does_not_multiply_memory_at_open`,
 `::test_iso_max_metadata_bytes_counts_a_shared_continuation_each_time`;
-`tests/test_iso_metadata_bounds.py`;
-`tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`,
+`packages/archivey-disk-images/tests/test_iso_metadata_bounds.py`;
+`packages/archivey-disk-images/tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`,
 `::test_a_large_directory_is_read_a_chunk_at_a_time`.
 
 #### Allocations sized by a header field
@@ -737,24 +762,25 @@ open.
 
 The format handlers' parsers charge a declared size to `max_metadata_bytes` before they
 read the bytes it covers, so a size past the budget is refused with `ResourceLimitError`
-before any read: RPM each header's index and data store (`rpm_reader.py`
-`_read_header`), ar its GNU long-name table, deb its `debian-binary` member and control
-files, XAR its table of contents, stored and decoded, which it then reads whole, and CAB
-each block table it keeps, one block at a time. Within the budget the source bounds the
-read: random access reads through `ArchiveSource` and the format adapter's forward walk
-reads in 64 KiB steps, both as above, so a streaming read of a header that declares more
-than the source holds stops at the first short read.
+before any read: RPM each header's index and data store
+(`archivey_package_formats/rpm.py` `_read_header`), ar its GNU long-name table, deb its
+`debian-binary` member and control files, XAR its table of contents, stored and decoded,
+which it then reads whole, and CAB each block table it keeps, one block at a time.
+Within the budget the source bounds the read: random access reads through
+`ArchiveSource` and the format adapter's forward walk reads in 64 KiB steps, both as
+above, so a streaming read of a header that declares more than the source holds stops at
+the first short read.
 
 **Tests.** `tests/test_tar.py::test_extended_header_size_does_not_drive_the_allocation`;
 `tests/test_tar_parser.py::test_extended_header_is_charged_before_it_is_read`;
-`tests/test_iso.py::test_directory_data_length_does_not_drive_the_allocation`,
+`packages/archivey-disk-images/tests/test_iso.py::test_directory_data_length_does_not_drive_the_allocation`,
 `::test_a_path_source_refuses_the_same_image`,
 `::test_a_refused_path_source_does_not_hold_its_handle`;
-`tests/test_iso_metadata_bounds.py`:
+`packages/archivey-disk-images/tests/test_iso_metadata_bounds.py`:
 `::test_a_continuation_area_past_its_block_is_not_read`,
 `::test_a_chained_continuation_area_past_its_block_is_not_read`,
 `::test_a_path_table_size_past_the_image_reads_nothing`;
-`tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`;
+`packages/archivey-disk-images/tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`;
 `tests/test_seekable_streams.py::test_xz_index_scan_reads_a_huge_declared_index_in_chunks`,
 `::test_xz_open_archive_with_a_huge_declared_index_stays_small`.
 
@@ -841,18 +867,18 @@ derivation runs in `hashlib` and cannot be interrupted. The caches
 (`internal/backends/sevenzip/aes.py` `SevenZipKeyCache`, `rar/crypto.py` `RarKdfCache`)
 make an honest archive cost one or two derivations. RAR3 is charged its fixed `2**18`;
 makeself openssl's fixed 10 000 PBKDF2 rounds are charged per payload, salt and
-candidate, cached on the reader (`makeself_reader.py` `_derive`), because a crafted
-header can name many payloads. An encrypted DMG states its PBKDF2 count in each key
-entry, with no cap in the format (macOS writes 370,370 to 454,545, timed to the
-machine); each entry is charged per candidate before its derivation (`dmg_encrypted.py`
-`Unlocker._unwrap`), and a header holds at most 16 entries, so the default budget admits
-about 70 candidates on a fixture. ZIP AES's fixed 1000 rounds and makeself's one
-`EVP_BytesToKey` round are not counted. The budget is in rounds, not derivations,
-because a derivation count would either refuse honest per-member salting or admit
-hostile archives depending on declared cost. A spent budget raises `ResourceLimitError`,
-which the RAR header walks let through so candidate iteration stops rather than reading
-it as a wrong password. A stricter preset (`2**24`) is recorded in
-[`IDEAS.md`](IDEAS.md).
+candidate, cached on the reader (`archivey_package_formats/makeself.py` `_derive`),
+because a crafted header can name many payloads. An encrypted DMG states its PBKDF2
+count in each key entry, with no cap in the format (macOS writes 370,370 to 454,545,
+timed to the machine); each entry is charged per candidate before its derivation
+(`archivey_dmg/encrypted_image.py` `Unlocker._unwrap`), and a header holds at most 16
+entries, so the default budget admits about 70 candidates on a fixture. ZIP AES's fixed
+1000 rounds and makeself's one `EVP_BytesToKey` round are not counted. The budget is in
+rounds, not derivations, because a derivation count would either refuse honest
+per-member salting or admit hostile archives depending on declared cost. A spent budget
+raises `ResourceLimitError`, which the RAR header walks let through so candidate
+iteration stops rather than reading it as a wrong password. `ArchiveyConfig.UNTRUSTED`
+lowers the budget to `2**24`.
 
 **Tests.** `tests/test_key_derivation_budget.py`.
 
@@ -925,7 +951,7 @@ must not stop the whole run. A non-seekable
 caller stream's `size` attribute counts as unknown size: nothing can check it, and an
 inflated claim used as the static denominator would also switch off the live ratio
 (`BaseArchiveReader._trusted_source_size`). The global guards
-raise `AlwaysStopResourceLimitError`, so they halt even under `OnError.CONTINUE`.
+raise `AlwaysStopResourceLimitError`, so they halt even under `OnProblem.CONTINUE`.
 
 **Residual.** The tracker is per archive and not aware of the nesting a caller does
 ([accepted](#nested-archive-amplification)); a format's own nesting (`open_nested`)
@@ -1061,19 +1087,19 @@ unchanged, and no handler swallows or reclassifies an unknown exception.
 
 **Mechanism.** Each backend translates its library's exceptions. ISO has none to
 translate: its parsers raise archivey's own errors, and a bit-flip campaign checks that
-nothing else escapes (`tests/test_iso9660_parser.py`). Advisories
-that are not errors are `Diagnostic` values with stable codes and a per-code policy
-(`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, with logging as
-the zero-configuration projection. Native
-decoders known to crash on crafted input run in a child process: the rapidgzip
-accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
-(`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
-`CorruptionError` and costs only the member; a crash in a reused child is re-run in a
-fresh one before it is charged. A rapidgzip child stopped at its memory cap
+nothing else escapes (`packages/archivey-disk-images/tests/test_iso9660_parser.py`).
+Advisories that are not errors are `Diagnostic` values with stable codes and a per-code
+policy (`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, with
+logging as the zero-configuration projection. Native decoders known to crash on crafted
+input run in a child process: the rapidgzip accelerator for gzip, zlib, raw DEFLATE and
+bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and every PPMd member pyppmd
+decodes (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is `NONE`.
+libbzip3 runs there too, as a precaution rather than for a known crash: it had seven
+memory-safety CVEs in 2023, and archivey checks each block's framing before the native
+call (`archivey-compressors`' `bzip3_codec.py`); `NATIVE_DECODERS` moves every other
+native decoder there too (`internal/streams/codecs/decoder_child.py`). A fault signal
+there becomes `CorruptionError` and costs only the member; a crash in a reused child is
+re-run in a fresh one before it is charged. A rapidgzip child stopped at its memory cap
 ([Decoder memory](#decoder-memory)) raises no error to the caller: the standard library
 reads the rest of the stream.
 
@@ -1117,7 +1143,7 @@ writes itself) is exercised against mutated and coverage-guided input.
    libFuzzer's own `-timeout` and `-rss_limit_mb` bound those targets: unlike a Python
    alarm, they fire while the main thread is inside native code. The full partition runs
    on a change-guarded nightly and on `workflow_dispatch`, which the release gates use
-   (`.github/workflows/atheris-fuzz.yml`, `openspec/specs/testing-contract/spec.md`).
+   (`.github/workflows/atheris-fuzz.yml`, `dev-docs/fuzzing.md`).
    `atheris` is in the `fuzz` dependency group only.
 
 `pycdlib` before 1.22 looped forever when corrupt directory records formed a back-edge,
@@ -1130,8 +1156,9 @@ open, in any tree.
 Disclosure goes through GitHub private vulnerability reporting ([`SECURITY.md`](../SECURITY.md)).
 OSS-Fuzz [waits until archivey has more users](#oss-fuzz).
 
-**Tests.** `tests/test_iso.py::test_a_directory_cycle_does_not_hang` (plain, Rock
-Ridge and Joliet), `::test_a_udf_directory_cycle_is_refused_at_open` (UDF).
+**Tests.**
+`packages/archivey-disk-images/tests/test_iso.py::test_a_directory_cycle_does_not_hang`
+(plain, Rock Ridge and Joliet), `::test_a_udf_directory_cycle_is_refused_at_open` (UDF).
 `tests/test_cve_regressions_7z_rar.py` replays published 7z and RAR reader advisories
 on hand-built headers: a COPY folder short of its size, a cyclic coder graph, huge
 declared counts (with an allocation bound), pack-stream counts that must parse in
@@ -1185,14 +1212,15 @@ scan, with and without file identities). Handbook:
 
 **Property.** Archive-derived text in any archivey message or CLI output cannot move the
 cursor, erase a line or otherwise author what the operator sees. A name like
-`README\x1b[2K\rSUCCESS.txt` renders escaped.
+`README\x1b[2K\rSUCCESS.txt` renders escaped. The one exception is the plain and `--tag`
+lines of `archivey hash` when stdout is a file or a pipe (see Residual).
 
 **Mechanism.** Text is escaped where it becomes a message, not where it is displayed.
-`ArchiveyError`, `ArchiveyUsageError` and `Diagnostic` escape `message` at construction
-with `terminal.py` `escape_control_chars`. We escape there, not in a logging formatter,
-because the likeliest route to a terminal has no handler: an uncaught exception whose
-traceback ends in `str(exc)`, or `print(exc)` in embedding code. A formatter would also
-double-escape an already escaped message.
+`ArchiveyError`, `ArchiveyUsageError`, `PluginError` and `Diagnostic` escape `message`
+at construction with `terminal.py` `escape_control_chars`. We escape there, not in a
+logging formatter, because the likeliest route to a terminal has no handler: an uncaught
+exception whose traceback ends in `str(exc)`, or `print(exc)` in embedding code. A
+formatter would also double-escape an already escaped message.
 - `escape_control_chars` delegates to `repr`, whose escape set is exactly
   `not str.isprintable()`, escapes backslash itself, and renders a surrogateescaped byte
   as its octet. The promise is inertness, not unique recovery: `U+009B` and byte `0x9B`
@@ -1216,15 +1244,24 @@ call, a `str` parameter) passes only through `_CLI_PRINT_ALLOWED`, where the sta
 reason is trusted. `cli/main.py` `_format_os_error` is checked only by its own tests,
 and tqdm's `desc` (escaped) is outside the sweep.
 
+`archivey hash` writes a member's name exactly to a file or a pipe, apart from the
+backslash, line feed and carriage return that `sha256sum` escapes itself: with any other
+change `sha256sum -c` could not find the file (maintainer, 2026-12-25, recorded in
+[PR 2386](https://github.com/archivey-dev/archivey/pull/2386)). So
+`archivey hash evil.tar | cat` can send a terminal the archive's control codes, as
+`sha256sum` does. Line breaks are always escaped, so a name cannot add a checksum line.
+On a terminal, and with `--json` everywhere, the output is inert.
+
 **Tests.** `tests/test_escaping.py` (primitive, message sites,
 `test_no_message_site_interpolates_an_archive_derived_name_with_repr`,
 `test_library_log_sites_still_escape_interpolated_names`,
 `test_cli_print_sites_escape_what_they_print`,
 `test_cli_does_not_escape_a_native_path`); `tests/test_cli.py::test_extract_escapes_*`,
 `test_extract_summary_escapes_*`, `test_hoist_escapes_*`, `test_info_escapes_*`,
-`test_missing_archive_name_is_escaped_once`. The cross-platform CLI tests use U+2028;
-the ANSI/CR spoof tests extract under `TRUSTED`, which writes the raw bytes, so they
-are Unix-only, since NTFS refuses control bytes in names.
+`test_missing_archive_name_is_escaped_once`;
+`tests/test_cli_hash.py::test_a_terminal_gets_no_control_codes`. The cross-platform CLI
+tests use U+2028; the ANSI/CR spoof tests extract under `TRUSTED`, which writes the raw
+bytes, so they are Unix-only, since NTFS refuses control bytes in names.
 `tests/test_cve_regressions_7z_rar.py::test_unrar_cve_2024_33899_escape_sequences_in_names`
 replays the unrar advisory over a RAR's member names through `list`, `test -v` and
 `extract`. It runs on every platform: the default policy refuses each name with a control
@@ -1273,8 +1310,9 @@ and its `max_decode_input` charge, so the aggregate bound above holds. Measured 
 MiB script carpeted with gzip headers that pass the check, each followed by junk: the
 probe reads 64 KiB of input and fails, and detection answers `GZ` in 3 ms.
 
-**Tests.** `tests/test_brotli_framing_gate.py`, `tests/test_detection_workspace.py` (the
-`*budget*` and receipt tests), the Atheris `detect_format` target. Investigation:
+**Tests.** `packages/archivey-compressors/tests/test_brotli_framing_gate.py`,
+`tests/test_detection_workspace.py` (the `*budget*` and receipt tests), the Atheris
+`detect_format` target. Investigation:
 [`investigations/brotli-content-probe-results.md`](investigations/brotli-content-probe-results.md).
 
 ### External programs get a fixed command line
@@ -1322,7 +1360,7 @@ the deployment's trust boundary. On Windows `shutil.which` also searches the cur
 directory, so the probe and a read can run a program from there. On POSIX it does the
 same when `PATH` holds an empty entry (a leading, trailing or doubled `:`) or `.`: an
 `./unrar` in the current directory is found as `unrar` (`internal/external/cli.py`
-`find`). A pin (`unrar_path=`, `RarOptions(unar_path=)`) removes both. A pinned file is still
+`find`). A pin (`RarOptions(unrar_path=, unar_path=)`) removes both. A pinned file is still
 trusted: archivey checks what it reports, not who wrote it. `unar`'s password is
 [visible to other users](#the-unar-password-is-on-its-command-line).
 
@@ -1373,44 +1411,63 @@ where an ordinary directory lists at about 5 ns, because each signature is check
 swallowed entry ([ZIP §2.2](formats/zip.md#22-open-and-list)). An LZX stream in a
 cabinet made of nothing but block headers decodes at about 2 µs an input byte (0.5 MB/s),
 producing nothing, since each header builds its trees
-([CAB §2.4](formats/cab.md#24-the-lzx-decoder)); an LHA member made of blocks with no
+([CAB §2.3](formats/cab.md#the-lzx-decoder)); an LHA member made of blocks with no
 commands and full tables does the same, at about 2 µs an input byte
-([LHA §2.4](formats/lha.md#24-the-lzh-decoder)). An xz stream made of one-byte LZMA2
+([LHA §2.3](formats/lha.md#the-lzh-decoder)). A CPIO file made of nothing but
+trailers with zero padding after them lists at about 30 ns a byte (50 MiB in 1.5 s,
+CPython 3.13), because the padding is read in steps of one header; where a compressed
+archive holds them that is about 20 ns a decoded byte, so a 208 KB file takes 4 s before
+`max_ratio` stops it ([CPIO §4](formats/cpio.md#4-threat-surface)).
+An xz stream made of one-byte LZMA2
 chunks costs about 360 ns an input byte where a forward read walks its blocks for block
 points (restart points, random access), one Python step per chunk header, against
 liblzma's near-instant decode; a walk kept only to raise members from block checks gives
-up on such a stream (`_XzBlockWalker._chunk`). A file cut into many tiny units costs
+up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts in a 7z
+LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
+average under 4 KiB packed ([7z restart rules](formats/7z.md#restart-rules)), so it
+costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection.
+In salvage mode, an xz file of tiny blocks where every other block fails its check costs
+about 300 s a MB to list or to read as a pass (32-byte blocks: 200 KB lists in about 60
+s and 400 KB in about 130 s, CPython 3.11; 256-byte blocks: 200 KB in about 4 s). Each
+salvage resume (`_XzSegmentResume.feed`) walks the whole call it is given before liblzma
+fails at the next damaged block a few dozen bytes in, and the next resume walks most of
+the same input again, so the cost is the segment count times the call size. It needs the
+caller to opt into salvage; a file with one damaged block lists in well under a second.
+A file cut into many tiny units costs
 calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
 round trip to the child. A plain decode makes about one call per 64 KiB of input. A
 concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
-decoder in the child for each unit and makes about three round trips a unit, and the
-child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders
-(`decoder_child.py`), so every 64 units also start a process. 30 000 one-byte units,
-CPython 3.13: gzip (630 KB) 13.0 s isolated against 0.06 s in the parent, about 20 s a
-MB; zstd (300 KB) 15.9 s against 0.9 s, about 50 s a MB; xz (1.8 MB) 14.8 s; lz4
-(720 KB) 14.4 s; bzip2 streams (1.1 MB) 13.4 s. Empty gzip members cost the same. With
-the replacement turned off, the gzip case takes 3.8 s, so process starts are about 70% of
-it. A normal 30 MB gzip member decodes isolated in 0.11 s. Inside one bzip2 stream,
-one-byte blocks cost at least two `bz2` calls a block in the standard library engine
-(the feed up to the block marker, which returns the block, and one empty drain call;
-[bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB) decode
-isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the block
-magic inside block data costs the same feed and drain. All of these are linear in the
-input and need the caller to opt into `NATIVE_DECODERS`. Keeping the child across unit
-boundaries for one stream is tracked internally for a later release. On declared seek demand,
-a forward seek past the known points, a `SEEK_END` or a size query reads a Seekable
-Zstandard seek table, and a forward seek past the known points or a `SEEK_END` walks a
-BGZF file's members. Both scans are linear but run one
-Python step per table entry or member, and the scan is paid before the table's final
-consistency check can raise. A table whose entries each name a one-byte frame, or a
-file of empty members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+decoder in the child for each unit and makes about three round trips a unit. One child
+serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
+one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
+3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
+zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
+s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
+Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
+standard library engine (the feed up to the block marker, which returns the block, and
+one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
+(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
+of the block magic inside block data costs the same feed and drain. A 7z salvage search
+tries a decoder at each offset that could start a stream or a header, in one child for
+the whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
+against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
+0.16 ms for each zero byte that is not followed by four more. At most four bytes in five
+are such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All
+of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`. On
+declared seek demand, a forward seek past the known points, a `SEEK_END` or a size query
+reads a Seekable Zstandard seek table, and a forward seek past the known points or a
+`SEEK_END` walks a BGZF file's members. Both scans are linear but run one Python step
+per table entry or member, and the scan is paid before the table's final consistency
+check can raise. A table whose entries each name a one-byte frame, or a file of empty
+members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
-§"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
-decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach
+([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z
+restarts ends at that many points
+([7z restart rules](formats/7z.md#restart-rules)). A zlib
+snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
-instead (§"Snapshot points have a memory cap"). A ZIP read from a pipe
+instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
 consumes the stream once, and the entries its directory places in the bytes kept after
 its members consume those at most twice more, however many it names there
 ([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
@@ -1419,34 +1476,43 @@ still bounds the amount, only the rate is lower. Detection of an unrecognised fi
 no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
 back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
 ([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
-In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
-runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
-`ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
-512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s on
-random bytes or in the search at the walk's phase. bzip2 compresses such bytes to almost
-nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
-default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
-for each offset it examines against `max_search_bytes`, not one block for each header
-it checks. A CPIO or ar walk over such a segment searches at every byte too
+In salvage mode, the search for a TAR header in a later segment of a damaged compressed
+tar runs at every byte offset (`tar_unaligned_header_search`), and so does every search
+over a codec whose damage can shift the bytes after it, gzip first among them
+(`salvage_segments.counts_exactly`, `tar_shifted_header_search`). It checks the header
+at each `ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of
+them in 512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s
+on random bytes or in the search at the walk's phase. bzip2 compresses such bytes to
+almost nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before
+the default `max_ratio` refuses it, about 93 µs an input byte. The search counts one
+byte for each offset it examines against `max_search_bytes`, not one block for each
+header it checks. A CPIO or ar walk over such a stream searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
-them once in each header. Extraction resolves each member's parent from the destination
-root before it writes the member, because an earlier member can have changed the tree,
-and a dry run also walks each member's path from the scratch root to copy in what dest
-holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its
-members times its depth, and `PATH_MAX` is the only bound on the depth. A tar listing
-`a`, `a/a`, … 1000 levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and
-dry-runs in about 19 s (CPython 3.11). The directories a run creates under one member
-are resolved from their parent's answer instead, so a single member that deep costs
-about 0.2 s. Callers who need a time bound run archivey in a worker they can kill.
-Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
+them once in each header. The search for a 7z end header in the last 1 MiB (rule R4)
+runs on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
+signature. It parses a header at each `01 04` and `17 06`, about 13 µs each, too short
+to reach the cap on parse work: 1 MiB of nothing but those pairs costs about 7 s an open
+(CPython 3.11), against about 0.1 s for 2 MiB of random bytes. Extraction resolves each
+member's parent from the destination root before it writes the member, because an
+earlier member can have changed the tree, and a dry run also walks each member's path
+from the scratch root to copy in what dest holds there (`DryRun.bring_in`). Each is one
+`lstat` per level, so a tree costs its members times its depth, and `PATH_MAX` is the
+only bound on the depth. A tar listing `a`, `a/a`, … 1000 levels deep (14 KB gzipped at
+800 levels) extracts in about 6 s and dry-runs in about 19 s (CPython 3.11). The
+directories a run creates under one member are resolved from their parent's answer
+instead, so a single member that deep costs about 0.2 s. Callers who need a time bound
+run archivey in a worker they can kill. Public: [where the guarantees
+stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:
@@ -1656,7 +1722,8 @@ from a pipe, or the furthest offset a seekable stream of unknown size has reache
 live rule waits for `live_ratio_activation_threshold` (256 MiB), so before that only the
 per-member rule holds reads from such a source. A container inside a compression stream
 (a `.tar.gz`) holds its whole decode, listing included, to the archive-wide ratio
-(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything; the stream
+(`bomb_tracker.DecodeRatioGuard`), since listing it decodes everything, all but the
+bounded look at a TAR's padding (`leave_out_padding`, about 4 MiB once); the stream
 `open_stream()` returns gets the same guard against its source's size
 (`core._hold_stream_to_ratio`: the size hint; else, when seeks are cheap, a seek to the
 end; else the bytes the codec has taken, the furthest offset on a source whose seek may
@@ -1741,17 +1808,26 @@ bytes of another file. A fetch that comes back shorter than its range raises
 `SourceChangedError`, so a shorter replacement is caught. Over HTTP, an answer that
 names the object's size (a `206` or `416` `Content-Range`, a whole answer's
 `Content-Length`) is checked against the size at open, so a longer replacement is caught
-too. A replacement of the same length returns full ranges, and nothing in the requests
-shows it, nor does a longer one on other stores: `cat_file` reports no total size, and a
-size request per fetch would double the request count. Member data with a checksum is
-checked when it is read to the end, so a change there most often raises
-`CorruptionError`; other bytes, such as an index, a TAR member or a partly read member,
-may come from the new file with no error. archivey records the advisory
-`SOURCE_CHANGE_UNDETECTABLE` at open, so silence never reads as "checked".
-Version pinning and `If-Match` would close this per file system; they are later work
-(`openspec/changes/fsspec-integration/design.md` §D7, tiers 1 and 2). Accepted by the
-maintainer (2026-10-25, design §Decisions by the maintainer, item 3). Public: [remote.md
-§If the remote file changes](../docs/remote.md#if-the-remote-file-changes).
+too. The `ETag` and `Last-Modified` of each answer are checked against the first ones
+from the same address, after redirects: every one that both answers have must differ,
+because mirrors and servers behind one address can give one file different `ETag`
+values. So a replacement within the same second (one `Last-Modified`) is missed. So is
+one behind a server that redirects each request to a new address, whose first answer
+there has nothing to be compared with: the advisory below is recorded for any redirect.
+The advisory is decided from the answer that gives the size, before any data is read, so
+a server that names a version there, but whose range answers have no such header or are
+redirected, is neither checked in full nor reported. On S3 (`s3fs`) and Google Cloud
+Storage (`gcsfs` 2026.7 and later) each request is held to the version seen at open, so
+no replacement is missed there. Without those headers, and on other stores, a
+replacement of the same length returns full ranges and nothing in the requests shows it,
+nor does a longer one on other stores: `cat_file` reports no total size, and a size
+request per fetch would double the request count. Member data with a checksum is checked
+when it is read to the end, so a change there most often raises `CorruptionError`; other
+bytes, such as an index, a TAR member or a partly read member, may come from the new
+file with no error. archivey records the advisory `SOURCE_CHANGE_UNDETECTABLE` at open,
+so but for that server silence means "checked". Accepted by the maintainer (2026-10-25,
+design §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
+changes](../docs/remote.md#if-the-remote-file-changes).
 
 ### A file system's own error can carry a URL's credentials
 
@@ -1760,9 +1836,8 @@ messages it writes itself (`display_url` in `internal/remote.py`). An I/O error 
 file system raises propagates unchanged
 ([DR-15a](design-rules.md#dr-15a-translate-archive-problems-let-io-problems-through)), so
 a missing object's `FileNotFoundError` can carry the URL as given, secrets included.
-Contract: `openspec/changes/fsspec-integration/specs/archive-reading/spec.md`
-§"OpenFile facts". Accepted by the maintainer (2026-11-11): rewriting another library's
-exceptions loses information. Public:
+Contract: `docs/remote.md` §"Credentials in URLs". Accepted by the maintainer
+(2026-11-11): rewriting another library's exceptions loses information. Public:
 [remote.md §Credentials in URLs](../docs/remote.md#credentials-in-urls).
 
 ## 5. Open design gaps
@@ -1811,8 +1886,8 @@ recursive processing does not exist yet.
 PAX xattrs survive only in `extra["tar.pax_headers"]`; ACLs, macOS resource forks and
 NTFS ADS are not read. Promoting them to first-class fields on read is additive.
 Applying them at extraction interacts with the policies. Full fidelity binds when
-writing lands (possibly after 1.0), and must be a day-one decision of the writing spec
-([`IDEAS.md`](IDEAS.md)).
+writing lands (possibly after 1.0), and must be a day-one decision of the writing design
+([`investigations/archive-writing-design.md`](investigations/archive-writing-design.md)).
 
 ## 6. Index of old register ids
 

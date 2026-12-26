@@ -34,7 +34,7 @@ import pytest
 
 import archivey
 from tests.cab_util import CabFile, CabFolder, write_cab
-from tests.conftest import has_package
+from tests.conftest import requires, requires_for
 from tests.xar_util import XarFile, write_xar
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -92,7 +92,7 @@ def _ar() -> bytes:
 
 
 def _zisofs() -> bytes:
-    from tests.test_iso import _zisofs_image
+    from tests.iso_util import zisofs_image as _zisofs_image
 
     return _zisofs_image(_DATA)
 
@@ -155,19 +155,18 @@ def _check(
 
 
 def _built_params() -> list[object]:
-    # The zisofs image is built with pycdlib, an optional package.
+    # pycdlib, an optional package, builds the zisofs image.
+    packaged = dict.fromkeys(("cab", "xar"), "archivey_package_formats")
+    needs = {"iso": "pycdlib", **packaged}
     return [
-        pytest.param(
-            key,
-            marks=pytest.mark.skipif(
-                key == "iso-zisofs" and not has_package("pycdlib"),
-                reason="pycdlib builds the zisofs image",
-            ),
-        )
+        pytest.param(key, marks=[requires(package)] if package else [])
         for key in _BUILT
+        for package in [needs.get(key.partition("-")[0])]
     ]
 
 
+@requires_for("archivey_disk_images", "iso")
+@requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("seekable_members", [False, True], ids=["plain", "seekable"])
 @pytest.mark.parametrize("key", _built_params())
 def test_a_large_member_reads_in_full_counts(key: str, seekable_members: bool) -> None:

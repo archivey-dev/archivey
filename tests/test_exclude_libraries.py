@@ -42,8 +42,10 @@ from archivey.detection import DetectionConfidence
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps, stream_codec_for_format
-from archivey.types import FormatSupport, OptionalLibrary, OptionalLibraryStr
+from archivey.types import FormatSupport, OptionalLibrary
+from tests import moved_formats
 from tests.conftest import requires, requires_binary, requires_zstd, run_7z
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
 from tests.test_format_policy import StdlibZipPlugin
@@ -77,13 +79,11 @@ def _both_forms(test: Callable[..., None]) -> Callable[..., None]:
     return pytest.mark.usefixtures("_policy_form")(test)
 
 
-def _excluding(
-    *libraries: OptionalLibrary | OptionalLibraryStr, **config: Any
-) -> ArchiveyConfig:
+def _excluding(*libraries: OptionalLibrary | str, **config: Any) -> ArchiveyConfig:
     """A config whose policy turns ``libraries`` off, with ``config``'s other fields."""
     if _FORM == "only":
         policy = FormatPolicy(
-            only_libraries=frozenset(L) - {L(lib) for lib in libraries}
+            only_libraries=frozenset(core_names(L)) - {L(lib) for lib in libraries}
         )
     else:
         policy = FormatPolicy(exclude_libraries=libraries)
@@ -118,12 +118,11 @@ def test_names_and_values_are_accepted_and_stored_as_members() -> None:
 @pytest.mark.parametrize(
     ("value", "match"),
     [
-        ({"pyppm"}, "Accepted: 'pyppmd'"),
-        ({"unrar"}, "not a valid OptionalLibrary"),
+        ({"py ppmd"}, "not a well-formed name"),
         ({"zlib"}, "standard library codecs cannot be turned off"),
         ({"lzma", "bz2"}, "'bz2', 'lzma'"),
-        ("pyppmd", "bare string"),
-        (L.PYPPMD, "single member"),
+        ("pyppmd", "takes a set of OptionalLibrary"),
+        (L.PYPPMD, "takes a set of OptionalLibrary"),
         ({3}, "OptionalLibrary"),
     ],
 )
@@ -232,9 +231,11 @@ def _ppmd_and_lzma2_7z(tmp_path: Path) -> Path:
     return path
 
 
+@requires("archivey_compressors")
 @_both_forms
 @requires("pyppmd")
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_an_excluded_pyppmd_refuses_only_the_ppmd_member(tmp_path: Path) -> None:
     path = _ppmd_and_lzma2_7z(tmp_path)
     config = _excluding("pyppmd")
@@ -261,6 +262,7 @@ def test_an_excluded_pyppmd_refuses_only_the_ppmd_member(tmp_path: Path) -> None
 @_both_forms
 @requires("pyppmd")
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_threads_with_and_without_the_exclusion_get_their_own_answer(
     tmp_path: Path,
 ) -> None:
@@ -293,11 +295,11 @@ def test_threads_with_and_without_the_exclusion_get_their_own_answer(
 @_both_forms
 @requires_zstd()
 def test_excluding_the_zstd_module_in_use_turns_zstd_off(tmp_path: Path) -> None:
-    in_use = deps.zstd_library
-    assert in_use is not None and deps.zstd is not None
+    zstd, in_use = deps.zstd.load(), deps.zstd.name
+    assert zstd is not None
     other = L.BACKPORTS_ZSTD if in_use is L.COMPRESSION_ZSTD else L.COMPRESSION_ZSTD
     path = tmp_path / "a.zst"
-    path.write_bytes(deps.zstd.compress(b"zstd data"))
+    path.write_bytes(zstd.compress(b"zstd data"))
     with open_stream(path, config=_excluding(other)) as stream:
         assert stream.read() == b"zstd data"
     with pytest.raises(PackageNotInstalledError) as exc_info:
@@ -308,16 +310,17 @@ def test_excluding_the_zstd_module_in_use_turns_zstd_off(tmp_path: Path) -> None
     assert [m.name for m in availability.missing] == [in_use]
 
 
+@requires("archivey_compressors")
 @_both_forms
 def test_an_excluded_package_that_is_not_installed_is_reported_as_excluded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The policy, not a missing install, is why the read is refused: the error does
     not send the caller to install a package they turned off."""
-    monkeypatch.setattr(deps, "lz4_frame", None)
+    monkeypatch.setattr(deps, "lz4", deps.LazyOptional("lz4", present=False))
     data = io.BytesIO(b"\x04\x22\x4d\x18" + bytes(16))
     with pytest.raises(PackageNotInstalledError) as exc_info:
-        open_stream(data, format=StreamFormat.LZ4, config=_excluding(L.LZ4)).read()
+        open_stream(data, format=StreamFormat("lz4"), config=_excluding(L.LZ4)).read()
     _assert_refused_by_policy(exc_info.value, L.LZ4)
 
 
@@ -349,7 +352,9 @@ _NEVER_IMPORTED = textwrap.dedent(
     del sys.modules["brotli"]
     from archivey import ArchiveyConfig, FormatPolicy, PackageNotInstalledError
     from archivey import open_stream
-    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={{"brotli"}}))
+    # archivey-speedups decodes Brotli too.
+    off = {{"brotli", "archivey_speedups"}}
+    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries=off))
     try:
         open_stream(io.BytesIO(data), format="br", config=config).read()
     except PackageNotInstalledError as exc:
@@ -387,13 +392,13 @@ def test_detection_does_not_probe_with_an_excluded_package(
     data = brotli.compress(b"brotli data " * 50)
     probing = ArchiveyConfig(always_probe_content=True)
     assert (
-        detect_format(io.BytesIO(data), config=probing).format == ArchiveFormat.BROTLI
+        detect_format(io.BytesIO(data), config=probing).format == moved_formats.BROTLI
     )
 
     def refuse(*args: object, **kwargs: object) -> bool:
         raise AssertionError("the Brotli probe ran although the policy excludes it")
 
-    brotli_entry = type(stream_codec_for_format(StreamFormat.BROTLI))
+    brotli_entry = type(stream_codec_for_format(StreamFormat("br")))
     monkeypatch.setattr(brotli_entry, "content_probe", refuse)
     with pytest.raises(FormatDetectionError):
         detect_format(
@@ -411,14 +416,15 @@ def test_an_excluded_package_refuses_its_whole_format(tmp_path: Path) -> None:
     path.write_bytes(b"BZ3v1" + bytes(64))
     config = _excluding(L.BZIP3)
     with pytest.raises(PackageNotInstalledError) as exc_info:
-        open_archive(path, format=ArchiveFormat.BZIP3, config=config)
+        open_archive(path, format=moved_formats.BZIP3, config=config)
     assert [m.name for m in exc_info.value.missing] == ["bz3"]
     assert exc_info.value.missing[0].reason == EXCLUDED_REASON
-    availability = format_availability(ArchiveFormat.BZIP3, config=config)
+    availability = format_availability(moved_formats.BZIP3, config=config)
     assert availability.support is FormatSupport.NONE
-    assert ArchiveFormat.BZIP3 not in list_supported_formats(config=config)
+    assert moved_formats.BZIP3 not in list_supported_formats(config=config)
 
 
+@requires("archivey_disk_images")
 @_both_forms
 def test_iso_needs_no_package_to_exclude(tmp_path: Path) -> None:
     """ISO is parsed by archivey itself, so excluding every package leaves it read.
@@ -427,18 +433,23 @@ def test_iso_needs_no_package_to_exclude(tmp_path: Path) -> None:
 
     path = tmp_path / "a.iso"
     path.write_bytes(minimal_iso())
-    with open_archive(path, config=_excluding(*L)) as reader:
+    with open_archive(path, config=_excluding(*core_names(L))) as reader:
         assert [m.name for m in reader.members()] == ["HELLO.TXT"]
         assert reader.read("HELLO.TXT") == b"hello\n"
 
 
 @pytest.mark.parametrize("param", ["exclude_libraries", "only_libraries"])
-def test_naming_pycdlib_is_a_usage_error(param: str) -> None:
+def test_naming_pycdlib_is_a_usage_error(
+    param: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``OptionalLibrary.PYCDLIB`` was deprecated in 0.6.0 and removed in 0.7.0
     (DR-12a): ``"pycdlib"`` is now an unknown library name."""
     assert not hasattr(L, "PYCDLIB")
+    monkeypatch.setitem(sys.modules, "pycdlib", None)  # as when it is not installed
     with pytest.raises(ArchiveyUsageError, match="'pycdlib'"):
-        FormatPolicy(**{param: {"pycdlib"}})
+        list_supported_formats(
+            config=ArchiveyConfig(formats=FormatPolicy(**{param: {"pycdlib"}}))
+        )
 
 
 def test_supported_formats_do_not_filter_by_allows() -> None:
@@ -532,6 +543,7 @@ def test_an_excluded_cryptography_refuses_rar_header_decryption() -> None:
         assert reader.members()
 
 
+@requires("archivey_dmg")
 @_both_forms
 @requires("cryptography")
 def test_an_excluded_cryptography_refuses_an_encrypted_dmg() -> None:

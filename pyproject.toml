@@ -63,9 +63,39 @@ archivey = "archivey.fsspec:ArchiveyFileSystem"
 # [recommended-lite]) was capability-scoped in fact — [7z] was a codec bundle shared with
 # ZIP and TAR, [rar] was byte-identical to [crypto] — so install hints named the wrong
 # thing. Removed names must NOT come back as aliases: an extra, once published, can never
-# be removed. See openspec/specs/packaging-and-extras/spec.md.
+# be removed. See dev-docs/topics/packaging.md.
 [project.optional-dependencies]
+#
+# The formats that archivey's own packages read (packages/) come with [recommended],
+# [free-threaded] and so [all]; each is also installed by its own name, never through an
+# extra named after it. They are released with archivey at the same version: `~=` asks for
+# that version or a later patch of the same minor, as each asks for archivey.
+# scripts/release/release.py moves these, and tests/test_format_packages.py checks them.
 recommended = [
+    # LHA, ARJ and .Z files, and the DOS-era ZIP methods.
+    "archivey-legacy-formats~=0.6.3.dev0",
+    # ISO and other CD and DVD images, and SquashFS images.
+    "archivey-disk-images~=0.6.3.dev0",
+    # LZ4, Brotli, lzop, bzip3, Snappy and mozlz4 files, and 7z and SquashFS data in LZ4,
+    # Brotli or LZO.
+    "archivey-compressors~=0.6.3.dev0",
+    # Apple disk images (.dmg).
+    "archivey-dmg~=0.6.3.dev0",
+    # RPM, Debian and macOS packages, and other installers.
+    "archivey-package-formats~=0.6.3.dev0",
+    # archivey's own Rust decoders: PPMd and Brotli, which archivey cannot read without
+    # this or a package below, and faster LZO, Snappy, LZX, LZH and more. The marker is
+    # the platforms it has wheels for (speedups-publish.yml); elsewhere it would need a
+    # Rust compiler, so pyppmd and brotli come instead, by the opposite marker. Two
+    # installs match the marker without a wheel, and build it from source: Linux with
+    # glibc older than 2.28, and a 32-bit Python on 64-bit Windows. Keep the marker equal
+    # to _speedups_have_wheels() in internal/streams/codecs/speedups.py
+    # (tests/test_extras_imported.py checks).
+    # >=0.2.1: 0.1.0 has no PPMd, Brotli or Snappy decoder, and 0.2.0 no wheel for
+    # free-threaded 3.15. <1: design D4 of
+    # openspec/changes/rust-codecs-package; no upper bound on the minor version, as each
+    # decoder has a revision that archivey checks.
+    "archivey-speedups>=0.2.1,<1; platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64')) or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')))",
     # >=1.3.3: 1.1.x/1.2.0 return silently wrong bytes on chunked bounded PPMd
     # decodes (premature eof mid-stream); 1.3.2 fixes the crashes on damaged data
     # (GHSA-rhhf-rggw-xcx8, GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88,
@@ -75,31 +105,21 @@ recommended = [
     # ppmd_decoder.py) does not pass yet; it still feeds the trailing b"\0" that
     # 1.x needs instead. The pyppmd maintainer asked for the cap until archivey
     # migrates (issue #1187).
-    "pyppmd>=1.3.3,<2",
+    # Not on PyPy, where archivey does not use it.
+    "pyppmd>=1.3.3,<2; platform_python_implementation == 'CPython' and sys_platform != 'darwin' and (sys_platform != 'win32' or (platform_machine != 'AMD64' and platform_machine != 'ARM64')) and (sys_platform != 'linux' or (platform_machine != 'x86_64' and platform_machine != 'aarch64'))",
     "inflate64>=1.0.0",
     "backports.zstd>=1.0.0; python_version < '3.14'",
     # >=1.2.0: process(output_buffer_limit=) / can_accept_more_data (CVE-2025-6176).
     # >=1.2.1: decoder buffer overflow fix (CVE-2026-111497).
-    "brotli>=1.2.1",
+    "brotli>=1.2.1; platform_python_implementation != 'CPython' or (sys_platform != 'darwin' and (sys_platform != 'win32' or (platform_machine != 'AMD64' and platform_machine != 'ARM64')) and (sys_platform != 'linux' or (platform_machine != 'x86_64' and platform_machine != 'aarch64')))",
     "lz4>=4.4.5",
     # AES block operations only (7z, RAR headers, WinZip AES ZIP); PBKDF2/SHA/HMAC are
     # stdlib. RAR5 BLAKE2sp is native on hashlib (internal/hashing/blake2sp.py) and needs
     # no package at all.
     "cryptography>=45.0.0",
     "tqdm>=4.67.0",
-    # LZO1X decoding (.lzo files, SquashFS images); archivey decodes it in Python without
-    # it, 20 to 30 times slower. MIT. 0.12.1 publishes wheels for CPython 3.11 to 3.15
-    # (3.14t and 3.15t too) on Linux x86-64/aarch64 (glibc), macOS arm64 and Windows
-    # x86-64; the marker keeps it off PyPy and Intel macOS, where it would build from
-    # source. Also Snappy's raw-block decoder (.sz).
-    # dev-docs/investigations/lzo-compress-utils-vs-python-lzo.md.
-    "compress-utils>=0.12.1; platform_python_implementation == 'CPython' and (sys_platform != 'darwin' or platform_machine == 'arm64')",
-    # CRC-32C of Snappy (.sz) chunks; archivey computes it in Python without it, about
-    # 20 MB/s against several GB/s. Apache-2.0. 1.9.0 publishes wheels for CPython 3.10
-    # to 3.15 on Linux x86-64/aarch64 (glibc), macOS and Windows x86-64; elsewhere its
-    # sdist builds the C extension or falls back to its own Python CRC, which archivey
-    # does not use. No free-threaded wheel, so not in [free-threaded].
-    "google-crc32c>=1.9.0; platform_python_implementation == 'CPython'",
+    # compress-utils (LZO1X and Snappy) and google-crc32c (Snappy) are not here: archivey
+    # uses them when installed, but they have wheels only where archivey-speedups has one.
 ]
 # rapidgzip backs BOTH gzip (RapidgzipFile) and bzip2 (its bundled IndexedBzip2File). The
 # separate indexed_bzip2 package is deliberately NOT a dependency: loading both libraries into
@@ -121,6 +141,8 @@ seekable = [
 # NONE, as PPMd: libbzip3 had seven memory-safety CVEs in 2023 (fixed in 1.2.3).
 # >=0.1.10: bundles libbzip3 1.5.3, whose block decoder checks the sizes it is given.
 bzip3 = [
+    # The reader; the library alone would open nothing.
+    "archivey-compressors~=0.6.3.dev0",
     "bzip3>=0.1.10",
 ]
 # The measured subset that leaves sys._is_gil_enabled() False after import on a
@@ -136,12 +158,21 @@ bzip3 = [
 # the GIL still disabled. That gap is also why `pip install archivey[recommended]` fails
 # on 3.13t — documented in docs/install.md, not worked around.
 free-threaded = [
+    # Pure Python, as every format package is.
+    "archivey-legacy-formats~=0.6.3.dev0",
+    # ISO and other CD and DVD images, and SquashFS images.
+    "archivey-disk-images~=0.6.3.dev0",
+    "archivey-compressors~=0.6.3.dev0",
+    # Apple disk images (.dmg).
+    "archivey-dmg~=0.6.3.dev0",
+    "archivey-package-formats~=0.6.3.dev0",
     "lz4>=4.4.5",
     "tqdm>=4.67.0",
     "backports.zstd>=1.0.0; python_version < '3.14'",
     "cryptography>=45.0.0; python_version >= '3.14'",
-    # No 3.13t wheel; 0.12.1 keeps the GIL disabled on 3.14t (measured 2026-11-17).
-    "compress-utils>=0.12.1; python_version >= '3.14' and (sys_platform != 'darwin' or platform_machine == 'arm64')",
+    # The marker of [recommended], from 3.14: PyO3 refuses free-threaded 3.13. It keeps
+    # the GIL disabled (its module declares gil_used = false; measured on 3.14t and 3.15t).
+    "archivey-speedups>=0.2.1,<1; python_version >= '3.14' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64')) or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')))",
 ]
 # The conventional "everything" name. Unlike before, it is now a strict superset of
 # [recommended] rather than an alias for it. After the compression-library evaluation
@@ -192,20 +223,25 @@ dev = [
     # Stdlib compression.zstd on 3.14+; backports only needed below that.
     "backports.zstd>=1.0.0; python_version < '3.14'",
     "lz4>=4.4.5",
+    # What archivey decodes with where archivey-speedups is absent or turned off, so the
+    # everyday leg tests those paths too. The markers are where each has wheels.
     "brotli>=1.2.1",
-    # The [bzip3] extra, so tests/test_bzip3.py runs in the default dev env. 0.1.10 has
-    # wheels for CPython 3.11 to 3.14 on Linux and Windows only, and no sdist, so the
+    "pyppmd>=1.3.3,<2",
+    "compress-utils>=0.12.1; platform_python_implementation == 'CPython' and (sys_platform != 'darwin' or platform_machine == 'arm64')",
+    "google-crc32c>=1.9.0; platform_python_implementation == 'CPython'",
+    # The [bzip3] extra, so archivey-compressors' test_bzip3.py runs in the default dev
+    # env. 0.1.10 has wheels for CPython 3.11 to 3.14 on Linux and Windows only, and no sdist, so the
     # markers keep `uv sync` working on macOS, PyPy and 3.15; the tests skip there.
     "bzip3>=0.1.10; sys_platform != 'darwin' and platform_python_implementation == 'CPython' and python_version < '3.15'",
     # pycdlib writes the ISO images the tests read, and is the oracle the native ISO
-    # parser is compared with (tests/test_iso9660_parser.py). archivey does not import it.
+    # parser is compared with (packages/archivey-disk-images/tests/test_iso9660_parser.py). archivey does not import it.
     "pycdlib>=1.22.0",
     # lzfse (Apple's reference C decoder) writes the LZFSE and LZVN streams
-    # tests/test_lzfse_decoder.py decodes, and is the oracle the Python decoder is
+    # packages/archivey-dmg/tests/test_lzfse_decoder.py decodes, and is the oracle the Python decoder is
     # compared with; it runs only in a subprocess there, because importing it re-enables
     # the GIL on free-threaded builds. archivey does not import it.
     "lzfse>=0.4.2",
-    # Two more readers the DMG reader is compared with (tests/test_dmg_oracles.py), each
+    # Two more readers the DMG reader is compared with (packages/archivey-dmg/tests/test_dmg_oracles.py), each
     # run in a subprocess; archivey does not import them. dpp-py is Rust, libyal's three
     # bindings are C. The markers keep to the platforms with wheels (no PyPy for libyal,
     # no 3.15 wheels for libmodi and libfshfs); the tests skip elsewhere.
@@ -247,13 +283,31 @@ docs = [
     "mkdocs-llmstxt>=0.5.1,<0.6",
 ]
 # Coverage-guided fuzz harness (Atheris / libFuzzer). CI-only: never a user-facing
-# runtime extra and never folded into `[all]` — see packaging-and-extras + threat-model O5.
+# runtime extra and never folded into `[all]` — see dev-docs/topics/packaging.md and threat-model O5.
 # Install with `uv sync --group fuzz` (plus `--group dev --extra all` for seed fixtures).
 fuzz = [
     # 3.1+ drops cp311 wheels; keep 3.0.x on 3.11, allow latest on 3.12+.
     "atheris>=3.0.0,<3.1; python_version < '3.12'",
     "atheris>=3.0.0; python_version >= '3.12'",
 ]
+
+# The format packages come from this tree, installed in place by `uv sync` when an extra
+# asks for them. The other packages/ folders are projects of their own.
+[tool.uv.workspace]
+members = ["packages/archivey-dmg", "packages/archivey-compressors", "packages/archivey-disk-images", "packages/archivey-legacy-formats", "packages/archivey-package-formats"]
+
+[tool.uv.sources]
+archivey = { workspace = true }
+archivey-dmg = { workspace = true }
+archivey-compressors = { workspace = true }
+archivey-disk-images = { workspace = true }
+archivey-legacy-formats = { workspace = true }
+archivey-package-formats = { workspace = true }
+
+[tool.uv.dependency-groups]
+# Soup Sieve (through mkdocs-llmstxt) has security fixes only in versions that need
+# Python 3.11.5. Without this floor the lock keeps an old copy for 3.11.0 to 3.11.4.
+docs = { requires-python = ">=3.11.5" }
 
 # The sdist carries what a build needs, plus the changelog. Without this list hatch
 # packs every tracked file (openspec/, review/, dev-docs/, .claude/, tests/ ...), which
@@ -311,8 +365,8 @@ extend-immutable-calls = [
 "scripts/investigations/exploration/brotli_probe_field_survey.py" = ["UP"]
 
 [tool.pyrefly]
-search-path = ["src"]
-project-includes = ["src"]
+search-path = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
+project-includes = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 python_version = "3.11"
 
 [tool.ty]
@@ -320,12 +374,13 @@ python_version = "3.11"
 # is kept clean on both ty and Pyrefly.
 [tool.ty.environment]
 python-version = "3.11"
-root = ["src"]
+root = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 
 [tool.ty.src]
 # Type-check the library, mirroring pyrefly's
 # `project-includes`, so a bare `uv run ty check` is the gate with no path arguments.
-include = ["src"]
+# Each format package under packages/ is in both lists, and in both tools' search paths.
+include = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 
 [tool.ty.rules]
 # Every method that overrides one of a base class carries ``@override``
@@ -334,14 +389,11 @@ include = ["src"]
 missing-override-decorator = "error"
 
 [[tool.ty.overrides]]
-# The CLI and the plugin packages use only archivey's public API, which has no
-# ``override``. tests/test_cli_uses_public_api.py checks that for the CLI; no test
-# checks it for the plugin packages. The CLI's overrides are of stdlib
-# classes, which an archivey rename cannot strand. The plugins' are of archivey's own
-# hooks, and one is unprotected: ``FormatReader.archive_info`` has a default, so a
-# rename leaves each plugin's override silently unused. The packages are being folded
-# into the library, where the rule covers their readers.
-include = ["src/archivey/cli/**", "packages/**"]
+# The CLI uses only archivey's public API, which has no ``override``
+# (tests/test_cli_uses_public_api.py). Its overrides are of stdlib classes, which an
+# archivey rename cannot strand. The format packages do carry it, through a shim of their
+# own: their overrides are of archivey's hooks.
+include = ["src/archivey/cli/**"]
 [tool.ty.overrides.rules]
 missing-override-decorator = "ignore"
 
@@ -358,7 +410,7 @@ exclude_also = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "."]
-testpaths = ["tests", "scripts/tests"]
+testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "packages/archivey-disk-images/tests", "packages/archivey-compressors/tests", "packages/archivey-dmg/tests", "scripts/tests"]
 # --timeout: a hung test fails fast (with a traceback of all threads) instead of stalling
 # the whole job until the CI hard limit. 60s is far above any real test here (all run in
 # milliseconds), so only a genuine hang trips it.
@@ -412,7 +464,8 @@ timeout_method = "thread"
 
 markers = [
     "sample_archives: declarative parametrization over sample archives and config variants",
-    "concurrent_reader: post-materialization MemberStreams.CONCURRENT seam (also run under free-threaded CI)",
+    "concurrent_reader: several member streams of one reader read from threads (also run under free-threaded CI)",
     "ppmd_native_stress: PPMd native stress (non-blocking PPMd native stress workflow only)",
+    "requires_for: skip the parameters that need a package which is missing (tests.conftest.requires_for)",
     "allow_resource_leaks: skip the leak-oracle fail for this test (still reaps)",
 ]

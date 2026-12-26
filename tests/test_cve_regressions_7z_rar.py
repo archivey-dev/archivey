@@ -162,7 +162,7 @@ _ESCAPING_NAMES = [
 ]
 # Refused under every policy. STRICT also refuses the other three. STANDARD refuses the
 # dot-and-space segments too: Win32 trims them to ``..``, so they are refused on every
-# platform alike (``safe-extraction`` spec, name matrix). STANDARD and TRUSTED re-root the
+# platform alike (``docs/extracting.md``, name table). STANDARD and TRUSTED re-root the
 # absolute name inside the destination. TRUSTED keeps the dot-and-space segments as
 # literal names: on POSIX those are ordinary directory names, and on Windows the
 # parent-containment check resolves the path through the OS and refuses the member. The

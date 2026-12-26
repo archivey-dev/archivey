@@ -17,9 +17,15 @@ target — the parser below is correct and simply never sees one from that write
 
 from __future__ import annotations
 
+import errno
 import os
+import re
+import stat
 import struct
+import sys
 from dataclasses import dataclass
+
+from archivey.internal.long_paths import long_path
 
 __all__ = [
     "FILE_ATTRIBUTE_REPARSE_POINT",
@@ -27,11 +33,15 @@ __all__ = [
     "IO_REPARSE_TAG_SYMLINK",
     "REPARSE_HEADER_BYTES",
     "ReparsePoint",
+    "create_junction",
     "entry_is_junction",
     "is_junction",
+    "is_link",
+    "junction_reparse_data",
     "normalize_windows_link_target",
     "parse_reparse_data",
     "reparse_payload_length",
+    "shorten_reparse_data",
 ]
 
 # winnt.h: the attribute bit shared by every reparse point, symlink and junction alike.
@@ -65,6 +75,29 @@ def entry_is_junction(entry: os.DirEntry[str], st: os.stat_result) -> bool:
     return is_junction(st)
 
 
+# How ``os.readlink`` spells the target of a mounted volume: the volume's root. A path
+# below the root is the target of a junction.
+_VOLUME_ROOT = re.compile(r"\\\\\?\\Volume\{[^}]*\}\\?")
+
+
+def is_link(path: str | os.PathLike[str], st: os.stat_result) -> bool:
+    """Whether the entry at ``path`` (``st`` its ``lstat``) is a symlink, or a Windows
+    junction, which extraction treats as a symlink to a directory.
+
+    A volume mounted in a folder has a junction's tag too. It is a directory here, as
+    a mount point is on POSIX: removing that entry would unmount the volume. So is an
+    entry whose target cannot be read, as it may be a mounted volume."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if not is_junction(st):
+        return False
+    try:
+        target = os.readlink(long_path(path))
+    except OSError:
+        return False
+    return _VOLUME_ROOT.fullmatch(target) is None
+
+
 # REPARSE_DATA_BUFFER: ULONG ReparseTag, USHORT ReparseDataLength, USHORT Reserved.
 _HEADER = struct.Struct("<IHH")
 # A caller reads this much first, then the payload length it declares
@@ -72,19 +105,25 @@ _HEADER = struct.Struct("<IHH")
 REPARSE_HEADER_BYTES = _HEADER.size
 # Both tags' payloads open with the same four offsets, in bytes, into PathBuffer.
 _NAMES = struct.Struct("<HHHH")
+# winnt.h MAXIMUM_REPARSE_DATA_BUFFER_SIZE: the largest buffer Windows stores.
+_MAX_REPARSE_BYTES = 16 * 1024
 # A SYMLINK payload has an extra ULONG Flags before PathBuffer; MOUNT_POINT has none.
 _SYMLINK_FLAGS_SIZE = 4
 
 # The NT object-manager prefix on a substitute name ("\??\C:\dir"), and the Win32
 # long-path one ("\\?\C:\dir"), after ``\`` has become ``/``. Each is how Windows
-# names the target and is meaningless as a path, so it is stripped. RAR 5.1 and later
-# store a Windows link's target with ``/`` separators, so ``/??/`` is also how the
-# prefix arrives from a RAR5 redirect record (unrar ``ExtractUnixLink50``).
+# names the target and is meaningless as a path, so it is stripped from a drive path.
+# RAR 5.1 and later store a Windows link's target with ``/`` separators, so ``/??/`` is
+# also how the prefix arrives from a RAR5 redirect record (unrar ``ExtractUnixLink50``).
 _NT_PREFIXES = ("/??/", "//?/")
 # What follows that prefix for a network target: "\??\UNC\server\share" names
 # "\\server\share". Stripping the prefix alone would leave "UNC/server/share", a
 # relative path to a directory called UNC.
 _NT_UNC_PREFIX = "UNC/"
+_DRIVE = re.compile("[A-Za-z]:")
+# The prefix kept on what is neither, in its Win32 spelling: the name after it is in
+# the device namespace ("Volume{guid}"), and reads as a relative path without it.
+_WIN32_DEVICE_PREFIX = "//?/"
 
 
 @dataclass(frozen=True)
@@ -115,19 +154,127 @@ def normalize_windows_link_target(target: str) -> str:
     ``DosSlashToUnix`` does, because a Windows path never holds a literal backslash.
     Then a leading ``\\??\\`` or ``\\\\?\\`` is removed, and ``UNC\\`` after it
     becomes ``//``: ``\\??\\C:\\Windows`` gives ``C:/Windows`` and
-    ``\\??\\UNC\\srv\\share`` gives ``//srv/share``. An absolute result is kept as
-    it is; extraction refuses it (``filters.check_universal``).
+    ``\\??\\UNC\\srv\\share`` gives ``//srv/share``. Any other name after the prefix
+    is a device's, with no spelling without one: a junction to a mounted volume,
+    ``\\??\\Volume{guid}\\``, gives ``//?/Volume{guid}/``, the Win32 form, and not the
+    relative path ``Volume{guid}/``. An absolute result is kept as it is; extraction
+    refuses it (``filters.check_universal``).
 
     A POSIX symlink target must not come here: there ``\\`` is an ordinary character.
     """
     target = target.replace("\\", "/")
     for prefix in _NT_PREFIXES:
         if target.startswith(prefix):
-            target = target[len(prefix) :]
-            if target[: len(_NT_UNC_PREFIX)].upper() == _NT_UNC_PREFIX:
-                target = "//" + target[len(_NT_UNC_PREFIX) :]
-            break
+            rest = target[len(prefix) :]
+            if rest[: len(_NT_UNC_PREFIX)].upper() == _NT_UNC_PREFIX:
+                return "//" + rest[len(_NT_UNC_PREFIX) :]
+            if _DRIVE.match(rest):
+                return rest
+            return _WIN32_DEVICE_PREFIX + rest
     return target
+
+
+def junction_reparse_data(target: str) -> bytes:
+    """The ``REPARSE_DATA_BUFFER`` of a junction to ``target``, an absolute path on a
+    drive (``C:\\dir``). Raises ``OSError`` for any other target, which a junction
+    cannot have or which this does not spell: a network path, a volume by its GUID, a
+    path with a ``.`` or ``..`` component, which the substitute name does not resolve."""
+    if re.fullmatch(r"[A-Za-z]:\\[^/]*", target) is None or not {".", ".."}.isdisjoint(
+        target.split("\\")
+    ):
+        raise OSError(errno.EINVAL, "Not a target a junction can have", target)
+    substitute = f"\\??\\{target}".encode("utf-16-le", errors="surrogatepass")
+    printed = target.encode("utf-16-le", errors="surrogatepass")
+    paths = substitute + b"\0\0" + printed + b"\0\0"
+    # Before the names' lengths are packed, which must fit in 16 bits.
+    if _HEADER.size + _NAMES.size + len(paths) > _MAX_REPARSE_BYTES:
+        raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), target)
+    # The lengths leave out the NUL that ends each name; Windows requires both NULs.
+    names = _NAMES.pack(0, len(substitute), len(substitute) + 2, len(printed))
+    payload = names + paths
+    return _HEADER.pack(IO_REPARSE_TAG_MOUNT_POINT, len(payload), 0) + payload
+
+
+def create_junction(path: str | os.PathLike[str], target: str) -> None:
+    """Create at ``path`` a Windows junction to ``target``, which need not exist. Needs
+    no privilege, unlike a symlink. Raises ``OSError``, with nothing left at ``path``,
+    when ``target`` is not one ``junction_reparse_data`` takes or the filesystem holds
+    no junctions, and on every other platform.
+
+    Python has no public call for this (``_winapi.CreateJunction`` is private, and
+    refuses a target that does not exist), so it goes through :mod:`ctypes`."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), os.fspath(path))
+    import ctypes
+    from ctypes import wintypes
+
+    data = junction_reparse_data(target)
+    # pyrefly: ignore[missing-attribute]  # Windows-only; pyrefly ignores the guard
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    create_file.restype = wintypes.HANDLE
+    device_io_control = kernel32.DeviceIoControl
+    device_io_control.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPVOID,
+    )
+    device_io_control.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+    generic_write = 0x40000000
+    open_existing = 3
+    # A directory opens only with backup semantics; the reparse point is opened itself.
+    flags = 0x02000000 | 0x00200000
+    fsctl_set_reparse_point = 0x000900A4
+
+    def failed() -> OSError:
+        # pyrefly: ignore[missing-attribute]  # Windows-only, as above
+        code = ctypes.get_last_error()
+        # pyrefly: ignore[missing-attribute]  # Windows-only, as above
+        return OSError(None, ctypes.FormatError(code), os.fspath(path), code)
+
+    on_disk = os.fspath(long_path(path))
+    # A junction is an empty directory given a reparse point.
+    os.mkdir(on_disk)
+    try:
+        handle = create_file(
+            on_disk, generic_write, 0, None, open_existing, flags, None
+        )
+        if handle in (None, wintypes.HANDLE(-1).value):
+            raise failed()
+        try:
+            if not device_io_control(
+                handle,
+                fsctl_set_reparse_point,
+                data,
+                len(data),
+                None,
+                0,
+                ctypes.byref(wintypes.DWORD()),
+                None,
+            ):
+                raise failed()
+        finally:
+            close_handle(handle)
+    except BaseException:
+        os.rmdir(on_disk)
+        raise
 
 
 def _decode_path(buffer: bytes, offset: int, length: int) -> str:
@@ -178,6 +325,40 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     parses the bytes that are there: a name that falls outside them decodes as ``""``,
     so the result is a link with no target rather than ``None``.
     """
+    names = _parse_names(data)
+    if names is None:
+        return None
+    tag, target = names
+    return ReparsePoint(
+        tag=tag,
+        target=normalize_windows_link_target(target),
+        is_junction=tag == IO_REPARSE_TAG_MOUNT_POINT,
+    )
+
+
+def shorten_reparse_data(data: bytes, max_target_chars: int) -> bytes:
+    """``data`` cut to what :func:`parse_reparse_data` uses of it, for a caller that
+    keeps many: the parse of the result is the parse of ``data``.
+
+    A buffer can hold 64 KiB around a name of a few bytes, or be no link buffer at all;
+    one that is not a link buffer comes back as its first byte. A name of more than
+    ``max_target_chars`` characters is cut, and stays longer than that when it is
+    normalized: what is past the caller's cap says no more than that it is past it.
+    """
+    names = _parse_names(data)
+    if names is None:
+        return data[:1]
+    tag, target = names
+    # Normalizing takes at most 6 characters off a name.
+    path = target[: max_target_chars + 8].encode("utf-16-le", errors="surrogatepass")
+    flags = bytes(_SYMLINK_FLAGS_SIZE if tag == IO_REPARSE_TAG_SYMLINK else 0)
+    payload = _NAMES.pack(0, 0, 0, len(path)) + flags + path
+    return _HEADER.pack(tag, len(payload), 0) + payload
+
+
+def _parse_names(data: bytes) -> tuple[int, str] | None:
+    """The tag of a link buffer and the name it gives, as stored, or ``None``: the
+    parse behind :func:`parse_reparse_data`."""
     if len(data) < _HEADER.size:
         return None
     tag, data_length, _reserved = _HEADER.unpack_from(data, 0)
@@ -210,9 +391,4 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     target = _decode_path(paths, print_offset, print_length)
     if not target:
         target = _decode_path(paths, subst_offset, subst_length)
-
-    return ReparsePoint(
-        tag=tag,
-        target=normalize_windows_link_target(target),
-        is_junction=tag == IO_REPARSE_TAG_MOUNT_POINT,
-    )
+    return tag, target

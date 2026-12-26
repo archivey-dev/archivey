@@ -53,16 +53,50 @@ uv run --extra all python -m benchmarks.harness --mode structural --scale ci
 uv run --extra all python -m benchmarks.harness --mode full --scale realistic
 ```
 
-## Release figures for 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
+## Release figures for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
-The figures quoted in the CHANGELOG entries for 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1,
-0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub
+The figures quoted in the CHANGELOG entries for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0,
+0.4.1, 0.4.0, 0.3.0 and 0.2.1. Each comes from a `benchmark-compare.yml` dispatch on a GitHub
 `ubuntu-24.04` runner (4 vCPUs, Python 3.11): the harness's
 `--mode full --scale realistic --warmup` for each tree, alternating three rounds per
 side. A cell is the fastest of the three rounds, for archivey and for its peer
 separately; ratio is archivey ÷ peer. The rows forcing an accelerator on are left out,
 because the default does not use one at this corpus size. The rows are the same cases as
 in [0.2.0 release figures](#020-release-figures-2026-10-21).
+
+### 0.7.0 against 0.6.2 (2026-12-25)
+
+Run 51846174098, `main` at `e3cb3d9d` as the candidate and the `v0.6.2` tag as the
+baseline, fastest of three runs each:
+
+| Case | archivey 0.6.2 | ratio 0.6.2 | archivey 0.7.0 | ratio 0.7.0 |
+| --- | ---: | ---: | ---: | ---: |
+| `gzip_read_all` | 40.4 ms | 1.08× | 40.6 ms | 1.08× |
+| `tar_read_all` | 10.6 ms | 3.36× | 10.5 ms | 3.54× |
+| `tarbz2_read_all_accel_off` | 134.0 ms | 1.21× | 133.1 ms | 1.16× |
+| `targz_read_all_accel_off` | 24.9 ms | 1.88× | 25.7 ms | 1.94× |
+| `zip_extract` | 48.3 ms | 2.27× | 49.5 ms | 2.33× |
+| `zip_read_all` | 25.4 ms | 2.23× | 26.5 ms | 2.33× |
+| `rar_many_open_list` | 34.7 ms | 2.47× | 35.9 ms | 2.52× |
+| `rar_nonsolid_open_list` | 9.9 ms | 2.75× | 10.5 ms | 2.83× |
+| `rar_open_list` | 1.6 ms | 10.53× | 1.7 ms | 11.35× |
+| `sevenzip_many_open_list` | 146.3 ms | 1.52× | 145.6 ms | 1.53× |
+| `sevenzip_nonsolid_open_list` | 22.7 ms | 1.52× | 22.6 ms | 1.51× |
+| `sevenzip_open_list` | 2.1 ms | 2.78× | 2.3 ms | 2.99× |
+| `tar_open_list` | 4.4 ms | 2.97× | 4.5 ms | 2.99× |
+| `zip_open_list` | 1.9 ms | 9.89× | 2.1 ms | 10.82× |
+
+In the table, every time moved by -1 to +5%, except `rar_nonsolid_open_list` (+6%) and
+three small archives that list in about 2 ms and take 0.1 to 0.2 ms longer (+6 to +11%).
+An earlier run the same day, at `3ffcea85`, gave the same picture. Outside the table,
+reading an encrypted RAR is faster (`rar_encrypted_read_all`, 54.0 ms to 33.0 ms), and so
+is `tarbz2_read_all_accel_on` (112.7 ms to 85.7 ms), with rapidgzip 0.17.0.
+
+The comparison flagged one case slower: `z_zeros_read_all`, 128 MiB of zeros in a `.Z`
+file, 123.9 ms to 184.0 ms. The rounds of each version spread widely (124 to 199 ms for
+0.6.2, 184 to 198 ms for 0.7.0), the earlier run had 168.2 ms against 189.6 ms, and four
+alternating sets of nine reads on another machine gave the two versions the same time. So
+it is counted as noise.
 
 ### 0.6.2 against 0.6.1 (2026-12-15)
 

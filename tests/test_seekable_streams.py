@@ -1,4 +1,4 @@
-"""Tests for the ``seekable-decompressor-streams`` capability: XZ block-index and lzip
+"""Tests for seeking (``dev-docs/topics/seeking.md``): XZ block-index and lzip
 trailer-scan random access, plus accelerator present/absent behaviour."""
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
+from archivey import ArchiveyConfig, StreamFormat, open_stream
 from archivey.config import REWIND_REDECODE_WARN_BYTES
 from archivey.exceptions import (
     CorruptionError,
@@ -35,16 +36,19 @@ from archivey.internal.streams.codecs.xz_decoder import (
     XzDecompressorStream,
     _read_xz_index_backwards,
 )
-from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.memory_util import traced_peak
 from tests.streams_util import (
+    BGZF_EOF,
     CountingBytesIO,
     encode_xz_mbi,
+    make_bgzf_block,
     make_lzip_member,
     make_multi_member_lzip,
     make_multi_stream_xz,
     make_multiblock_xz,
+    make_seekable_zstd,
     make_unix_compress,
     xz_cli_available,
 )
@@ -77,6 +81,58 @@ def test_xz_stream_padding_between_streams() -> None:
     data = stream1 + b"\x00" * 8 + stream2
     with XzDecompressorStream(io.BytesIO(data)) as stream:
         assert stream.read() == part1 + part2
+
+
+@pytest.mark.parametrize("file_index", [False, True], ids=["walk", "index"])
+def test_xz_seek_resumes_at_an_empty_stream_after_stream_padding(
+    file_index: bool,
+) -> None:
+    """An empty stream gives no block to resume at, so its restart point stands at the
+    end of the stream before it, ahead of the Stream Padding. A decode that resumes
+    there starts after a stream: the padding is valid, as ``xz -t`` says."""
+    rng = random.Random(7)
+    first, last = rng.randbytes(200_000), rng.randbytes(100_000)
+    data = (
+        lzma.compress(first, format=lzma.FORMAT_XZ)
+        + bytes(4)
+        + lzma.compress(b"", format=lzma.FORMAT_XZ)
+        + bytes(4)
+        + lzma.compress(last, format=lzma.FORMAT_XZ)
+    )
+    with XzDecompressorStream(io.BytesIO(data), file_index=file_index) as stream:
+        assert stream.read(250_000) == (first + last)[:250_000]
+        stream.seek(210_000)
+        assert stream.read() == (first + last)[210_000:]
+
+
+@pytest.mark.parametrize("zeros", [4, 8, 4096])
+@pytest.mark.parametrize("how", ["read", "seek_end", "seek", "archive", "salvage"])
+def test_xz_refuses_stream_padding_before_the_first_stream(
+    zeros: int, how: str
+) -> None:
+    """Stream Padding follows a stream: a file must not start with it. ``xz`` and
+    ``lzma`` refuse such a file, and so does every way of reading it here."""
+    from archivey import open_archive
+    from archivey.config import SalvageLimits
+
+    data = bytes(zeros) + lzma.compress(CONTENT, format=lzma.FORMAT_XZ)
+    with pytest.raises(lzma.LZMAError):
+        lzma.decompress(data, format=lzma.FORMAT_XZ)
+    with pytest.raises(CorruptionError):
+        if how in ("archive", "salvage"):
+            config = ArchiveyConfig(
+                salvage=SalvageLimits() if how == "salvage" else None
+            )
+            with open_archive(io.BytesIO(data), format="xz", config=config) as archive:
+                for member in archive.members():
+                    archive.read(member)
+        else:
+            with XzDecompressorStream(io.BytesIO(data)) as stream:
+                if how == "seek_end":
+                    stream.seek(0, io.SEEK_END)
+                elif how == "seek":
+                    stream.seek(10000)
+                stream.read()
 
 
 def test_xz_seek_set_and_read() -> None:
@@ -1488,8 +1544,7 @@ def test_a_degraded_seek_index_reaches_the_readers_collector(
     path.write_bytes(compress(data) + b"J" * (TRAILING_DATA_SEARCH + 14))
 
     seen: list[Any] = []
-    config = ArchiveyConfig(on_diagnostic=seen.append)
-    with open_archive(path, config=config, seekable_members=True) as reader:
+    with open_archive(path, on_diagnostic=seen.append, seekable_members=True) as reader:
         with reader.open(reader.members()[0]) as stream:
             stream.seek(500)
             assert stream.read() == data[500:]
@@ -1834,6 +1889,7 @@ def test_a_raise_from_the_xz_per_stream_scan_leaves_the_decoder_consistent(
         assert stream.read() == full[4096 + 50_000 :]
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_open_codec_stream_hands_the_collector_to_a_unix_compress_stream(
     small_seek_cap: int,
@@ -2219,6 +2275,7 @@ _SEEK_INTERLEAVE_CASES = [
 ]
 
 
+@requires_for("archivey_legacy_formats", "unix_compress")
 @pytest.mark.parametrize("compress_parts,stream_cls", _SEEK_INTERLEAVE_CASES)
 @given(
     parts=st.lists(
@@ -2251,3 +2308,55 @@ def test_seek_interleaving_matches_plaintext(
     compressed = compress_parts(parts)
     with stream_cls(io.BytesIO(compressed), seekable=True) as stream:
         _seek_interleaving_ops(stream, plaintext, ops)
+
+
+def _bgzf_hiding_its_size() -> bytes:
+    """One BGZF block whose BSIZE also covers the empty end member, so the walk sees one
+    member with the end member's ISIZE of 0. gzip decodes it whole."""
+    block = bytearray(make_bgzf_block(CONTENT))
+    block[16:18] = (len(block) + len(BGZF_EOF) - 1).to_bytes(2, "little")
+    return bytes(block) + BGZF_EOF
+
+
+def _seekable_zstd_claiming_nothing() -> bytes:
+    """A seekable zstd file whose seek table gives its one frame no output."""
+    data = make_seekable_zstd([CONTENT])
+    at = data.rindex(struct.pack("<I", len(CONTENT)))
+    return data[:at] + bytes(4) + data[at + 4 :]
+
+
+def _lzip_claiming_nothing() -> bytes:
+    """A lzip member whose trailer gives a data size of 0: damaged."""
+    data = bytearray(make_lzip_member(CONTENT))
+    data[-16:-8] = bytes(8)
+    return bytes(data)
+
+
+@pytest.mark.parametrize(
+    "kind", ["bgzf", pytest.param("zstd", marks=requires_zstd()), "lzip"]
+)
+def test_a_rewound_stream_does_not_believe_an_index_that_says_it_is_empty(
+    kind: str,
+) -> None:
+    """The file has content, and its own index (BGZF block sizes, a zstd seek table,
+    an lzip trailer) adds up to 0 bytes. A read from the start decodes, so it gives the
+    content, or the error the lie makes (lzip), whatever seek built the index."""
+    blob, fmt = {
+        "bgzf": (_bgzf_hiding_its_size, StreamFormat.GZIP),
+        "zstd": (_seekable_zstd_claiming_nothing, StreamFormat.ZSTD),
+        "lzip": (_lzip_claiming_nothing, StreamFormat.LZIP),
+    }[kind]
+    with open_stream(
+        io.BytesIO(blob()),
+        format=fmt,
+        seekable=True,
+        config=ArchiveyConfig(use_rapidgzip="off"),
+    ) as stream:
+        stream.seek(3000)
+        stream.read(100)
+        stream.seek(0)
+        try:
+            got: bytes | None = stream.read()
+        except CorruptionError:
+            got = None
+    assert got == (None if kind == "lzip" else CONTENT)

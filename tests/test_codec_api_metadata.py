@@ -17,25 +17,19 @@ from typing import ClassVar
 import pytest
 
 from archivey import ArchiveMember, CorruptionError, open_archive
-from archivey.formats import CodecCall, PluginStream, StoredMetadata, register_codec
+from archivey.formats import CodecCall, StoredMetadata, register_codec
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.streams.codecs.base import Codec, MetadataContext
-from archivey.internal.streams.codecs.core_handler import core_handler_codec
-from archivey.types import MemberType, StreamFormat
+from archivey.types import StreamFormat
 from tests.test_codec_api import ToyDecompressor, ToyError, ToyHandler, toy_compress
 
 _TEXT = b"stored metadata\n" * 50
 _WHEN = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
 
 
-class _MetaStream(PluginStream):
-    TOYM = "toym"
-
-
 class _MetaHandler(ToyHandler):
     """TOY streams whose first record is described by a fixed record."""
 
-    stream_format = _MetaStream.TOYM
+    stream_format = StreamFormat("toym")
     extension_aliases = ()
     metadata_head = 6
     record: ClassVar[StoredMetadata | None] = None
@@ -224,33 +218,3 @@ def test_a_record_refuses_values_a_member_cannot_hold(
 ) -> None:
     with pytest.raises(ValueError, match=match):
         StoredMetadata(**fields)  # type: ignore[arg-type]  # values vary by case
-
-
-def test_a_core_table_entry_applies_its_handlers_record() -> None:
-    """Core's own handler-based codecs (``core_handler``) fill the member from the
-    record too: the path lzop and mozlz4 take once ported."""
-
-    class _CoreMeta(_MetaHandler):
-        pass
-
-    _MetaHandler.record = StoredMetadata(size=7, mode=0o600)
-    entry = core_handler_codec(
-        f"{__name__}:_CoreMeta",
-        codec=Codec.MOZLZ4,
-        stream_format=StreamFormat.MOZLZ4,
-        magic=(b"TOYM",),
-        concatenated=False,
-        restart_points=False,
-        holds_back_errors=False,
-    )
-    entry._handler = _CoreMeta()
-    data = toy_compress(_TEXT)
-    ctx = MetadataContext(
-        peek_header=lambda n: data[:n],
-        probe_decompressed_size=lambda: None,
-        probe_lzip_index=lambda: None,
-        peek_trailer=lambda n: None,
-    )
-    member = ArchiveMember(type=MemberType.FILE, name="x")
-    entry.extract_metadata(ctx, member)
-    assert (member.size, member.mode) == (7, 0o600)

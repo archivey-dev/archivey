@@ -690,9 +690,9 @@ def _check_lifetime_stream_members(path: Path, entry: CorpusEntry) -> Check:
 def _check_stream_members_seekable(path: Path, entry: CorpusEntry) -> Check:
     """A stream_members() handle never seeks, even under seekable_members=True.
 
-    The spec (archive-reading) makes every pass handle forward-only on every format:
-    ``seekable()`` is False and ``seek()`` raises ``io.UnsupportedOperation``. A pass
-    handle that seeks is DELIVERED-NOT-DECLARED.
+    The contract (dev-docs/topics/reading-members.md) makes every pass handle
+    forward-only on every format: ``seekable()`` is False and ``seek()`` raises
+    ``io.UnsupportedOperation``. A pass handle that seeks is DELIVERED-NOT-DECLARED.
     """
     with open_archive(path, password=_password(entry), seekable_members=True) as reader:
         flags: list[str] = []

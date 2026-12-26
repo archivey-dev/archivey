@@ -1,0 +1,82 @@
+# What archivey reads to find this package's formats, before it runs any of its code.
+# archivey itself holds the same data for each of these formats, to recognise one where
+# this package is missing; tests/test_format_packages.py keeps the two equal.
+api = "1.0"
+
+[[format]]
+name = "rpm"
+extensions = [".rpm"]
+signatures = [{ offset = 0, hex = "edabeedb" }]
+handler = "archivey_package_formats.rpm:RpmHandler"
+sequential = true
+encoding = true
+
+[[format]]
+name = "makeself"
+signatures = [{ offset = 0, hex = "23212f62696e2f73680a23205468697320736372697074207761732067656e657261746564207573696e67204d616b6573656c6620" }]
+handler = "archivey_package_formats.makeself:MakeselfHandler"
+sequential = true
+encoding = true
+password = true
+
+[[format]]
+name = "xar"
+extensions = [".xar"]
+signatures = [{ offset = 0, hex = "7861722100" }]
+handler = "archivey_package_formats.xar:XarHandler"
+encoding = true
+non_seekable_reason = "its files' data sit anywhere in the heap after the index"
+
+[[format]]
+name = "pkg"
+extensions = [".pkg", ".mpkg", ".xip"]
+refines = [{ format = "xar", check = "archivey_package_formats.pkg:is_package" }]
+handler = "archivey_package_formats.pkg:PkgHandler"
+encoding = true
+non_seekable_reason = "its files' data sit anywhere in the heap after the index"
+
+[[format]]
+name = "cab"
+extensions = [".cab"]
+signatures = [{ offset = 0, hex = "4d53434600000000" }]
+handler = "archivey_package_formats.cab:CabHandler"
+encoding = true
+non_seekable_reason = "its file table points at folders anywhere in the file"
+
+[[format]]
+name = "ar"
+extensions = [".a", ".ar", ".lib"]
+signatures = [{ offset = 0, hex = "213c617263683e0a" }, { offset = 0, hex = "213c7468696e3e0a" }]
+handler = "archivey_package_formats.ar:ArHandler"
+sequential = true
+encoding = true
+salvage = true
+
+[[format]]
+name = "deb"
+extensions = [".deb", ".udeb", ".ddeb"]
+signatures = [{ offset = 0, hex = "213c617263683e0a64656269616e2d62696e617279202020" }, { offset = 0, hex = "213c617263683e0a64656269616e2d62696e6172792f2020" }]
+handler = "archivey_package_formats.deb:DebHandler"
+sequential = true
+encoding = true
+salvage = true
+
+# archivey checks for the binary variant itself.
+[[format]]
+name = "cpio"
+extensions = [".cpio"]
+signatures = [
+    { offset = 0, hex = "303730373037" },
+    { offset = 0, hex = "303730373031" },
+    { offset = 0, hex = "303730373032" },
+    { offset = 0, hex = "303730373237" },
+]
+handler = "archivey_package_formats.cpio:CpioHandler"
+sequential = true
+encoding = true
+salvage = true
+
+[[codec]]
+name = "pbzx"
+signatures = [{ offset = 0, hex = "70627a78" }]
+handler = "archivey_package_formats.pbzx:PbzxHandler"

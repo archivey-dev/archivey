@@ -1,9 +1,8 @@
 """``validate_code_context`` on codes that share a context kind.
 
 Six context kinds each serve more than one code, told apart by one context field
-(``diagnostics`` §"Complete initial warning taxonomy": "typed context distinguishes
-variants"). The kind match alone accepts a mismatched pairing, so every such code
-must also check its field.
+(``dev-docs/topics/diagnostics.md``, "When to add a code"). The kind match alone accepts
+a mismatched pairing, so every such code must also check its field.
 """
 
 from __future__ import annotations
@@ -23,7 +22,6 @@ from archivey.diagnostics import (
     NameEncodingContext,
     SalvageScanContext,
     UnconfirmedFormatContext,
-    UnusedArgumentContext,
     validate_code_context,
 )
 
@@ -39,14 +37,6 @@ _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
     (
         DiagnosticCode.MEMBER_NAME_INVISIBLE_CHARACTER,
         MemberNameControlsContext(category="invisible"),
-    ),
-    (
-        DiagnosticCode.ENCODING_ARGUMENT_UNUSED,
-        UnusedArgumentContext(argument="encoding"),
-    ),
-    (
-        DiagnosticCode.PASSWORD_ARGUMENT_UNUSED,
-        UnusedArgumentContext(argument="password"),
     ),
     (
         DiagnosticCode.EXPLICIT_FORMAT_LISTED_EMPTY,
@@ -91,6 +81,10 @@ _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
     (
         DiagnosticCode.MEMBER_NAME_UNKNOWN,
         SalvageScanContext(member_name="a", format="7z", method="content"),
+    ),
+    (
+        DiagnosticCode.MEMBER_HIDDEN,
+        SalvageScanContext(member_name="a", format="ZIP", method="unlisted_header"),
     ),
     (
         DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
@@ -156,7 +150,6 @@ def test_mismatches_cover_all_six_shared_kinds() -> None:
     kinds = {context.kind for _, context in _MISMATCHED}
     assert kinds == {
         "member_name_controls",
-        "unused_argument",
         "unconfirmed_format",
         "archive_eof",
         "local_header",

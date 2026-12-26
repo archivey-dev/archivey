@@ -36,6 +36,7 @@ from archivey import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    DiagnosticPolicy,
     MemberType,
     ResourceLimitError,
     StreamFormat,
@@ -47,12 +48,20 @@ from archivey import (
 from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.diagnostics import (
+    Diagnostic,
+    DiagnosticCode,
+    DigestContext,
+    MemberTimestampContext,
+    SymlinkTargetContext,
+)
+from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
     Magic,
     MemberDigest,
     MemberSpan,
+    PasswordConfirmVerdict,
     ReaderArchiveInfo,
     ReaderContext,
     SequentialFormatHandler,
@@ -63,7 +72,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.streams.readahead import ReadAheadStream
-from archivey.types import PluginContainer, PluginStream
+from archivey.types import ContainerFormat, ExtractionStatus
 from tests.streams_util import (
     CountingBytesIO,
     NonSeekableBytesIO,
@@ -77,30 +86,7 @@ _TYPES = {b"F": MemberType.FILE, b"D": MemberType.DIRECTORY, b"L": MemberType.SY
 _CODES = {kind: code for code, kind in _TYPES.items()}
 
 
-class ToysContainer(PluginContainer):
-    TOYS = "toys"
-    BAD_SIZE = "toys-bad-size"
-    SUM16 = "toys-sum16"
-    NO_DIGEST = "toys-no-digest"
-    CLOSING = "toys-closing"
-    RPMISH = "toys-rpmish"
-    DECODED = "toys-decoded"
-    SIZED_EMPTY_DIRECTORY = "toys-sized-empty-directory"
-    PROBED = "toys-probed"
-    HOLDING = "toys-holding"
-    CHARGING = "toys-charging"
-    CHARGING_AT_OPEN = "toys-charging-at-open"
-    CHARGING_BAD_SIZE = "toys-charging-bad-size"
-    HOLDING_DECODED = "toys-holding-decoded"
-    CHARGING_DECODED = "toys-charging-decoded"
-    YIELDS_NONE = "toys-yields-none"
-    REPORTS_LATE = "toys-reports-late"
-    REPORTING_DECODED = "toys-reporting-decoded"
-    HOLDING_WRONG_TYPE = "toys-holding-wrong-type"
-    NESTING_WRONG_TYPE = "toys-nesting-wrong-type"
-
-
-TOYS = ArchiveFormat(ToysContainer.TOYS, StreamFormat.UNCOMPRESSED)
+TOYS = ArchiveFormat(ContainerFormat("toys"), StreamFormat.UNCOMPRESSED)
 
 
 def _pad(n: int) -> int:
@@ -128,6 +114,7 @@ def build_toys(
 
 class ToysReader(SequentialReader):
     link_target_in_data = True
+    unlocked: PasswordConfirmVerdict | None = None
 
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
@@ -149,10 +136,10 @@ class ToysReader(SequentialReader):
             )
             digests = (
                 (MemberDigest("crc32", crc.to_bytes(4, "big")),)
-                if kind is MemberType.FILE
+                if kind is not MemberType.DIRECTORY
                 else ()
             )
-            yield MemberSpan(member, length, digests)
+            yield MemberSpan(member, length, digests, unlocked=self.unlocked)
             stream.skip(_pad(length))
 
 
@@ -181,6 +168,114 @@ _ENTRIES: list[tuple[str, MemberType, bytes]] = [
     ("empty", MemberType.FILE, b""),
 ]
 _DATA = {name: data for name, kind, data in _ENTRIES if kind is MemberType.FILE}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("n", [0, 16, 1 << 30])
+def test_read_tail_gives_the_end_and_does_not_move_the_walk(
+    n: int, streaming: bool
+) -> None:
+    data = build_toys(_ENTRIES)
+    tails: list[bytes | None] = []
+
+    class TailReader(ToysReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                tails.append(self._context.read_tail(n))
+                yield span
+
+    class TailHandler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> ToysReader:
+            tails.append(context.read_tail(n))
+            return TailReader(context)
+
+    with registration_scope():
+        register_format(TailHandler)
+        for source, tail in (
+            (io.BytesIO(b"before" + data), data[-n:] if n else b""),
+            (io.BytesIO(gzip.compress(data)), None),
+            (NonSeekableBytesIO(data), None),
+        ):
+            tails.clear()
+            pipe = isinstance(source, NonSeekableBytesIO)
+            if not pipe and tail is not None:
+                source.seek(6)
+            if pipe and not streaming:
+                continue
+            with open_archive(source, streaming=streaming, pipe=pipe) as reader:
+                names = [m.name.rstrip("/") for m, _ in reader.stream_members()]
+            assert names == [name for name, _, _ in _ENTRIES]
+            assert len(tails) > len(_ENTRIES)
+            assert set(tails) == {tail}
+
+
+def test_read1_gives_what_has_arrived() -> None:
+    data = build_toys(_ENTRIES)
+    got: list[bytes] = []
+
+    class Read1Reader(ToysReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            yield from super().walk(stream)
+            assert stream.read1(0) == b""
+            with pytest.raises(ValueError, match="0 or more"):
+                stream.read1(-1)
+            start = stream.offset
+            while part := stream.read1(1 << 20):
+                got.append(part)
+            assert stream.offset == start + len(b"".join(got))
+
+    class Read1Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> ToysReader:
+            return Read1Reader(context)
+
+    rest = bytes(range(256)) * 1000
+    with registration_scope():
+        register_format(Read1Handler)
+        for source, pipe in (
+            (io.BytesIO(data + rest), False),
+            (io.BytesIO(gzip.compress(data + rest)), False),
+            (NonSeekableBytesIO(data + rest), True),
+        ):
+            got.clear()
+            with open_archive(source, streaming=True, pipe=pipe) as reader:
+                for _ in reader.stream_members():
+                    pass
+            assert b"".join(got) == rest
+
+
+def test_read1_on_a_hand_built_stream() -> None:
+    source = io.BytesIO(b"abcdef")
+    stream = ForwardStream(source.read, lambda offset, n: None)
+    assert (stream.read1(4), stream.read1(4), stream.read1(4)) == (b"abcd", b"ef", b"")
+    assert stream.offset == 6
+
+    stream = ForwardStream(io.BytesIO(b"abcdef").read, lambda offset, n: None)
+    taken = cast(io.BufferedIOBase, stream.take(5))
+    assert (taken.read1(2), taken.read1(9), taken.read1(9)) == (b"ab", b"cde", b"")
+    assert stream.read1(9) == b"f"
+    cut = cast(io.BufferedIOBase, stream.take(5))
+    with pytest.raises(TruncatedError, match="ends at offset 6"):
+        cut.read1(5)
+
+
+def test_read_tail_on_a_hand_built_context() -> None:
+    def unused(*args: object) -> object:
+        raise AssertionError("not used by this call")
+
+    context = ReaderContext(
+        encoding=None,
+        archive_name="t",
+        config=ArchiveyConfig(),
+        decompress=unused,
+        report=unused,
+        link_target_unavailable=unused,
+        hold=unused,
+        charge_metadata=unused,
+    )
+    assert context.read_tail(16) is None
+    for n in (-1, True, 1.5):
+        with pytest.raises(PluginError, match=r"read_tail\(\) takes an int"):
+            context.read_tail(n)  # type: ignore[arg-type]
 
 
 def _write(tmp_path: Path, data: bytes, name: str = "t.toys") -> Path:
@@ -284,7 +379,7 @@ def test_extract_all(toys: ArchiveFormat, tmp_path: Path, pipe: bool) -> None:
 def test_detection_and_availability(toys: ArchiveFormat, tmp_path: Path) -> None:
     info = detect_format(io.BytesIO(build_toys(_ENTRIES)))
     assert info.format == toys
-    assert info.from_plugin
+    assert info.provider is None
     availability = format_availability("toys")
     assert availability.required_source is StreamCapability.FORWARD_ONLY
 
@@ -349,7 +444,7 @@ def test_a_cut_member_with_no_digest_raises_at_the_cut(
     size raises.
 
     Fails when the window returns a short read as a clean end."""
-    fmt = _variant(_NoDigestReader, ToysContainer.NO_DIGEST)
+    fmt = _variant(_NoDigestReader, ContainerFormat("toys-no-digest"))
     data = build_toys(_ENTRIES)
     cut = data[: data.index(b"b.bin") + 5 + 1000]
 
@@ -384,7 +479,7 @@ def test_a_cut_member_read_after_the_walk_left_it_raises_at_the_cut(
 
     Fails when the fallback is a plain view, which returns a short read as a clean
     end."""
-    fmt = _variant(_NoDigestReader, ToysContainer.NO_DIGEST)
+    fmt = _variant(_NoDigestReader, ContainerFormat("toys-no-digest"))
     data = build_toys(_ENTRIES)
     path = _write(tmp_path, data[: data.index(b"b.bin") + 5 + 1000])
 
@@ -426,6 +521,53 @@ def test_a_long_link_target_is_reported(toys: ArchiveFormat, tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_link_target_that_fails_its_digest_is_reported(
+    toys: ArchiveFormat, tmp_path: Path, pipe: bool
+) -> None:
+    data = build_toys(_ENTRIES, crcs={2: 1})
+    source = NonSeekableBytesIO(data) if pipe else _write(tmp_path, data)
+    with open_archive(source, pipe=pipe) as reader:
+        listed = {
+            m.name: s.read() if s is not None else m.link_target
+            for m, s in reader.stream_members()
+        }
+        [event] = reader.diagnostics.retained
+    # Only the link is wrong: the members after it still read.
+    assert listed == {"docs/": None, "link": None, **_DATA}
+    assert event.code is DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
+    assert isinstance(event.context, SymlinkTargetContext)
+    assert event.context.reason == "target_data_damaged"
+    assert event.context.member_id == 2
+
+
+def test_extracting_a_link_target_that_fails_its_digest_fails_the_link(
+    toys: ArchiveFormat, tmp_path: Path
+) -> None:
+    path = _write(tmp_path, build_toys(_ENTRIES, crcs={2: 1}))
+    with open_archive(path) as reader:
+        report = reader.extract_all(tmp_path / "out", on_problem="continue")
+    statuses = {r.member.name: r.status for r in report.results}
+    assert statuses["link"] is ExtractionStatus.FAILED
+    assert statuses["b.bin"] is ExtractionStatus.EXTRACTED
+
+
+def test_a_link_target_that_fails_its_digest_under_an_unconfirmed_password() -> None:
+    class Unconfirmed(ToysReader):
+        unlocked = PasswordConfirmVerdict.INCONCLUSIVE
+
+    with registration_scope():
+        fmt = _variant(Unconfirmed, ContainerFormat("toys-sum16"))
+        data = build_toys(_ENTRIES, crcs={2: 1})
+        with open_archive(io.BytesIO(data), format=fmt) as reader:
+            link = reader.get("link")
+            assert link is not None
+            assert link.link_target is None
+            [event] = reader.diagnostics.retained
+    assert isinstance(event.context, SymlinkTargetContext)
+    assert event.context.reason == "password_or_damage"
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_an_empty_link_target_in_the_data_is_reported_once(
     toys: ArchiveFormat, tmp_path: Path, pipe: bool
 ) -> None:
@@ -459,7 +601,7 @@ def test_concurrent_reads(toys: ArchiveFormat, tmp_path: Path) -> None:
 
 
 def _variant(
-    reader: Callable[[ReaderContext], SequentialReader], container: ToysContainer
+    reader: Callable[[ReaderContext], SequentialReader], container: ContainerFormat
 ) -> ArchiveFormat:
     """Register a TOYS reader that changes what it yields, as its own format."""
     fmt = ArchiveFormat(container, StreamFormat.UNCOMPRESSED)
@@ -485,11 +627,11 @@ class _BadSizeReader(ToysReader):
 def test_a_size_other_than_the_data_length_is_a_plugin_bug(
     toys: ArchiveFormat, tmp_path: Path
 ) -> None:
-    fmt = _variant(_BadSizeReader, ToysContainer.BAD_SIZE)
+    fmt = _variant(_BadSizeReader, ContainerFormat("toys-bad-size"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(ValueError, match="data_length"),
+        pytest.raises(PluginError, match="data_length"),
     ):
         reader.members()
 
@@ -510,11 +652,11 @@ def test_a_none_yielded_by_the_walk_is_a_plugin_bug(
             yield None  # type: ignore[misc]
             yield from spans
 
-    fmt = _variant(YieldsNone, ToysContainer.YIELDS_NONE)
+    fmt = _variant(YieldsNone, ContainerFormat("toys-yields-none"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     # The first step of the walk is taken at open (before=0 fails there).
     with (
-        pytest.raises(TypeError, match="yielded NoneType, not a MemberSpan"),
+        pytest.raises(PluginError, match="yielded NoneType, not a MemberSpan"),
         open_archive(path, format=fmt, streaming=access != "members") as reader,
     ):
         if access == "members":
@@ -530,11 +672,11 @@ def test_a_size_given_to_an_empty_file_is_a_plugin_bug(
 ) -> None:
     """The size check covers a data length of 0 too: a FILE sized past its data would
     otherwise blame a sound archive as cut short."""
-    fmt = _variant(_BadSizeReader, ToysContainer.BAD_SIZE)
+    fmt = _variant(_BadSizeReader, ContainerFormat("toys-bad-size"))
     path = _write(tmp_path, build_toys([("empty", MemberType.FILE, b"")]))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(ValueError, match="data_length 0"),
+        pytest.raises(PluginError, match="data_length 0"),
     ):
         reader.members()
 
@@ -576,7 +718,9 @@ def test_a_directory_listing_a_size_it_does_not_store_raises_on_read(
 ) -> None:
     # The data window ends at the stored length (0); the listed size is what the
     # read is checked against, in a pass as in open().
-    fmt = _variant(_SizedEmptyDirectoryReader, ToysContainer.SIZED_EMPTY_DIRECTORY)
+    fmt = _variant(
+        _SizedEmptyDirectoryReader, ContainerFormat("toys-sized-empty-directory")
+    )
     data = build_toys([("d", MemberType.DIRECTORY, b"")])
     source = NonSeekableBytesIO(data) if pipe else _write(tmp_path, data)
     with open_archive(source, format=fmt, pipe=pipe) as reader:
@@ -617,7 +761,7 @@ class _ClosingReader(ToysReader):
 
 
 def test_a_failed_open_closes_the_reader(toys: ArchiveFormat, tmp_path: Path) -> None:
-    fmt = _variant(_ClosingReader, ToysContainer.CLOSING)
+    fmt = _variant(_ClosingReader, ContainerFormat("toys-closing"))
     _ClosingReader.events = []
     with pytest.raises(CorruptionError, match="no TOYS header"):
         open_archive(_write(tmp_path, b"XX" + bytes(30)), format=fmt)
@@ -628,7 +772,7 @@ def test_an_unlisted_walk_ends_before_close(
     toys: ArchiveFormat, tmp_path: Path
 ) -> None:
     """A walk taken at open and never listed runs its cleanup before close()."""
-    fmt = _variant(_ClosingReader, ToysContainer.CLOSING)
+    fmt = _variant(_ClosingReader, ContainerFormat("toys-closing"))
     _ClosingReader.events = []
     with open_archive(_write(tmp_path, build_toys(_ENTRIES)), format=fmt):
         pass
@@ -647,7 +791,7 @@ def test_a_walk_stopped_part_way_ends_before_close(
     reader's close(): its cleanup does not wait for the collector, which on PyPy
     need not get to it on one gc.collect(). A random-access ``stream_members()`` of
     a sequential format reads through the walk, so it can stop it part-way too."""
-    fmt = _variant(_ClosingReader, ToysContainer.CLOSING)
+    fmt = _variant(_ClosingReader, ContainerFormat("toys-closing"))
     _ClosingReader.events = []
     _ClosingReader.walks = []
     path = _write(tmp_path, build_toys(_ENTRIES))
@@ -715,7 +859,7 @@ def test_a_held_member_is_counted_once(toys: ArchiveFormat, tmp_path: Path) -> N
     names as the reader holds them (4 and 1 bytes), listed ``a/b`` and ``d/`` (3 and
     2): the same total, so the peak is the listed weight. Were a held member still
     charged once listed, it would be higher."""
-    fmt = _variant(_HoldingReader, ToysContainer.HOLDING)
+    fmt = _variant(_HoldingReader, ContainerFormat("toys-holding"))
     path = _write(tmp_path, build_toys(_HOLDING_ENTRIES))
     members = _holding_listing(fmt, path)
     assert [m.name for m in members] == ["c.txt", "e.txt", "a/b", "d/"]
@@ -733,7 +877,7 @@ def test_held_members_count_with_listed_ones(
     """One listed member and two held are three, over max_members=2, though neither
     alone is. The archive has no end header, so only a check made while the members
     are held raises ResourceLimitError rather than TruncatedError."""
-    fmt = _variant(_HoldingReader, ToysContainer.HOLDING)
+    fmt = _variant(_HoldingReader, ContainerFormat("toys-holding"))
     path = _write(tmp_path, build_toys(_HOLDING_ENTRIES[:3], end=False))
     with pytest.raises(
         ResourceLimitError,
@@ -749,7 +893,7 @@ def test_a_held_member_weighs_its_name_as_held(
 ) -> None:
     """While held, a member weighs the name the reader holds it under, before
     archivey normalizes it: ``a//b`` (4) and its raw bytes (4)."""
-    fmt = _variant(_HoldingReader, ToysContainer.HOLDING)
+    fmt = _variant(_HoldingReader, ContainerFormat("toys-holding"))
     path = _write(tmp_path, build_toys(_HOLDING_ENTRIES[:1], end=False))
     with pytest.raises(
         ResourceLimitError,
@@ -771,10 +915,10 @@ class _HoldingTwiceReader(ToysReader):
 def test_holding_a_member_twice_is_a_plugin_bug(
     toys: ArchiveFormat, tmp_path: Path
 ) -> None:
-    fmt = _variant(_HoldingTwiceReader, ToysContainer.HOLDING)
+    fmt = _variant(_HoldingTwiceReader, ContainerFormat("toys-holding"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
-        pytest.raises(ArchiveyUsageError, match="held already"),
+        pytest.raises(PluginError, match="held already"),
         open_archive(path, format=fmt) as reader,
     ):
         reader.members()
@@ -796,7 +940,7 @@ def test_a_walk_charge_counts_with_the_members(
     the members alone fit under refuses them with the table, and the refusal names
     what was charged. Reads after the listing, which walk nothing again here, are
     not refused by it."""
-    fmt = _variant(_ChargingReader, ToysContainer.CHARGING)
+    fmt = _variant(_ChargingReader, ContainerFormat("toys-charging"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with open_archive(path, format=TOYS) as plain:
         weight = sum(member_metadata_bytes(m) for m in plain.members())
@@ -830,11 +974,11 @@ def test_a_charge_outside_a_walk_or_of_a_bad_size_is_a_plugin_bug(
     toys: ArchiveFormat, tmp_path: Path
 ) -> None:
     path = _write(tmp_path, build_toys(_ENTRIES))
-    fmt = _variant(_ChargingAtOpen, ToysContainer.CHARGING_AT_OPEN)
-    with pytest.raises(ArchiveyUsageError, match="only while walk"):
+    fmt = _variant(_ChargingAtOpen, ContainerFormat("toys-charging-at-open"))
+    with pytest.raises(PluginError, match="only while walk"):
         open_archive(path, format=fmt).close()
-    fmt = _variant(_ChargingBadSize, ToysContainer.CHARGING_BAD_SIZE)
-    with pytest.raises(ArchiveyUsageError, match="size of 0 or more"):
+    fmt = _variant(_ChargingBadSize, ContainerFormat("toys-charging-bad-size"))
+    with pytest.raises(PluginError, match="size of 0 or more"):
         open_archive(path, format=fmt).close()
 
 
@@ -861,8 +1005,16 @@ class _NestingWrongType(_TranslatesTypeError):
 @pytest.mark.parametrize(
     ("reader", "container", "match"),
     [
-        (_HoldingWrongType, ToysContainer.HOLDING_WRONG_TYPE, "takes an ArchiveMember"),
-        (_NestingWrongType, ToysContainer.NESTING_WRONG_TYPE, "takes an ArchiveFormat"),
+        (
+            _HoldingWrongType,
+            ContainerFormat("toys-holding-wrong-type"),
+            "takes an ArchiveMember",
+        ),
+        (
+            _NestingWrongType,
+            ContainerFormat("toys-nesting-wrong-type"),
+            "takes an ArchiveFormat",
+        ),
     ],
     ids=["hold", "open_nested"],
 )
@@ -870,7 +1022,7 @@ def test_a_wrong_argument_type_is_not_offered_to_the_plugin_translator(
     toys: ArchiveFormat,
     tmp_path: Path,
     reader: Callable[[ReaderContext], SequentialReader],
-    container: ToysContainer,
+    container: ContainerFormat,
     match: str,
 ) -> None:
     """``hold()`` given something other than a member and ``open_nested()`` given
@@ -879,7 +1031,7 @@ def test_a_wrong_argument_type_is_not_offered_to_the_plugin_translator(
     path = _write(tmp_path, build_toys(_ENTRIES))
     fmt = _variant(reader, container)
     with (
-        pytest.raises(TypeError, match=match),
+        pytest.raises(PluginError, match=match),
         open_archive(path, format=fmt) as opened,
     ):
         opened.members()
@@ -905,7 +1057,7 @@ class _SumReader(ToysReader):
 
 
 def test_a_plugin_digest_is_checked(toys: ArchiveFormat, tmp_path: Path) -> None:
-    fmt = _variant(_SumReader, ToysContainer.SUM16)
+    fmt = _variant(_SumReader, ContainerFormat("toys-sum16"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with open_archive(path, format=fmt) as reader:
         assert reader.read("empty") == b""
@@ -938,7 +1090,7 @@ def test_an_os_pipe(toys: ArchiveFormat, tmp_path: Path) -> None:
 
 # --- Outer compression: a sequential format inside a single-file compression stream ---
 
-_TOYS_GZ = ArchiveFormat(ToysContainer.TOYS, StreamFormat.GZIP)
+_TOYS_GZ = ArchiveFormat(ContainerFormat("toys"), StreamFormat.GZIP)
 
 
 def _gz(data: bytes) -> bytes:
@@ -959,9 +1111,9 @@ def test_detected_inside_a_compression_stream(
 ) -> None:
     data = compress(build_toys(_ENTRIES))
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat(ToysContainer.TOYS, stream)
+    assert info.format == ArchiveFormat(ContainerFormat("toys"), stream)
     assert info.detected_by == "content_probe"
-    assert info.from_plugin
+    assert info.provider is None
     with open_archive(io.BytesIO(data)) as reader:
         assert reader.read("b.bin") == _DATA["b.bin"]
 
@@ -991,7 +1143,7 @@ def test_a_probe_only_format_is_found_inside_a_compression_stream(
 ) -> None:
     """A format with no magic is found by its probe on the decoded prefix, where the
     name or the config lets the probe run, as on an uncompressed source."""
-    fmt = ArchiveFormat(ToysContainer.PROBED, StreamFormat.UNCOMPRESSED)
+    fmt = ArchiveFormat(ContainerFormat("toys-probed"), StreamFormat.UNCOMPRESSED)
 
     class Probed(SequentialFormatHandler):
         format = fmt
@@ -1007,7 +1159,7 @@ def test_a_probe_only_format_is_found_inside_a_compression_stream(
         def open_sequential(self, context: ReaderContext) -> ToysReader:
             return ToysReader(context)
 
-    pair = ArchiveFormat(ToysContainer.PROBED, StreamFormat.GZIP)
+    pair = ArchiveFormat(ContainerFormat("toys-probed"), StreamFormat.GZIP)
     data = _gz(build_toys(_ENTRIES))
     with registration_scope():
         register_format(Probed)
@@ -1023,7 +1175,7 @@ def test_a_weak_probe_match_inside_a_compression_stream_is_raised_by_the_name(
 ) -> None:
     """Inside a compressor, the extension naming the format raises a weak match to
     ``PROBABLE``, as on an uncompressed source."""
-    fmt = ArchiveFormat(ToysContainer.PROBED, StreamFormat.UNCOMPRESSED)
+    fmt = ArchiveFormat(ContainerFormat("toys-probed"), StreamFormat.UNCOMPRESSED)
 
     class Probed(SequentialFormatHandler):
         format = fmt
@@ -1039,7 +1191,7 @@ def test_a_weak_probe_match_inside_a_compression_stream_is_raised_by_the_name(
         def open_sequential(self, context: ReaderContext) -> ToysReader:
             return ToysReader(context)
 
-    pair = ArchiveFormat(ToysContainer.PROBED, StreamFormat.GZIP)
+    pair = ArchiveFormat(ContainerFormat("toys-probed"), StreamFormat.GZIP)
     data = _gz(build_toys(_ENTRIES))
     with registration_scope():
         register_format(Probed)
@@ -1069,7 +1221,7 @@ def test_a_weak_inner_match_keeps_the_wrapper_format(
 ) -> None:
     """Behind any wrapper, a weak inner match does not switch formats: the source is
     reported as it is without the plugin, so it opens as the wrapper it surely is."""
-    fmt = ArchiveFormat(ToysContainer.PROBED, StreamFormat.UNCOMPRESSED)
+    fmt = ArchiveFormat(ContainerFormat("toys-probed"), StreamFormat.UNCOMPRESSED)
 
     class Probed(SequentialFormatHandler):
         format = fmt
@@ -1091,7 +1243,7 @@ def test_a_weak_inner_match_keeps_the_wrapper_format(
     with registration_scope():
         register_format(Probed)
         info = detect_format(io.BytesIO(data), config=probing)
-    assert info.format.container is not ToysContainer.PROBED
+    assert info.format.container != ContainerFormat("toys-probed")
     assert (info.format, info.confidence, info.corroborated) == (
         without.format,
         without.confidence,
@@ -1195,7 +1347,7 @@ def test_extract_past_a_listing_limit_writes_the_members_before_it(
 ) -> None:
     """The pass registers each member with the limits enforced: the members before the
     one that crosses a limit are written, then ``ResourceLimitError`` is raised, in
-    either access mode (DR-5; the safe-extraction damaged-listing matrix)."""
+    either access mode (DR-5; ``dev-docs/topics/extraction.md``)."""
     data = build_toys(_INCOMPRESSIBLE)
     if mode == "gzip":
         data = _gz(data)
@@ -1326,7 +1478,9 @@ def test_bytes_after_the_compression_stream_are_reported(
 
 def test_a_sequential_magic_must_end_within_512_bytes() -> None:
     class Late(ToysHandler):
-        format = ArchiveFormat(ToysContainer.CLOSING, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("toys-closing"), StreamFormat.UNCOMPRESSED
+        )
         extensions = (".late",)
         magic = (Magic(510, b"LATE"),)
 
@@ -1339,7 +1493,9 @@ def test_a_sequential_magic_must_end_within_512_bytes() -> None:
 
 def test_a_compressed_extension_another_format_claims_is_refused() -> None:
     class Gzipped(ToysHandler):
-        format = ArchiveFormat(ToysContainer.CLOSING, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("toys-closing"), StreamFormat.UNCOMPRESSED
+        )
         extensions = (".toys.gz",)
 
     with registration_scope():
@@ -1356,8 +1512,8 @@ class _RpmishReader(ToysReader):
     """TOYS with one more header type: ``Z``, whose name is a ``StreamFormat`` value.
     Everything after it is that compression stream, holding more TOYS headers."""
 
-    # Where the ``Z`` header's name is looked up (a PluginStream class for a codec).
-    stream_formats: Callable[[str], StreamFormat | PluginStream] = StreamFormat
+    # Where the ``Z`` header's name is looked up.
+    stream_formats: Callable[[str], StreamFormat] = StreamFormat
 
     def archive_info(self) -> ReaderArchiveInfo:
         # The walk decompresses part-way, so the archive says it is solid up front.
@@ -1389,7 +1545,7 @@ class _RpmishReader(ToysReader):
 
 
 def build_rpmish(
-    stream: StreamFormat | PluginStream = StreamFormat.GZIP,
+    stream: StreamFormat = StreamFormat.GZIP,
     compress: Callable[[bytes], bytes] = lambda data: gzip.compress(data, mtime=0),
     *,
     after: bytes = b"",
@@ -1404,7 +1560,7 @@ def build_rpmish(
 @pytest.fixture
 def rpmish() -> Iterator[ArchiveFormat]:
     with registration_scope():
-        yield _variant(_RpmishReader, ToysContainer.RPMISH)
+        yield _variant(_RpmishReader, ContainerFormat("toys-rpmish"))
 
 
 _RPM_NAMES = ["docs/", "docs/a.txt", "link", "b.bin", "empty"]
@@ -1438,6 +1594,228 @@ def test_decompress_part_way_random_access(
             assert member_stream.verified is archivey.types.Verification.CHECKSUM
         assert reader.info.is_solid
         assert reader.info.cost.access_cost is AccessCost.SOLID
+
+
+def _rpmish_of(payload: bytes) -> bytes:
+    """One stored member, then a ``Z`` header and ``payload`` as the gzip stream."""
+    name = StreamFormat.GZIP.value.encode()
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    return build_toys(_ENTRIES[1:2], end=False) + switch + payload
+
+
+_LAYER_FILES = [
+    (name, MemberType.FILE, random.Random(i).randbytes(60_000))
+    for i, name in enumerate(("x.bin", "y.bin", "z.bin"))
+]
+
+
+def test_by_name_access_after_damage_in_a_decompress_layer_reports_its_check(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A stream the walk starts part-way with ``decompress()`` holds members too: when
+    the listing ends on damage before that stream's end, a member found by name is
+    returned and ``DIGEST_UNVERIFIABLE`` (``listing_ended_early``) names the stream,
+    as for a compressed TAR."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000])
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append
+    ) as reader:
+        assert isinstance(reader.members_report().error, TruncatedError)
+        assert reader.read("x.bin") == _LAYER_FILES[0][2]
+        assert reader.read("docs/a.txt") == _DATA["docs/a.txt"]
+    [unverified] = [d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE]
+    assert isinstance(unverified.context, DigestContext)
+    assert unverified.context.reason == "listing_ended_early"
+    assert unverified.context.algorithm == "gz stream checksum"
+
+
+def test_a_damaged_decompress_layer_reports_only_for_the_members_it_holds(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A member stored before the ``decompress()`` switch is not in the layer's stream:
+    its bytes never passed through it, so the layer's unreached check says nothing
+    about it. It reads with no report, under ``STRICT`` too, before and after a lookup
+    of a member inside the layer, which is refused."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000])
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+        assert r.get("docs/a.txt") is not None
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+        for _ in range(2):
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.read("x.bin")
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+
+
+def test_a_link_through_a_damaged_decompress_layer_reports_its_check(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A stored link whose chain passes through a link inside the layer reads the file
+    that link names: unchecked bytes chose it, so the layer's unreached check is
+    reported though the first link and the file it ends at are both stored outside
+    the layer. The stored file read by its own name depends on nothing in the layer."""
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            ("second", MemberType.FILE, b"two"),
+            ("alias", MemberType.SYMLINK, b"inner"),
+        ],
+        end=False,
+    )
+    layer = build_toys([("inner", MemberType.SYMLINK, b"second"), *_LAYER_FILES])
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(layer, mtime=0)[:-40_000]
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("second") == b"two"
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        assert r.read("alias") == b"two"
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("second") == b"two"
+        for _ in range(2):
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.read("alias")
+        assert r.read("second") == b"two"
+
+
+def test_a_link_chain_outside_a_damaged_decompress_layer_is_walked_once(
+    rpmish: ArchiveFormat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain of stored links that never enters the layer reports nothing, so no
+    report ends the question: the answer is kept for the chain, and many lookups do
+    not walk it again. A chain that ends inside the layer is kept the same way and
+    still reports once."""
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 200
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            *(
+                (f"l{at}", MemberType.SYMLINK, f"l{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"l{links - 1}", MemberType.SYMLINK, b"first"),
+            *(
+                (f"in{at}", MemberType.SYMLINK, f"in{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"in{links - 1}", MemberType.SYMLINK, b"x.bin"),
+        ],
+        end=False,
+    )
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            assert r.get("l0") is not None
+            assert r.get(f"l{links // 2}") is not None
+        assert followed <= 2 * links
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        for _ in range(40):
+            assert r.get(f"in{links // 2}") is not None
+            assert r.get("in0") is not None
+        assert followed <= 4 * links
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        for _ in range(3):
+            assert r.get("l0") is not None
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.get("in0")
+
+
+def test_a_chain_that_ends_at_a_link_with_no_target_is_walked_once(
+    rpmish: ArchiveFormat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain outside the layer whose last link has no target is kept too: nothing
+    reports it, so nothing else ends the question. The kept answer names the link it
+    waits on, and a target that link gets later is followed from there: a chain it
+    leads into the damaged layer reports then."""
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 200
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            *(
+                (f"l{at}", MemberType.SYMLINK, f"l{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"l{links - 1}", MemberType.SYMLINK, b""),
+        ],
+        end=False,
+    )
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            assert r.get("l0") is not None
+            assert r.get(f"l{links // 2}") is not None
+        assert followed <= 2 * links
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        # The target arrives (as one stored in member data does on a later read).
+        last = r.get(f"l{links - 1}")
+        assert last is not None and not last.link_target
+        last.link_target = "x.bin"
+        followed = 0
+        for _ in range(40):
+            assert r.get(f"l{links // 2}") is not None
+            assert r.get("l0") is not None
+        assert followed <= 4
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+
+
+def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
+    rpmish: ArchiveFormat,
+) -> None:
+    """The layer's stream is whole and what it holds is cut: the walk reached the
+    stream's end, where its check passed, so nothing is unverified."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES)[:-40_000], mtime=0))
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
 
 
 def test_decompress_part_way_cost_is_known_at_open(
@@ -1816,13 +2194,13 @@ def test_decompress_part_way_misuse(rpmish: ArchiveFormat, tmp_path: Path) -> No
             yield from ()
 
     path = _write(tmp_path, build_rpmish())
-    keeps = _variant(Keeps, ToysContainer.SUM16)
+    keeps = _variant(Keeps, ContainerFormat("toys-sum16"))
     with open_archive(path, format=keeps) as reader:
         reader.members()
-    with pytest.raises(ArchiveyUsageError, match="handed to decompress"):
+    with pytest.raises(PluginError, match="handed to decompress"):
         seen[0].read(1)
-    plain = _variant(Plain, ToysContainer.BAD_SIZE)
-    with pytest.raises(ValueError, match="compression stream format"):
+    plain = _variant(Plain, ContainerFormat("toys-bad-size"))
+    with pytest.raises(PluginError, match="compression stream format"):
         open_archive(path, format=plain)
 
 
@@ -1850,10 +2228,10 @@ def test_decompress_misuse_is_not_offered_to_the_plugin_translator(
             yield from ()
 
     path = _write(tmp_path, build_rpmish())
-    with pytest.raises(ValueError, match="compression stream format"):
-        open_archive(path, format=_variant(Plain, ToysContainer.BAD_SIZE))
-    with pytest.raises(ArchiveyUsageError, match="handed to decompress"):
-        open_archive(path, format=_variant(Reuses, ToysContainer.SUM16))
+    with pytest.raises(PluginError, match="compression stream format"):
+        open_archive(path, format=_variant(Plain, ContainerFormat("toys-bad-size")))
+    with pytest.raises(PluginError, match="handed to decompress"):
+        open_archive(path, format=_variant(Reuses, ContainerFormat("toys-sum16")))
 
 
 # A format whose library decodes each member itself (as ACE's or a libarchive
@@ -1868,17 +2246,17 @@ def build_decoded(
     entries: list[tuple[str, MemberType, bytes]],
     *,
     sizes: dict[int, int] | None = None,
+    crcs: dict[int, int] | None = None,
 ) -> bytes:
     """Each member's data zlib-compressed; ``sizes`` overrides the listed size (-1 for
-    none)."""
+    none), ``crcs`` the stored CRC-32."""
     out = bytearray()
     for i, (name, kind, payload) in enumerate(entries):
         raw = name.encode()
         stored = zlib.compress(payload)
         size = (sizes or {}).get(i, len(payload))
-        out += _ZHEADER.pack(
-            b"TZ", _CODES[kind], len(raw), len(stored), size, zlib.crc32(payload)
-        )
+        crc = (crcs or {}).get(i, zlib.crc32(payload))
+        out += _ZHEADER.pack(b"TZ", _CODES[kind], len(raw), len(stored), size, crc)
         out += raw + stored
     out += _ZHEADER.pack(b"TZ", b"E", 0, 0, 0, 0)
     return bytes(out)
@@ -1950,7 +2328,7 @@ class _DecodedReader(SequentialReader):
             data = _ZlibMemberStream(stream, stored)
             digests = (
                 (MemberDigest("crc32", crc.to_bytes(4, "big")),)
-                if kind is MemberType.FILE and self.with_digests
+                if kind is not MemberType.DIRECTORY and self.with_digests
                 else ()
             )
             yield MemberSpan(member, 0, digests, data=data, checked=self.checked)
@@ -1964,7 +2342,7 @@ def decoded() -> Iterator[tuple[ArchiveFormat, type[_DecodedReader]]]:
         walks = 0
 
     with registration_scope():
-        yield _variant(Reader, ToysContainer.DECODED), Reader
+        yield _variant(Reader, ContainerFormat("toys-decoded")), Reader
 
 
 _DecodedFixture = tuple[ArchiveFormat, type[_DecodedReader]]
@@ -1993,6 +2371,24 @@ class _OverReading(io.RawIOBase):
         return data if n < 0 else data.ljust(n + 1, b"!")
 
 
+@pytest.mark.parametrize(
+    "wrong", [{"crcs": {2: 1}}, {"sizes": {2: 99}}], ids=["digest", "size"]
+)
+def test_a_decoded_link_target_that_fails_its_check_is_reported(
+    decoded: _DecodedFixture, wrong: dict
+) -> None:
+    fmt, _reader = decoded
+    data = build_decoded(_DECODED_ENTRIES, **wrong)
+    with open_archive(io.BytesIO(data), format=fmt) as reader:
+        link = reader.get("link")
+        assert link is not None
+        assert link.link_target is None
+        assert reader.read("c.bin") == _DECODED_DATA["c.bin"]
+        [event] = reader.diagnostics.retained
+    assert isinstance(event.context, SymlinkTargetContext)
+    assert event.context.reason == "target_data_damaged"
+
+
 @pytest.mark.parametrize("name", ["link", "b.bin"], ids=["symlink", "file"])
 def test_a_plugin_stream_that_reads_too_much_is_a_plugin_bug(
     tmp_path: Path, name: str
@@ -2015,7 +2411,7 @@ def test_a_plugin_stream_that_reads_too_much_is_a_plugin_bug(
 
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
     with registration_scope():
-        fmt = _variant(OverReading, ToysContainer.DECODED)
+        fmt = _variant(OverReading, ContainerFormat("toys-decoded"))
         with (
             pytest.raises(ValueError, match="bytes for read") as caught,
             open_archive(path, format=fmt) as reader,
@@ -2119,7 +2515,7 @@ def test_a_walk_started_over_for_data_does_not_count_held_members(
     """The walk a read starts over holds members again; they were counted when
     listed, so a limit the listing met exactly is not crossed by the read."""
     with registration_scope():
-        fmt = _variant(_HoldingDecodedReader, ToysContainer.HOLDING_DECODED)
+        fmt = _variant(_HoldingDecodedReader, ContainerFormat("toys-holding-decoded"))
         path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
         limits = archivey.config.ListingLimits(max_members=len(_DECODED_ENTRIES))
         config = archivey.ArchiveyConfig(listing_limits=limits)
@@ -2142,7 +2538,7 @@ class _ChargingDecodedReader(_DecodedReader):
 
 def _charging_decoded(tmp_path: Path) -> tuple[ArchiveFormat, Path, int]:
     """The format, the archive, and the members' listed weight."""
-    fmt = _variant(_ChargingDecodedReader, ToysContainer.CHARGING_DECODED)
+    fmt = _variant(_ChargingDecodedReader, ContainerFormat("toys-charging-decoded"))
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
     with open_archive(path, format=fmt) as reader:
         weight = sum(member_metadata_bytes(m) for m in reader.members())
@@ -2195,7 +2591,7 @@ class _RewalkReader(_DecodedReader):
 @pytest.mark.parametrize(
     ("broken", "error", "message"),
     [
-        ("none", TypeError, "yielded NoneType, not a MemberSpan"),
+        ("none", PluginError, "yielded NoneType, not a MemberSpan"),
         ("ended", CorruptionError, "walking the archive again ended before"),
     ],
 )
@@ -2211,14 +2607,12 @@ def test_a_walk_run_again_that_breaks_before_its_member(
     Reader.broken = broken
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
     with registration_scope():
-        fmt = _variant(Reader, ToysContainer.DECODED)
+        fmt = _variant(Reader, ContainerFormat("toys-decoded"))
         with open_archive(path, format=fmt) as reader:
             reader.members()
-            with pytest.raises(error, match=message) as raised:
+            with pytest.raises(error, match=message):
                 reader.read("c.bin")
     assert Reader.walks == 2
-    if error is TypeError:
-        assert not isinstance(raised.value, CorruptionError)
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
@@ -2370,7 +2764,7 @@ def test_decoded_data_and_data_length_is_a_plugin_bug(
 
     reader_type.walk = walk  # type: ignore[method-assign]
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
-    with pytest.raises(ValueError, match="both data and data_length"):
+    with pytest.raises(PluginError, match="both data and data_length"):
         open_archive(path, format=fmt).members()
     assert closed
 
@@ -2453,7 +2847,7 @@ def test_decoded_rewalk_must_repeat_itself(
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
     with open_archive(path, format=fmt) as reader:
         reader.members()
-        with pytest.raises(ValueError, match="same members in the same order"):
+        with pytest.raises(PluginError, match="same members in the same order"):
             reader.read("b.bin")
 
 
@@ -2509,11 +2903,11 @@ def test_decoded_checked_without_data_is_a_plugin_bug(
             for span in super().walk(stream):
                 yield span._replace(checked=True)
 
-    fmt = _variant(Checked, ToysContainer.BAD_SIZE)
+    fmt = _variant(Checked, ContainerFormat("toys-bad-size"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(ValueError, match="checked=True and no data"),
+        pytest.raises(PluginError, match="checked=True and no data"),
     ):
         reader.members()
 
@@ -2680,7 +3074,7 @@ _RAISE_ON_DATES = archivey.ArchiveyConfig(
 def test_a_held_report_raises_from_a_listing_that_reaches_its_member(
     toys: ArchiveFormat, tmp_path: Path
 ) -> None:
-    fmt = _variant(_ReportsOnLate, ToysContainer.REPORTS_LATE)
+    fmt = _variant(_ReportsOnLate, ContainerFormat("toys-reports-late"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
         open_archive(path, format=fmt, config=_RAISE_ON_DATES) as reader,
@@ -2703,10 +3097,14 @@ def test_a_listing_stopped_early_records_a_held_report_without_raising(
     unraisable: list[object] = []
     monkeypatch.setattr(sys, "unraisablehook", unraisable.append)
     seen: list[archivey.Diagnostic] = []
-    config = dataclasses.replace(_RAISE_ON_DATES, on_diagnostic=seen.append)
-    fmt = _variant(_ReportsOnLate, ToysContainer.REPORTS_LATE)
+    config = dataclasses.replace(
+        _RAISE_ON_DATES,
+    )
+    fmt = _variant(_ReportsOnLate, ContainerFormat("toys-reports-late"))
     path = _write(tmp_path, build_toys(_ENTRIES))
-    with open_archive(path, format=fmt, config=config, streaming=True) as reader:
+    with open_archive(
+        path, format=fmt, config=config, on_diagnostic=seen.append, streaming=True
+    ) as reader:
         for _member in reader:
             break
         # Nothing closes a walk stopped part-way but the collector, which on PyPy
@@ -2724,7 +3122,7 @@ def test_a_listing_stopped_early_records_a_held_report_without_raising(
 def test_damage_ending_the_walk_is_not_replaced_by_a_held_report(
     toys: ArchiveFormat, tmp_path: Path
 ) -> None:
-    fmt = _variant(_ReportsOnLate, ToysContainer.REPORTS_LATE)
+    fmt = _variant(_ReportsOnLate, ContainerFormat("toys-reports-late"))
     path = _write(tmp_path, build_toys(_ENTRIES, end=False))
     with (
         open_archive(path, format=fmt, config=_RAISE_ON_DATES) as reader,
@@ -2750,7 +3148,7 @@ def test_a_callers_stop_on_a_held_report_is_not_dropped_on_damage(
         if diagnostic.code is DiagnosticCode.MEMBER_TIMESTAMP_INVALID:
             raise stop
 
-    fmt = _variant(_ReportsOnLate, ToysContainer.REPORTS_LATE)
+    fmt = _variant(_ReportsOnLate, ContainerFormat("toys-reports-late"))
     path = _write(tmp_path, build_toys(_ENTRIES, end=False))
     with (
         open_archive(
@@ -2778,7 +3176,9 @@ def test_a_report_in_a_walk_started_over_names_the_listed_member(
     """A walk started over for data yields fresh members under their stored names;
     a report on one names the member as listed, with its id."""
     with registration_scope():
-        fmt = _variant(_ReportingDecodedReader, ToysContainer.REPORTING_DECODED)
+        fmt = _variant(
+            _ReportingDecodedReader, ContainerFormat("toys-reporting-decoded")
+        )
         entries = [
             ("./x//a", MemberType.FILE, b"alpha"),
             ("./y//b", MemberType.FILE, b"beta"),

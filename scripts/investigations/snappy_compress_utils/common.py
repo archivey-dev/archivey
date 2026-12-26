@@ -145,7 +145,7 @@ def archivey_decode(kind: str, data: bytes, streaming=False, size=None) -> bytes
         # container.
         return lz4.block.decompress(data, uncompressed_size=size)
     if kind == "lzo":
-        from archivey.internal.streams.codecs.lzo_decoder import lzo1x_decompress_python
+        from archivey_compressors.lzo_decoder import lzo1x_decompress_python
 
         return lzo1x_decompress_python(data, size)
     with open_codec_stream(Codec(kind), io.BytesIO(data), config=CONFIG) as stream:

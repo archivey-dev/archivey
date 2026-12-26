@@ -17,15 +17,17 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from archivey.exceptions import ResourceUnavailableError
 from archivey.internal.kernels._select import (
     Kernels,
     Latch,
     codec_errors,
     panic_to_corruption,
 )
+from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
-    from archivey.internal.kernels import BlockDecompress, Crc16
+    from archivey.internal.kernels import BlockDecompress, Crc16, Crc32c
 
 _T = TypeVar("_T")
 
@@ -67,6 +69,20 @@ def crc16_arc(module: ModuleType) -> Crc16:
             return kernel(data, value)
 
     return crc16
+
+
+# ── CRC-32C ───────────────────────────────────────────────────────────────────────────
+
+
+def crc32c(module: ModuleType) -> Crc32c:
+    """The package's ``crc32c(data, value=0)``."""
+    kernel = module.crc32c
+
+    def crc(data: bytes | bytearray | memoryview, value: int = 0, /) -> int:
+        with panic_to_corruption("CRC-32C"):
+            return kernel(data, value)
+
+    return crc
 
 
 # ── ZipCrypto ─────────────────────────────────────────────────────────────────────────
@@ -147,6 +163,15 @@ class RiscvDecoder(BranchDecoder):
 # ── LZO1X ─────────────────────────────────────────────────────────────────────────────
 
 
+def _one_size(kernel: str, out_size: int | None, max_size: int | None) -> None:
+    """Raise ``TypeError`` unless exactly one size is given, as the Python twins do.
+    Checked before the package's call, since a child's proxy passes only one on."""
+    if (out_size is None) == (max_size is None):
+        raise TypeError(
+            f"{kernel}.decompress() takes exactly one of out_size= and max_size="
+        )
+
+
 def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     """The package's ``lzo1x.decompress(block, *, out_size= | max_size=)``."""
     kernel = module.lzo1x.decompress
@@ -158,11 +183,7 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        # Checked here, as the twin does: the child's proxy passes only one of them on.
-        if (out_size is None) == (max_size is None):
-            raise TypeError(
-                "lzo1x.decompress() takes exactly one of out_size= and max_size="
-            )
+        _one_size("lzo1x", out_size, max_size)
         with codec_errors(module, "LZO1X"):
             if out_size is not None:
                 return kernel(block, out_size=out_size)
@@ -171,16 +192,16 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     return decompress
 
 
-# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
+# ── ADC, LZFSE, LZVN and Snappy ───────────────────────────────────────────────────────
 
-_APPLE_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN"}
+_BLOCK_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN", "snappy": "Snappy"}
 
 
-def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
-    """The package's ``adc``, ``lzfse`` or ``lzvn`` ``decompress`` (``kernel``), with
-    ``lzo1x.decompress``'s shape."""
+def block_decompress(module: Kernels, kernel: str) -> BlockDecompress:
+    """The package's ``decompress`` of ``kernel`` (``adc``, ``lzfse``, ``lzvn`` or
+    ``snappy``), with ``lzo1x.decompress``'s shape."""
     decompress = getattr(module, kernel).decompress
-    label = _APPLE_LABELS[kernel]
+    label = _BLOCK_LABELS[kernel]
 
     def call(
         data: bytes | bytearray | memoryview,
@@ -189,10 +210,7 @@ def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        if (out_size is None) == (max_size is None):
-            raise TypeError(
-                f"{kernel}.decompress() takes exactly one of out_size= and max_size="
-            )
+        _one_size(kernel, out_size, max_size)
         with codec_errors(module, label):
             if out_size is not None:
                 return decompress(data, out_size=out_size)
@@ -275,32 +293,21 @@ class LzwDecompressor(_Guarded):
         return self._k.total_out
 
 
-# ── ZIP legacy methods ────────────────────────────────────────────────────────────────
+# ── ZIP legacy methods and PPMd ──────────────────────────────────────────────────────
 
 
-class ZipLegacyDecompressor(_Guarded):
-    """``zip_legacy.Decompressor``."""
+class _StreamDecompressor(_Guarded):
+    """A decompressor with the :class:`archivey.formats.Decompressor` interface."""
 
     __slots__ = ()
-    _label = "ZIP legacy"
 
     # Its kernel object may be in a decoder child (``release_decoder``).
     holds_decoder_child = True
-
-    def __init__(
-        self, module: Kernels, method: int, size: int | None, flags: int = 0
-    ) -> None:
-        super().__init__(
-            module, lambda: module.zip_legacy.Decompressor(method, size, flags)
-        )
 
     def decompress(
         self, data: bytes | bytearray | memoryview, max_length: int = -1
     ) -> bytes:
         return self._run(lambda: self._k.decompress(data, max_length))
-
-    def end_input(self) -> None:
-        self._run(self._k.end_input)
 
     @property
     def eof(self) -> bool:
@@ -313,6 +320,92 @@ class ZipLegacyDecompressor(_Guarded):
     @property
     def needs_input(self) -> bool:
         return self._k.needs_input
+
+
+class BrotliDecompressor(_StreamDecompressor):
+    """``brotli.Decompressor``."""
+
+    __slots__ = ()
+    _label = "Brotli"
+
+    def __init__(self, module: Kernels) -> None:
+        super().__init__(module, lambda: module.brotli.Decompressor())
+
+    @override
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        try:
+            return super().decompress(data, max_length)
+        except MemoryError as exc:
+            raise ResourceUnavailableError(
+                "The Brotli decoder could not allocate its window (16 MiB at most) or "
+                "its output. A memory limit on this process (a container limit, "
+                "RLIMIT_AS) is the likely cause."
+            ) from exc
+
+
+class _EndInputDecompressor(_StreamDecompressor):
+    """A decompressor with ``end_input()`` too."""
+
+    __slots__ = ()
+
+    def end_input(self) -> None:
+        self._run(self._k.end_input)
+
+
+class ZipLegacyDecompressor(_EndInputDecompressor):
+    """``zip_legacy.Decompressor``."""
+
+    __slots__ = ()
+    _label = "ZIP legacy"
+
+    def __init__(
+        self, module: Kernels, method: int, size: int | None, flags: int = 0
+    ) -> None:
+        super().__init__(
+            module, lambda: module.zip_legacy.Decompressor(method, size, flags)
+        )
+
+
+class PpmdDecompressor(_EndInputDecompressor):
+    """``ppmd.Decompressor``."""
+
+    __slots__ = ("_mem_size",)
+    _label = "PPMd"
+
+    def __init__(
+        self,
+        module: Kernels,
+        variant: int,
+        order: int,
+        mem_size: int,
+        *,
+        restore_method: int = 0,
+        size: int | None = None,
+    ) -> None:
+        self._mem_size = mem_size
+        super().__init__(
+            module,
+            lambda: module.ppmd.Decompressor(
+                variant, order, mem_size, restore_method=restore_method, size=size
+            ),
+        )
+
+    @override
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        try:
+            return super().decompress(data, max_length)
+        except MemoryError as exc:
+            # The first call allocates the model the archive declares.
+            from archivey.internal.streams.codecs.ppmd_child import (
+                model_allocation_message,
+            )
+
+            message = model_allocation_message(self._mem_size)
+            raise ResourceUnavailableError(message) from exc
 
 
 # ── LZH ───────────────────────────────────────────────────────────────────────────────

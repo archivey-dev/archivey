@@ -715,15 +715,16 @@ three binaries. So:
   and #254's design notes read as though it were.
 
 **Scope note for the proposal.** Any of this moves normative text in
-`openspec/specs/format-detection/spec.md` (the probe requirements) and touches the
-`content_probe(prefix) -> bool` signature, since the gate needs a size the probe cannot
-currently see. The brief is explicit that this must land as an OpenSpec change rather than
-in passing, and that remains right. The proposal should cover: the framing invariant as a
-normative requirement, the size-availability fallback (including the non-seekable case),
-the `content_probe` signature change and what it means for the other probes, and the
-error-message provenance item above. On that signature: zlib genuinely does not need the
-length, but **LZMA Alone does** — §6.1 found its entire real-world false-positive set is
-files that are exactly its 13-byte header, which the same invariant rejects.
+the `format-detection` spec (since replaced by `dev-docs/topics/detection.md`) and
+touches the `content_probe(prefix) -> bool` signature, since the gate needs a size the
+probe cannot currently see. The brief is explicit that this must land as an OpenSpec
+change rather than in passing, and that remains right. The proposal should cover: the
+framing invariant as a normative requirement, the size-availability fallback (including
+the non-seekable case), the `content_probe` signature change and what it means for the
+other probes, and the error-message provenance item above. On that signature: zlib
+genuinely does not need the length, but **LZMA Alone does** — §6.1 found its entire
+real-world false-positive set is files that are exactly its 13-byte header, which the
+same invariant rejects.
 
 The residual (§5) does not close and should stay registered. P12/O10 want rewording, but to
 **three** clauses rather than the two this note originally proposed: the listing is wrong,
@@ -1001,5 +1002,6 @@ Brotli failures now stamp exactly as the `GUESS` class already did.
 - `src/archivey/internal/detection.py` — `_peek_prefix`, `_make_probe_read_at`,
   `DetectionConfidence`, and where a probe result becomes the answer
 - `src/archivey/internal/streams/peekable.py` — `DETECTION_LIMIT = 4096`
-- `openspec/specs/format-detection/spec.md` — the normative probe requirements
+- the `format-detection` spec, since replaced by `dev-docs/topics/detection.md` — the
+  normative probe requirements
 - RFC 7932 §1.5 (bit order), §9.1 (WBITS), §9.2 (meta-block header)

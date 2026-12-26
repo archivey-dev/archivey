@@ -17,8 +17,9 @@ Other pages own parts of this, and this page links them rather than repeating th
 
 - [`docs/errors-and-diagnostics.md`](../../docs/errors-and-diagnostics.md#damaged-archives)
   is the user-facing version, in the "Damaged archives" section.
-- The specs own the requirements: `compressed-streams` (the levels and `verify()`),
-  `archive-data-model` (the member fields), `archive-reading` (`verify_all()`).
+- [`member-streams.md`](member-streams.md) owns the reads: which read raises when a
+  check fails, and what a seek does to a checksum. §3.4 here is the contract of the
+  levels and the two calls.
 - Each format page owns how its own checks work: what the format stores, where a
   password is confirmed, and its seek points. [`formats/7z.md`](../formats/7z.md),
   [`formats/zip.md`](../formats/zip.md), [`formats/rar.md`](../formats/rar.md),
@@ -203,7 +204,7 @@ raises `TruncatedError` before that read returns.
 The member verifier hashes as it reads and compares the stored CRC-32 or BLAKE2sp at the
 end. A match is `CHECKSUM`. RAR5's tweaked-encryption digests are key-derived MACs, not
 plaintext checksums. They are kept out of `hashes` and checked by applying the same
-transform once a password is known (`formats/rar.md`).
+transform once a password is known ([`rar.md`](../formats/rar.md)).
 
 ### 2.4 Codec checks
 
@@ -237,8 +238,8 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
 
 - **Compressed TAR, CPIO and ar** (`.tar.gz`, `.cpio.xz`, `.a.bz2`, …). When the walk
   reaches the codec's end and its checksum matched over a decode from the start with no
-  gap, every file member reaches `CHECKSUM` (`tar/reader.py`,
-  `format_adapter.py` `_raise_members_the_codec_checked`). A sparse TAR member is left
+  gap, every file member reaches `CHECKSUM` (`base_reader.py`
+  `_raise_members_the_codec_checked`). A sparse TAR member is left
   to its own reads, because its holes are not stored bytes. A file is marked only while
   the codec can still check its content, so an `.xz` whose first stream has no check
   marks nothing. A walk that finds a later frame with no check drops the marked files
@@ -248,10 +249,21 @@ Until it passes, each member's `verified` stays where its own reads left it, usu
   `SpanningCheckError` whose cause is the damage). The note lasts as long as the
   reader, since a random-access listing is walked once, and leaves only when the check
   runs (`_spanning_check_ran`). An xz or bzip2 check failure looks like damage to
-  archivey and goes the same way. A failed gzip, zlib, lzip, zstd or LZ4 checksum
+  archivey and goes the same way. A random-access pass that starts while the listing is
+  part-way (the caller left an earlier pass) goes back for the members already listed,
+  so its decode has a gap and the checksum cannot count. `verify_all()` therefore runs
+  the check before it reads members: it finishes a part-way listing first, and decodes
+  the stream once more when a listing ended without the check
+  (`_run_outer_codec_check`). A failed gzip, zlib, lzip, zstd or LZ4 checksum
   (`StreamChecksumError`) returns every listed file (§3.2). A walk the caller cut
   short changes nothing. Listing such an archive on a random-access reader reads it to
   the end, so its members are often at `CHECKSUM` before any read.
+- **A `.tar.bz2`, `.tar.bz3` or `.tar.xz` can prove files before its end.** Each block
+  has a check of its own, so a file whose data lies in blocks that passed is `CHECKSUM`
+  once the decode is past them. Bytes decoded from a restart point the file's index
+  named do not count, nor do bytes an accelerator decoded. If damage then keeps the
+  whole check from passing, `verify_all()` still returns those files as failures: only
+  the whole check shows that no block is missing.
 - **7z folders.** A folder can store one CRC for its whole unpacked stream and none per
   file.
   - With one file in the folder and no CRC of its own, the folder CRC covers exactly that
@@ -330,9 +342,12 @@ is lower). It never reads past its own member, so a spanning check is not reache
 
 Returns a `VerifyReport`. `failures` holds each failed member with its error, in listing
 order; `structure_error` holds damage that stopped the walk through the archive (the same
-object as `members_report().error`); `diagnostics` holds what this call emitted. `ok` is
-`True` only when both of the first two are empty, and it is the one answer to "did every
-check pass". `raise_for_failure()` raises `structure_error`, else the first failure. The
+object as `members_report().error`); `diagnostics` holds what the listing emitted,
+whether it ran before the call or in it, and what the call emitted itself, each counted
+once. Detection's findings, notices about unused arguments, and what an earlier read of
+a member emitted stay on `reader.diagnostics` only. `ok` is `True` only when both of the
+first two are empty, and it is the one answer to "did every check pass".
+`raise_for_failure()` raises `structure_error`, else the first failure. The
 report has no length or truth value: `bool(report)` raises `TypeError`. It runs one `stream_members()` pass over a
 selector that keeps the members with something left to prove:
 
@@ -382,7 +397,7 @@ Afterwards every listed member has `verified == verifiable`, except the ones in
 report = reader.verify_all()
 if not report.ok:                    # a member failed, or the listing stopped early
     report.raise_for_failure()
-findings = report.diagnostics        # archive-level findings from this call
+findings = report.diagnostics        # what the listing and this call found
 ```
 
 Archive-level damage, such as a missing end-of-archive marker

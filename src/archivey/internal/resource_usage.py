@@ -51,8 +51,8 @@ if TYPE_CHECKING:
 
 def handler_name(handler: object) -> str:
     """How :attr:`~archivey.ArchiveReader.backends_used` names a format or codec
-    handler: ``"archivey"`` for one archivey ships (CAB and XAR read through the plugin
-    adapter too), else its class as ``module.QualName``."""
+    handler: its class as ``module.QualName``, or ``"archivey"`` for one in archivey
+    itself. A handler of archivey's own packages is named by its class."""
     cls = handler if isinstance(handler, type) else type(handler)
     if cls.__module__ == "archivey" or cls.__module__.startswith("archivey."):
         return "archivey"

@@ -1,5 +1,6 @@
 """Helpers for the 7z salvage tests: a small 7z writer, archives the 7-Zip CLI writes,
-and the damage the measurements applied (``openspec/changes/salvage-7z`` design.md).
+and the damage the measurements applied
+(``openspec/changes/archive/2026-12-22-salvage-7z`` design.md).
 
 :func:`write_7z` writes the layout 7-Zip writes, so the tests run without the 7-Zip
 CLI: LZMA2 packed streams from offset 32 (one per file, or one for a solid folder),
@@ -102,6 +103,12 @@ def lzma2_stream(data: bytes, *, dict_size: int = _DICT) -> bytes:
     )
 
 
+def lzma2_blocks(data: bytes, size: int) -> bytes:
+    """An LZMA2 stream of ``data`` that resets the dictionary every ``size`` bytes."""
+    blocks = [data[at : at + size] for at in range(0, len(data), size)] or [b""]
+    return b"".join(lzma2_stream(block)[:-1] for block in blocks) + b"\x00"
+
+
 def _lzma2_props(dict_size: int) -> bytes:
     for prop in range(40):
         if (2 | (prop & 1)) << (prop // 2 + 11) >= dict_size:
@@ -127,6 +134,8 @@ def _streams_info(
     unpack_sizes: list[int],
     folder_crcs: list[int] | None,
     substreams: list[list[bytes]] | None,
+    *,
+    crcs: bool = True,
 ) -> bytes:
     out = b"\x06" + _num(pack_pos) + _num(len(pack_sizes)) + b"\x09"
     out += b"".join(_num(size) for size in pack_sizes) + b"\x00"
@@ -141,8 +150,10 @@ def _streams_info(
         sizes = [_num(len(d)) for s in substreams for d in s[:-1]]
         if sizes:
             out += b"\x09" + b"".join(sizes)
-        out += b"\x0a\x01"
-        out += b"".join(struct.pack("<I", zlib.crc32(d)) for s in substreams for d in s)
+        if crcs:
+            members = [d for s in substreams for d in s]
+            out += b"\x0a\x01"
+            out += b"".join(struct.pack("<I", zlib.crc32(d)) for d in members)
         out += b"\x00"
     return out + b"\x00"
 
@@ -167,15 +178,20 @@ def write_7z(
     encode_header: bool = True,
     empty: list[str] | None = None,
     mtime: int | None = None,
+    block_size: int | None = None,
+    crcs: bool = True,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
-    empty files listed after them, and ``mtime`` gives every member that time."""
+    empty files listed after them, and ``mtime`` gives every member that time.
+    ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
+    multi-threaded encoder does. Without ``crcs`` no member has a checksum."""
     empty = empty or []
     names = list(files)
     groups = [names] if solid else [[name] for name in names]
     packed: list[bytes] = []
     for group in groups:
-        packed.append(lzma2_stream(b"".join(files[n] for n in group)))
+        data = b"".join(files[n] for n in group)
+        packed.append(lzma2_blocks(data, block_size or len(data) or 1))
     coder = _coder(_LZMA2, _lzma2_props(_DICT))
     listed = names + empty
     name_blob = b"".join((n + "\0").encode("utf-16le") for n in listed)
@@ -197,6 +213,7 @@ def write_7z(
             [sum(len(files[n]) for n in group) for group in groups],
             None,
             [[files[n] for n in group] for group in groups],
+            crcs=crcs,
         )
         + b"\x05"
         + _num(len(listed))

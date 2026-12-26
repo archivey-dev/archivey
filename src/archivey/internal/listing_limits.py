@@ -18,6 +18,7 @@ from archivey.config import ListingLimits
 from archivey.exceptions import ResourceLimitError
 from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.callback_scope import own_refusal
+from archivey.internal.nesting import UNCAPPED_STEP
 from archivey.types import ArchiveMember
 
 if TYPE_CHECKING:
@@ -64,11 +65,12 @@ NUMBERED_ENTRY_BYTES = 72
 # What one entry of a nested dict keyed by text retains beyond its key's and value's
 # bytes: the key's ``str`` object and the dict slot. Measured 70 to 93 bytes for
 # ``extra["tar.pax_headers"]`` entries with short keywords and empty values (CPython
-# 3.11, 100 to 350,000 entries, by how full the dict's table is). The archive-reading
-# spec sets this weight. Without it a PAX entry of a short keyword would weigh about 5
-# bytes against the 90 it keeps, and TAR gives each member that has PAX records of its
-# own a copy of the global ones, so a 2 MB archive of one large global header and 100
-# small members would keep 1.5 GB under the default 64 MiB cap.
+# 3.11, 100 to 350,000 entries, by how full the dict's table is).
+# `dev-docs/topics/limits.md` lists this weight. Without it a PAX entry of a short
+# keyword would weigh about 5 bytes against the 90 it keeps, and TAR gives each member
+# that has PAX records of its own a copy of the global ones, so a 2 MB archive of one
+# large global header and 100 small members would keep 1.5 GB under the default 64 MiB
+# cap.
 TEXT_ENTRY_BYTES = 96
 
 
@@ -424,8 +426,8 @@ class ListingLimitTracker:
 
         ZIP, 7z and RAR4 keep a symlink's target in the member's data, which is read
         only once every member is registered, so :meth:`account_member` saw ``None``
-        for it. Weighing it here is what makes ``max_metadata_bytes`` hold for the
-        ``link_target`` field the spec names.
+        for it. Weighing it here is what makes ``max_metadata_bytes`` hold for
+        ``link_target`` too.
         """
         self._add_bytes(str_retained_bytes(target), enforce=enforce)
 
@@ -667,7 +669,7 @@ class ListingDecodeCount:
         if what:
             detail += f"; {what} would decode {n} more"
         # Archive-wide like the nest's totals: nothing that skips one member's failure
-        # (``OnError.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
+        # (``OnProblem.CONTINUE``, the forward ZIP's drain) may go on decoding past it.
         return own_refusal(
             AlwaysStopResourceLimitError(
                 f"Listing limit reached: max_decoded_bytes={self._cap} ({detail})"
@@ -710,6 +712,10 @@ class StageDraws:
         if self._budget is not None:
             self._budget._check_bytes_left()
         self._listing.check_left()
+
+    def _step(self) -> int:
+        # The listing cap alone keeps the wide step: one pass's own reads reach it.
+        return UNCAPPED_STEP if self._budget is None else self._budget._step()
 
     def _read_cap(self, want: int) -> int:
         self._check_bytes_left()

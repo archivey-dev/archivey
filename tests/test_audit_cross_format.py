@@ -32,7 +32,7 @@ from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
 from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
 from archivey.terminal import quoted
 from tests.atheris_fuzz.crc_fixup import fixup_sevenzip_header_crcs
-from tests.conftest import requires, requires_binary, run_7z
+from tests.conftest import requires, requires_binary, requires_for, run_7z
 from tests.memory_util import traced_peak
 
 _RAR_FIXTURES = Path(__file__).parent / "fixtures" / "rar"
@@ -287,6 +287,7 @@ def _tar_header_mtime_overflow(tmp_path: Path) -> Path:
 
 # ``field`` is the member attribute in every format; the stored record's own name is
 # only in the message. See MemberTimestampContext.
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(
     ("build", "label", "source", "value_re"),
     [

@@ -22,13 +22,18 @@ An archive whose members are compressed together like this is called *solid*. Ev
 compressed TAR is solid, and so are most 7z archives, since 7-Zip creates solid archives by
 default. RAR archives are solid only when created with that option. On a solid archive,
 reading members by name can decompress the same data again and again. `stream_members`
-decompresses it once. archivey tells you when this happens: on a solid 7z or RAR archive, the
-first open that decompresses data an earlier open already decompressed records the diagnostic
-`SOLID_OPEN_REDECOMPRESSES`, once per reader. Reading the same member twice counts only the data
-before it in the archive. The diagnostic is in `reader.diagnostics` and logged at INFO on the
-`archivey.backends` logger, so the message shows only if your application turns logging on. To
-make it an error instead, pass `DiagnosticPolicy(raise_on={"solid_open_redecompresses"})`: every
-open that would decompress data again then raises `DiagnosticRaisedError`.
+decompresses it once. In most 7z archives, reading members in archive order is nearly as fast:
+archivey keeps the decompressor where the last read stopped, and starts again only for a member
+before that point ([exceptions](formats.md#7z)). A 7z archive written by 7-Zip with several
+threads, its default, also has restart points inside a large block, so a read there starts at the
+last one before the member. archivey tells you when it decompresses data again:
+on a solid 7z or RAR archive, the first open that decompresses data an earlier open already
+decompressed records the diagnostic `SOLID_OPEN_REDECOMPRESSES`, once per reader. Reading the same
+member twice counts only the data before it in the archive. The diagnostic is in
+`reader.diagnostics` and logged at INFO on the `archivey.backends` logger, so the message shows only
+if your application turns logging on. To make it an error instead, pass
+`DiagnosticPolicy(raise_on={"solid_open_redecompresses"})`: every open that would decompress data
+again then raises `DiagnosticRaisedError`.
 
 If your code needs to know whether an archive is solid, `archive.cost` tells you before you read
 anything. Its `access_cost` is `AccessCost.SOLID` when reaching a member means decompressing others
@@ -68,19 +73,22 @@ with archivey.open_pipe(sys.stdin.buffer) as archive:
 `streaming=True` is a promise to read the archive once, from start to end. When set, `open`, `read`
 and `members()` raise, so an out-of-order read fails right away instead of quietly costing time. If
 you plan to read an archive in one pass, setting it catches that mistake, even on an ordinary file.
+
 You get one pass, through `stream_members`, `for member in archive` or `extract_all`, and it is used
 up even if you leave the loop early. On a format with an index, such as a ZIP's central directory, a
 7z, RAR, ISO or CAB, the pass reads the whole index before its first member, as `members()` would,
-so a loop you leave after the first member has still paid for it. Inside a `stream_members` loop,
-`open`, `read` and `members()` raise even without `streaming=True`, since the pass is still using
-the archive. A pass you leave with `break` ends at once on CPython. One your code still refers to,
+so a loop you leave after the first member has still paid for it.
+
+Inside a `stream_members` loop, `open`, `read` and `members()` raise even without `streaming=True`,
+and with [`concurrent_operations=True`](#several-members-at-once) too, since the pass has the
+archive to itself. Streams from the pass never seek.
+
+A pass you leave with `break` ends at once on CPython. One your code still refers to,
 such as one kept in a variable, holds the archive until you close it, so use it in a `with` block
 when the loop can stop early: `with archive.stream_members() as members:` ends the pass at the end
 of the block, and `with iter(archive) as members:` does the same for a loop over members. A pass or
 member stream that nothing refers to any more never blocks the next call, on any Python: when a call
 finds the archive held, archivey runs a garbage collection and tries once more before it raises.
-They raise with [`concurrent_operations=True`](#several-members-at-once) too: a pass has the archive
-to itself. Streams from the pass never seek.
 
 ### Members that aren't final
 
@@ -128,13 +136,21 @@ the source is to its end, without going back, even if the source can seek. So th
 the same result on a pipe and on a file carrying the same bytes under the same name, and you can
 test code meant for a pipe on a file.
 
+If a read of the pipe itself fails, open the source again and start over. The failed read may have
+taken some bytes with it, and archivey can't go back for them, so reading on raises
+`ArchiveyUsageError`. The exception is a non-blocking pipe with nothing to read yet, one whose
+`read` returns `None`. Archivey raises `BlockingIOError` for that. Nothing was taken, so you can
+read again. That holds for a member's own `read`. If the loop over the members raises, for any
+reason, the loop is over: calling `next()` on it again ends it without an error, and the members
+after that point are missing.
+
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files can come
 from a pipe, and so can a RAR archive when RARLAB `unrar` 7.00 or later is installed
-([RAR](formats.md#rar)), in one volume. 7z, ISO, SquashFS, CAB, XAR, LHA and ARJ archives need a
-file or another source that can seek. So does a set of volumes, such as a split ZIP or a RAR in
-several parts, because a pipe carries one stream: open the set with `open_archive`.
-`archivey.format_availability(format).required_source` says which a format
+([RAR](formats.md#rar)), in one volume. 7z, ISO, SquashFS, DMG, CAB, XAR, LHA and ARJ archives and
+macOS installer packages need a file or another source that can seek. So does a set of volumes, such
+as a split ZIP or a RAR in several parts, because a pipe carries one stream: open the set with
+`open_archive`. `archivey.format_availability(format).required_source` says which a format
 needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes for each format.
 
 A ZIP keeps the full details of its members, such as permissions, symlinks and comments, in an
@@ -172,24 +188,29 @@ archivey read it.
 Some code needs to seek inside a member: a library that reads a ZIP stored inside the archive, a
 Parquet reader, an image decoder. By default a member stream only moves forward, and `seek` raises.
 With `seekable_members=True`, streams from `open` can seek, and an archive stored inside another one
-opens from such a stream like from a file. Moving backwards in compressed data can
-mean decompressing the member again from its start. Without the accelerator below, that work waits
-for the next read: a seek that no read follows costs nothing, and damage in the bytes a seek skips
-raises from the read after it, not from the seek. If you install the `seekable` extra, archivey
-reads bzip2 data, and large DEFLATE data, through an
+opens from such a stream like from a file.
+
+Moving backwards in compressed data can mean decompressing the member again from its start. Without
+the accelerator below, that work waits for the next read: a seek that no read follows costs nothing,
+and damage in the bytes a seek skips raises from the read after it, not from the seek.
+
+If you install the `seekable` extra, archivey reads bzip2 data, and large DEFLATE data, through an
 [accelerator](security.md#where-the-guarantees-stop) that marks places it can restart from as it
 reads, and every seek resumes from the nearest marked place before its target. DEFLATE is the
-compression in gzip files and in most ZIP members. Without the extra, DEFLATE data resumes from the
-nearest place a read has passed: one of the places archivey marks about every MiB, each holding
-about 40 KiB of memory, or in gzip a member start. bzip2 data resumes from the start of the nearest
-block a read has passed, about every 900 kB of output at the default level. A zstd file made of
-several frames, such as one in the Seekable Zstandard format, always resumes from the nearest frame
-start. For a `bgzip` file or a Seekable Zstandard file, archivey finds those starts without
-decompressing anything. A forward seek keeps the checksum check when reaching the target means
-decoding the bytes in between, which is the usual case in compressed data. A seek that can jump
-over those bytes instead, as the accelerator can, gives the check up once you read on from there,
-until you seek back to a point you had already read up to. A seek to or past the member's end keeps
-it either way. [Damaged archives](errors-and-diagnostics.md#damaged-archives) lists the other seeks
+compression in gzip files and in most ZIP members.
+
+Without the extra, DEFLATE data resumes from the nearest place a read has passed: one of the places
+archivey marks about every MiB, each holding about 40 KiB of memory, or in gzip a member start.
+bzip2 data resumes from the start of the nearest block a read has passed, about every 900 kB of
+output at the default level. A zstd file made of several frames, such as one in the Seekable
+Zstandard format, always resumes from the nearest frame start. For a `bgzip` file or a Seekable
+Zstandard file, archivey finds those starts without decompressing anything.
+
+A forward seek keeps the checksum check when reaching the target means decoding the bytes in
+between, which is the usual case in compressed data. A seek that can jump over those bytes instead,
+as the accelerator can, gives the check up once you read on from there, until you seek back to a
+point you had already read up to. A seek to or past the member's end keeps it either way. [Checks
+after a seek](errors-and-diagnostics.md#checks-after-a-seek) lists the other seeks
 that jump, and what is still checked after one.
 
 After the first backward seek that has to decompress again, a stream over a compressed or encrypted
@@ -197,11 +218,12 @@ member keeps what it decompresses from then on: the first 8 MiB in memory, the r
 file. Seeking back into those bytes again reads them and decompresses nothing. A stream you only
 read forward keeps nothing, and neither does a member stored as-is in the archive file. A member
 of a compressed TAR, such as a `.tar.gz`, is kept like a compressed member: a seek back in it
-decompresses the archive itself again. Everything the
-streams of one archive, and the archives you open inside it with `parent=`, keep counts toward
-`SpoolLimits.max_seek_bytes` (1 GiB by default); a stream gives its share back and removes its file
-when it closes. Once the allowance is spent, seeks decompress again as before, and nothing raises.
-`SpoolLimits(max_seek_bytes=0)` turns the keeping off.
+decompresses the archive itself again.
+
+Everything the streams of one archive, and the archives you open inside it with `parent=`, keep
+counts toward `SpoolLimits.max_seek_bytes` (1 GiB by default); a stream gives its share back and
+removes its file when it closes. Once the allowance is spent, seeks decompress again as before, and
+nothing raises. `SpoolLimits(max_seek_bytes=0)` turns the keeping off.
 
 ## Several members at once
 
@@ -280,6 +302,8 @@ percentage, but a pass over its members reads the file from start to end. `posit
 latest read ended. It goes back when a format reads out of order: a ZIP reads its index at the
 end first, and a `.tar.xz` reads its last bytes when it is opened, so the example's first line
 says 100%. `bytes_read` counts every byte read, a part read twice included, so it can pass `size`.
+It counts archivey's own reads, not the reads of your file object: the first bytes, which archivey
+looks at to tell the format and then reads again, count twice even when the file gave them once.
 
 The callback runs inside the read that called it, on your thread. To stop a slow read, raise an
 exception there: the call to archivey that read raises it unchanged, and so does every later read
@@ -333,7 +357,7 @@ format, and the mistake shows up during development.
 |---|---|---|
 | Read a few members by name, or list and then read | nothing | Out-of-order reads can be slow on [solid archives](#solid-archives) |
 | Read everything once | `streaming=True` | [One pass only](#reading-once); no reads by name |
-| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, ZIP, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
-| Seek inside a member | `seekable_members=True` | [A backward seek may decompress again](#seeking-inside-a-member), and a seek that [jumps over data](errors-and-diagnostics.md#damaged-archives) stops the checksum check |
+| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, ZIP, cpio, ar, deb, RPM, makeself, single compressed files, and RAR with `unrar` 7.00 or later](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
+| Seek inside a member | `seekable_members=True` | [A backward seek may decompress again](#seeking-inside-a-member), and a seek that [jumps over data](errors-and-diagnostics.md#checks-after-a-seek) stops the checksum check |
 | Read members from several threads | `concurrent_operations=True` | [Slow on sources where each jump is costly](#several-members-at-once) |
 | Get the same result as other tools, on every machine | `use_rapidgzip` set to `OFF` in `ArchiveyConfig` | [Large gzip and bzip2 reads are slower](#the-same-result-everywhere) |

@@ -12,7 +12,7 @@ When `except Exception` or `except BaseException` is the right handler in `src/`
 which shape it takes. The contract these serve is `CONTRIBUTING.md` §Exception
 translation: archive problems surface as `ArchiveyError` subclasses through a translator,
 an unrecognized exception propagates unchanged, and `OSError` / `KeyboardInterrupt` /
-`MemoryError` propagate unless a spec says otherwise.
+`MemoryError` propagate unless a handbook page says otherwise.
 
 Every blind handler in `src/` fits one of the seven shapes below. A new one should too;
 if it does not, that is worth a sentence in review. The census that produced this page
@@ -105,7 +105,8 @@ another thread's `close()` can cause once every declared byte was delivered.
 
 A handler reaches past `Exception` only when an interrupt must not skip what it does:
 releasing a resource (cleanup and re-raise), reaping a process or marking an object closed
-before raising (error combination, e.g. `ProcessOutputStream.close`), or keeping the
-exception out of C++ (the trap). All three hand the interrupt back. None swallows
+before raising (error combination, e.g. `ProcessOutputStream.close`), marking a decoder
+that must not be called again (`DecompressorStream._after_failure`), or keeping the
+exception out of C++ (the trap). All of them hand the interrupt back. None swallows
 `KeyboardInterrupt`, `SystemExit` or `MemoryError`, and a new `BaseException` handler that
 would needs its reason stated in the code.

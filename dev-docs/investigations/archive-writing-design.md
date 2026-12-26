@@ -175,7 +175,7 @@ Two explorations are the entry gate for a writing spec, both because they shape 
 and are expensive to retrofit:
 
 - **Reproducible output** — `SOURCE_DATE_EPOCH`, stable member ordering, normalized
-  metadata. `IDEAS.md` calls this the build-tool adoption wedge.
+  metadata.
 - **The metadata-fidelity boundary** — xattrs, ACLs, resource forks. Read-side promotion
   is additive and can wait; write-side fidelity has to be a day-one decision because it
   shapes `add_member` and the round-trip contract. Threat model C3.
@@ -187,7 +187,7 @@ document as a starting point rather than a plan.
 
 - Removed by `openspec/changes/archive/2026-09-02-retire-archive-writing-specs/` and
   `2026-09-02-drop-unshipped-write-claims/`
-- [`IDEAS.md`](../IDEAS.md) §Writing
+- [`IDEAS.md`](../IDEAS.md) §In progress, "Writing archives"
 - [`history/PLAN.md`](../history/PLAN.md) §Phase 9, the pre-0.2.0 roadmap entry this page replaces
 - [`threat-model.md`](../threat-model.md) C3 (metadata fidelity)
 - [`history/ARCHITECTURE.md`](../history/ARCHITECTURE.md) §5.4 — why writing is create-only

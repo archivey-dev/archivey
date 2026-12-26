@@ -34,6 +34,7 @@ from archivey.internal.streams.codecs import (
     ppmd_decoder,
 )
 from archivey.internal.streams.codecs.isolated import Natives
+from tests import moved_formats
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.memory_util import traced_peak
 
@@ -124,7 +125,7 @@ def _deflate64_zip_bomb() -> bytes:
         pytest.param(_zstd_bomb, None, id="zstd", marks=requires_zstd()),
         pytest.param(_lz4_bomb, None, id="lz4", marks=requires("lz4")),
         pytest.param(
-            _brotli_bomb, ArchiveFormat.BROTLI, id="brotli", marks=requires("brotli")
+            _brotli_bomb, moved_formats.BROTLI, id="brotli", marks=requires("brotli")
         ),
         pytest.param(
             _deflate64_zip_bomb, None, id="zip-deflate64", marks=requires("inflate64")
@@ -263,6 +264,7 @@ def test_cve_2026_6100_no_decoder_reuse_after_memory_error(
 
 
 @requires("pyppmd")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_decodes_in_a_child_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

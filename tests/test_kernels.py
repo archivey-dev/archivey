@@ -6,6 +6,8 @@ installed. The read tests use the real package and skip without it.
 
 from __future__ import annotations
 
+import base64
+import dataclasses
 import gc
 import inspect
 import io
@@ -19,8 +21,9 @@ import types
 import weakref
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import ClassVar, Literal, NoReturn
+from typing import Any, ClassVar, Literal, NoReturn
 
 import pytest
 
@@ -29,18 +32,25 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyError,
     CorruptionError,
+    DiagnosticCode,
     EncryptionError,
     FormatPolicy,
+    PackageNotInstalledError,
+    ResourceLimitError,
     StreamFormat,
     TruncatedError,
     UnsupportedFeatureError,
+    format_availability,
     open_archive,
     open_stream,
 )
-from archivey.config import ProcessIsolation
+from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.exceptions import ResourceUnavailableError
 from archivey.formats import CodecCall
 from archivey.internal import kernels
 from archivey.internal.backends.zip import zipcrypto
+from archivey.internal.config import StreamConfig
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import (
     CallSpeedups,
     _select,
@@ -52,52 +62,52 @@ from archivey.internal.kernels.python import (
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs import (
+    Codec,
+    CodecParams,
     decoder_child,
     decoder_worker,
     deps,
-    lzop_codec,
-    unix_compress_decoder as lzw_twin,
+    open_codec_stream,
+    speedups,
 )
-from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
     _BLOCK as _BCJ2_BLOCK,
     Bcj2DecoderStream,
 )
 from archivey.internal.streams.codecs.decoder_child import (
+    DecoderChild,
     DecoderChildStartError,
     rebuild_error,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED, Natives
-from archivey.internal.streams.codecs.lzfse_decoder import (
-    lzfse_decompress,
-    lzvn_decompress,
-)
-from archivey.internal.streams.codecs.lzh_decoder import (
-    decompressor as lzh_decompressor,
-)
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
-from archivey.internal.streams.codecs.lzo_decoder import (
-    LzoError,
-    lzo1x_decompress_python,
-)
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
-from archivey.internal.streams.codecs.unix_compress_codec import (
-    UnixCompressDecompressor,
-)
-from archivey.internal.streams.codecs.zip_legacy_decoder import (
-    decompressor as zip_legacy_decompressor,
-)
 from archivey.speedups import LzwFactory
-from archivey.types import OptionalLibrary
+from archivey.types import FormatSupport, OptionalLibrary
 from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
-from tests.conftest import CPYTHON, requires
+from tests.conftest import CPYTHON, has_package, requires
 from tests.lha_util import Member, archive
-from tests.streams_util import make_unix_compress
+from tests.streams_util import NonSeekableBytesIO, make_unix_compress
+from tests.test_zip_native_codecs import _build_minimal_zip as build_minimal_zip
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
+
+if has_package("archivey_dmg"):
+    from archivey_dmg.adc_decoder import adc_decompress
+    from archivey_dmg.lzfse_decoder import lzfse_decompress, lzvn_decompress
+if has_package("archivey_compressors"):
+    from archivey_compressors import lzop_codec
+    from archivey_compressors.lzo_decoder import LzoError, lzo1x_decompress_python
+if has_package("archivey_legacy_formats"):
+    from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+    from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
+    from archivey_legacy_formats.unix_compress import UnixCompressDecompressor
+    from archivey_legacy_formats.zip_methods_decoder import (
+        decompressor as zip_legacy_decompressor,
+    )
 
 EXCLUDED = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
 TWIN_BRANCHES = (filters_twin.Arm64Decoder, filters_twin.RiscvDecoder)
@@ -266,6 +276,12 @@ def _fake(monkeypatch: pytest.MonkeyPatch, **kernels: int) -> types.SimpleNamesp
     package = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=True)
     package._module = module  # type: ignore[assignment]
     monkeypatch.setattr(deps, "archivey_speedups", package)
+    # The real one looks for a file, which the fake has none of.
+    monkeypatch.setattr(
+        speedups,
+        "speedups_can_decode",
+        lambda kernel, excluded: package.name not in excluded and kernel in kernels,
+    )
     monkeypatch.setattr(_select, "_too_old_logged", set())
     return module
 
@@ -486,13 +502,16 @@ def test_a_latch_keeps_a_panic_deeper_in_the_chain() -> None:
         assert kernels.caused_by_panic(info.value)
 
 
+@requires("archivey_legacy_formats")
 def test_a_panic_in_an_lha_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, crc16_arc=1)
     raw = archive([Member(b"a.txt", b"hello")])
     with pytest.raises(CorruptionError, match="CRC-16 decoder failed"):
-        open_archive(io.BytesIO(raw), format=ArchiveFormat.LHA)
+        open_archive(io.BytesIO(raw), format=ArchiveFormat("lha"))
     # The switch turns the kernel off: the Python CRC reads the same archive.
-    with open_archive(io.BytesIO(raw), format=ArchiveFormat.LHA, config=OFF) as reader:
+    with open_archive(
+        io.BytesIO(raw), format=ArchiveFormat("lha"), config=OFF
+    ) as reader:
         assert reader.read("a.txt") == b"hello"
 
 
@@ -689,6 +708,7 @@ def test_an_lzw_state_refuses_every_call_after_a_panic(
     assert _FakeLzw.calls == 1
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, lzw=1)
@@ -696,7 +716,7 @@ def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> N
     raw = make_unix_compress(data)
     with (
         pytest.raises(CorruptionError, match="LZW decoder failed") as info,
-        open_stream(io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS) as stream,
+        open_stream(io.BytesIO(raw), format=StreamFormat("Z")) as stream,
     ):
         stream.read()
     assert isinstance(info.value.__cause__, PanicException)
@@ -705,7 +725,7 @@ def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> N
     for config in (OFF, isolated):
         _FakeLzw.built = 0
         with open_stream(
-            io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+            io.BytesIO(raw), format=StreamFormat("Z"), config=config
         ) as stream:
             assert stream.read() == data
         assert _FakeLzw.built == 0
@@ -726,6 +746,7 @@ def lzo1x_decompressor(
 _LZO_BLOCK = bytes([19]) + b"ab" + b"\x20" + bytes(3) + bytes([200, 4, 0]) + b"\x11\0\0"
 
 
+@requires("archivey_compressors")
 def test_lzo_uses_the_kernel_unless_switched_off_or_no_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -756,6 +777,7 @@ def test_lzo_uses_the_kernel_unless_switched_off_or_no_child(
     assert lzo1x_decompressor(frozenset(), IN_PROCESS) is lzo1x_decompress_python
 
 
+@requires("archivey_compressors")
 def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -769,6 +791,7 @@ def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
         decode(_LZO_BLOCK, 999)
 
 
+@requires("archivey_compressors")
 def test_an_lzop_read_lists_the_kernel_it_used(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -782,6 +805,7 @@ def test_an_lzop_read_lists_the_kernel_it_used(
         ]
 
 
+@requires("archivey_compressors")
 def test_a_panic_in_an_lzo_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, lzo1x=1)
     _FakeLzo1x.panic = True
@@ -800,18 +824,14 @@ def test_a_panic_in_an_lzo_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -
     assert _FakeLzo1x.calls == []
 
 
-@pytest.mark.parametrize("codecs", [True, False], ids=["rust", "python"])
 @pytest.mark.parametrize("sizes", [{}, {"out_size": 3, "max_size": 3}])
 def test_lzo_takes_exactly_one_size(
-    monkeypatch: pytest.MonkeyPatch, codecs: bool, sizes: dict[str, int]
+    monkeypatch: pytest.MonkeyPatch, sizes: dict[str, int]
 ) -> None:
-    """Both sides refuse a call with both sizes or neither, before decoding."""
-    _fake(monkeypatch, lzo1x=1)
-    excluded = frozenset() if codecs else EXCLUDED
-    lzo = kernels.lzo1x(excluded, isolated=False)
-    assert (lzo.library is not None) is codecs
+    """A call with both sizes or neither is refused before decoding."""
+    decompress = rust.lzo1x_decompress(_fake(monkeypatch, lzo1x=1))
     with pytest.raises(TypeError, match="exactly one of out_size= and max_size="):
-        lzo.decompress(_LZO_BLOCK, **sizes)
+        decompress(_LZO_BLOCK, **sizes)
     assert _FakeLzo1x.calls == []
 
 
@@ -937,8 +957,9 @@ def decoder(
 ) -> Callable[[bytes, int], bytes]:
     """DMG's ADC, LZFSE or LZVN decoder (``udif.apple_decoder``) for a reader whose
     policy turns ``excluded`` off, under ``NATIVE_DECODERS`` when ``isolated``."""
+    from archivey_dmg import udif
+
     from archivey.formats import ReaderContext
-    from archivey.internal.backends import udif
 
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries=excluded),
@@ -961,6 +982,7 @@ def decoder(
     return udif.apple_decoder(context, name)
 
 
+@requires("archivey_dmg")
 def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -989,6 +1011,7 @@ def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("lzfse", frozenset(), isolated=False) is lzfse_decompress
 
 
+@requires("archivey_dmg")
 def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1011,6 +1034,7 @@ def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("adc", frozenset(), isolated=False) is adc_decompress
 
 
+@requires("archivey_dmg")
 def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1027,6 +1051,7 @@ def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
     assert {name for name, _size in calls} == {"adc"}
 
 
+@requires("archivey_dmg")
 def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1049,6 +1074,7 @@ def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     assert {name for name, _size in calls} == {"lzfse", "lzvn"}
 
 
+@requires("archivey_dmg")
 @pytest.mark.parametrize(
     ("name", "kernel", "match"),
     [
@@ -1070,6 +1096,7 @@ def test_a_panic_in_a_dmg_read_is_corruption_caused_by_it(
     assert isinstance(info.value.__cause__, PanicException)
 
 
+@requires("archivey_dmg")
 def test_opening_a_dmg_without_lzfse_runs_looks_up_no_kernel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1139,6 +1166,7 @@ def _fake_lzh(
     return built
 
 
+@requires("archivey_legacy_formats")
 def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1170,6 +1198,7 @@ def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
         assert built == []
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize(
     "path",
     [
@@ -1190,7 +1219,8 @@ def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
 
 def _legacy_zip_bytes() -> bytes:
     """A ZIP with a member of each legacy method: Shrink, Reduce 1 and 4, Implode
-    with both settings, and DCL Implode."""
+    with both settings, by PKZIP 1.01 and with a zero coded after the data, and DCL
+    Implode."""
     from tests.zip_legacy_build import (
         build_zip,
         dcl_implode_entry,
@@ -1207,6 +1237,12 @@ def _legacy_zip_bytes() -> bytes:
             reduce_entry("reduced4.txt", data, factor=4),
             implode_entry("imploded.txt", data, large_window=False, literal_tree=False),
             implode_entry("imploded8k.txt", data, large_window=True, literal_tree=True),
+            implode_entry(
+                "pkzip101.txt", data, large_window=True, literal_tree=False, early=True
+            ),
+            implode_entry(
+                "extra-zero.txt", data, large_window=True, literal_tree=True, after=[0]
+            ),
             dcl_implode_entry("dcl.txt", data, coded=True, window_bits=5),
         ]
     )
@@ -1264,6 +1300,7 @@ def _fake_zip_legacy(
     return built
 
 
+@requires("archivey_legacy_formats")
 def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1272,7 +1309,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     the same bytes."""
     raw = _legacy_zip_bytes()
     expected = _read_bytes(raw, OFF)
-    built = _fake_zip_legacy(monkeypatch, zip_legacy=1)
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=2)
     assert _read_bytes(raw) == expected
     assert sorted(set(built)) == [1, 2, 5, 6, 10]
     built.clear()
@@ -1285,13 +1322,313 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     assert built == []
 
 
+@requires("archivey_legacy_formats")
 def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=1)
+    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=2)
     with pytest.raises(CorruptionError) as info:
         _read_bytes(_legacy_zip_bytes())
     assert kernels.caused_by_panic(info.value)
+
+
+def _ppmd_zip(stored: bytes, data: bytes) -> bytes:
+    """A ZIP of one PPMd member: order 6, a 1 MiB model, restore method 0."""
+    header = struct.pack("<H", 5)
+    return build_minimal_zip(b"p.txt", header + stored, data, 98)
+
+
+_PPMD_DATA = b"archivey reads PPMd: " * 6 + bytes(range(40))
+# ``_PPMD_DATA`` as pyppmd writes it, order 6: PPMd7, and PPMd8 with its
+# end mark. The data fits any model, so its size does not change them.
+_PPMD7_1M = base64.b85decode(
+    "0AUjhK1v+b)8z9)vhtM~MT9iHT1(rv4KSkge>$lv-d+R_`LL&%TMYgq9<-XXb|+0x6{XkiVhBM(=Ao0a"
+    "-iK^hv}7*;"
+)
+_PPMD8 = base64.b85decode(
+    "VG|4v^=D*fRU$6z%rH2Ug%qAOc=-YdC-ku}dcSB$v%Rz{8A%-c+5(OEKtz9ZJn%acSN&bq-i>&+5kLsw)"
+    "{EnkAwJvy"
+)
+
+
+def _fake_ppmd(
+    monkeypatch: pytest.MonkeyPatch,
+    raises: BaseException | None = None,
+    revision: int = 1,
+) -> list[tuple]:
+    """A fake package whose ``ppmd.Decompressor`` returns ``_PPMD_DATA`` for any input,
+    or raises ``raises``; returns the arguments of each one built."""
+    module = _fake(monkeypatch, ppmd=revision)
+    _child_kernels(monkeypatch, None)
+    built: list[tuple] = []
+
+    class Decompressor:
+        eof = False
+        unused_data = b""
+
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            built.append((*args, kwargs))
+
+        @property
+        def needs_input(self) -> bool:
+            return not self.eof
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if raises is not None:
+                raise raises
+            self.eof = True
+            return _PPMD_DATA
+
+        def end_input(self) -> None:
+            pass
+
+    module.ppmd = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def _absent_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps, "pyppmd", deps.LazyOptional("pyppmd", present=False))
+
+
+def test_ppmd_reads_through_the_kernel_without_pyppmd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With archivey-speedups, a PPMd member needs neither pyppmd nor a child process,
+    and ``backends_used`` names the package that decoded it."""
+    raw = _ppmd_zip(_PPMD8, _PPMD_DATA)
+    built = _fake_ppmd(monkeypatch)
+    _absent_pyppmd(monkeypatch)
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert reader.read("p.txt") == _PPMD_DATA
+        libraries = [u.name for u in reader.backends_used if u.kind == "library"]
+    assert libraries == ["archivey_speedups"]
+    assert built == [
+        (8, 6, 1 << 20, {"restore_method": 0, "size": len(_PPMD_DATA)}),
+    ]
+
+
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_ppmd_needs_pyppmd_where_the_kernel_cannot_run(
+    case: str, isolated: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _ppmd_zip(_PPMD8, _PPMD_DATA)
+    built = _fake_ppmd(monkeypatch, revision=0 if case == "an old kernel" else 1)
+    _child_kernels(monkeypatch, None)
+    _absent_pyppmd(monkeypatch)
+    config = OFF if case == "switched off" else ArchiveyConfig()
+    if isolated:
+        config = dataclasses.replace(
+            config, process_isolation=ProcessIsolation.NATIVE_DECODERS
+        )
+    with pytest.raises(PackageNotInstalledError, match="pyppmd"):
+        _read_bytes(raw, config)
+    assert built == []
+
+
+@pytest.mark.parametrize(
+    "pyppmd_there", [False, pytest.param(True, marks=requires("pyppmd"))]
+)
+def test_ppmd_with_no_child_for_the_kernel_is_a_shortage(
+    pyppmd_there: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not a missing package, and no advice to run pyppmd in this process: the kernel
+    decodes here under ``KNOWN_CRASHES``."""
+    from archivey.internal.streams.codecs import ppmd_codec, ppmd_decoder
+
+    built = _fake_ppmd(monkeypatch)
+    _child_kernels(monkeypatch, None)
+    if not pyppmd_there:
+        _absent_pyppmd(monkeypatch)
+    for module in (ppmd_codec, ppmd_decoder):
+        monkeypatch.setattr(module, "ppmd_child_unavailable_reason", lambda: "no child")
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(
+        ResourceUnavailableError,
+        match="process_isolation=NATIVE_DECODERS.*KNOWN_CRASHES",
+    ):
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert built == []
+
+
+@requires("pyppmd")
+def test_ppmd_falls_back_to_a_pyppmd_child_when_the_kernel_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_ppmd(monkeypatch)
+    _child_kernels(monkeypatch, None)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    read = _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert list(read.values()) == [_PPMD_DATA]
+    assert built == []
+
+
+def test_ppmd_model_memory_is_checked_before_the_kernel_allocates_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_ppmd(monkeypatch)
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=1 << 19))
+    with pytest.raises(ResourceLimitError, match="PPMd8 memory size"):
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert built == []
+
+
+def test_a_panic_in_the_ppmd_kernel_is_corruption_caused_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_ppmd(monkeypatch, PanicException("index out of bounds"))
+    with pytest.raises(CorruptionError) as info:
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA))
+    assert kernels.caused_by_panic(info.value)
+
+
+def test_a_model_the_ppmd_kernel_cannot_allocate_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_ppmd(monkeypatch, MemoryError("cannot allocate the model"))
+    with pytest.raises(ResourceUnavailableError, match="mem_size=1048576") as info:
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA))
+    assert not isinstance(info.value, CorruptionError)
+
+
+_BROTLI_DATA = b"archivey reads Brotli: " * 6
+# ``_BROTLI_DATA`` as brotli 1.2 writes it.
+_BROTLI = base64.b85decode("8;Jn$#cga|&vv$6P$LKe>r{m#SSFCz_E35(OmkfX")
+
+
+def _fake_brotli(
+    monkeypatch: pytest.MonkeyPatch,
+    raises: BaseException | None = None,
+    revision: int = 1,
+) -> list[object]:
+    """A fake package whose ``brotli.Decompressor`` takes ``_BROTLI`` and gives its data
+    and the bytes after it, or raises ``raises``; returns each one built."""
+    module = _fake(monkeypatch, brotli=revision)
+    _child_kernels(monkeypatch, None)
+    built: list[object] = []
+
+    class Decompressor:
+        eof = False
+        unused_data = b""
+        _given = b""
+
+        def __init__(self) -> None:
+            built.append(self)
+
+        @property
+        def needs_input(self) -> bool:
+            return not self.eof
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if raises is not None:
+                raise raises
+            self._given += data
+            if self.eof or len(self._given) < len(_BROTLI):
+                return b""
+            self.eof = True
+            self.unused_data = self._given[len(_BROTLI) :]
+            return _BROTLI_DATA
+
+    module.brotli = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def _absent_brotli(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps, "brotli", deps.LazyOptional("brotli", present=False))
+
+
+def _read_brotli(
+    data: bytes, config: ArchiveyConfig | None = None, *, pipe: bool = False
+) -> tuple[bytes, list[str], int]:
+    """The data of a ``.br``, the libraries that decoded it, and the count of the bytes
+    after its end (0: none reported)."""
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, format="br", config=config, pipe=pipe) as reader:
+        parts = [s.read() for _, s in reader.stream_members() if s is not None]
+        libraries = [u.name for u in reader.backends_used if u.kind == "library"]
+        after = reader.diagnostics.counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0)
+    return b"".join(parts), libraries, after
+
+
+@requires("archivey_compressors")
+@pytest.mark.parametrize("pipe", [False, True])
+def test_brotli_reads_through_the_kernel_without_its_package(
+    pipe: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel says where the stream ends, so the bytes after it are reported from a
+    pipe too, and ``backends_used`` names the package that decoded the file."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    speedups = ["archivey_speedups"]
+    assert _read_brotli(_BROTLI, pipe=pipe) == (_BROTLI_DATA, speedups, 0)
+    assert _read_brotli(_BROTLI + b"after", pipe=pipe) == (_BROTLI_DATA, speedups, 1)
+    assert built
+    availability = format_availability("br")
+    assert availability.support is FormatSupport.FULL
+
+
+@requires("archivey_compressors")
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
+def test_brotli_needs_its_package_where_the_kernel_cannot_run(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = _fake_brotli(monkeypatch, revision=0 if case == "an old kernel" else 1)
+    _absent_brotli(monkeypatch)
+    with pytest.raises(PackageNotInstalledError, match="brotli"):
+        _read_brotli(_BROTLI, OFF if case == "switched off" else None)
+    assert built == []
+
+
+@requires("archivey_compressors")
+def test_brotli_with_no_child_for_the_kernel_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a missing package: brotli would need a child too."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(ResourceUnavailableError, match="process_isolation"):
+        _read_brotli(_BROTLI, config)
+    assert built == []
+
+
+@requires("brotli")
+def test_the_brotli_package_is_listed_when_it_decodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_brotli(monkeypatch)
+    assert _read_brotli(_BROTLI, OFF) == (_BROTLI_DATA, ["brotli"], 0)
+    assert built == []
+
+
+@requires("archivey_compressors")
+def test_brotli_kernel_faults(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_brotli(monkeypatch, PanicException("index out of bounds"))
+    with pytest.raises(CorruptionError) as info:
+        _read_brotli(_BROTLI)
+    assert kernels.caused_by_panic(info.value)
+    _fake_brotli(monkeypatch, MemoryError("cannot allocate the window"))
+    with pytest.raises(ResourceUnavailableError, match="could not allocate its window"):
+        _read_brotli(_BROTLI)
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("stored", [_PPMD7_1M, _PPMD8], ids=["ppmd7", "ppmd8"])
+def test_a_model_pyppmd_cannot_allocate_in_this_process_is_a_shortage(
+    stored: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``ProcessIsolation.NONE``, as in its child and with the kernel."""
+    import pyppmd
+
+    def refuse(*args: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(pyppmd, "Ppmd7Decoder", refuse)
+    monkeypatch.setattr(pyppmd, "Ppmd8Decoder", refuse)
+    variant = 7 if stored is _PPMD7_1M else 8
+    got, error, message = _ppmd_outcome(variant, stored, len(_PPMD_DATA), _PPMD_LIBRARY)
+    assert (got, error) == (b"", ResourceUnavailableError)
+    assert "mem_size=1048576" in message
 
 
 # ── The real package ──────────────────────────────────────────────────────────────────
@@ -1317,7 +1654,7 @@ def test_lha_uses_the_kernel_and_reads_the_same() -> None:
     results = []
     for config in (None, OFF):
         with open_archive(
-            io.BytesIO(raw), format=ArchiveFormat.LHA, config=config
+            io.BytesIO(raw), format=ArchiveFormat("lha"), config=config
         ) as reader:
             results.append({m.name: reader.read(m) for m in reader.members()})
     assert results[0] == results[1]
@@ -1327,7 +1664,7 @@ def test_lha_uses_the_kernel_and_reads_the_same() -> None:
     errors = []
     for config in (None, OFF):
         with open_archive(
-            io.BytesIO(bytes(bad)), format=ArchiveFormat.LHA, config=config
+            io.BytesIO(bytes(bad)), format=ArchiveFormat("lha"), config=config
         ) as reader:
             try:
                 for m in reader.members():
@@ -1401,7 +1738,7 @@ def _read_z(raw: bytes, config: ArchiveyConfig | None, piece: int) -> tuple:
     """All of ``raw`` read in ``piece``-byte reads, then the error, if any."""
     out = bytearray()
     with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+        io.BytesIO(raw), format=StreamFormat("Z"), config=config
     ) as stream:
         try:
             while chunk := stream.read(piece):
@@ -1449,7 +1786,7 @@ def test_z_seeks_back_through_clear_points_with_the_kernel() -> None:
     for config in (None, OFF):
         with open_stream(
             io.BytesIO(raw),
-            format=StreamFormat.UNIX_COMPRESS,
+            format=StreamFormat("Z"),
             seekable=True,
             config=config,
         ) as stream:
@@ -1459,6 +1796,7 @@ def test_z_seeks_back_through_clear_points_with_the_kernel() -> None:
                 assert stream.read(1000) == data[at : at + 1000]
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
@@ -1484,7 +1822,7 @@ def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
     assert not decoder.needs_input
     config = OFF if twin else None
     with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+        io.BytesIO(raw), format=StreamFormat("Z"), config=config
     ) as stream:
         assert stream.read() == data
         assert stream.read() == b""
@@ -1566,6 +1904,7 @@ def _params(fn: Callable[..., object]) -> list[tuple[str, object, object]]:
     ]
 
 
+@requires("archivey_legacy_formats")
 def test_the_switch_gives_the_same_signature_on_both_sides() -> None:
     """A constructor from the switch has its parameters, names, kinds and defaults,
     whichever side it is: a wrong keyword fails on both."""
@@ -1576,13 +1915,13 @@ def test_the_switch_gives_the_same_signature_on_both_sides() -> None:
         lambda e: kernels.filters(e, isolated=False).Arm64Decoder,
         lambda e: kernels.filters(e, isolated=False).RiscvDecoder,
         lambda e: kernels.lzw(e, isolated=False) or lzw_twin.Decompressor,
-        lambda e: kernels.lzx(e, isolated=False).Decompressor,
         lambda e: kernels.bcj2(e, isolated=False).Decompressor,
-        lambda e: kernels.lzo1x(e, isolated=False).decompress,
     ):
         assert _params(build(frozenset())) == _params(build(EXCLUDED))
     with pytest.raises(TypeError):
-        kernels.lzx(frozenset(), isolated=False).Decompressor(15, out_size=3)
+        make = kernels.lzw(frozenset(), isolated=False)
+        assert make is not None
+        make(out_size=3)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("excluded", [frozenset(), EXCLUDED], ids=["rust", "python"])
@@ -1611,14 +1950,15 @@ def _z_with_a_bad_last_code() -> tuple[bytes, bytes]:
     """A widening 9-bit ``.Z`` stream whose last code is bad, and its clean data. The
     table fills near the end, so the bad code is met by the final pass, after it has
     decoded the bytes before it."""
-    from tests.test_codecs import _lzw_compress
+    from tests.lzw_util import lzw_compress
 
     data = random.Random(8).randbytes(280)
-    raw = bytearray(_lzw_compress(data, 9, block_mode=True, nine_bit_widens=True))
+    raw = bytearray(lzw_compress(data, 9, block_mode=True, nine_bit_widens=True))
     raw[-1] ^= 0x80
     return bytes(raw), data
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_a_bad_code_met_by_the_final_pass_still_raises(
     twin: bool, tmp_path: Path
@@ -1638,7 +1978,7 @@ def test_a_bad_code_met_by_the_final_pass_still_raises(
         d.flush()
     config = OFF if twin else None
     with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+        io.BytesIO(raw), format=StreamFormat("Z"), config=config
     ) as stream:
         got = b""
         with pytest.raises(CorruptionError, match="invalid code"):
@@ -1671,7 +2011,7 @@ def _z_points(make: Callable[..., object], raw: bytes) -> tuple[bytes, list]:
 
 
 @needs_speedups
-@requires("ncompress")
+@requires("ncompress", "archivey_legacy_formats")
 def test_z_clear_points_match_and_restart_with_the_kernel() -> None:
     rng = random.Random(3)
     # Text, then random bytes: the ratio drops, so compress writes CLEAR codes.
@@ -1721,7 +2061,7 @@ def _drive_lzw(d: kernels.LzwDecompressor, data: bytes, cap: int) -> tuple:
 
 
 @needs_speedups
-@requires("ncompress")
+@requires("ncompress", "archivey_legacy_formats")
 def test_lzw_bad_code_inside_flush_raises_from_the_next_call() -> None:
     """A bad code met by ``flush()`` after some output: ``flush()`` returns that
     output and the next call raises, in the kernel and its Python twin alike."""
@@ -1746,6 +2086,7 @@ def test_lzw_bad_code_inside_flush_raises_from_the_next_call() -> None:
     assert inside_flush > 0
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_lzw_drained_to_eof_raises_a_bad_code_one_flush_returns(twin: bool) -> None:
     """The archivey-speedups README's example: ``flush()`` called until ``eof`` raises
@@ -1787,7 +2128,9 @@ def test_an_isolated_kernel_reads_a_buffer_as_its_own_bytes() -> None:
     block = _OtherByteArray(b"\x00" * 4)  # damaged as its own bytes
     outcomes = []
     for isolated in (False, True):
-        decode = kernels.lzo1x(frozenset(), isolated=isolated).decompress
+        module = kernels.decoding_kernels("lzo1x", frozenset(), isolated=isolated)
+        assert module is not None
+        decode = rust.lzo1x_decompress(module)
         try:
             outcomes.append(("ok", decode(block, max_size=64)))
         except CorruptionError as exc:
@@ -1866,15 +2209,15 @@ def _damaged_lzfse_runs_fail_the_same_way(
 ) -> None:
     """Flip one bit inside one of ``hfs-ULFO.dmg``'s LZFSE runs, ``flips`` times: a
     read with ``config`` gives the same bytes or error as the Python decoder."""
-    from tests.test_lzfse_decoder import _LZFSE, _tables
+    from tests.dmg_build import LZFSE, blkx_tables
 
     path = DMG_FIXTURES / "hfs-ULFO.dmg"
     raw = path.read_bytes()
     runs = [
         (off, length)
-        for _crc, table in _tables(path)
+        for _crc, table in blkx_tables(path)
         for kind, _sectors, off, length in table
-        if kind == _LZFSE
+        if kind == LZFSE
     ]
     rng = random.Random(seed)
     differing = 0
@@ -1906,6 +2249,13 @@ def test_damaged_lzfse_runs_fail_the_same_way() -> None:
 
 
 # ── LZX (CAB) ─────────────────────────────────────────────────────────────────────────
+
+
+def _lzx(excluded: LibrariesOff, *, isolated: bool) -> object | None:
+    """archivey-speedups' LZX, as the CAB reader asks for it, or ``None``."""
+    return kernels.for_plugin(
+        "lzx", excluded, isolated=isolated, lease=kernels.KernelLease()
+    )
 
 
 def _cab_results(raw: bytes, config: ArchiveyConfig | None, order: list[str]) -> list:
@@ -1951,13 +2301,14 @@ def _lzx_cabs() -> list[tuple[str, bytes, list[str]]]:
     return cabs
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_lzx_uses_the_kernel_and_reads_the_same() -> None:
     """Every member of clean, damaged and cut cabinets gives the same bytes or the
     same error with the kernel as with the Python decoder, in order and backwards.
     A damaged block whose checksum fails raises from the frame that needs it, though
     the kernel was given that block earlier."""
-    assert kernels.lzx(frozenset(), isolated=False).library is not None
+    assert _lzx(frozenset(), isolated=False) is not None
     rng = random.Random(29)
     for _, raw, names in _lzx_cabs():
         start = raw.index(b"a.txt\0") + 32  # past the file table, into the blocks
@@ -1981,14 +2332,14 @@ def test_cab_lzx_kernel_is_not_used_when_switched_off_or_no_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _fake(monkeypatch, lzx=2)
-    assert kernels.lzx(frozenset(), isolated=False).library is not None
-    assert kernels.lzx(EXCLUDED, isolated=False).library is None
+    assert _lzx(frozenset(), isolated=False) is not None
+    assert _lzx(EXCLUDED, isolated=False) is None
     _child_kernels(monkeypatch, None)
-    assert kernels.lzx(frozenset(), isolated=True).library is None
+    assert _lzx(frozenset(), isolated=True) is None
     _child_kernels(monkeypatch, module)
-    assert kernels.lzx(frozenset(), isolated=True).library is not None
+    assert _lzx(frozenset(), isolated=True) is not None
     _fake(monkeypatch, lzx=1)
-    assert kernels.lzx(frozenset(), isolated=False).library is None
+    assert _lzx(frozenset(), isolated=False) is None
 
 
 class _FakeLzx:
@@ -2008,6 +2359,7 @@ class _FakeLzx:
     flush = decompress
 
 
+@requires("archivey_package_formats")
 def test_a_panic_in_a_cab_lzx_read_is_corruption(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2040,6 +2392,7 @@ def _cab_blocks(raw: bytes) -> list[tuple[int, int]]:
     return blocks
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 @pytest.mark.parametrize("window", [15, 21])
 def test_cab_lzx_unchecked_damage_before_a_failed_block_reads_the_same(
@@ -2298,7 +2651,8 @@ def child_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The kernel objects built in a decoder child, by their name in the package
     (``"lzo1x"``, ``"adc"``, ``"lzfse"`` or ``"lzvn"`` for each one-shot decode)."""
     built: list[str] = []
-    build, one_shot = kernel_child.ChildCodecs.build, kernel_child.ChildCodecs.one_shot
+    build = kernel_child.ChildCodecs.build
+    one_shot = kernel_child.ChildBlockDecompress.__call__
 
     def spy_build(
         self: kernel_child.ChildCodecs, name: str, *args: object, **kwargs: object
@@ -2307,13 +2661,13 @@ def child_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return build(self, name, *args, **kwargs)
 
     def spy_one_shot(
-        self: kernel_child.ChildCodecs, kernel: str, block: bytes, **sizes: int
+        self: kernel_child.ChildBlockDecompress, block: bytes, **sizes: int
     ) -> bytes:
-        built.append(kernel)
-        return one_shot(self, kernel, block, **sizes)
+        built.append(self._kernel)
+        return one_shot(self, block, **sizes)
 
     monkeypatch.setattr(kernel_child.ChildCodecs, "build", spy_build)
-    monkeypatch.setattr(kernel_child.ChildCodecs, "one_shot", spy_one_shot)
+    monkeypatch.setattr(kernel_child.ChildBlockDecompress, "__call__", spy_one_shot)
     return built
 
 
@@ -2333,6 +2687,7 @@ def test_z_in_the_child_reads_the_same(child_builds: list[str]) -> None:
     assert set(child_builds) == {"lzw.Decompressor"}
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_lzx_in_the_child_reads_the_same(child_builds: list[str]) -> None:
     rng = random.Random(31)
@@ -2351,6 +2706,7 @@ def test_cab_lzx_in_the_child_reads_the_same(child_builds: list[str]) -> None:
     assert "lzx.Decompressor" in child_builds
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_lzx_failed_block_in_the_child_reads_the_same(
     child_builds: list[str],
@@ -2423,6 +2779,7 @@ def test_dmg_in_the_child_reads_the_same(name: str, child_builds: list[str]) -> 
 
 
 @needs_speedups
+@requires("archivey_legacy_formats")
 def test_legacy_zip_members_read_the_same_through_the_zip_legacy_kernel(
     child_builds: list[str],
 ) -> None:
@@ -2443,6 +2800,238 @@ def test_legacy_zip_members_read_the_same_through_the_zip_legacy_kernel(
             errors.append((type(exc), str(exc)))
     assert len(errors) == 3
     assert errors[0] == errors[1] == errors[2]
+
+
+def _ppmd_outcome(
+    variant: int, stored: bytes, size: int | None, config: StreamConfig
+) -> tuple[bytes, type | None, str]:
+    """The bytes a PPMd stream (order 6, a 1 MiB model) gives in 1000-byte reads, and
+    the error that ends them, if any."""
+    model = (
+        {"ppmd_order": 6, "ppmd_mem_size": 1 << 20}
+        if variant == 8
+        else {"properties": struct.pack("<BL", 6, 1 << 20)}
+    )
+    params = CodecParams(unpack_size=size, pack_size=len(stored), **model)
+    out = bytearray()
+    try:
+        with open_codec_stream(
+            Codec.PPMD, io.BytesIO(stored), params=params, config=config
+        ) as stream:
+            while piece := stream.read(1000):
+                out += piece
+    except ArchiveyError as exc:
+        return bytes(out), type(exc), str(exc)
+    return bytes(out), None, ""
+
+
+_PPMD_KERNEL = StreamConfig(refuse_input_after_end=True)
+_PPMD_CHILD = StreamConfig(
+    refuse_input_after_end=True, process_isolation=ProcessIsolation.NATIVE_DECODERS
+)
+# pyppmd in this process, as 1.3.3 allows; a child per stream would be slower.
+_PPMD_LIBRARY = StreamConfig(
+    refuse_input_after_end=True,
+    process_isolation=ProcessIsolation.NONE,
+    excluded_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS}),
+)
+
+
+@needs_speedups
+@requires("pyppmd")
+@pytest.mark.parametrize("variant", [7, 8])
+def test_ppmd_kernel_agrees_with_pyppmd(variant: int) -> None:
+    """Whole streams read the same with both. For a damaged one both give the same
+    bytes, and the kernel raises wherever pyppmd does. It raises more: it checks the end
+    as 7-Zip does (PPMd7's range code, any symbol in the place of PPMd8's end mark),
+    and it calls a bad symbol damage where pyppmd only stops short."""
+    import pyppmd
+
+    rng = random.Random(41 + variant)
+    refused_by_the_kernel_only = 0
+    for case in range(250):
+        data = b"".join(
+            rng.choice((b"the quick ", b"brown fox\n", bytes([rng.randrange(256)]) * 9))
+            for _ in range(rng.choice((0, 1, 5, 300, 3000)))
+        )
+        if variant == 7:
+            encoder = pyppmd.Ppmd7Encoder(6, 1 << 20)
+            stored = encoder.encode(data) + encoder.flush()
+        else:
+            encoder = pyppmd.Ppmd8Encoder(6, 1 << 20, 0)
+            stored = encoder.encode(data) + encoder.flush(True)
+        whole = _ppmd_outcome(variant, stored, len(data), _PPMD_KERNEL)
+        assert whole == (data, None, ""), case
+        assert _ppmd_outcome(variant, stored, len(data), _PPMD_LIBRARY) == whole, case
+        bad = bytearray(stored)
+        for _ in range(rng.randint(1, 3)):
+            bad[rng.randrange(len(bad))] ^= 1 << rng.randrange(8)
+        for name, damaged, size in (
+            ("flipped", bytes(bad), len(data)),
+            ("cut", stored[: rng.randrange(5, len(stored) + 1)], len(data)),
+            ("tail", stored + rng.randbytes(rng.randint(1, 9)), len(data)),
+            ("size too large", stored, len(data) + rng.randint(1, 300)),
+            ("random", b"\0" + rng.randbytes(rng.choice((4, 60, 3000))), 5000),
+        ):
+            got, error, message = _ppmd_outcome(variant, damaged, size, _PPMD_KERNEL)
+            library = _ppmd_outcome(variant, damaged, size, _PPMD_LIBRARY)
+            # pyppmd can lose the last bytes before the error it raises itself.
+            assert got == library[0] or (
+                "Corrupted input data" in library[2] and got.startswith(library[0])
+            ), (case, name)
+            if library[1] is None and error is not None:
+                refused_by_the_kernel_only += 1
+                assert "after its end" in message or "no end mark" in message
+            else:
+                assert (error is None) == (library[1] is None), (case, name, library)
+            assert error is None or issubclass(error, CorruptionError), (case, name)
+    # About one in ten of the flips, most of them in a stream's last bytes.
+    assert refused_by_the_kernel_only < 60
+
+
+@needs_speedups
+@requires("pyppmd")
+@pytest.mark.parametrize("given", range(4))
+def test_an_empty_ppmd8_member_cut_in_its_start_is_truncated(given: int) -> None:
+    """The input ends before the range coder's four bytes. 7-Zip stores an empty file,
+    so only another writer makes one."""
+    raw = _ppmd_zip(_PPMD8[:given], b"")
+    for config in (None, OFF):
+        with pytest.raises(TruncatedError):
+            _read_bytes(raw, config)
+
+
+@needs_speedups
+def test_ppmd_in_the_child_reads_the_same(child_builds: list[str]) -> None:
+    for variant, stored in ((7, _PPMD7_1M), (8, _PPMD8)):
+        size = len(_PPMD_DATA)
+        for damaged in (stored, stored[:-9], stored + b"x", stored[:20] + stored[30:]):
+            assert _ppmd_outcome(variant, damaged, size, _PPMD_CHILD) == (
+                _ppmd_outcome(variant, damaged, size, _PPMD_KERNEL)
+            )
+        assert _ppmd_outcome(variant, stored, size, _PPMD_CHILD)[:2] == (
+            _PPMD_DATA,
+            None,
+        )
+    assert set(child_builds) == {"ppmd.Decompressor"}
+
+
+@needs_speedups
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="RLIMIT_AS is enforced on Linux"
+)
+@pytest.mark.parametrize("isolation", ["KNOWN_CRASHES", "NATIVE_DECODERS"])
+def test_a_ppmd_model_past_the_address_space_is_a_shortage(isolation: str) -> None:
+    # The limit leaves half the model's 1 GiB. It counts from what the process has, since
+    # a free-threaded interpreter reserves over 1 GiB as it starts.
+    script = f"""
+import io, resource
+from archivey.exceptions import ResourceUnavailableError
+from archivey.config import ProcessIsolation
+from archivey.internal.config import StreamConfig
+from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
+params = CodecParams(ppmd_order=6, ppmd_mem_size=1 << 30, unpack_size=10, pack_size=20)
+config = StreamConfig(process_isolation=ProcessIsolation.{isolation})
+with open("/proc/self/statm") as statm:
+    limit = int(statm.read().split()[0]) * resource.getpagesize() + (512 << 20)
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+try:
+    with open_codec_stream(
+        Codec.PPMD, io.BytesIO(bytes(20)), params=params, config=config
+    ) as stream:
+        stream.read()
+except ResourceUnavailableError as exc:
+    assert "mem_size=1073741824" in str(exc), exc
+    print("ok")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.strip() == "ok", done.stderr
+
+
+def _brotli_outcome(
+    data: bytes, config: StreamConfig, size: int
+) -> tuple[bytes, type | None]:
+    """The bytes a Brotli stream gives in reads of ``size``, and the error that ends
+    them, if any."""
+    out = bytearray()
+    try:
+        with open_codec_stream(Codec.BROTLI, io.BytesIO(data), config=config) as stream:
+            while piece := stream.read(size):
+                out += piece
+    except ArchiveyError as exc:
+        return bytes(out), type(exc)
+    return bytes(out), None
+
+
+@needs_speedups
+@requires("brotli")
+def test_brotli_kernel_agrees_with_the_brotli_package(child_builds: list[str]) -> None:
+    """Good, damaged and cut streams, and ones with bytes after their end: the same
+    error, or none, and the same bytes from the kernel, here and in a child, as from
+    the ``brotli`` package. Before an error the two may give more or fewer of the same
+    bytes, the kernel mostly more."""
+    import brotli
+
+    rng = random.Random(498)
+    kernel = StreamConfig()
+    library = StreamConfig(
+        excluded_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    )
+    child = StreamConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    errors = set()
+    shorter = 0
+    for case in range(120):
+        data = b"".join(
+            rng.choice((b"the quick ", b"brown fox\n", rng.randbytes(9)))
+            for _ in range(rng.choice((0, 1, 5, 300, 9000)))
+        )
+        stored = brotli.compress(
+            data, quality=rng.choice((0, 2, 5, 9)), lgwin=rng.choice((10, 16, 22, 24))
+        )
+        flipped = bytearray(stored)
+        flipped[rng.randrange(len(stored))] ^= 1 << rng.randrange(8)
+        for name, given in (
+            ("whole", stored),
+            ("flipped", bytes(flipped)),
+            ("cut", stored[: rng.randrange(1, len(stored) + 1)]),
+            ("tail", stored + rng.randbytes(rng.randint(1, 9))),
+        ):
+            size = rng.choice((-1, 100, 65536))
+            expected, error = _brotli_outcome(given, library, size)
+            got, kernel_error = _brotli_outcome(given, kernel, size)
+            assert kernel_error is error, (case, name)
+            assert got.startswith(expected) or expected.startswith(got), (case, name)
+            assert error is not None or got == expected, (case, name)
+            if len(got) < len(expected):
+                shorter += 1
+            if case % 10 == 0:
+                assert _brotli_outcome(given, child, size) == (got, error)
+            errors.add(error)
+    assert errors == {None, CorruptionError, TruncatedError}
+    assert shorter <= 3
+    assert set(child_builds) == {"brotli.Decompressor"}
+
+
+@needs_speedups
+@requires("brotli")
+@pytest.mark.parametrize("isolated", [False, True])
+def test_bytes_after_a_brotli_stream_on_a_pipe_are_reported(isolated: bool) -> None:
+    import brotli
+
+    data = b"".join(b"line %d\n" % i for i in range(50_000))
+    config = ISOLATED_CONFIG if isolated else None
+    speedups = ["archivey_speedups"]
+    stored = brotli.compress(data, quality=5)
+    assert _read_brotli(stored, config, pipe=True) == (data, speedups, 0)
+    assert _read_brotli(stored + b"after", config, pipe=True) == (data, speedups, 1)
+    with pytest.raises(CorruptionError):
+        _read_brotli(stored + b"after", OFF, pipe=True)
 
 
 @needs_speedups
@@ -2606,6 +3195,7 @@ def test_the_packages_errors_have_the_module_the_child_matches() -> None:
         assert (kind.__module__, kind.__qualname__) in kernel_child._ERRORS
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_members_open_at_once_give_their_children_back(
     child_builds: list[str],
@@ -2644,6 +3234,149 @@ def test_cab_members_open_at_once_give_their_children_back(
     assert child_builds.count("lzx.Decompressor") == 2
 
 
+_SMALL_BLOCKS = {
+    "adc": (b"\x80A", b"A"),
+    "lzfse": (b"bvx$", b""),
+    "lzo1x": (b"\x11\x00\x00", b""),
+    "lzvn": (b"\x06" + bytes(7), b""),
+    "snappy": (b"\x01\x00A", b"A"),
+}
+
+
+@pytest.fixture
+def children(monkeypatch: pytest.MonkeyPatch) -> list[DecoderChild]:
+    """The decoder children taken for a kernel."""
+    taken: list[DecoderChild] = []
+    start = kernel_child._start
+
+    def spy(**kwargs: bool) -> DecoderChild:
+        taken.append(start(**kwargs))
+        return taken[-1]
+
+    monkeypatch.setattr(kernel_child, "_start", spy)
+    return taken
+
+
+@needs_speedups
+@pytest.mark.parametrize("name", sorted(_SMALL_BLOCKS))
+def test_a_block_kernel_keeps_one_child_for_its_blocks(
+    name: Any, children: list[DecoderChild]
+) -> None:
+    """The data decides how many blocks there are, so the number of children must not
+    follow it. The lease gives the child back; a call after that keeps none."""
+    block, plain = _SMALL_BLOCKS[name]
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(name, frozenset(), isolated=True, lease=lease)
+    for _ in range(200):
+        assert decompress(block, max_size=64) == plain
+    assert len(children) == 1
+    assert children[0].takes_requests()
+    lease.release()
+    assert not children[0].takes_requests()
+    assert decompress(block, max_size=64) == plain
+    assert len(children) == 2
+    assert not children[1].takes_requests()
+
+
+@needs_speedups
+def test_a_block_kernel_runs_no_earlier_block_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that served an earlier decoder is replaced when a call fails, and a
+    stateful decoder's calls are run again in the new one. No block needs another, so
+    a clean stream costs one request a block, however long, and only a refused block
+    runs twice."""
+    plain = random.Random(3).randbytes(1 << 16)
+    block = b"\x80\x80\x04\xf4\xff\xff" + plain
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    # Leaves a child in the pool that has served.
+    assert decompress(block, max_size=1 << 16) == plain
+    lease.release()
+
+    requests: list[int] = []
+    fresh: list[bool] = []
+    exchange, take = DecoderChild._exchange, decoder_child.POOL.take
+
+    def spy_exchange(self: DecoderChild, tag: int, *args: Any) -> Any:
+        if tag == decoder_child.CALL:
+            requests.append(tag)
+        return exchange(self, tag, *args)
+
+    def spy_take(**kwargs: bool) -> Any:
+        fresh.append(kwargs.get("fresh", False))
+        return take(**kwargs)
+
+    monkeypatch.setattr(DecoderChild, "_exchange", spy_exchange)
+    monkeypatch.setattr(decoder_child.POOL, "take", spy_take)
+    decompress = kernels.for_plugin("snappy", frozenset(), isolated=True, lease=lease)
+    blocks = 2 * decoder_child.REPLAY_LIMIT // len(block)
+    for _ in range(blocks):
+        assert decompress(block, max_size=1 << 16) == plain
+    assert (len(requests), fresh) == (blocks, [False])
+    with pytest.raises(CorruptionError):
+        decompress(block[:-1], max_size=1 << 16)
+    assert (len(requests), fresh) == (blocks + 2, [False, True])
+    lease.release()
+
+
+@needs_speedups
+def test_a_block_kernel_drops_the_child_of_a_failed_block(
+    children: list[DecoderChild],
+) -> None:
+    block, plain = _SMALL_BLOCKS["snappy"]
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    assert decompress(block, max_size=64) == plain
+    with pytest.raises(CorruptionError, match="ends inside a literal"):
+        decompress(b"\x02\x04A", max_size=64)
+    assert not children[0].takes_requests()
+    assert decompress(block, max_size=64) == plain
+    assert len(children) == 2
+    lease.release()
+
+
+@needs_speedups
+def test_blocks_decoded_at_once_have_a_child_each(children: list[DecoderChild]) -> None:
+    """Two threads never share a child, and the lease gives back every one."""
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    blocks = [(bytes([1, 0, i]), bytes([i])) for i in range(200)]
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda b: decompress(b[0], max_size=64), blocks))
+    assert got == [plain for _, plain in blocks]
+    assert 1 <= len(children) <= 4
+    lease.release()
+    assert not any(child.takes_requests() for child in children)
+
+
+@needs_speedups
+def test_a_forked_block_kernel_takes_its_own_child(
+    children: list[DecoderChild], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process made by ``fork`` must not use the child it inherited."""
+    block, plain = _SMALL_BLOCKS["snappy"]
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    assert decompress(block, max_size=64) == plain
+    process = children[0]._lease.process
+    assert process is not None
+    monkeypatch.setattr(process, "pid", -1)
+    assert decompress(block, max_size=64) == plain
+    assert len(children) == 2
+    lease.release()
+    monkeypatch.undo()
+    process.end()
+
+
 def test_an_excluded_package_starts_no_child(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, lzw=1)
     monkeypatch.setattr(kernel_child, "_table", [])
@@ -2663,14 +3396,14 @@ def test_an_old_kernel_in_the_child_is_not_used(
     monkeypatch.setattr(kernel_child, "_table", [{"lzw": 0, "lzx": 2}])
     monkeypatch.setattr(_select, "_too_old_logged", set())
     assert kernels.lzw(frozenset(), isolated=True) is None
-    assert kernels.lzx(frozenset(), isolated=True).library is not None
+    assert _lzx(frozenset(), isolated=True) is not None
 
 
 def test_a_plugin_lookup_without_the_package_loads_no_python_decoder() -> None:
     """``for_plugin`` answers ``None`` without loading a Python twin: the twins of
-    ``crc16_arc``, ``lzw``, ``lzh`` and ``lzx`` leave core with their formats, so core
-    must not import them to learn that the package is off. (Today core still imports
-    every reader at start-up, so the test counts what the lookups add.)"""
+    ``crc16_arc``, ``lzw`` and ``lzh`` leave core with their formats, as ``lzx``'s did,
+    so core must not import them to learn that the package is off. (Today core still
+    imports every reader at start-up, so the test counts what the lookups add.)"""
     script = """
 import sys
 from typing import get_args

@@ -5,9 +5,11 @@ from __future__ import annotations
 import errno
 import io
 import os
+import shutil
 import stat
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable, Generator
@@ -26,7 +28,7 @@ from archivey.cli.exit_codes import (
     EXIT_POLICY,
     EXIT_USAGE,
 )
-from archivey.cli.extract_cmd import _report_extraction
+from archivey.cli.extract_report import report_extraction
 from archivey.cli.info_cmd import _can_reread
 from archivey.cli.main import _inject_default_list, _parse_cli_args, build_parser, main
 from archivey.cli.progress import ProgressCallback
@@ -445,7 +447,7 @@ def test_stdin_token_reserved(capsys: pytest.CaptureFixture[str]) -> None:
         assert "/dev/stdin" in err
 
 
-@pytest.mark.parametrize("verb", ["list", "test", "info", "extract"])
+@pytest.mark.parametrize("verb", ["list", "test", "info", "extract", "hash"])
 def test_empty_archive_argument_is_a_usage_error(
     verb: str,
     tmp_path: Path,
@@ -488,8 +490,26 @@ def test_extract_empty_dest_is_a_usage_error(
 
 def test_reserved_verbs(sample_zip: Path) -> None:
     assert main(["create", str(sample_zip)]) == EXIT_USAGE
-    assert main(["hash", str(sample_zip)]) == EXIT_USAGE
     assert main(["convert", str(sample_zip)]) == EXIT_USAGE
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["create", "out.zip", "a.txt", "b.txt"], "archive creation is not"),
+        (["create", "-9", "out.zip", "a.txt"], "archive creation is not"),
+        (["create", "out.zip", "--", "-a.txt"], "archive creation is not"),
+        (["convert", "a.zip", "b.7z"], "archive conversion is not"),
+        (["convert"], "archive conversion is not"),
+    ],
+)
+def test_a_reserved_verb_with_any_arguments_says_it_is_not_there_yet(
+    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(argv) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert message in err
+    assert "unrecognized" not in err
 
 
 def test_top_level_errors_share_one_prefix(
@@ -1250,7 +1270,7 @@ def test_extract_reports_a_rename_inside_a_renamed_directory(
         diagnostics=DiagnosticSummary.empty(),
     )
     err = io.StringIO()
-    _report_extraction(report, target=tmp_path, verbose=False, err=err)
+    report_extraction(report, target=tmp_path, verbose=False, err=err)
     assert _report_lines(err.getvalue(), "renamed:") == [
         "renamed: dd -> dd (1)",
         "renamed: dd/b -> dd (1)/b (1)",
@@ -2180,7 +2200,7 @@ def test_test_summary_helper() -> None:
 
 
 def test_archive_stem_uses_format_extension() -> None:
-    from archivey.cli.extract_cmd import _archive_stem
+    from archivey.cli.smart_dest import _archive_stem
     from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
     assert _archive_stem(Path("photos.tar.gz"), format=ArchiveFormat.TAR_GZ) == "photos"
@@ -2193,7 +2213,7 @@ def test_archive_stem_uses_format_extension() -> None:
     # The suffix-stripping fallback (name does not end in the format's extension).
     assert _archive_stem(Path("...bin"), format=ArchiveFormat.ZIP) == "archive"
     assert _archive_stem(Path("..bin"), format=ArchiveFormat.ZIP) == "archive"
-    tar_z = ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS)
+    tar_z = ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z"))
     assert _archive_stem(Path("data.tar.Z"), format=tar_z) == "data"
 
 
@@ -2703,7 +2723,7 @@ def test_may_land_on_existing_matches_the_spelling_extraction_writes(
 ) -> None:
     """Pins ``_may_land_on_existing`` against the library's name policy: whatever top
     level name extraction writes for ``stored``, the check finds it in the cwd."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     out = tmp_path / "out"
     archive = tmp_path / "n.zip"
@@ -2721,7 +2741,7 @@ def test_may_land_on_existing_matches_an_escaped_lone_surrogate(
 ) -> None:
     """A 7z name can hold a lone surrogate, which the policy writes as its UTF-8 bytes
     escaped (``hi%ED%A0%80``); the check finds that spelling in the cwd."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
     from tests.test_sevenzip_surrogate_names import _surrogate_7z
 
     out = tmp_path / "out"
@@ -2759,7 +2779,7 @@ def test_may_land_on_existing_takes_linear_time_on_a_crafted_name(
 ) -> None:
     """A root of many ``<`` against entries that nearly match their escapes: the check
     compares each entry once, with no backtracking, so it answers at once."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     for n in range(100):
@@ -2775,7 +2795,7 @@ def test_may_land_on_existing_with_many_rewritable_characters_in_an_empty_cwd(
 ) -> None:
     """An ordinary name with several spaces and escapes collides with nothing in an
     empty cwd, so the archive is not sent through the wrapper."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     assert _may_land_on_existing("My Holiday Photos <2024>") is False
@@ -2788,7 +2808,7 @@ def test_may_land_on_existing_ignores_case_where_the_filesystem_does(
 ) -> None:
     """``top `` is written as ``top``, which a case-insensitive filesystem holds as the
     operator's ``TOP``; a case-sensitive one keeps them apart."""
-    from archivey.cli.extract_cmd import _may_land_on_existing
+    from archivey.cli.smart_dest import _may_land_on_existing
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "TOP").mkdir()
@@ -2936,6 +2956,81 @@ def test_password_eof_treated_as_no_password(
     assert "Traceback" not in text
     assert "EOFError" not in text
     assert "Password required" in text
+
+
+@pytest.mark.parametrize("verb", ["list", "test", "extract", "cat", "info"])
+def test_an_encrypted_archive_without_a_stdin_fails_as_without_a_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    # CPython leaves ``sys.stdin`` as None when fd 0 is closed
+    # (``archivey t a.7z <&-``). This archive's symlink target is encrypted, so its
+    # listing asks too.
+    archive = Path(__file__).parent / "fixtures" / "sevenzip" / "encrypted_link.7z"
+    monkeypatch.chdir(tmp_path)
+
+    def run() -> tuple[int, str]:
+        err = io.StringIO()
+        out = io.TextIOWrapper(io.BytesIO())
+        return main([verb, str(archive)], out=out, err=err), err.getvalue()
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # not a terminal
+    expected = run()
+    for path in tmp_path.iterdir():
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    monkeypatch.setattr(sys, "stdin", None)
+    assert run() == expected
+    if verb in ("test", "extract", "cat"):
+        assert expected[0] == EXIT_FAIL
+        assert "Password required" in expected[1]
+
+
+@pytest.mark.parametrize("verb", ["test", "extract"])
+def test_a_verb_that_prints_nothing_to_stdout_runs_without_one(
+    sample_zip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    # CPython leaves ``sys.stdout`` as None when fd 1 is closed (``>&-``).
+    monkeypatch.chdir(tmp_path)
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", err)
+    assert main([verb, str(sample_zip)]) == EXIT_OK
+    assert "3" in err.getvalue()
+
+
+@pytest.mark.parametrize("argv", [["list"], ["list", "-v"], ["info"], ["--version"]])
+def test_a_verb_whose_output_has_no_stdout_to_go_to_fails(
+    sample_zip: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", err)
+    archive = [] if argv == ["--version"] else [str(sample_zip)]
+    assert main([*argv, *archive]) == EXIT_FAIL
+    assert err.getvalue() == "archivey: there is no standard output to write to\n"
+
+
+@pytest.mark.parametrize("verb", ["list", "info", "test", "extract", "cat"])
+def test_every_verb_runs_without_a_stderr(
+    sample_zip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    data = io.BytesIO()
+    out = io.TextIOWrapper(data, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main([verb, "-v", str(sample_zip)]) == EXIT_OK
+    out.flush()
+    assert bool(data.getvalue()) == (verb not in ("test", "extract"))
+
+
+def test_a_failure_without_a_stderr_keeps_its_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main(["test", str(tmp_path / "missing.zip")]) == EXIT_FAIL
+    assert main(["list", "-"]) == EXIT_USAGE
+    assert main([]) == EXIT_USAGE
 
 
 def test_password_prompt_says_a_retry_follows_a_wrong_password(
@@ -3383,7 +3478,7 @@ def test_extract_stop_on_error_reports_members_extracted(
     assert not (tmp_path / "out" / "later.txt").exists()
 
 
-# --- --abort-on / OVERWRITTEN reporting -------------------------------------
+# --- OVERWRITTEN reporting ------------------------------------------------
 
 
 def _collide_zip(path: Path) -> Path:
@@ -3403,105 +3498,6 @@ def test_extract_reports_overwritten_member(
     err = capsys.readouterr().err
     assert "overwritten:" in err
     assert sorted(p.name for p in dest.iterdir()) == ["README"]
-
-
-def test_extract_abort_on_name_collision(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    archive = _collide_zip(tmp_path / "c.zip")
-    dest = tmp_path / "out"
-    code = main(
-        [
-            "x",
-            str(archive),
-            "-d",
-            str(dest),
-            "--overwrite",
-            "replace",
-            "--abort-on",
-            "name-collision",
-        ]
-    )
-    assert code == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "Name collision" in err
-    assert "extraction stopped" in err
-
-
-def test_extract_abort_on_blocked_member(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    archive = _zip(tmp_path / "t.zip", {"../escape.txt": b"x", "ok.txt": b"y"})
-    dest = tmp_path / "out"
-    code = main(["x", str(archive), "-d", str(dest), "--abort-on", "blocked-member"])
-    assert code == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "extraction stopped" in err
-    assert "--abort-on is deprecated; use --stop-on-error for blocked-member" in err
-    assert not (dest / "ok.txt").exists()
-
-
-def test_extract_abort_on_name_event_still_counts_blocked_members(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Until 0.7.0 a name event keeps its old meaning: refusals before it are skipped.
-    archive = _zip(
-        tmp_path / "t.zip",
-        {"ok.txt": b"y", "../escape.txt": b"x", "foo.": b"z", "later.txt": b"w"},
-    )
-    dest = tmp_path / "out"
-    code = main(["x", str(archive), "-d", str(dest), "--abort-on", "name-sanitized"])
-    assert code == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "1 member(s) extracted, 1 blocked before the stop" in err
-    assert "--abort-on is deprecated" in err
-    # --stop-on-error checks failures and refusals, not names: no replacement to give.
-    assert "--stop-on-error" not in err
-    assert "no replacement" in err
-    assert (dest / "ok.txt").read_bytes() == b"y"
-    assert not (dest / "later.txt").exists()
-
-
-def test_extract_abort_on_both_kinds_warns_about_each(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # --stop-on-error replaces blocked-member only: the name event has no replacement,
-    # and the warning says so whenever one is given.
-    archive = _zip(tmp_path / "t.zip", {"ok.txt": b"y"})
-    main(
-        [
-            "x",
-            str(archive),
-            "-d",
-            str(tmp_path / "out"),
-            "--abort-on",
-            "blocked-member",
-            "--abort-on",
-            "name-collision",
-        ]
-    )
-    err = capsys.readouterr().err
-    assert "use --stop-on-error for blocked-member" in err
-    assert "name-collision and name-sanitized have no replacement" in err
-
-
-def test_extract_unknown_abort_on_event_is_usage_error(tmp_path: Path) -> None:
-    archive = _zip(tmp_path / "t.zip", {"a.txt": b"x"})
-    assert (
-        main(["x", str(archive), "-d", str(tmp_path / "o"), "--abort-on", "nonsense"])
-        == EXIT_USAGE
-    )
-
-
-def test_extract_abort_on_name_sanitized(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    archive = _zip(tmp_path / "t.zip", {"foo.": b"x", "later.txt": b"y"})
-    dest = tmp_path / "out"
-    code = main(["x", str(archive), "-d", str(dest), "--abort-on", "name-sanitized"])
-    assert code == EXIT_FAIL
-    assert "extraction stopped" in capsys.readouterr().err
-    assert not (dest / "later.txt").exists()
 
 
 def test_extract_reports_nested_rewrite_with_full_relative_names(
@@ -3839,10 +3835,10 @@ def test_hoist_escapes_a_collision_it_stops_on(
 ) -> None:
     """A collision the check before the move did not see (the cwd changed in between)
     still stops the hoist, which names the collision and the wrapper it left behind."""
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(extract_cmd, "_first_clash", lambda *args: None)
+    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
     archive = _hostile_collision_archive(tmp_path, name=f"w{_SPOOF_PORTABLE_ROOT}.tar")
     assert main(["x", str(archive), "--overwrite", "error"]) == EXIT_FAIL
     err = capsys.readouterr().err
@@ -3912,13 +3908,13 @@ def test_hoist_restore_never_replaces_a_member_the_merge_renamed(
 def test_hoist_escapes_the_wrapper_when_the_move_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise PermissionError("refused")
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(extract_cmd, "_merge_move", refuse)
+    monkeypatch.setattr(hoist, "_merge_move", refuse)
     archive = _tar(tmp_path / f"w{_SPOOF_PORTABLE_ROOT}.tar", {"root/a.txt": b"a"})
     assert main(["x", str(archive)]) == EXIT_FAIL
     err = capsys.readouterr().err
@@ -4201,7 +4197,7 @@ def test_hoist_reports_what_the_merge_renamed(
     assert hoisted == direct
     assert _as_direct(hoist_err) == _as_direct(direct_err)
     if archive_name == "t3.tar":
-        # The order the cli spec states: the merge's own line, then the per-member ones.
+        # The merge comes first: the merge's own line, then the per-member ones.
         lines = hoist_err.split("\n")
         rewritten = [
             i for i, ln in enumerate(lines) if ln.startswith("name rewritten: ")
@@ -4308,9 +4304,9 @@ def test_stopped_hoist_names_members_left_in_the_wrapper(
     """When the cwd changes after the check, the hoist stops at the operator's
     ``c%02`` under ``--overwrite error`` and leaves the member in the wrapper: its
     line names ``c/c%02``, where it is, not the operator's ``c%02``."""
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
 
-    monkeypatch.setattr(extract_cmd, "_first_clash", lambda *args: None)
+    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
     archive = tmp_path / "c.tar"
     with tarfile.open(archive, "w") as tf:
         info = tarfile.TarInfo("c\x02")
@@ -4335,7 +4331,8 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
 ) -> None:
     """The in-place hoist moves the root in one rename: when it fails, every entry
     is still in the wrapper and is named there."""
-    from archivey.cli import extract_cmd
+    from archivey.cli import hoist
+    from archivey.cli.extract_report import _relative_name
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "s" / "s").mkdir(parents=True)
@@ -4345,9 +4342,9 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
     def rename_fails(src: Path, dest: Path) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(extract_cmd, "_rename", rename_fails)
+    monkeypatch.setattr(hoist, "_rename", rename_fails)
     err = io.StringIO()
-    result = extract_cmd.maybe_hoist_single_root(
+    result = hoist.maybe_hoist_single_root(
         Path("s"), overwrite=OverwritePolicy.RENAME, err=err
     )
     assert not result.ok
@@ -4356,7 +4353,7 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
     assert (tmp_path / "s" / "s" / "a.txt").exists()
     assert (tmp_path / "s" / "s" / "b.txt").exists()
     target, moves = Path("s"), result.moves
-    assert extract_cmd._relative_name(Path("s/s/a.txt"), target, moves) == "s/s/a.txt"
+    assert _relative_name(Path("s/s/a.txt"), target, moves) == "s/s/a.txt"
 
 
 def test_relative_name_falls_back_to_forward_slashes() -> None:
@@ -4367,7 +4364,7 @@ def test_relative_name_falls_back_to_forward_slashes() -> None:
     """
     from pathlib import PureWindowsPath
 
-    from archivey.cli.extract_cmd import _relative_name
+    from archivey.cli.extract_report import _relative_name
 
     landed = PureWindowsPath("C:/out/elsewhere/a.txt")
     assert _relative_name(landed, PureWindowsPath("D:/target")) == (
@@ -4584,23 +4581,27 @@ def test_log_escaping_leaves_ordinary_messages_alone() -> None:
     assert out == "WARNING: Skipping file 'dir/file.txt': plain reason\n"
 
 
+_STOP_AT_COLLISION = ("--stop-on-error", "--overwrite", "error")
+
+
 def test_abort_notice_escapes_the_error_message(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The abort path prints the exception itself, not a report line.
 
-    ``NameCollisionError``'s message embeds the already-written path, which is built
-    from the member name — the same spoof class as the log path, reached through a
-    different print site. Uses the Windows-legal spoof so the print site is covered on
-    every platform; the ANSI variant below is the real erase-and-rewrite sequence.
+    The message of a collision under ``--overwrite error`` embeds the already-written
+    path, which is built from the member name — the same spoof class as the log path,
+    reached through a different print site. Uses the Windows-legal spoof so the print
+    site is covered on every platform; the ANSI variant below is the real
+    erase-and-rewrite sequence.
     """
     archive = _zip(
         tmp_path / "c.zip", {_SPOOF_PORTABLE: b"A", _SPOOF_PORTABLE.upper(): b"B"}
     )
     dest = tmp_path / "out"
-    main(["x", str(archive), "-d", str(dest), "--abort-on", "name-collision"])
+    main(["x", str(archive), "-d", str(dest), *_STOP_AT_COLLISION])
     err = capsys.readouterr().err
-    assert "Name collision" in err
+    assert "Destination already exists" in err
     assert " " not in err
     assert "\\u2028" in err
 
@@ -4610,21 +4611,18 @@ def test_abort_notice_escapes_an_ansi_spoof(
 ) -> None:
     """The real spoof through the abort print site.
 
-    STANDARD writes the control bytes as %XX, so the path in the notice is
-    already safe; the member name it also carries is the stored one, raw bytes and
-    all. With the bytes escaped on disk the member is written on Windows too, so this
-    runs on every platform.
+    STANDARD writes the control bytes as %XX, so the path and the member name in the
+    notice both hold that spelling, never the raw bytes. The member is written on
+    Windows too, so this runs on every platform.
     """
     archive = _zip(tmp_path / "c.zip", {_SPOOF_ANSI: b"A", _SPOOF_ANSI.upper(): b"B"})
     dest = tmp_path / "out"
-    main(
-        ["x", str(archive), "-d", str(dest), "--abort-on", "name-collision", *_REWRITE]
-    )
+    main(["x", str(archive), "-d", str(dest), *_STOP_AT_COLLISION, *_REWRITE])
     err = capsys.readouterr().err
-    assert "Name collision" in err
+    assert "Destination already exists" in err
     assert "\x1b" not in err
     assert "\r" not in err
-    assert "EV\\x1b[2KIL\\rSUCCESS.TXT" in err
+    assert "EV%1B[2KIL%0DSUCCESS.TXT" in err
 
 
 def test_test_verb_escapes_failure_detail(
@@ -4709,7 +4707,7 @@ def test_inject_default_list_skips_only_pre_verb_option_values() -> None:
 
 @pytest.mark.parametrize(
     "flag",
-    ["--abort-on", "--policy", "--overwrite", "-d", "--dest", "--exclude"],
+    ["--policy", "--overwrite", "-d", "--dest", "--exclude"],
 )
 def test_verb_option_before_verb_is_named_as_unrecognized(
     flag: str, capsys: pytest.CaptureFixture[str]
@@ -4736,7 +4734,7 @@ def test_verb_option_hint_names_every_verb_that_takes_it(
     ) in capsys.readouterr().err
     assert main(["--exclude", "p", "a.zip"]) == EXIT_USAGE
     assert (
-        "(--exclude is an option of 'list', 'test', 'extract', 'cat'; "
+        "(--exclude is an option of 'list', 'test', 'extract', 'cat', 'hash'; "
         "it goes after one of those verbs)"
     ) in capsys.readouterr().err
 
@@ -5374,6 +5372,26 @@ def test_without_probe_content_the_refusal_names_the_flag(
     src = _raw_lzma(tmp_path / "data.bi5", b"payload")
     assert main(["list", str(src)]) == EXIT_FAIL
     assert "on the command line, pass --probe-content" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.parametrize("verb", ["list", "test", "info", "cat"])
+def test_the_refusal_of_a_piped_raw_stream_names_the_flag(
+    tmp_path: Path, verb: str
+) -> None:
+    fifo = tmp_path / "pipe.bi5"
+    os.mkfifo(fifo)
+    data = _raw_lzma(tmp_path / "data.bi5", b"payload").read_bytes()
+    writer = threading.Thread(target=fifo.write_bytes, args=(data,), daemon=True)
+    writer.start()
+    err = io.StringIO()
+    out = io.TextIOWrapper(io.BytesIO())
+    assert main([verb, str(fifo)], out=out, err=err) == EXIT_FAIL
+    writer.join(10)
+    assert "always_probe_content" in err.getvalue()
+    assert err.getvalue().endswith(
+        "archivey: on the command line, pass --probe-content\n"
+    )
 
 
 def test_info_prints_prefixed_and_payload_end(

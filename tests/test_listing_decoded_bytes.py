@@ -14,6 +14,8 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig, ResourceLimitError
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.types import ContainerFormat
+from tests.conftest import requires
 
 _MEMBER = 100_000
 
@@ -168,6 +170,7 @@ def test_the_first_header_read_at_open_counts(streaming: bool) -> None:
         assert reader._listing_decode.drawn >= 8192  # type: ignore[attr-defined]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_compressed_cpio_open_fill_counts(streaming: bool) -> None:
     """A format adapter's first walk step at open fills a 64 KiB buffer, which can
@@ -300,7 +303,6 @@ def test_a_decompress_layer_counts() -> None:
     """A format adapter ``decompress()`` layer counts what listing decodes."""
     from archivey.internal.format_adapter import registration_scope
     from tests.test_format_api_sequential import (
-        ToysContainer,
         _RpmishReader,
         _variant,
         build_rpmish,
@@ -308,7 +310,7 @@ def test_a_decompress_layer_counts() -> None:
 
     data = build_rpmish()
     with registration_scope():
-        fmt = _variant(_RpmishReader, ToysContainer.RPMISH)
+        fmt = _variant(_RpmishReader, ContainerFormat("toys-rpmish"))
         with archivey.open_archive(
             io.BytesIO(data), format=fmt, config=_config(None)
         ) as reader:
@@ -322,22 +324,26 @@ def test_a_decompress_layer_counts() -> None:
             reader.members()
 
 
+@requires("archivey_package_formats")
 def test_an_rpm_lists_from_its_header_without_decoding() -> None:
     """An RPM's payload is decoded only when a member's data is read."""
-    from tests.test_rpm import _F, _build, _Package
+    from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 
-    files = [_F(f"/opt/f{i}".encode(), data=bytes([i]) * _MEMBER) for i in range(3)]
-    data = _build(_Package(files))
+    files = [
+        RpmFile(f"/opt/f{i}".encode(), data=bytes([i]) * _MEMBER) for i in range(3)
+    ]
+    data = build_rpm(RpmPackage(files))
     with archivey.open_archive(io.BytesIO(data), config=_config(1)) as reader:
         assert len(reader.members()) == 3
 
 
+@requires("archivey_dmg")
 def test_a_dmg_listing_counts_the_runs_it_decodes() -> None:
     """Each run a DMG listing decodes counts, so a catalog that keeps missing the run
     cache cannot decode without bound."""
-    from tests.test_dmg import _image
+    from tests.dmg_build import sample_image
 
-    data = _image(run_sectors=1)  # one sector per run: the walk decodes many runs
+    data = sample_image(run_sectors=1)  # one sector per run: the walk decodes many runs
     with archivey.open_archive(io.BytesIO(data), config=_config(None)) as reader:
         assert len(reader.members()) == 23
     with (

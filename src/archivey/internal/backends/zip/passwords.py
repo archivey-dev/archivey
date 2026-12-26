@@ -55,8 +55,9 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.streams.codecs import Codec
+from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
-from archivey.internal.streams.streamtools.binaryio import readinto_via_read
+from archivey.internal.streams.streamtools.binaryio import decode_to, readinto_via_read
 from archivey.internal.streams.verify import ask_digest_intact
 from archivey.types import ArchiveMember, HashAlgorithm
 
@@ -287,9 +288,18 @@ def _judge_by_plan(
     then reads once more, because the read that finds the end is the one that checks
     the HMAC (a mismatch raises from it). Data past the declared size rejects the
     candidate. ``input_exhausted`` is passed on (a pipe's kept bytes ran out).
+
+    A plan for an empty member reads nothing, so no decoder would run and every
+    candidate past the cheap check would look alike. It reads once here too: an
+    empty member can still hold a codec's empty stream (minizip writes an empty file
+    as one), which a wrong key decrypts to garbage that the codec refuses or decodes
+    to bytes.
     """
     verdict = run_password_confirm_plan(decoded, plan, input_exhausted=input_exhausted)
-    if to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED and decoded.read(1):
+    reads_end = (to_hmac and verdict is PasswordConfirmVerdict.CONFIRMED) or (
+        not plan.read_bytes and verdict is not PasswordConfirmVerdict.REJECTED
+    )
+    if reads_end and decoded.read(1):
         return PasswordConfirmVerdict.REJECTED
     return verdict
 
@@ -386,6 +396,10 @@ def _try_candidate(
     if verdict is PasswordConfirmVerdict.REJECTED:
         raise failures.failed(ended_early)
     return verdict
+
+
+# The most a move reads at once, as it drops the bytes.
+_DECODE_STEP = 1 << 20
 
 
 class _UnconfirmedZipCryptoStream(DelegatingStream):
@@ -526,6 +540,27 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
             # The position stays where it was, so the kept bytes stay before it.
             self._reraise(exc)
         self._unread = b""
+        return self._pos
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        return ask_resume_offset(self._inner, target)
+
+    def decode_to(self, target: int) -> int:
+        """Read forward to ``target`` (``binaryio.decode_to``) and drop the bytes.
+
+        Not the decoder's own move: its bytes would skip the verifier, and only the
+        CRC-32 can tell a wrong password that passed the one-byte check.
+        """
+        self._checkClosed()
+        self._unread = b""
+        while self._pos < target:
+            if not self.read(min(_DECODE_STEP, target - self._pos)):
+                # At the end, or where a seek went past it: the decoder says which.
+                try:
+                    self._pos = decode_to(self._inner, self._pos)
+                except Exception as exc:  # noqa: BLE001 - classified, then re-raised
+                    self._reraise(exc)
+                break
         return self._pos
 
     def _advance(self, got: int) -> None:

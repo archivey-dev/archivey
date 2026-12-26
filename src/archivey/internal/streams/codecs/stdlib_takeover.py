@@ -23,7 +23,10 @@ from typing import BinaryIO, Literal, TypeVar
 
 from archivey.exceptions import ArchiveyError
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_callers_source
+from archivey.internal.streams.callers_source import (
+    from_callers_source,
+    from_source_read,
+)
 from archivey.internal.streams.codecs.base import CodecSource
 from archivey.internal.streams.codecs.rapidgzip_child import (
     RapidgzipChildStream,
@@ -73,8 +76,7 @@ class _SourceViews:
     """Fresh views of an accelerator's source at offset 0 that leave its cursor alone.
 
     A path's views are fresh fds (:meth:`of_path`), a stream's are lock-sharing
-    ``SharedSource`` siblings. See the ``dev-docs/IDEAS.md`` entry "Independent handles
-    for a file source".
+    ``SharedSource`` siblings.
     """
 
     view: Callable[[], BinaryIO]
@@ -217,9 +219,8 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     (``_probe_past_declared``), which reads any error that is not an ``ArchiveyError``
     as the accelerator's opaque end of input, "no more data". Only the DEFLATE family
     passes ``translate``: bzip2's accelerated path adds no ``_wrap_accelerated_length``
-    verifier, so no over-run probe sits inside it, and its translator maps every
-    ``ValueError`` to ``TruncatedError``, which inside the stream would claim a usage
-    error (a closed source) that ``ArchiveStream`` reports as one.
+    verifier, so no over-run probe sits inside it, and ``ArchiveStream`` translates a
+    raw error outside it.
 
     ``empty_to_stdlib`` hands a stream that ends before its first byte to the standard
     library, on the read or the seek that meets that end, and the standard library
@@ -257,6 +258,7 @@ class _StdlibOnAcceleratorError(DelegatingStream):
         self._translate = translate
         self._empty_to_stdlib = empty_to_stdlib
         self._position = 0
+        self._keeps_failed_units = False
         self.switched = False
 
     @property
@@ -371,6 +373,11 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
+    def keep_failed_units(self) -> None:
+        """Have the standard library's stream keep the unit that failed, once it takes
+        over (``DecompressorStream.keep_failed_units``)."""
+        self._keeps_failed_units = True
+
     def switch_to_stdlib(self, position: int | None = None) -> None:
         """Hand the rest of the read to the standard-library decoder now, at
         ``position`` of the output, or by default the position delivered so far."""
@@ -402,8 +409,11 @@ class _StdlibOnAcceleratorError(DelegatingStream):
         # A view of a seekable source gives a seekable decoder. The wrappers above this
         # stream cached seekable() from the accelerator, and the seek below needs it.
         assert is_seekable(stdlib), "a standard-library fallback must be seekable"
-        if points and isinstance(stdlib, DecompressorStream):
-            stdlib.add_seek_points(points)
+        if isinstance(stdlib, DecompressorStream):
+            if self._keeps_failed_units:
+                stdlib.keep_failed_units()
+            if points:
+                stdlib.add_seek_points(points)
         # A ``SEEK_SET`` seek of a ``DecompressorStream`` decodes nothing, so a resumed
         # decode reaches the end of its stream only at a later read, where
         # ``_restarting`` catches it.
@@ -524,6 +534,7 @@ class _TypedAfterSwitch:
             or not stream.switched
             or stream._translate is None
             or from_callers_source(exc)
+            or from_source_read(exc)
             # A stream broke the read contract, never damage in the data
             # (``archive_stream._translation``).
             or isinstance(exc, OverReadError)

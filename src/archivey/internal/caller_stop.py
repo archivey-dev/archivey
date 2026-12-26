@@ -1,16 +1,16 @@
 """The carrier for an exception a caller's callback raises, and the public boundaries
 that unwrap it.
 
-An exception that ``on_diagnostic``, a log handler or ``on_source_read`` raises is the
-caller's own stop: it ends the call that delivered it and reaches the caller as
-itself (DR-0). Between the callback and the caller lie archivey's own error
-boundaries, hundreds of ``except`` blocks that recover from, translate or record
+An exception that ``on_diagnostic``, a log handler, ``on_source_read`` or the password
+provider raises is the caller's own stop: it ends the call that delivered it and reaches
+the caller as itself (DR-0). Between the callback and the caller lie archivey's own
+error boundaries, hundreds of ``except`` blocks that recover from, translate or record
 archive damage. Each would take a caller's ``CorruptionError`` for damage. So the
 callback's exception does not travel as itself: the dispatch site raises a
-:class:`CallerStop` around it, a ``BaseException`` that no ``except Exception`` (nor
-any narrower clause) catches, and the public entry point the caller called raises
-the exception it carries (:func:`public_boundary`). A plugin's code in between sees
-the carrier too, so a plugin's recovery leaves the stop alone as well.
+:class:`CallerStop` around it, a ``BaseException`` that no ``except Exception`` (nor any
+narrower clause) catches, and the public entry point the caller called raises the
+exception it carries (:func:`public_boundary`). A plugin's code in between sees the
+carrier too, so a plugin's recovery leaves the stop alone as well.
 
 Only the outermost public call on the stack unwraps: archivey's own code calls its
 public methods (extraction reads its member streams, a nested listing pulls the
@@ -49,6 +49,7 @@ import os
 import site
 import sys
 import sysconfig
+import threading
 from collections.abc import Callable, Iterator
 from types import FrameType
 from typing import Any, ParamSpec, TypeVar, cast
@@ -63,6 +64,7 @@ from archivey.internal.streams.callers_source import (
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _T = TypeVar("_T", bound=type)
+_E = TypeVar("_E", bound=BaseException)
 
 
 class CallerStop(BaseException):
@@ -86,6 +88,16 @@ class CallerStop(BaseException):
             f"{type(self.error).__name__}: {self.error} "
             "(archivey failed to raise it as itself; please report this)"
         )
+
+
+class ProviderStop(CallerStop):
+    """A :class:`CallerStop` around what the password provider raised.
+
+    It ends the call that asked, as any stop does. Unlike the others it is no answer
+    about the archive (a prompt cancelled, a keyring out of reach), so a reader does not
+    keep it: the next call asks the provider again."""
+
+    __slots__ = ()
 
 
 def as_raised_to_caller(exc: BaseException) -> BaseException:
@@ -136,6 +148,17 @@ def raise_collected(failures: list[BaseException], message: str) -> None:
     raise BaseExceptionGroup(message, failures)
 
 
+def without_stop_iteration(error: _E) -> _E | RuntimeError:
+    """``error``, out of a caller's callback, or a ``RuntimeError`` it caused when it is a
+    ``StopIteration``, as in a generator (PEP 479): raised out of one of archivey's
+    iterators, it would end the caller's loop as if there were no more members."""
+    if not isinstance(error, StopIteration):
+        return error
+    stopped = RuntimeError("a callback raised StopIteration")
+    stopped.__cause__ = error
+    return stopped
+
+
 def carried(error: BaseException) -> BaseException:
     """What a dispatch site raises for ``error``, out of a caller's callback: an
     ``Exception`` in a :class:`CallerStop`; a ``BaseException`` that is not one
@@ -173,7 +196,22 @@ def _library_dirs() -> tuple[str, ...]:
 
 
 _LIBRARY_DIRS = _library_dirs()
+# The folders of the plugin packages archivey found installed and loaded, each with a
+# separator at its end: an editable install keeps its files outside the folders above.
+_plugin_dirs: tuple[str, ...] = ()
+_adding_plugin = threading.Lock()
 _caller_files: dict[str, bool] = {}
+
+
+def add_plugin_package(folder: str) -> None:
+    """Count the code in ``folder``, an installed plugin package's own, as a library's:
+    a stop passes its recovery as the carrier wherever the package is installed."""
+    global _plugin_dirs
+    folder = os.path.join(os.path.abspath(folder), "")
+    with _adding_plugin:  # two threads may each load a package
+        if folder not in _plugin_dirs:
+            _plugin_dirs = (*_plugin_dirs, folder)
+            _caller_files.clear()
 
 
 def _is_caller_code(frame: FrameType) -> bool:
@@ -186,7 +224,8 @@ def _is_caller_code(frame: FrameType) -> bool:
         if filename.startswith("<"):
             known = False  # frozen modules, generated code
         else:
-            known = not os.path.abspath(filename).startswith(_LIBRARY_DIRS)
+            path = os.path.abspath(filename)
+            known = not path.startswith(_LIBRARY_DIRS + _plugin_dirs)
         _caller_files[filename] = known
     return known
 
@@ -230,8 +269,12 @@ def public_boundary(fn: Callable[_P, _R]) -> Callable[_P, _R]:
             if not _outermost(sys._getframe(0)):
                 raise
             error = stop.error
-        # Raised outside the handler, so the carrier is not chained to it.
-        raise error
+        # Raised outside the handler, so the carrier is not chained to it. This frame
+        # joins the error's traceback, so it must not hold the error.
+        try:
+            raise error
+        finally:
+            del error
 
     setattr(boundary, "__archivey_public_boundary__", True)  # noqa: B010 - a mark
     return boundary

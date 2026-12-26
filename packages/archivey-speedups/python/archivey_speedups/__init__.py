@@ -1,6 +1,7 @@
 """Native (Rust) speedups for archivey: decoders with standard-library-shaped interfaces.
 
 - :func:`crc16_arc`: CRC-16/ARC, like :func:`zlib.crc32`.
+- :func:`crc32c`: CRC-32C, like :func:`zlib.crc32`.
 - :mod:`archivey_speedups.lzw`: Unix ``compress`` (``.Z``), a decompressor like
   :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.lzx`: LZX as Microsoft cabinets store it, a decompressor like
@@ -12,6 +13,11 @@
   known output size.
 - :mod:`archivey_speedups.lzfse` and :mod:`archivey_speedups.lzvn`: Apple's LZFSE streams
   and raw LZVN (DMG images, HFS+ compressed files), one-shot to a known output size.
+- :mod:`archivey_speedups.brotli`: Brotli, a decompressor like
+  :class:`lzma.LZMADecompressor`.
+- :mod:`archivey_speedups.ppmd`: PPMd as 7z and ZIP store it, a decompressor like
+  :class:`lzma.LZMADecompressor`.
+- :mod:`archivey_speedups.snappy`: raw Snappy blocks, one-shot to a known output size.
 - :mod:`archivey_speedups.zip_legacy`: ZIP's DOS-era methods (Shrink, Reduce, Implode,
   DCL Implode), a decompressor like :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.zipcrypto`: traditional PKWARE ZIP encryption.
@@ -28,6 +34,7 @@ from archivey_speedups import (
     _speedups,
     adc,
     bcj2,
+    brotli,
     filters,
     lzfse,
     lzh,
@@ -35,6 +42,8 @@ from archivey_speedups import (
     lzvn,
     lzw,
     lzx,
+    ppmd,
+    snappy,
     zip_legacy,
     zipcrypto,
 )
@@ -44,6 +53,7 @@ from archivey_speedups._speedups import (
     TruncatedDataError,
     UnsupportedDataError,
     crc16_arc,
+    crc32c,
 )
 
 # Read-only: archivey decides from this table whether to use a kernel.
@@ -57,7 +67,9 @@ __all__ = [
     "UnsupportedDataError",
     "adc",
     "bcj2",
+    "brotli",
     "crc16_arc",
+    "crc32c",
     "filters",
     "lzfse",
     "lzh",
@@ -65,6 +77,8 @@ __all__ = [
     "lzvn",
     "lzw",
     "lzx",
+    "ppmd",
+    "snappy",
     "zip_legacy",
     "zipcrypto",
 ]

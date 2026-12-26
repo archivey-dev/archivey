@@ -17,11 +17,12 @@ Markdown, and gives both a fixer.
 fails on one that is longer than `LIMIT` (100, the same in every folder) when the line
 is prose (a paragraph, list item or quote) and the fixer can break it: it holds a space
 outside a `` `code span` ``, after its marker, that a wrap at the limit would use. Table
-rows, headings, code blocks, HTML, link definitions and lines that are one long URL are
-never reported. Lines that were already over are not either, so nobody has to clean up a
-file to touch it: about 740 Markdown lines over 100 predate this check. A whole-file
-formatter (mdformat, Prettier) was not used for that reason: it rewraps every paragraph
-of every file it is run on, which buries the change under a reflow diff.
+rows, headings, code blocks, YAML frontmatter, HTML, link definitions and lines that are
+one long URL are never reported. Lines that were already over are not either, so nobody
+has to clean up a file to touch it: about 740 Markdown lines over 100 predate this
+check. A whole-file formatter (mdformat, Prettier) was not used for that reason: it
+rewraps every paragraph of every file it is run on, which buries the change under a
+reflow diff.
 
 **The fixer** (`--fix`) rewraps each paragraph that holds an added line, in Markdown and
 in Python comment blocks and docstrings, to the file's own width (88, or 100 under
@@ -232,7 +233,18 @@ def segment(lines: list[str], *, docstring: bool) -> Layout:
             paragraphs.append(current)
             current = None
 
-    for index, line in enumerate(lines):
+    # YAML frontmatter starts with a mapping key after the opening delimiter.
+    # A thematic break can also start a file, so the delimiter alone is ambiguous.
+    start = 0
+    if (
+        not docstring
+        and len(lines) >= 3
+        and lines[0] == "---"
+        and re.match(r"[A-Za-z_][\w-]*:(?:[ \t]|$)", lines[1], re.ASCII)
+        and "---" in lines[2:]
+    ):
+        start = lines.index("---", 2) + 1
+    for index, line in enumerate(lines[start:], start):
         stripped = line.strip()
         if fence is not None:
             if stripped.startswith(fence):

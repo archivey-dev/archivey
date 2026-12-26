@@ -19,12 +19,13 @@ gives the same bytes as without the package.
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
 
+from archivey.exceptions import ResourceUnavailableError
 from archivey.internal import logs
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import (
     DecoderChild,
@@ -73,7 +74,7 @@ _ERRORS: dict[tuple[str, str], type[Exception]] = {
 }
 
 
-def _start() -> DecoderChild:
+def _start(*, stateless: bool = False) -> DecoderChild:
     """A decoder child holding archivey-speedups, or ``ResourceUnavailableError`` when
     none can start: one started already (:func:`open_kernels`), so a later one failing
     is an environment fault, reported as for the other decoders."""
@@ -81,7 +82,7 @@ def _start() -> DecoderChild:
     if reason is not None:
         raise isolation_error(reason)
     try:
-        return DecoderChild(_CODEC, known=_ERRORS)
+        return DecoderChild(_CODEC, known=_ERRORS, stateless=stateless)
     except DecoderChildStartError as exc:
         raise isolation_error(str(exc)) from exc
 
@@ -183,14 +184,11 @@ class ChildLzhDecompressor(_KernelProxy):
         return self._child.flag("needs_input")
 
 
-class ChildZipLegacyDecompressor(_KernelProxy):
-    """``zip_legacy.Decompressor`` in a child."""
+class ChildStreamDecompressor(_KernelProxy):
+    """``brotli.Decompressor`` in a child."""
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._call("decompress", data, max_length)
-
-    def end_input(self) -> None:
-        self._call("end_input", None)
 
     @property
     def eof(self) -> bool:
@@ -203,6 +201,13 @@ class ChildZipLegacyDecompressor(_KernelProxy):
     @property
     def needs_input(self) -> bool:
         return self._child.flag("needs_input")
+
+
+class ChildEndInputDecompressor(ChildStreamDecompressor):
+    """``zip_legacy.Decompressor`` or ``ppmd.Decompressor`` in a child."""
+
+    def end_input(self) -> None:
+        self._call("end_input", None)
 
 
 class ChildLzxDecompressor(_Counted):
@@ -245,9 +250,72 @@ class _ChildLzx:
         return ChildLzxDecompressor(child)
 
 
+class ChildBlockDecompress:
+    """``lzo1x.decompress``, ``adc``'s, ``lzfse``'s, ``lzvn``'s or ``snappy``'s in a
+    child: each call decodes one whole block, and nothing is left for the next.
+
+    A call takes a child and gives it back, unless a lease holds this object
+    (:meth:`hold`): then the child is kept for the next call until :meth:`close`. The
+    data decides how many blocks there are, and taking a child costs far more than
+    decoding a tiny block in it.
+    """
+
+    def __init__(self, kernel: str) -> None:
+        self._kernel = kernel
+        self._held = False
+        # The children no call is using: more than one after calls from several
+        # threads. A list's ``append`` and ``pop`` need no lock, which a fork could
+        # leave taken.
+        self._idle: list[DecoderChild] = []
+
+    def hold(self) -> ChildBlockDecompress:
+        """Keep the child between calls; the caller sees to :meth:`close`."""
+        self._held = True
+        return self
+
+    def __call__(
+        self, block: bytes, *, out_size: int | None = None, max_size: int | None = None
+    ) -> bytes:
+        child = self._take()
+        try:
+            out = child.call(self._kernel, block, (out_size, max_size))
+        except BaseException:
+            # Any error drops the child: a crash or an interrupt leaves it unusable, and
+            # a refused block is rare, since callers stop at the first.
+            child.close()
+            raise
+        self._idle.append(child)
+        if not self._held:
+            # Also when :meth:`close` ran in another thread during the call.
+            self.close()
+        return out
+
+    def _take(self) -> DecoderChild:
+        try:
+            child = self._idle.pop()
+        except IndexError:
+            return _start(stateless=True)
+        if child.takes_requests():
+            return child
+        # The child of the process this one was forked from.
+        child.close()
+        return _start(stateless=True)
+
+    def close(self) -> None:
+        """Give the kept children back. A later call works, and keeps none."""
+        self._held = False
+        while self._idle:
+            try:
+                child = self._idle.pop()
+            except IndexError:
+                return
+            child.close()
+
+
 class ChildCodecs:
     """The parts of ``archivey_speedups`` that :mod:`archivey.internal.kernels.rust` uses, with
-    each kernel object in a decoder child of its own, taken from the pool."""
+    each kernel object, and each block decoder, in a decoder child of its own, from the
+    pool."""
 
     CodecError = ChildCodecError
     CorruptDataError = ChildCorruptDataError
@@ -276,18 +344,25 @@ class ChildCodecs:
             )
         )
         self.zip_legacy = SimpleNamespace(
-            Decompressor=lambda method, size, flags=0: ChildZipLegacyDecompressor(
+            Decompressor=lambda method, size, flags=0: ChildEndInputDecompressor(
                 self.build("zip_legacy.Decompressor", method, size, flags)
             )
         )
-        self.lzo1x = SimpleNamespace(
-            decompress=functools.partial(self.one_shot, "lzo1x")
+        self.brotli = SimpleNamespace(
+            Decompressor=lambda: ChildStreamDecompressor(
+                self.build("brotli.Decompressor")
+            )
         )
-        self.adc = SimpleNamespace(decompress=functools.partial(self.one_shot, "adc"))
-        self.lzfse = SimpleNamespace(
-            decompress=functools.partial(self.one_shot, "lzfse")
+        self.ppmd = SimpleNamespace(
+            Decompressor=lambda *args, **kwargs: ChildEndInputDecompressor(
+                self.build("ppmd.Decompressor", *args, **kwargs)
+            )
         )
-        self.lzvn = SimpleNamespace(decompress=functools.partial(self.one_shot, "lzvn"))
+        self.lzo1x = SimpleNamespace(decompress=ChildBlockDecompress("lzo1x"))
+        self.adc = SimpleNamespace(decompress=ChildBlockDecompress("adc"))
+        self.snappy = SimpleNamespace(decompress=ChildBlockDecompress("snappy"))
+        self.lzfse = SimpleNamespace(decompress=ChildBlockDecompress("lzfse"))
+        self.lzvn = SimpleNamespace(decompress=ChildBlockDecompress("lzvn"))
 
     def build(self, name: str, *args: object, **kwargs: object) -> DecoderChild:
         """A child holding the kernel object ``name`` built from the arguments."""
@@ -299,28 +374,12 @@ class ChildCodecs:
             raise
         return child
 
-    def one_shot(
-        self,
-        kernel: str,
-        block: bytes,
-        *,
-        out_size: int | None = None,
-        max_size: int | None = None,
-    ) -> bytes:
-        """``kernel.decompress(block, ...)`` (``lzo1x``, ``adc``, ``lzfse`` or
-        ``lzvn``) in a child of its own."""
-        child = _start()
-        try:
-            return child.call(kernel, block, (out_size, max_size))
-        finally:
-            child.close()
-
 
 # The child's ``KERNELS`` once read: every child imports the same installed package.
 _table: list[dict[str, int]] = []
 
 
-def open_kernels(excluded: frozenset[OptionalLibrary]) -> ChildCodecs | None:
+def open_kernels(excluded: LibrariesOff) -> ChildCodecs | None:
     """archivey-speedups in decoder children, or ``None`` when the call's policy turns it
     off (``excluded``), it is not installed, or no child can start or import it.
 
@@ -375,6 +434,17 @@ def _read_table() -> dict[str, int] | None:
 
 # Why no child could run archivey-speedups, once one failed (see :func:`open_kernels`).
 _failed: list[str] = []
+
+
+def no_child_error(name: str) -> ResourceUnavailableError:
+    """The error for ``name`` data that archivey-speedups could decode in this process,
+    under a ``process_isolation`` that asks for a child, when none can run it."""
+    why = (
+        _failed[-1]
+        if _failed
+        else decoder_child_unavailable_reason(name) or "it cannot be started"
+    )
+    return isolation_error(f"No decoder process for {name}: {why}")
 
 
 def _no_child(reason: str) -> None:

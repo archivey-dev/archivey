@@ -73,13 +73,10 @@ from archivey.internal.sfx import (
     scan_for_magic,
 )
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams.codecs.brotli_framing import (
-    BrotliBlock,
-    parse_metablock,
-)
 from archivey.internal.streams.streamtools.slice import SlicingStream
 from archivey.types import ArchiveFormat
-from tests.conftest import requires, requires_binary
+from tests import moved_formats
+from tests.conftest import has_package, requires, requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
@@ -88,6 +85,12 @@ from tests.streams_util import (
     open_mode,
 )
 from tests.test_detection_workspace import InstrumentedBytesIO
+
+if has_package("archivey_compressors"):
+    from archivey_compressors.brotli_framing import (
+        BrotliBlock,
+        parse_metablock,
+    )
 
 # The stub shape from Topic 8 A-34: `MZ` plus low-entropy filler. Deliberately the
 # *synthetic* one — real PE/ELF stubs are the easy case, this one is what the Brotli
@@ -511,6 +514,21 @@ def test_find_signature_offset_names_the_candidate_cap() -> None:
         match="stopped after 256 rejected candidates"
     ):
         find_signature_offset(io.BytesIO(b"MZ" + data), limit=2 + len(data))
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        (b"MZ" + b"\x90" * 1000, "self-extracting scan window"),
+        (b"MZ" + MAGIC_7Z * 257, "stopped after 256 rejected candidates"),
+    ],
+    ids=["no signature", "too many decoys"],
+)
+def test_forced_format_7z_miss_names_what_ended_the_scan(
+    data: bytes, match: str
+) -> None:
+    with pytest.raises(CorruptionError, match=match):
+        open_archive(io.BytesIO(data), format=ArchiveFormat.SEVEN_Z)
 
 
 def test_forced_format_truncated_7z_names_the_truncation() -> None:
@@ -942,6 +960,7 @@ def test_executable_prefix_with_a_pe_header_never_becomes_a_stream_codec(
         detect_format(path)
 
 
+@requires("archivey_compressors")
 def test_a_weak_cue_still_lets_a_content_probe_answer(tmp_path: Path) -> None:
     """`MZ` is two bytes: a probe-matched stream that starts with them stays detectable.
 
@@ -965,16 +984,17 @@ def test_a_weak_cue_still_lets_a_content_probe_answer(tmp_path: Path) -> None:
     path.write_bytes(header + b"\x90" * (need - len(header)) + second + b"\x00" * 8)
     assert executable_cue(path.read_bytes()[:8]) is ExecutableCue.WEAK
     detected = detect_format(path, config=_ALWAYS_PROBE)
-    assert detected.format == ArchiveFormat.BROTLI
+    assert detected.format == moved_formats.BROTLI
     assert detected.detected_by == "content_probe"
 
 
+@requires("archivey_compressors")
 def test_a_real_brotli_stream_is_unaffected(tmp_path: Path) -> None:
     brotli = pytest.importorskip("brotli")
     path = tmp_path / "payload.bin"
     path.write_bytes(brotli.compress(b"hello world\n" * 500))
     detected = detect_format(path, config=_ALWAYS_PROBE)
-    assert detected.format == ArchiveFormat.BROTLI
+    assert detected.format == moved_formats.BROTLI
     assert detected.detected_by == "content_probe"
     assert detected.payload_offset == 0
 

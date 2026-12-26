@@ -246,11 +246,10 @@ def test_bz2_fixtures_are_refused_by_the_standard_library() -> None:
 
 @requires("rapidgzip")
 def test_bz2_accelerator_refuses_a_stream_with_a_block_removed() -> None:
-    """compressed-streams: 'An accelerator preserves the error contract of the path
-    it replaces'; bzip2.md says every block's CRC and the combined CRC are checked on
-    read. Under the default config a caller who declares ``seekable_members=True``
-    gets the accelerator (AUTO), and 100 000 of the 360 000 bytes are silently
-    missing from the result."""
+    """process-isolation.md: an accelerator raises the errors of the path it replaces;
+    bzip2.md says every block's CRC and the combined CRC are checked on read. Under the
+    default config a caller who declares ``seekable_members=True`` gets the accelerator
+    (AUTO), and 100 000 of the 360 000 bytes are silently missing from the result."""
     payload, damaged = _bz2_without_a_block()
     try:
         out, _diagnostics = _read_single(
@@ -325,12 +324,12 @@ def _gzip_cases() -> dict[str, bytes]:
 def test_gzip_accelerator_refuses_what_the_stdlib_refuses(
     case: str, error: type[Exception]
 ) -> None:
-    """compressed-streams: 'An accelerator preserves the error contract of the path
-    it replaces'. The standard-library path refuses each (zlib: "header crc
-    mismatch", "unknown header flags set");
-    under ``use_rapidgzip=ON`` each read as good data. The first member's header is
-    now checked with zlib before rapidgzip is started. RFC 1952 §2.3.1.2 requires an
-    error for reserved flag bits; gzip calls them "not supported", so that refusal is
+    """process-isolation.md: an accelerator raises the errors of the path it replaces.
+    The standard-library path refuses each (zlib: "header crc mismatch", "unknown header
+    flags set"); under ``use_rapidgzip=ON`` each read as good data. The first member's
+    header is now checked with zlib before rapidgzip is started. RFC 1952 §2.3.1.2
+    requires an error for reserved flag bits; gzip calls them "not supported", so that
+    refusal is
     UnsupportedFeatureError, and a header CRC mismatch is corruption."""
     data = _gzip_cases()[case]
     with pytest.raises(error):
@@ -486,7 +485,7 @@ def test_accelerated_member_stream_seeks_like_the_stdlib_one(codec: str) -> None
 def test_tar_out_of_range_uid_does_not_abort_trusted_extraction(
     uid: int, streaming: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """error-handling: nothing the library raises is a builtin. A PAX ``uid`` record
+    """Nothing the library raises is a builtin. A PAX ``uid`` record
     (or a base-256 uid field) can hold any integer; the TAR reader passes it through
     unchecked, and ``_apply_metadata`` catches only ``OSError`` around ``os.chown``,
     which raises ``OverflowError`` before any syscall. ``geteuid`` is patched to 0,
@@ -529,7 +528,7 @@ def _sparse_huge(kind: str, realsize: int) -> bytes:
 def test_tar_sparse_realsize_past_any_file_is_typed(
     realsize: int, kind: str, streaming: bool
 ) -> None:
-    """error-handling: archive content never surfaces as a builtin exception. T3
+    """Archive content never surfaces as a builtin exception. T3
     refused a plain size of 2**63 or more; a sparse member's logical size comes from
     the GNU ``realsize`` field or ``GNU.sparse.realsize`` instead, and nothing bounded
     it. tarfile fills the trailing hole with ``NUL * length``, which raises

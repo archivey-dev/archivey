@@ -1,6 +1,6 @@
 """The command-line spellings of the enum-valued options, and the way back to the enum.
 
-``--policy``, ``--overwrite`` and ``--abort-on`` offer each enum member under one
+``--policy`` and ``--overwrite`` offer each enum member under one
 spelling: its value with ``_`` written as ``-``. Both directions live here so they
 cannot drift apart. The way back looks the spelling up among the members instead of
 undoing the substitution, so a member whose value already holds a ``-`` still maps
@@ -26,7 +26,7 @@ def cli_choice(member: Enum) -> str:
 def cli_choices(enum_cls: type[Enum]) -> list[str]:
     """The spellings this CLI advertises for an enum, derived from the enum itself.
 
-    Written down in one place so a member added to ``AbortOn`` or ``OverwritePolicy``
+    Written down in one place so a member added to ``OverwritePolicy``
     reaches the command line the day it is declared. A literal list here would silently
     make the CLI accept less than the library does, which is what it used to do.
     """

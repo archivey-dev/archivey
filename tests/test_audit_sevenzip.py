@@ -421,6 +421,44 @@ def test_rejecting_codec_upstream_of_aes_does_not_settle_the_password() -> None:
     assert _read_only_member(data, password=["wrong", "right"]) == payload
 
 
+@requires("cryptography")
+@pytest.mark.parametrize("password", ["pw", ["wrong", "pw"]], ids=["one", "list"])
+def test_too_many_key_rounds_are_unsupported_not_a_wrong_password(
+    password: str | list[str],
+) -> None:
+    # NumCyclesPower 25 (0x19) is one past what 7-Zip accepts. The archive lists, the
+    # read names the limit, and no candidate is judged on it.
+    payload = b"payload"
+    packed = _aes_encrypt(payload, "pw")
+    header = _header(
+        folders=[_linear([_coder(_AES, props=b"\x19"), _coder(_COPY)])],
+        coder_unpack_sizes=[[len(payload), len(payload)]],
+        pack_sizes=[len(packed)],
+        names=["x"],
+        folder_crcs=[_crc(payload)],
+    )
+    with open_archive(_bio(_archive(packed, header)), password=password) as reader:
+        (member,) = reader.members()
+        assert member.is_encrypted
+        with pytest.raises(UnsupportedFeatureError, match="NumCyclesPower 25"):
+            reader.read(member)
+
+
+@requires("cryptography")
+def test_too_many_key_rounds_for_the_index_are_unsupported_at_open() -> None:
+    # An encoded header (0x17) whose one coder is AES with NumCyclesPower 25.
+    packed = _aes_encrypt(b"index", "pw")
+    encoded = b"\x17\x06" + _num(0) + _num(1) + b"\x09" + _num(len(packed)) + b"\x00"
+    encoded += b"\x07\x0b\x01\x00" + _linear([_coder(_AES, props=b"\x19")])
+    encoded += b"\x0c" + _num(5) + b"\x00\x00"
+    data = _archive(packed, encoded)
+    with (
+        pytest.raises(UnsupportedFeatureError, match="NumCyclesPower 25"),
+        open_archive(_bio(data), password=["wrong", "pw"]),
+    ):
+        pass
+
+
 # ---------------------------------------------------------------------------
 # raw_name is not the stored name
 # ---------------------------------------------------------------------------
@@ -1152,3 +1190,64 @@ def test_unknown_files_info_property_is_skipped(property_id: int) -> None:
         extra_file_props=unknown,
     )
     assert _read_only_member(_archive(payload, header)) == payload
+
+
+# ---------------------------------------------------------------------------
+# A source error on a forward-only member view
+# ---------------------------------------------------------------------------
+
+
+class _FailsOnTheNthRead(io.BytesIO):
+    """A source whose n-th read, counted from ``arm()``, fails and takes nothing."""
+
+    fail_at: int | None = None
+    reads = 0
+
+    def arm(self, fail_at: int) -> None:
+        self.reads = 0
+        self.fail_at = fail_at
+
+    def _count(self) -> None:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("transient")
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._count()
+        return super().read(n)
+
+    def readinto(self, buffer, /) -> int:  # type: ignore[no-untyped-def]
+        self._count()
+        return super().readinto(buffer)
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+def test_member_read_goes_on_after_a_source_error(seekable_members: bool) -> None:
+    # The source can seek and its failed read took nothing: the next read of the
+    # member goes on, whichever read of the source failed.
+    payload = random.Random(7).randbytes(300_000)
+    header = _header(
+        folders=[_linear([_coder(_COPY)])],
+        coder_unpack_sizes=[[len(payload)]],
+        pack_sizes=[len(payload)],
+        names=["a"],
+        folder_crcs=[_crc(payload)],
+    )
+    data = _archive(payload, header)
+    failed = 0
+    for fail_at in range(1, 40):
+        source = _FailsOnTheNthRead(data)
+        with open_archive(source, seekable_members=seekable_members) as reader:
+            (member,) = reader.members()
+            with reader.open(member) as stream:
+                source.arm(fail_at)
+                got = bytearray()
+                for _attempt in range(2):
+                    try:
+                        while chunk := stream.read(50_000):
+                            got += chunk
+                        break
+                    except OSError:
+                        failed += 1
+                assert bytes(got) == payload, fail_at
+    assert failed

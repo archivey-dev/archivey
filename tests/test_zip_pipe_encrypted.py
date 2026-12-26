@@ -36,7 +36,11 @@ from archivey.internal.base_reader import MAX_LINK_TARGET_BYTES
 from archivey.types import Verification
 from tests.conftest import importorskip, requires
 from tests.streams_util import NonSeekableBytesIO, open_mode
-from tests.zip_descriptors import without_descriptor_signatures
+from tests.zip_descriptors import (
+    with_data_descriptor as _bit3,
+    with_plain_member as _with_plain_member,
+    without_descriptor_signatures,
+)
 from tests.zipcrypto import (
     build_zipcrypto_zip,
     corrupt_zipcrypto_payload,
@@ -53,75 +57,6 @@ def _aes_zip(**kwargs: object) -> bytes:
     from tests.zip_aes_fixture import build_aes_zip
 
     return build_aes_zip([(b"a.txt", _TEXT)], password=_PASSWORD, **kwargs)  # type: ignore[arg-type]
-
-
-def _with_plain_member(data: bytes) -> bytes:
-    """``data`` with an unencrypted ``plain.txt`` after its members, so a test can
-    see that the pass goes on past the encrypted one."""
-    with zipfile.ZipFile(io.BytesIO(data)) as src:
-        entries = src.infolist()
-    eocd = data.rindex(b"PK\x05\x06")
-    cd_size, cd_offset = struct.unpack_from("<II", data, eocd + 12)
-    body = data[:cd_offset]
-    directory = data[cd_offset : cd_offset + cd_size]
-    name = b"plain.txt"
-    payload = b"plain"
-    crc = zlib.crc32(payload)
-    local = (
-        struct.pack(
-            "<IHHHHHIIIHH",
-            0x04034B50,
-            20,
-            0,
-            0,
-            0,
-            0,
-            crc,
-            len(payload),
-            len(payload),
-            len(name),
-            0,
-        )
-        + name
-        + payload
-    )
-    central = (
-        struct.pack(
-            "<IHHHHHHIIIHHHHHII",
-            0x02014B50,
-            20,
-            20,
-            0,
-            0,
-            0,
-            0,
-            crc,
-            len(payload),
-            len(payload),
-            len(name),
-            0,
-            0,
-            0,
-            0,
-            0,
-            len(body),
-        )
-        + name
-    )
-    count = len(entries) + 1
-    directory += central
-    end = struct.pack(
-        "<IHHHHIIH",
-        0x06054B50,
-        0,
-        0,
-        count,
-        count,
-        len(directory),
-        len(body) + len(local),
-        0,
-    )
-    return body + local + directory + end
 
 
 def _bit3_stored_zipcrypto(
@@ -662,26 +597,6 @@ def test_a_bit3_aes_descriptor_size_the_data_cannot_have_is_corruption(
     assert "recorded size does not match" in message
 
 
-def _bit3(data: bytes) -> bytes:
-    """``data``'s one member written as a pipe writer would: bit 3, zero CRC and
-    sizes in the local header, a signed descriptor after the data."""
-    out = bytearray(data)
-    flags, crc, csize, usize, name_len, extra_len = struct.unpack_from(
-        "<H6xIIIHH", out, 6
-    )
-    struct.pack_into("<H", out, 6, flags | 0x8)
-    struct.pack_into("<III", out, 14, 0, 0, 0)
-    end_of_data = 30 + name_len + extra_len + csize
-    descriptor = struct.pack("<IIII", 0x08074B50, crc, csize, usize)
-    eocd = out.rindex(b"PK\x05\x06")
-    (cd_offset,) = struct.unpack_from("<I", out, eocd + 16)
-    struct.pack_into("<H", out, cd_offset + 8, flags | 0x8)
-    out[end_of_data:end_of_data] = descriptor
-    eocd += len(descriptor)
-    struct.pack_into("<I", out, eocd + 16, cd_offset + len(descriptor))
-    return bytes(out)
-
-
 def test_a_password_that_only_passes_the_check_byte_fails_as_unverified() -> None:
     """``wrong896`` passes ``stored.txt``'s one-byte check (fixture README); only the
     CRC at the end shows it is wrong, and then it may be a wrong password or damage."""
@@ -764,19 +679,28 @@ def _check_byte_collision(
     """A wrong password that passes the ZipCrypto check byte of ``data``'s first
     member, as one in 256 does, and whose first two decrypted data bytes pass
     ``start_matches``."""
+    for i in range(200_000):
+        wrong = f"collide-{i}".encode()
+        if _passes_check_byte(data, wrong, start_matches):
+            return wrong
+    raise AssertionError("no check byte collision found")
+
+
+def _passes_check_byte(
+    data: bytes,
+    password: bytes,
+    start_matches: Callable[[bytes], bool] = lambda _: True,
+) -> bool:
+    """Whether ``password`` passes the ZipCrypto check byte of ``data``'s first
+    member, and its first two decrypted data bytes pass ``start_matches``."""
     from archivey.internal.backends.zip.zipcrypto import keys_after_header
 
     flags, dos_time, crc = struct.unpack_from("<H2xHxxI", data, 6)
     name_len, extra_len = struct.unpack_from("<HH", data, 26)
     start = 30 + name_len + extra_len
-    head = data[start : start + 12]
+    keys, check = keys_after_header(password, data[start : start + 12])
     expected = (dos_time >> 8) & 0xFF if flags & 0x8 else crc >> 24
-    for i in range(200_000):
-        wrong = f"collide-{i}".encode()
-        keys, check = keys_after_header(wrong, head)
-        if check == expected and start_matches(keys.decrypt(data[start + 12 :][:2])):
-            return wrong
-    raise AssertionError("no check byte collision found")
+    return check == expected and start_matches(keys.decrypt(data[start + 12 :][:2]))
 
 
 #: Over the bytes the pass keeps to confirm a password on.
@@ -791,9 +715,13 @@ def _confirmable() -> list[pytest.ParameterSet]:
             lambda: zc(_PASSWORD, b"a.txt", _TEXT, compression=stored), id="stored"
         ),
         pytest.param(lambda: _bit3_zipcrypto(stored), id="bit3-stored"),
+        # Too short for its CRC-32 to confirm a password; it can still reject one.
+        pytest.param(lambda: _bit3_stored_zipcrypto(b"abc"), id="bit3-stored-3-bytes"),
         pytest.param(
             lambda: zc(_PASSWORD, b"a.txt", _LONG, compression=stored), id="stored-long"
         ),
+        # Past the 64 KiB that judge a codec, and whole within the kept 1 MiB.
+        pytest.param(lambda: _bit3_stored_zipcrypto(_LONG), id="bit3-stored-long"),
         pytest.param(lambda: zc(_PASSWORD, b"a.txt", _LONG), id="deflate-long"),
         pytest.param(lambda: _bit3_zipcrypto(zipfile.ZIP_DEFLATED), id="bit3-deflate"),
         pytest.param(
@@ -823,6 +751,34 @@ def test_a_wrong_password_past_the_check_byte_is_rejected_as_from_a_file(
         }
         assert _unverified(reader) == []
     assert read == expected
+
+
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_STORED]
+)
+@pytest.mark.parametrize("bit3", [False, True])
+def test_an_empty_member_lets_its_codec_reject_a_wrong_password(
+    method: int, bit3: bool
+) -> None:
+    """minizip writes an empty file as an empty Deflate stream under ZipCrypto. No
+    data byte is read of it, so the trial reads to the codec's end: a wrong password
+    that passes the check byte decrypts garbage there, and the right one after it
+    reads the member, from a file and from a pipe, as it does alone."""
+    data = build_zipcrypto_zip(
+        _PASSWORD, b"a.txt", b"", compression=method, check_byte=0 if bit3 else None
+    )
+    data = _with_plain_member(_bit3(data) if bit3 else data)
+    assert _file_read(data, _PASSWORD)["a.txt"] == b""
+    tried = 0
+    for i in range(3_000):
+        wrong = f"collide-{i}".encode()
+        if not _passes_check_byte(data, wrong):
+            continue
+        tried += 1
+        passwords = [wrong, _PASSWORD]
+        assert _file_read(data, passwords)["a.txt"] == b"", wrong
+        assert _pipe_read(data, passwords)["a.txt"] == b"", wrong
+    assert tried >= 5
 
 
 def _ppmd_restore_2(start: bytes) -> bool:
@@ -1786,3 +1742,111 @@ def test_a_tampered_aes_member_drained_to_its_reparse_prefix_is_not_verified(
     expected = verified(io.BytesIO(data), pipe=False)
     assert expected is Verification.NONE
     assert verified(NonSeekableBytesIO(data), pipe=True) == expected
+
+
+def _first_read_error(
+    data: bytes, password: object, *, piped: bool, size: int
+) -> type[ArchiveyError]:
+    """The type of the error that reading the first member in ``size`` steps ends in."""
+    source = NonSeekableBytesIO(data) if piped else io.BytesIO(data)
+    with archivey.open_archive(
+        source,
+        pipe=piped,
+        streaming=not piped,
+        password=password,  # type: ignore[arg-type]
+    ) as reader:
+        passes = reader.stream_members()
+        _member, stream = next(passes)
+        assert stream is not None
+        with pytest.raises(ArchiveyError) as raised:
+            while stream.read(size):
+                pass
+    return type(raised.value)
+
+
+def _flipped(data: bytes, where: float) -> bytes:
+    """One byte flipped ``where`` of the way to the central directory."""
+    out = bytearray(data)
+    out[int(out.index(b"PK\x01\x02") * where)] ^= 0x55
+    return bytes(out)
+
+
+def _with_wrong_crc(data: bytes) -> bytes:
+    """The one member's CRC changed in both headers, but for the byte that checks the
+    password."""
+    out = bytearray(data)
+    out[14] ^= 1
+    out[out.index(b"PK\x01\x02") + 16] ^= 1
+    return bytes(out)
+
+
+def _zipcrypto(size: int, compression: int = 8, *, bit3: bool = False) -> bytes:
+    return build_zipcrypto_zip(
+        _PASSWORD,
+        b"a.bin",
+        random.Random(82).randbytes(size),
+        compression=compression,
+        check_byte=0 if bit3 else None,
+    )
+
+
+@pytest.mark.parametrize("size", [-1, 1000, 1 << 20], ids=["all", "short", "one-read"])
+@pytest.mark.parametrize("passwords", [_PASSWORD, [b"bad", _PASSWORD]], ids=["1", "2"])
+@pytest.mark.parametrize(
+    ("build", "blames_the_password"),
+    [
+        pytest.param(lambda: _flipped(_zipcrypto(100_000), 0.9), False, id="late"),
+        pytest.param(
+            lambda: _with_wrong_crc(_zipcrypto(100_000)), False, id="late-crc"
+        ),
+        pytest.param(
+            lambda: _flipped(_bit3(_zipcrypto(100_000, bit3=True)), 0.9),
+            False,
+            id="late-bit3",
+        ),
+        pytest.param(lambda: _flipped(_zipcrypto(100_000), 0.3), True, id="early"),
+        pytest.param(lambda: _with_wrong_crc(_zipcrypto(500)), True, id="small"),
+        pytest.param(
+            lambda: _bit3(_with_wrong_crc(_zipcrypto(500, bit3=True))),
+            True,
+            id="small-bit3",
+        ),
+        # Ends exactly where a longer member's password would count as confirmed.
+        pytest.param(
+            lambda: _bit3(_with_wrong_crc(_zipcrypto(1 << 16, bit3=True))),
+            True,
+            id="prefix-bit3",
+        ),
+        pytest.param(
+            lambda: _with_wrong_crc(_zipcrypto(100_000, 0)), True, id="stored"
+        ),
+        pytest.param(
+            lambda: _bit3(_with_wrong_crc(_zipcrypto(100_000, 0, bit3=True))),
+            True,
+            id="stored-bit3",
+        ),
+    ],
+)
+def test_damage_under_zipcrypto_blames_the_password_by_what_was_decoded(
+    build: Callable[[], bytes], blames_the_password: bool, passwords: object, size: int
+) -> None:
+    """Damage past the first 64 KiB that a codec which rejects a wrong key decoded is
+    damage; before that, or where only the CRC can tell, the password may be wrong.
+    The same from a pipe as from a file, with one password or a list, however the
+    reads are sized."""
+    data = build()
+    from_file = _first_read_error(data, passwords, piped=False, size=size)
+    assert issubclass(from_file, EncryptionError) is blames_the_password
+    assert _first_read_error(data, passwords, piped=True, size=size) is from_file
+
+
+def test_a_read_across_the_confirm_point_is_a_full_read() -> None:
+    content = random.Random(82).randbytes(100_000)
+    with archivey.open_archive(
+        NonSeekableBytesIO(_zipcrypto(100_000)), pipe=True, password=_PASSWORD
+    ) as reader:
+        passes = reader.stream_members()
+        _member, stream = next(passes)
+        assert stream is not None
+        assert stream.read(90_000) == content[:90_000]
+        assert stream.read() == content[90_000:]

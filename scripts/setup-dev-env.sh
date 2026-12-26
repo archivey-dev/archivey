@@ -64,9 +64,9 @@ install_linux_packages() {
   #   tests skip with it too; the verification below says so and names
   #   scripts/ci/install-unar-from-source.sh, which builds one that passes.
   # xorriso: builds hybrid ISOs with an appended partition for
-  #   tests/test_iso_trailing_data.py.
+  #   packages/archivey-disk-images/tests/test_iso_trailing_data.py.
   # genisoimage, udftools: genisoimage -udf writes UDF bridge images and mkudffs
-  #   empty UDF file systems for tests/test_iso_udf.py (the tests skip without them).
+  #   empty UDF file systems for packages/archivey-disk-images/tests/test_iso_udf.py (the tests skip without them).
   # zip, unzip: `zip -A` and the `unzipsfx` stub build the real self-extractor in
   #   tests/test_sfx.py (macOS ships both); unzip is also the oracle
   #   tests/test_zip_extra_fields.py compares extra-field times with.
@@ -74,7 +74,7 @@ install_linux_packages() {
   #   block walk against (the test skips without it).
   # liblzo2-dev: python-lzo builds against it (below).
   # hfsprogs: fsck.hfsplus checks the HFS+ volumes tests/dmg_build.py writes
-  #   (tests/test_dmg_build.py skips those checks without it).
+  #   (packages/archivey-dmg/tests/test_dmg_build.py skips those checks without it).
   ${SUDO} apt-get install -y unrar rar p7zip-full unar xorriso genisoimage udftools zip unzip tabix liblzo2-dev hfsprogs
   # 7zz 26.05: Ubuntu's 7z predates the RISC-V filter that tests/test_sevenzip_riscv.py
   # checks against. Built from source (about half a minute); a no-op once installed.
@@ -161,7 +161,7 @@ fi
 
 log "python dependencies"
 uv sync --group dev --extra all
-# python-lzo: the liblzo2 oracle tests/test_lzo.py and tests/test_squashfs.py compare
+# python-lzo: the liblzo2 oracle packages/archivey-compressors/tests/test_lzo.py and packages/archivey-disk-images/tests/test_squashfs.py compare
 # archivey's LZO decoder with. Not a dependency (GPL, no Linux wheels), so a later `uv sync` removes it.
 uv pip install python-lzo >/dev/null 2>&1 || echo "! python-lzo did not build" >&2
 
@@ -237,7 +237,7 @@ try:
     import lzo  # noqa: F401
 except ImportError:
     print(
-        "MISSING python-lzo: tests/test_lzo.py skips its liblzo2 comparison. "
+        "MISSING python-lzo: packages/archivey-compressors/tests/test_lzo.py skips its liblzo2 comparison. "
         "Install: apt-get install liblzo2-dev && uv pip install python-lzo"
     )
 else:

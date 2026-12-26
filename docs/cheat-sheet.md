@@ -93,9 +93,7 @@ ArchiveyError                 problems with the archive or what reading it needs
 │   ├── EncryptionError       password missing or wrong
 │   └── LinkTargetNotFoundError
 ├── ExtractionError           a member could not be written
-│   ├── FilterRejectionError  a safety check refused a member
-│   ├── NameCollisionError
-│   └── NameRewrittenError
+│   └── FilterRejectionError  a safety check refused a member
 ├── ResourceLimitError        a limit was reached, such as an archive bomb
 ├── UnsupportedFeatureError   a recognized format, with something archivey can't read
 ├── PackageNotInstalledError  an optional package or program is missing

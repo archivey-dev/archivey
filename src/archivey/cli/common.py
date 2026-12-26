@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import stat
 import sys
-import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -16,11 +16,16 @@ from typing import Any, BinaryIO, TextIO
 from archivey import detect_format, open_archive, open_pipe
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_USAGE
-from archivey.cli.format import format_format_label
+from archivey.cli.format import SalvageFind, format_format_label
 from archivey.cli.progress import ProgressCallback
 from archivey.cli.sources import is_remote, resolve_archive, shown_archive
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig, PasswordInput
-from archivey.diagnostics import OnDiagnostic
+from archivey.diagnostics import (
+    Diagnostic,
+    DiagnosticCode,
+    OnDiagnostic,
+    SalvageScanContext,
+)
 from archivey.exceptions import StreamNotSeekableError
 
 # The one internal import in the CLI, allowlisted in tests/test_cli_uses_public_api.py:
@@ -32,13 +37,48 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     OnSourceRead,
-    PluginContainer,
-    StreamFormat,
+)
+
+# The codes salvage marks a member it found with; the context names the member.
+_FOUND_CODES = frozenset(
+    {
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN,
+        DiagnosticCode.MEMBER_NAME_UNKNOWN,
+        DiagnosticCode.MEMBER_HIDDEN,
+    }
 )
 
 
+def salvage_finds() -> tuple[dict[int, SalvageFind], OnDiagnostic]:
+    """The members salvage found (``--salvage``), by member id, with how it found each,
+    and the ``on_diagnostic`` that fills it as the archive is read.
+
+    Taken from the callback, which sees every record: the reader keeps only a capped
+    number.
+    """
+    found: dict[int, SalvageFind] = {}
+
+    def note_found(diagnostic: Diagnostic) -> None:
+        context = diagnostic.context
+        if (
+            diagnostic.code in _FOUND_CODES
+            and isinstance(context, SalvageScanContext)
+            and context.member_id is not None
+        ):
+            found.setdefault(
+                context.member_id,
+                SalvageFind(
+                    context.method,
+                    name_unknown=diagnostic.code is DiagnosticCode.MEMBER_NAME_UNKNOWN,
+                ),
+            )
+
+    return found, note_found
+
+
 def reject_stdin_token(archive: str) -> None:
-    """Fail fast when ``-`` is used: the token is reserved for every verb but ``cat``.
+    """Fail fast when ``-`` is used: the token is reserved for every verb but ``cat`` and
+    ``hash``.
 
     A pipe on stdin is still readable through its path, ``/dev/stdin``, which
     :func:`is_read_once` treats as any other pipe, so the message names that path.
@@ -49,7 +89,7 @@ def reject_stdin_token(archive: str) -> None:
     """
     reject_empty_path(archive, arg="archive")
     if archive == "-":
-        # Grammar-level "not available yet" → usage exit (D7), matching reserved verbs.
+        # Grammar-level "not available yet" → usage exit, matching reserved verbs.
         if sys.platform == "win32":
             hint = "copy the archive to a regular file and pass its path"
         else:
@@ -85,42 +125,11 @@ def outer_format(
         )
     # Every content probe runs, as open_stream's detection does for cat --outer: the
     # flag says the source is a compressed stream, so a probe only says which codec.
-    # The caller's config already warned about any deprecated field it sets; the
-    # copy passes it on and must not warn again (the CLI is single-threaded).
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        probing = replace(config or DEFAULT_ARCHIVEY_CONFIG, always_probe_content=True)
+    probing = replace(config or DEFAULT_ARCHIVEY_CONFIG, always_probe_content=True)
     fmt = detect_format(source, config=probing).format
-    outer = outer_layer_format(fmt)
-    if outer is None:
+    if fmt.outer_stream is None:
         raise no_compression_layer(shown, fmt, verb=verb)
-    return outer
-
-
-def outer_layer_format(fmt: ArchiveFormat) -> ArchiveFormat | None:
-    """The single-file format of ``fmt``'s compression layer, or ``None``.
-
-    The same rule as the library's ``outer_stream_format``, which decides what
-    ``open_stream`` (and so ``cat --outer``) accepts; it is internal, so the CLI keeps
-    this copy, and ``tests/test_cli_outer.py`` pins the two to the same answer for
-    every ``ArchiveFormat``.
-    """
-    if fmt.container is ContainerFormat.RAW_STREAM:
-        return fmt
-    if (
-        fmt.container
-        in (
-            ContainerFormat.TAR,
-            ContainerFormat.AR,
-            ContainerFormat.DEB,
-            ContainerFormat.CPIO,
-            ContainerFormat.RPM,
-            ContainerFormat.MAKESELF,
-        )
-        or isinstance(fmt.container, PluginContainer)
-    ) and fmt.stream is not StreamFormat.UNCOMPRESSED:
-        return ArchiveFormat(ContainerFormat.RAW_STREAM, fmt.stream)
-    return None
+    return ArchiveFormat(ContainerFormat.RAW_STREAM, fmt.outer_stream)
 
 
 def refuse_outer_selection(
@@ -206,6 +215,7 @@ def open_for_cli(
     format: ArchiveFormat | None = None,
     progress: ProgressCallback | None = None,
     on_diagnostic: OnDiagnostic | None = None,
+    reopens: bool = False,
 ) -> Generator[ForwardArchiveReader, None, None]:
     """Open an archive, optionally wrapping the call in measurement for ``--track-io``.
 
@@ -217,12 +227,16 @@ def open_for_cli(
     detection, as ``open_archive(format=)`` does. ``progress`` shows how far the
     archive's file is read (``open_archive(on_source_read=)``); it is closed when the
     block ends. ``on_diagnostic`` is ``open_archive(on_diagnostic=)``.
+    ``reopens`` opens a ``stdin`` that can seek for random access, as a path is, for a
+    verb that opens members outside its pass.
     """
     source: Any
     if archive == "-" and stdin is not None:
         # A redirect from a file (``archivey cat - < backup.7z``) can seek, and opens
-        # as the file it is, in streaming mode; only a real pipe opens in pipe mode.
-        source, pipe, streaming = stdin, not _stdin_can_seek(stdin), True
+        # as the file it is, in streaming mode unless the verb reopens members; only a
+        # real pipe opens in pipe mode.
+        source, pipe = stdin, not stdin_can_seek(stdin)
+        streaming = pipe or not reopens
     else:
         reject_stdin_token(str(archive))
         # A URL resolves to an fsspec OpenFile, which is never read-once: the library
@@ -312,7 +326,7 @@ def _open(
         raise CliError(message) from exc
 
 
-def _stdin_can_seek(stdin: BinaryIO) -> bool:
+def stdin_can_seek(stdin: BinaryIO) -> bool:
     """Whether ``stdin`` is a file that can seek, such as a redirect from a file.
 
     Asks the descriptor's file type first, by the rule :func:`is_read_once` applies to a
@@ -407,3 +421,21 @@ def _report_track_io(reader: ForwardArchiveReader, err: TextIO) -> None:
         f"{remote}",
         file=err,
     )
+
+
+def write_whole(sink: BinaryIO, data: bytes) -> None:
+    """Write all of ``data``, or raise ``OSError``.
+
+    Under ``PYTHONUNBUFFERED=1`` or ``python -u``, stdout's ``buffer`` is a raw file,
+    whose ``write`` can take part of the data (a disk that fills up, a signal while a
+    pipe is full) and returns how much, or ``None`` for a non-blocking pipe that is
+    full.
+    """
+    rest: bytes | memoryview = data
+    while rest:
+        written = sink.write(rest)
+        if not written:
+            raise BlockingIOError(
+                errno.EAGAIN, "standard output took no more data", len(data) - len(rest)
+            )
+        rest = memoryview(rest)[written:]

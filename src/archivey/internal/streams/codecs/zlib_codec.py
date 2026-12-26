@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import zlib
 from collections.abc import Callable
+from contextlib import suppress
 from typing import BinaryIO
 
 from archivey.config import DecoderLimits, ProcessIsolation
@@ -106,8 +107,10 @@ def _zlib_adler_trailer(source: CodecSource) -> int | None:
     """The last four bytes of a zlib ``source`` as its Adler-32 trailer, or ``None``.
 
     ``None`` when the source is shorter than a complete zlib stream (a two-byte header and
-    the four-byte trailer) or cannot be read; :class:`_ZlibAdlerCheckStream` then goes
-    straight to its standard-library confirmation. Restores a stream source's position.
+    the four-byte trailer), cannot seek, or fails its seek to the end;
+    :class:`_ZlibAdlerCheckStream` then goes straight to its standard-library
+    confirmation. A read of the trailer that fails raises. Restores a stream source's
+    position.
     """
     trailer = _source_tail(source, size=4, min_length=6)[1]
     if trailer is None:
@@ -268,13 +271,23 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
                 self._read_through(None)
             elif offset > self._sum.frontier:
                 self._read_through(offset)
-        self._pos = self._inner.seek(offset, whence)
+        self._seek_inner(offset, whence)
         return self._pos
 
     @override
     def tell(self, /) -> int:
         self._checkClosed()
         return self._pos
+
+    def _seek_inner(self, offset: int, whence: int = io.SEEK_SET) -> None:
+        try:
+            self._pos = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved part of the way, and the next read is summed at
+            # ``_pos``.
+            with suppress(Exception):
+                self._pos = self._inner.tell()
+            raise
 
     @override
     def nearest_resume_offset(self, target: int) -> int | None:
@@ -288,7 +301,7 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
 
     def _read_through(self, target: int | None) -> None:
         """Advance the frontier to ``target`` (``None``: the end) by reading."""
-        self._pos = self._inner.seek(self._sum.frontier)
+        self._seek_inner(self._sum.frontier)
         while target is None or self._pos < target:
             want = (
                 _DRAIN_CHUNK

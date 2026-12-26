@@ -131,11 +131,13 @@ def test_archive_format_from_strings_holds_enum_members() -> None:
     assert fmt.file_extension() == "gz"
 
 
-def test_archive_format_unknown_spelling_raises_at_construction() -> None:
+def test_archive_format_refuses_a_malformed_name_at_construction() -> None:
+    """A well-formed name nothing goes by is refused when a call uses it
+    (``tests/test_open_names.py``)."""
     with pytest.raises(ArchiveyUsageError, match="ContainerFormat"):
-        ArchiveFormat("nope", StreamFormat.GZIP)  # type: ignore[arg-type]
+        ArchiveFormat("no/pe", StreamFormat.GZIP)
     with pytest.raises(ArchiveyUsageError, match="StreamFormat"):
-        ArchiveFormat(ContainerFormat.RAW_STREAM, "nope")  # type: ignore[arg-type]
+        ArchiveFormat(ContainerFormat.RAW_STREAM, "no pe")
 
 
 def test_archive_format_refuses_a_foreign_enum_as_container() -> None:

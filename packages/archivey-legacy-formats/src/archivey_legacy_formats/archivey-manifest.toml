@@ -1,0 +1,60 @@
+# What archivey reads to find this package's codecs, before it runs any of its code.
+# archivey itself holds the same data for each, to recognise a file or a member where
+# this package is missing; tests/test_format_packages.py keeps the two equal.
+api = "1.0"
+
+# archivey finds LHA and ARJ archives behind a self-extracting stub itself.
+[[format]]
+name = "lha"
+extensions = [".lzh", ".lha"]
+signatures = [
+    { offset = 2, hex = "2d6c68302d" }, # -lh0-
+    { offset = 2, hex = "2d6c68312d" }, # -lh1-
+    { offset = 2, hex = "2d6c68322d" }, # -lh2-
+    { offset = 2, hex = "2d6c68332d" }, # -lh3-
+    { offset = 2, hex = "2d6c68342d" }, # -lh4-
+    { offset = 2, hex = "2d6c68352d" }, # -lh5-
+    { offset = 2, hex = "2d6c68362d" }, # -lh6-
+    { offset = 2, hex = "2d6c68372d" }, # -lh7-
+    { offset = 2, hex = "2d6c68782d" }, # -lhx-
+    { offset = 2, hex = "2d6c68642d" }, # -lhd-
+    { offset = 2, hex = "2d6c7a732d" }, # -lzs-
+    { offset = 2, hex = "2d6c7a342d" }, # -lz4-
+    { offset = 2, hex = "2d6c7a352d" }, # -lz5-
+    { offset = 2, hex = "2d706d302d" }, # -pm0-
+    { offset = 2, hex = "2d706d312d" }, # -pm1-
+    { offset = 2, hex = "2d706d322d" }, # -pm2-
+]
+handler = "archivey_legacy_formats.lha:LhaHandler"
+encoding = true
+non_seekable_reason = "archivey finds each member by seeking past the one before"
+
+[[format]]
+name = "arj"
+extensions = [".arj"]
+signatures = [{ offset = 0, hex = "60ea" }]
+handler = "archivey_legacy_formats.arj:ArjHandler"
+password = true
+encoding = true
+non_seekable_reason = "archivey finds each member by seeking past the one before"
+
+[[codec]]
+name = "Z"
+signatures = [{ offset = 0, hex = "1f9d" }]
+handler = "archivey_legacy_formats.unix_compress:UnixCompressHandler"
+
+[[method]]
+name = "shrink"
+handler = "archivey_legacy_formats.zip_methods:ShrinkHandler"
+
+[[method]]
+name = "implode"
+handler = "archivey_legacy_formats.zip_methods:ImplodeHandler"
+
+[[method]]
+name = "reduce"
+handler = "archivey_legacy_formats.zip_methods:ReduceHandler"
+
+[[method]]
+name = "dcl_implode"
+handler = "archivey_legacy_formats.zip_methods:DclImplodeHandler"

@@ -1,6 +1,8 @@
 # Reports `CI gate` as passed on every pull request, so a docs-only pull request (which
 # never starts ci.yml) can join the merge queue. The real `CI gate` job lives in ci.yml
 # and runs only for a merge_group, where it needs every CI job. See the comment there.
+#
+# The job is always skipped: GitHub counts that as passed, and it takes no runner.
 name: PR gate
 
 on:
@@ -11,7 +13,7 @@ permissions: {}
 jobs:
   gate:
     name: CI gate
+    if: false
     runs-on: ubuntu-latest
-    timeout-minutes: 2
     steps:
       - run: echo "The merge queue runs the full CI; this pull-request check only lets the PR join it."

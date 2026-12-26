@@ -137,7 +137,6 @@ def _refusal_cases() -> dict[str, Callable[[], object]]:
 
     from archivey import ArchiveFormat, open_archive
     from archivey.internal import filters
-    from archivey.internal.backends import ar_reader, cpio_reader, rpm_reader
 
     esc = "\x1b[2K"
     raw = esc.encode()
@@ -151,16 +150,11 @@ def _refusal_cases() -> dict[str, Callable[[], object]]:
         "colon": lambda: filters._reject_unsafe_segments(
             f"a:{esc}", member_name="m", where="member name"
         ),
-        "ar": lambda: ar_reader._field(raw, 10, "size", 8),
-        "cpio": lambda: cpio_reader._number(raw, 16, "filesize", 0),
-        "rpm": lambda: rpm_reader._hex(raw, "filesize", 0),
         "lzip": lambda: _list(open_archive(io.BytesIO(raw), format=ArchiveFormat.LZIP)),
     }
 
 
-@pytest.mark.parametrize(
-    "case", ["bidi", "reserved", "colon", "ar", "cpio", "rpm", "lzip"]
-)
+@pytest.mark.parametrize("case", ["bidi", "reserved", "colon", "lzip"])
 def test_archive_text_in_a_refusal_is_escaped_once(case: str) -> None:
     """The archive's text in each of these messages is escaped once. The dots-only
     segment refusal is not here: its segment is only dots and spaces, so it has
@@ -170,16 +164,6 @@ def test_archive_text_in_a_refusal_is_escaped_once(case: str) -> None:
     message = info.value.message
     assert "\x1b" not in message
     assert "\\x1b" in message and "\\\\x1b" not in message, message
-
-
-def test_a_quote_in_a_header_field_does_not_hide_where_it_ends() -> None:
-    """``quoted()`` picks the delimiter, so a ``'`` in the field is not read as its
-    end, and a non-ASCII byte shows as its octet rather than as a letter."""
-    from archivey.internal.backends import ar_reader
-
-    with pytest.raises(ArchiveyError) as info:
-        ar_reader._field(b"1'x\xe9", 10, "size", 8)
-    assert '"1\'x\\xe9"' in info.value.message, info.value.message
 
 
 def test_raw_message_of_avoids_doubling_when_wrapping() -> None:
@@ -245,10 +229,16 @@ _ARCHIVE_WORDS = {
 # ``reader_state`` is the concurrency state machine: its ``name`` is an
 # ``OperationToken.name`` — an API operation such as ``"members"`` or ``"open"`` — so
 # ``!r`` there is correct and ``quoted()`` would be actively misleading.
+# ``manifest`` and ``discovery`` read installed packages: their names are a plugin's,
+# and their two exceptions are plain ``Exception``s, which escape nothing of their own.
 #
 # Keys are POSIX-spelled, and the scans below compare against ``as_posix()``: comparing
 # against ``str(path)`` matched nothing on Windows, where the separator is a backslash.
-_NON_ARCHIVE_MODULES = {"internal/reader_state.py"}
+_NON_ARCHIVE_MODULES = {
+    "internal/reader_state.py",
+    "internal/manifest.py",
+    "internal/discovery.py",
+}
 
 
 def test_module_exemptions_name_real_files() -> None:
@@ -656,18 +646,21 @@ _CLI_PRINT_ALLOWED = {
     "common.py: stats.remote_bytes_fetched": "int counter",
     "common.py: stats.remote_size": "int size",
     "extract_cmd.py: ', '.join(parts)": "counts, built two lines above",
-    "extract_cmd.py: '; '.join(parts)": (
+    "extract_report.py: '; '.join(parts)": (
         "_usage_line: int counts, and the declaring text through escape_member_name"
     ),
-    "extract_cmd.py: ' '.join(advice)": (
-        "_problem_handling: fixed sentences about --abort-on, no archive text"
-    ),
-    "extract_cmd.py: result.kept_mode": "int mode, printed as octal",
-    "extract_cmd.py: stat.S_IMODE(os.stat(dest).st_mode)": (
+    "extract_report.py: result.kept_mode": "int mode, printed as octal",
+    "hoist.py: stat.S_IMODE(os.stat(dest).st_mode)": (
         "int mode of the operator's directory, printed as octal"
     ),
-    "extract_cmd.py: dest_label": (
+    "extract_report.py: dest_label": (
         "the hoist's label, built with escape_path in maybe_hoist_single_root"
+    ),
+    "info_cmd.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
+    "main.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
+    "hash_cmd.py: failure.detail": "_failure: from format_error_detail",
+    "json_output.py: json.dumps(record)": (
+        "write_json_line: json.dumps escapes all but printable ASCII"
     ),
     "info_cmd.py: key": "_field's key; its call sites are checked here",
     "info_cmd.py: text": "_field's text; its call sites are checked here",

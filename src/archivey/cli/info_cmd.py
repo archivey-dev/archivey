@@ -20,7 +20,9 @@ from archivey.cli.format import (
     format_error_detail,
     format_field_value,
     format_format_label,
+    probe_content_hint,
 )
+from archivey.cli.json_output import archive_record, write_json_line
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
 from archivey.cli.sources import is_remote, resolve_archive, url_label
@@ -108,6 +110,7 @@ def run_info(
     track_io: bool,
     verbose: bool,
     hide_progress: bool = False,
+    json_line: bool = False,
     config: ArchiveyConfig | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -161,6 +164,25 @@ def run_info(
             # detecting a second time. No format= is passed, so it is never None.
             detected = reader.format_info
             assert detected is not None
+            if json_line:
+                refused: ArchiveyError | None = None
+                info = None
+                try:
+                    info = reader.info
+                except ArchiveyError as exc:
+                    refused = exc
+                # Printed after a refusal too, with what detection found, as the plain
+                # output does. The handler below can't detect again on a pipe.
+                identity_printed = True
+                write_json_line(
+                    archive_record(
+                        archive, detected, info, reader.diagnostics.retained
+                    ),
+                    out,
+                )
+                if refused is not None:
+                    raise refused
+                return EXIT_OK
             _print_identity(archive, detected, out)
             identity_printed = True
             info = reader.info
@@ -169,7 +191,7 @@ def run_info(
             _line("access", format_access_summary(info.cost), out)
             if verbose:
                 _print_cost_axes(info.cost, out)
-            _line("encrypted", info.is_encrypted, out)
+            _line("enc_headers", info.is_encrypted, out)
             _line("multivolume", info.is_multivolume, out)
             _line(
                 "members",
@@ -191,11 +213,27 @@ def run_info(
         # A URL is read with range requests, so it always rereads; local existence
         # says nothing about it.
         if not identity_printed and (remote or _can_reread(archive)):
-            _print_identity(archive, detect_format(source, config=config), out)
+            detected = detect_format(source, config=config)
+            if json_line:
+                # What detection can still say; the error itself goes to stderr.
+                write_json_line(
+                    archive_record(
+                        archive, detected, None, detected.diagnostics.retained
+                    ),
+                    out,
+                )
+            else:
+                _print_identity(archive, detected, out)
+        elif json_line and not identity_printed and pipe and exc.source_format:
+            # Read once, so detection can't run again: the error has the format.
+            write_json_line(archive_record(archive, exc.source_format, None, None), out)
         refusal = read_once_refusal(archive, exc, pipe=pipe)
         if refusal is not None:
             _field("open", escape_control_chars(refusal), err)
         else:
             _field("open", format_error_detail(exc), err)
+            hint = probe_content_hint(exc)
+            if hint is not None:
+                print(hint, file=err)
         return EXIT_FAIL
     return EXIT_OK

@@ -58,6 +58,12 @@ rebuilt byte for byte. Written on 2026-12-18.
 | `link-chain-data-1..2` | `-b 1`: a symbolic link with a 120-character name follows `a.bin`, and its `L` header ends the first volume; the second starts with the name block, with no `M` header, though `m…` (120 characters, with data) follows. Written on 2026-12-22 |
 | `dir-long-1..2` | `-b 1`: a directory's header ends the first volume; the second starts with the `L` record of `e…` (120 characters, with data), with no `M` header. Written on 2026-12-22 |
 | `sparse-boundary-1..3` | `-S -b 1`: a sparse member whose map fits in its header starts the second volume; GNU writes its `M` header with offset = logical size less stored size (184 320), not 0. Written on 2026-12-22 |
+| `sparse-after-dir-1..3` | `-S`, default blocking: a directory starts the second volume and a sparse member follows; the `M` header names that member, with offset = logical size less stored size. Written on 2026-12-22 |
+| `sparse-after-link-1..3` | the same with a symbolic link of a 120-character name, whose `L` header ends the first volume. Written on 2026-12-22 |
+| `hole-after-dir-1..3` | the same with a sparse member that is all hole first: the `M` header names it, with offset 200 000 (its logical size) and size 0. Written on 2026-12-22 |
+| `sparse-named-1..3` | `-S`: 19 directories fill the second volume, whose `M` header names `s.bin`; the third starts with that member's own header and has no `M` header, as GNU names a member once. `--mode=u=rwX,go=rX`; random bytes from `random.Random(20261222)`, as the next set. Written on 2026-12-22 |
+| `sparse-named-next-1..4` | the same with a 120-character sparse name whose `L` record ends the second volume: the third starts between that record and the member's header, with an `M` header that names `z.txt`, the member after it; the fourth starts with the header of `z.txt` and no `M` header. Written on 2026-12-22 |
+| `named-in-long-name-1..5` | `-L 1 -b 2`, two blocks a volume, after a directory: the third volume opens inside the `L` record of `n…/end.bin` (208 characters, with data), with an `M` header that names it; the fourth starts with that member's own header and has no `M` header; the fifth holds only zero blocks. `--no-recursion --format=gnu`; random bytes from `random.Random(20261223)`. Written on 2026-12-22 |
 | `nested-1..3` | `t.tar`, itself a TAR of 16 files of 512 bytes (`-b 2`), follows `a.bin`, which ends the first volume; the third continues `t.tar` at byte 9 216, where an inner header sits |
 | `sparse-1..5` | a sparse member (`-S`: 5 000 bytes, a hole, 30 000 bytes, 230 000 in all) across five volumes: each `M` offset counts logical bytes, its size stored bytes |
 
@@ -198,7 +204,8 @@ password in four does that on this member; the rest emit nothing. See
 
 `.lzo` files written by `lzop` 1.04 with LZO library 2.10 (Ubuntu 24.04 package),
 committed 2026-10-30, since no tool on the test image writes the format. The inputs are
-rebuilt in `tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0644:
+rebuilt in `packages/archivey-compressors/tests/test_lzop.py`, each with mtime
+2024-03-01 12:00 UTC and mode 0644:
 
 - `text.txt.lzo`: `lzop` (LZO1X-1, Adler-32), 12 000 numbered lines in two blocks.
 - `text-9-crc32.txt.lzo`: the same input with `lzop -9 --crc32` (LZO1X-999, CRC-32).
@@ -211,8 +218,8 @@ rebuilt in `tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0
 
 Four `.bz3` files written by the **`bzip3` 1.4.0** tool (Ubuntu 24.04's `bzip3`
 package) on 2026-11-07, with `bzip3 -e -k -c`. No other common tool writes the format.
-`tests/test_bzip3.py` reads them beside files the `bzip3` package's `BZ3Compressor`
-writes.
+`packages/archivey-compressors/tests/test_bzip3.py` reads them beside files the `bzip3`
+package's `BZ3Compressor` writes.
 
 | File | Made from | Notes |
 | --- | --- | --- |
@@ -236,9 +243,11 @@ and `xz.xar`. Each holds the same tree, every time stamp 2024-03-01 12:00 UTC:
   UTF-8, wrote U+FFFD in its place and stored the name base64-encoded
   (`<name enctype="base64">`), so it reads back as `caf�.txt`.
 
-Made with `bsdtar --format xar --options xar:compression=<c> -cf <c>.xar b.txt dir link
-hard.txt 'caf'$'\xe9''.txt'`. 7-Zip cannot list them. `tests/test_xar.py` reads them
-beside the archives `tests/xar_util.py` writes.
+Made with
+`bsdtar --format xar --options xar:compression=<c> -cf <c>.xar b.txt dir link hard.txt 'caf'$'\xe9''.txt'`.
+7-Zip cannot list them. The package's `tests/test_xar.py`
+(`packages/archivey-package-formats/`) reads them beside the archives
+`tests/xar_util.py` writes.
 
 ## `cab_libarchive/`
 
@@ -246,7 +255,8 @@ Four cabinets written by Microsoft's **`makecab.exe`**, copied from libarchive's
 suite (`libarchive/test/test_read_format_cab_*.cab.uu`, decoded; libarchive is
 BSD-2-Clause) on 2026-11-07. No tool on the test image writes LZX, and the other two
 show what Microsoft's own writer does with stored and MSZIP folders, so
-`tests/test_cab.py` reads them beside the cabinets `tests/cab_util.py` writes.
+`packages/archivey-package-formats/tests/test_cab.py` reads them beside the cabinets
+`tests/cab_util.py` writes.
 
 | File | Folder | Notes |
 | --- | --- | --- |
@@ -313,6 +323,9 @@ open-source continuation of Robert Jung's ARJ. Nothing on the CI image writes AR
 - `garbled_m1.arj` and `garbled_m4.arj`: `words.txt` and `small.txt` with
   `arj a -m1 -gsecret` and `-m4 -gsecret`, written 2026-11-21. ARJ stores `small.txt`
   with method 0, so each holds a compressed and a stored garbled member.
+- `volumes.arj` and `volumes.a01`: `noise.bin` (12 000 random bytes), `words.txt` and
+  `small.txt` with `arj a -m1 -v10240b`, written 2026-12-22. `noise.bin` is split across
+  the two. `volumes_garbled.arj` and `volumes_garbled.a01`: the same with `-gsecret`.
 - `sfx_junior`: `small.txt` with `arj a -je1 -m1`, a self-extractor whose stub is ARJ for
   Unix's small ARJSFXJR module, an x86-64 ELF program (GPL-2, built from the `arj`
   source package), written 2026-11-11. The archive starts at byte 23 104.
@@ -363,6 +376,7 @@ fork), a non-ASCII name and an extended attribute.
   SHA-256 `c6ced9f7…677de`). The maintainer made it with
   `hdiutil create -srcfolder <dir> -fs HFS+ -volname ADC -format UDCO`.
 
-`tests/test_dmg.py` reads them against the macOS listings and 7-Zip, and
-`tests/test_lzfse_decoder.py` decodes their runs: each partition's runs must decode to
-the CRC-32 the image stores, and the LZFSE images hold both `bvx2` and `bvxn` blocks.
+`packages/archivey-dmg/tests/test_dmg.py` reads them against the macOS listings and
+7-Zip, and `packages/archivey-dmg/tests/test_lzfse_decoder.py` decodes their runs: each
+partition's runs must decode to the CRC-32 the image stores, and the LZFSE images hold
+both `bvx2` and `bvxn` blocks.

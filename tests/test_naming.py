@@ -1,4 +1,4 @@
-"""Tests for member-name normalization rules (archive-data-model spec).
+"""Tests for member-name normalization rules (topics/member-model.md §1).
 
 Normalization is meaning-preserving: a leading ``/`` and any ``..`` are retained faithfully
 (rejected at extraction time, not silently re-rooted here); ``\\``→``/`` conversion is
@@ -287,6 +287,30 @@ def test_dots_only_stem_extracts_under_every_policy(
     open_and_extract(src, dest, policy=policy)
 
     assert (dest / "....gz.uncompressed").read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "resolved"),
+    [
+        ("/a/l", "b", "/a/b"),
+        ("/l", "b", "/b"),
+        ("/a/l", "../b", "/b"),
+        ("/a/l", "./b/", "/a/b"),
+        ("/a/l/", "b", "/a/b"),
+        ("/a/l", "../../b", None),
+        ("/a/l", "..", None),
+        ("/a/l", "/a/b", None),
+        ("a/l", "/a/b", None),
+    ],
+)
+def test_a_symlink_under_an_absolute_name_resolves_beside_itself(
+    link: str, target: str, resolved: str | None
+) -> None:
+    """``tar -P`` stores ``/a/l``. Its relative target names ``/a/b``, spelled as that
+    member is; an absolute target, or one that climbs past the root, names none."""
+    from archivey.internal.naming import resolve_link_target_name
+
+    assert resolve_link_target_name(link, target, MemberType.SYMLINK) == resolved
 
 
 def test_hardlink_target_retains_dot_dot_like_member_names() -> None:

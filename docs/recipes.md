@@ -52,7 +52,8 @@ By default, an extraction raises `ResourceLimitError` once it has written 2 GiB 
 or when data expands more than 800 times. A sparse TAR member, such as a disk image, can expand
 that much on its own, and so can a large zero-filled file in any format. Reading a member raises it
 past 800 times too, and listing an archive raises it past 262,144 members, past 64 MiB of text kept
-for names, comments and link targets, or when a compressed tar expands more than 800 times. A larger dataset from a source you trust needs higher limits:
+for names, comments and link targets, or when a compressed tar expands more than 800 times. A larger
+dataset from a source you trust needs higher limits:
 
 ```python
 import archivey
@@ -91,10 +92,11 @@ with urllib.request.urlopen(URL) as response:
         archive.extract_all("data/", overwrite="replace")
 ```
 
-This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. 7z,
-RAR, ISO, SquashFS, CAB, XAR, LHA and ARJ archives need a source that can seek, so for them
-`open_archive` raises `StreamNotSeekableError`, and the download needs to be saved first, as in the
-previous recipe.
+This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. A RAR
+archive in one volume works too when RARLAB `unrar` 7.00 or later is installed. 7z, ISO, SquashFS,
+DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a source that can seek, so for
+them `open_archive` raises `StreamNotSeekableError`, and the download needs to be saved first, as in
+the previous recipe.
 
 If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`. From
 a TAR, the members written before then stay in `data/`. A ZIP keeps its index at the end, so its
@@ -633,8 +635,9 @@ that allowance, a seek back decodes the member again. The upload itself is opene
 ### Pin the code that reads uploads
 
 Which packages and programs read a file depends on what's installed: a PPMd 7z member is decoded
-by `pyppmd` if it's there, and a RAR member by whichever `unrar` comes first on `PATH`. On a server,
-you can fix that set in the config, and check after each upload that nothing outside it ran:
+by `archivey-speedups` when it is installed, else by `pyppmd`, and a RAR member by whichever `unrar`
+comes first on `PATH`. On a server, you can fix that set in the config, and check after each upload
+that nothing outside it ran:
 
 ```python
 import zipfile
@@ -648,7 +651,8 @@ PINNED = archivey.ArchiveyConfig(
         # that a later archivey release starts using. zstd counts as one, even on
         # Python 3.14 where it's in the standard library.
         only_libraries={L.CRYPTOGRAPHY, L.BACKPORTS_ZSTD, L.COMPRESSION_ZSTD},
-        plugins=False,
+        # No plugin's code: archivey's own formats only.
+        providers={"archivey"},
     ),
     # The one RAR program to run. PATH isn't searched.
     format_options=[archivey.config.RarOptions(unrar_path="/usr/bin/unrar")],

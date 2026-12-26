@@ -2,8 +2,8 @@
 
 A raw decode error raised while reading a member stream must surface as an
 ``ArchiveyError`` subclass (via the backend's ``_translate_exception``) stamped with
-format/archive/member context (via ``_stamp_error_context``). See ``error-handling`` and
-Phase-2 task 0.1.
+format/archive/member context (via ``_stamp_error_context``). See ``topics/errors.md``
+and Phase-2 task 0.1.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey import open_archive, open_stream
+from archivey import detect_format, open_archive, open_stream
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -38,7 +38,7 @@ from archivey.types import (
     ArchiveMember,
     MemberType,
 )
-from tests.conftest import assert_raised_again, requires, requires_binary
+from tests.conftest import assert_raised_again, requires, requires_binary, requires_for
 from tests.corruption_util import raises_corruption_not_truncation
 
 
@@ -123,7 +123,13 @@ def test_archive_stream_close_failure_still_closes_wrapper() -> None:
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 
     class _FailingClose(io.BytesIO):
+        failed = False
+
         def close(self) -> None:
+            # Once: the finalizer closes it again, whenever it is collected.
+            if self.failed:
+                return super().close()
+            self.failed = True
             raise RuntimeError("simulated close failure")
 
     def _translate(exc: Exception) -> ArchiveyError | None:
@@ -237,7 +243,7 @@ def test_an_interrupted_lazy_open_is_not_blamed_on_another_caller() -> None:
 def test_archive_stream_translates_closed_source_before_backend_translator() -> None:
     # The inner stream hitting a closed handle ("I/O operation on closed file.") is a
     # library-agnostic condition (reader or caller source closed under a live member
-    # stream — see archive-reading's concurrent-open "fail loudly" clause). It must map
+    # stream — see `dev-docs/topics/reading-members.md`, "Opening"). It must map
     # to ArchiveyUsageError *before* the per-library translator runs, so a
     # backend's generic ValueError mapping (e.g. ZIP's corrupt-offset rule) cannot
     # claim it as corruption.
@@ -362,6 +368,7 @@ _CLOSED_SOURCE_BUILDERS = [
 ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("build", _CLOSED_SOURCE_BUILDERS)
 @pytest.mark.parametrize("access", ["open", "stream_members"])
 def test_source_closed_before_a_member_opens_is_a_usage_error(
@@ -369,10 +376,10 @@ def test_source_closed_before_a_member_opens_is_a_usage_error(
 ) -> None:
     """The caller closes the ``BinaryIO`` they passed in, then opens a member.
 
-    That is a usage error on every format (archive-reading spec: a caller-supplied
-    source closed early). ZIP and ISO reported it as corruption, because the error
-    came while the member opened, outside the member stream that already mapped it;
-    a solid RAR let the raw ``ValueError`` out.
+    That is a usage error on every format (``dev-docs/topics/reading-members.md``: a
+    caller-supplied source closed early). ZIP and ISO reported it as corruption, because
+    the error came while the member opened, outside the member stream that already
+    mapped it; a solid RAR let the raw ``ValueError`` out.
     """
     source = io.BytesIO(build(tmp_path))
     with open_archive(source) as reader:
@@ -389,6 +396,45 @@ def test_source_closed_before_a_member_opens_is_a_usage_error(
                 for _member, stream in reader.stream_members():
                     if stream is not None:
                         stream.read()
+
+
+@requires_for("archivey_disk_images", "iso")
+@pytest.mark.parametrize("build", _CLOSED_SOURCE_BUILDERS)
+@pytest.mark.parametrize(
+    ("mode", "access"),
+    [
+        ("default", "members"),
+        ("default", "iter"),
+        ("default", "stream_members"),
+        # A streaming reader has no ``members()``.
+        ("streaming", "iter"),
+        ("streaming", "stream_members"),
+    ],
+)
+def test_source_closed_before_the_first_listing_is_a_usage_error(
+    tmp_path: Path, build: Callable[[Path], bytes], mode: str, access: str
+) -> None:
+    """The caller closes the ``BinaryIO`` they passed in before the reader has listed.
+
+    A format that read its whole listing at the open still lists. One that reads it
+    now (ZIP's directory, TAR's headers) raises the usage error that names no member,
+    from the walk every format shares: ZIP let io's ``ValueError`` out."""
+    source = io.BytesIO(build(tmp_path))
+    reader = open_archive(source, streaming=mode == "streaming")
+    source.close()
+    try:
+        if access == "members":
+            listed = len(reader.members())
+        elif access == "iter":
+            listed = len(list(reader))
+        else:
+            listed = len([member for member, _stream in reader.stream_members()])
+    except ArchiveyUsageError as exc:
+        assert exc.raw_message == "Cannot read this stream: its source has been closed."
+    else:
+        assert listed
+    finally:
+        reader.close()
 
 
 def _list_tar_after_close(tmp_path: Path) -> None:
@@ -448,9 +494,10 @@ def _library_error(module: str, attr: str, text: str) -> Exception:
 def _zstd_error(text: str) -> Exception:
     from archivey.internal.streams.codecs import deps
 
-    if deps.zstd is None:
+    zstd = deps.zstd.load()
+    if zstd is None:
         pytest.skip("requires a zstd library")
-    return deps.zstd.ZstdError(text)
+    return zstd.ZstdError(text)
 
 
 _LIBRARY_ERRORS: list[tuple[str, str, Callable[[], Exception]]] = [
@@ -504,6 +551,7 @@ _TEXTLESS_ERRORS: list[tuple[str, Callable[[], Exception], str]] = [
 ]
 
 
+@requires_for("archivey_compressors", "lz4", "brotli")
 @pytest.mark.parametrize(
     ("codec_name", "prefix", "make_error"),
     _LIBRARY_ERRORS,
@@ -546,3 +594,76 @@ def test_a_key_error_shows_its_key_escaped_once() -> None:
     assert exception_detail(exc) == "na\x1bme"
     message = str(CorruptionError(f"({exception_detail(exc, with_type=True)})"))
     assert message.startswith("(KeyError: na\\x1bme)")
+
+
+@pytest.mark.parametrize("opener", ["archive", "streaming", "pipe", "stream"])
+def test_a_source_closed_before_the_open_is_a_usage_error(opener: str) -> None:
+    """A closed file object handed to ``open_archive`` or ``open_stream`` is a mistake
+    in the calling code, so it raises the closed-source ``ArchiveyUsageError``, not
+    io's ``ValueError``."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a", b"x")
+    source = io.BytesIO(
+        gzip.compress(b"x") if opener == "stream" else buffer.getvalue()
+    )
+    source.close()
+    with pytest.raises(ArchiveyUsageError, match="source has been closed"):
+        if opener == "stream":
+            open_stream(source)
+        else:
+            open_archive(source, streaming=opener == "streaming", pipe=opener == "pipe")
+
+
+def _closed(stream: BinaryIO) -> BinaryIO:
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            lambda data: open_archive([_closed(io.BytesIO(data)), io.BytesIO(data)]),
+            id="first-volume",
+        ),
+        pytest.param(
+            lambda data: open_archive([io.BytesIO(data), _closed(io.BytesIO(data))]),
+            id="second-volume",
+        ),
+        pytest.param(
+            lambda data: detect_format(_closed(io.BytesIO(data))), id="detect_format"
+        ),
+        # ``GzipFile.close()`` drops its file object, so a probe of it raises an
+        # ``AttributeError``, not io's "closed file" ``ValueError``.
+        pytest.param(
+            lambda data: open_stream(
+                _closed(gzip.GzipFile(fileobj=io.BytesIO(gzip.compress(data))))
+            ),
+            id="open_stream-GzipFile",
+        ),
+        pytest.param(
+            lambda data: open_archive(
+                _closed(gzip.GzipFile(fileobj=io.BytesIO(gzip.compress(data))))
+            ),
+            id="open_archive-GzipFile",
+        ),
+        pytest.param(
+            lambda data: detect_format(
+                _closed(gzip.GzipFile(fileobj=io.BytesIO(gzip.compress(data))))
+            ),
+            id="detect_format-GzipFile",
+        ),
+    ],
+)
+def test_every_way_in_refuses_a_source_closed_before_the_call(
+    call: Callable[[bytes], object],
+) -> None:
+    """The same usage error wherever a caller's closed file object comes in: as one
+    volume of a list, to ``detect_format``, or as an object whose probes do not raise
+    io's own ``ValueError`` once it is closed."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a", b"x")
+    with pytest.raises(ArchiveyUsageError, match="source has been closed"):
+        call(buffer.getvalue())
