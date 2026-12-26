@@ -278,7 +278,7 @@ def test_cve_2016_5418_hard_link_data_is_not_written_through_the_link(
 @_MODES
 @pytest.mark.parametrize(
     "policy",
-    [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED],
+    [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED],
     ids=lambda p: p.name,
 )
 def test_cve_2021_23177_late_fixup_does_not_follow_a_link(
@@ -289,7 +289,7 @@ def test_cve_2021_23177_late_fixup_does_not_follow_a_link(
     symlink, and so changed whatever the link pointed at. Here directory ``d``
     (0o777) is replaced by a symlink to the directory ``sub`` (0o700); the deferred
     mode of ``d`` must not reach ``sub``. The link stays inside, so it is made and
-    the fixup meets it. STRICT is left out: it gives every directory 0o755."""
+    the fixup meets it. Under STRICT the mode of ``d`` is 0o755, still not 0o700."""
     archive = _tar([("dir", "sub", 0o700), ("dir", "d", 0o777), ("sym", "d", "sub")])
     dest = tmp_path / "dest"
     report = open_and_extract(

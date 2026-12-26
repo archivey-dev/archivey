@@ -77,7 +77,7 @@ permissions gets written as it is:
 
 | `policy` | Names | Permissions |
 |---|---|---|
-| `"strict"` (default) | Rewritten to a portable spelling, or refused when that isn't possible or another system would read the name differently | Files keep their stored permissions without setuid, setgid, sticky or group and other write, so at most `rwxr-xr-x`; a file the owner can't execute is executable by nobody; folders always `rwxr-xr-x` |
+| `"strict"` (default) | Rewritten to a portable spelling, or refused when that isn't possible or another system would read the name differently | Files keep their stored permissions without setuid, setgid, sticky or group and other write, so at most `rwxr-xr-x`; a file the owner can't execute is executable by nobody. Folders keep theirs for group and others under the same limits, and you always get `rwx` on them yourself; they are `rwxr-xr-x` when the archive stores none |
 | `"standard"` | As in `"strict"`, but trailing dots and spaces are kept, absolute paths are placed inside the destination, and a backslash, a control character or bytes that aren't UTF-8 are rewritten instead of refused | As stored, without setuid, setgid and sticky bits. Files are `rw-r--r--` and folders `rwxr-xr-x` when the archive stores no permissions |
 | `"trusted"` | As stored, but absolute paths are placed inside the destination. A link whose target starts at `/` is written as stored, wherever it points | As stored, and the owner too when running as root. When the archive stores no permissions, whatever your system gives a new file |
 
@@ -225,6 +225,16 @@ The rest depend on the policy:
   `overwrite="replace"` it takes that file's place, and the first result says `overwritten`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
+- **A folder with mode `rwx------`, on Linux or macOS:** every policy writes it as is. A folder
+  with mode `rwxrwsrwx` is written as `rwxr-xr-x` under `"strict"`, as `rwxrwxrwx` under
+  `"standard"`, and as is under `"trusted"`. This holds for a folder the extraction creates: a
+  folder that is already there keeps the mode it has. A folder that no member names, made because
+  a member sits under it, gets whatever your system gives a new folder. Windows has no such
+  modes: there, only a missing owner write permission carries over, as the read-only attribute.
+- **A folder with mode `r-xr-xr-x`:** `"strict"` writes it as `rwxr-xr-x`, because it always gives
+  you full access to a folder you extract. `"standard"` and `"trusted"` write it as is, so nothing
+  can be added to that folder or removed from it, by a later extraction or by hand, until you add
+  write permission.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and
   `"trusted"` write it as is.
 
@@ -375,6 +385,13 @@ off. The expansion limit is `DecoderLimits.max_ratio`, set when you open the arc
 holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
 turns it off.
+
+When a ZIP is read from a pipe, the contents of each file are first held in a temporary folder
+inside the destination, because only the end of a ZIP says which members to keep. Those held files
+count toward `max_entries` and `max_extracted_bytes` while they are held, also for a member that is
+then not written, such as one your `filter` drops. Close to a limit, a ZIP from a pipe can stop
+where the same file opened by path extracts. Files that `overwrite="skip"` or `"error"` keeps out
+because they already exist don't use up `max_entries`, up to that many of them.
 
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000
