@@ -153,7 +153,7 @@ operation slower, and the comparison against the previous tag is how that shows.
   artifact you used.
 
 - [ ] Paste a compact summary into the CHANGELOG entry (and refresh
-      VISION measured tables if numbers moved materially).
+      the speed targets in `benchmarks/RESULTS.md` if numbers moved materially).
       Note measurement host / core count (see `benchmarks/RESULTS.md`).
 - [ ] Confirm PR structural gate still passes:
 
@@ -168,8 +168,8 @@ operation slower, and the comparison against the previous tag is how that shows.
 - [ ] End-user docs still match behavior: `install.md`, `opening.md`, `reading.md`,
       `extracting.md`, `security.md`, `errors-and-diagnostics.md`, `cli.md`,
       `formats.md`, `migrating.md`, `api.md`, `philosophy.md`.
-- [ ] `VISION.md` still states what the project wants to provide (it is a vision, not
-      a status page), and `README.md` / `docs/` claim only what ships.
+- [ ] `docs/philosophy.md` still states what the project wants to provide, and
+  `README.md` / `docs/` claim only what ships.
 - [ ] `dev-docs/threat-model.md` §5 open design gaps: either closed, consciously
       deferred with wording, or called out in SECURITY or the user docs; each §4
       accepted non-guarantee still has its public line in `docs/security.md`.

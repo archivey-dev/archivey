@@ -5,7 +5,7 @@ you're deciding whether to trust archivey with archives from strangers and want 
 reads them. Maybe an error names a package or program you didn't expect, or a file was recognized
 as a different format than you thought. The page follows what happens when you open an archive and
 read from it: how archivey recognizes the format, reads the archive's structure, and decodes the
-data. For why the defaults are the way they are, see [Philosophy](philosophy.md).
+data. For why the defaults are the way they are, see [Why archivey](philosophy.md).
 
 ## Recognizing the format
 

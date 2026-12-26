@@ -53,6 +53,33 @@ uv run --extra all python -m benchmarks.harness --mode structural --scale ci
 uv run --extra all python -m benchmarks.harness --mode full --scale realistic
 ```
 
+## Speed targets
+
+What archivey aims for. These are aspirations, not a claim that every path meets them
+today, and no gate enforces them. Other documents call them the VISION bands.
+
+- **Reading and decompressing** large members (ZIP, TAR, gzip): at most **1.3×** the
+  time of the standard library, and up to about **2×** where a safety or correctness
+  feature explains it, such as extraction with its path and symlink checks. ZIP and TAR
+  `read_all` measure above 2× here, but the corpus compresses about 250:1, so that gap
+  is cost per member rather than decompression, and the target's own case is barely
+  exercised. The nightly also reports ZIP extraction above 2× on its runner. The
+  measurement host below gives no reliable ratio for extraction, because the `zipfile`
+  time swings too much there.
+- **Opening and listing:** at most **2 to 3×** `zipfile` and `tarfile`, and about equal
+  (1.25×) to `py7zr` and `rarfile`. TAR meets this. ZIP is well past 3×, and 7z and RAR
+  are slower than their peers. The cost is per member: building `ArchiveMember` on ZIP
+  and 7z, header parsing on RAR. Building members lazily is the known follow-up
+  ([ideas](../dev-docs/IDEAS.md)), and does not block a release.
+- **Reading 7z and RAR members:** at or ahead of `py7zr` and `rarfile` today.
+  `libarchive`, in C, is faster than archivey on nearly every path
+  ([figures](#third-party-peers-py7zr-rarfile-libarchive-c)).
+
+Real workloads mostly wait on moving data and on decompressing it again, not on parsing
+headers. So the gate on every pull request counts bytes decompressed and seeks, and
+fails an implementation that decodes a solid block twice, even when a small test corpus
+would hide it in the timings.
+
 ## Release figures for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0, 0.4.1, 0.4.0, 0.3.0 and 0.2.1
 
 The figures quoted in the CHANGELOG entries for 0.7.0, 0.6.2, 0.6.1, 0.6.0, 0.5.1, 0.5.0,
@@ -447,7 +474,7 @@ realistic --warmup`. Corpus: 64 × 256 KiB members, 32 MiB gzip; 7z listing 10 0
 tiny / 1 000 non-solid members; RAR listing 1 000 / 256 members, the committed ci-scale
 fixtures, because the nightly has no `rar` writer. The `tarfile` peers for `.tar.gz` and
 `.tar.bz2` read in one forward pass. The band column is the report's own label against
-`VISION.md`.
+the [speed targets](#speed-targets).
 
 | Case | archivey | peer | ratio | band |
 | --- | ---: | ---: | ---: | --- |
