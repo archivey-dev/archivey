@@ -1690,6 +1690,65 @@ def test_a_link_through_a_damaged_decompress_layer_reports_its_check(
         assert r.read("second") == b"two"
 
 
+def test_a_link_chain_outside_a_damaged_decompress_layer_is_walked_once(
+    rpmish: ArchiveFormat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain of stored links that never enters the layer reports nothing, so no
+    report ends the question: the answer is kept for the chain, and many lookups do
+    not walk it again. A chain that ends inside the layer is kept the same way and
+    still reports once."""
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 200
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            *(
+                (f"l{at}", MemberType.SYMLINK, f"l{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"l{links - 1}", MemberType.SYMLINK, b"first"),
+            *(
+                (f"in{at}", MemberType.SYMLINK, f"in{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"in{links - 1}", MemberType.SYMLINK, b"x.bin"),
+        ],
+        end=False,
+    )
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            assert r.get("l0") is not None
+            assert r.get(f"l{links // 2}") is not None
+        assert followed <= 2 * links
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        for _ in range(40):
+            assert r.get(f"in{links // 2}") is not None
+            assert r.get("in0") is not None
+        assert followed <= 4 * links
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        for _ in range(3):
+            assert r.get("l0") is not None
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.get("in0")
+
+
 def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
     rpmish: ArchiveFormat,
 ) -> None:

@@ -1027,6 +1027,62 @@ def test_by_name_access_in_a_cut_compressed_stream_reports_the_unreached_check(
     assert unverified.context.reason == "listing_ended_early"
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_by_name_access_in_a_cut_stream_walks_a_link_chain_once(
+    strict: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which unreached streams a name reads through is worked out once for a chain of
+    links, not on every lookup: the cost of many lookups does not grow with the length
+    of the chain times their number. Under ``STRICT`` too, where the refused report is
+    made again on every lookup."""
+    import gzip
+
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 300
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for at in range(links):
+            info = tarfile.TarInfo(f"l{at}")
+            info.type = tarfile.SYMTYPE
+            info.linkname = f"l{at + 1}" if at + 1 < links else "a"
+            t.addfile(info)
+        for i, name in enumerate("abc"):
+            info = tarfile.TarInfo(name)
+            info.size = 200_000
+            t.addfile(info, io.BytesIO(random.Random(i).randbytes(200_000)))
+    raw = gzip.compress(tar.getvalue())[:-50_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    config = (
+        ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+        if strict
+        else ArchiveyConfig()
+    )
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format="tar.gz", config=config, on_diagnostic=seen.append
+    ) as ar:
+        assert isinstance(ar.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            for name in ("l0", "l150", "a"):
+                if strict:
+                    with pytest.raises(DiagnosticRaisedError):
+                        ar.get(name)
+                else:
+                    assert ar.get(name) is not None
+    assert followed <= 2 * links
+    # One report reaches the callback; a refused one is raised again, not sent again.
+    assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+
+
 @requires("archivey_package_formats")
 @pytest.mark.parametrize("codec", ["gz", "xz"])
 def test_by_name_access_in_a_cut_cpio_inside_a_whole_stream_reports_nothing(
