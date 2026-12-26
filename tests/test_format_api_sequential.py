@@ -1749,6 +1749,59 @@ def test_a_link_chain_outside_a_damaged_decompress_layer_is_walked_once(
                 r.get("in0")
 
 
+def test_a_chain_that_ends_at_a_link_with_no_target_is_walked_once(
+    rpmish: ArchiveFormat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain outside the layer whose last link has no target is kept too: nothing
+    reports it, so nothing else ends the question. The kept answer names the link it
+    waits on, and a target that link gets later is followed from there: a chain it
+    leads into the damaged layer reports then."""
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 200
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            *(
+                (f"l{at}", MemberType.SYMLINK, f"l{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"l{links - 1}", MemberType.SYMLINK, b""),
+        ],
+        end=False,
+    )
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            assert r.get("l0") is not None
+            assert r.get(f"l{links // 2}") is not None
+        assert followed <= 2 * links
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        # The target arrives (as one stored in member data does on a later read).
+        last = r.get(f"l{links - 1}")
+        assert last is not None and not last.link_target
+        last.link_target = "x.bin"
+        followed = 0
+        for _ in range(40):
+            assert r.get(f"l{links // 2}") is not None
+            assert r.get("l0") is not None
+        assert followed <= 4
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+
+
 def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
     rpmish: ArchiveFormat,
 ) -> None:

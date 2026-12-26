@@ -1412,6 +1412,11 @@ class BaseArchiveReader(ArchiveReader):
         # lookup of that member reads through, its chain of links included
         # (``_chain_unreached_streams``).
         self._found_in_damage_streams: dict[int, frozenset[int]] = {}
+        # The same for a chain that stops at a link with no target: the streams so
+        # far, and that link. Read only while the link still has no target.
+        self._found_in_damage_waiting: dict[
+            int, tuple[frozenset[int], ArchiveMember]
+        ] = {}
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -3275,6 +3280,7 @@ class BaseArchiveReader(ArchiveReader):
                 and not (codec is not None and ask_verification_proofs(codec).ended)
             )
             self._found_in_damage_streams = {}
+            self._found_in_damage_waiting = {}
         if error is not None and self._listed:
             # The walk went past the data of every member but the last one it listed,
             # so only that one's recorded size can pass the bytes the archive has: a
@@ -3408,7 +3414,13 @@ class BaseArchiveReader(ArchiveReader):
         a lookup follows each link of the archive once, however many lookups there are
         and however long the chain: a report that a policy refuses is made again on
         every lookup, and a chain outside every unreached stream is never reported, so
-        neither can end the question by itself."""
+        neither can end the question by itself.
+
+        A chain that stops at a link with no target is kept as well, with that link
+        (``_found_in_damage_waiting``): most such links never get one (an empty or
+        refused target), and a lookup then costs one check of the link. One whose
+        target arrives later, read from member data, is followed from there on the
+        next lookup, so no answer worked out without the target outlives it."""
         streams = self._chain_unreached_streams(found)
         end = found.link_target_member
         if end is not None:
@@ -3419,6 +3431,7 @@ class BaseArchiveReader(ArchiveReader):
         """:meth:`_unreached_streams_a_name_reads_through` without the chain's recorded
         end: the streams of ``found`` and of each member its links lead to in turn."""
         kept = self._found_in_damage_streams
+        waiting = self._found_in_damage_waiting
         if found._member_id is not None:
             known = kept.get(found._member_id)
             if known is not None:
@@ -3426,45 +3439,67 @@ class BaseArchiveReader(ArchiveReader):
         # Under the walk lock: a ``CONCURRENT`` reader's threads share what is kept.
         with self._walk_lock:
             path: list[ArchiveMember] = []
+            # Beside ``path``: the streams of the members a step from that member
+            # passed over, when it went straight to the link a kept answer waited on.
+            passed: list[frozenset[int]] = []
             on_path: dict[int, int] = {}
             streams: frozenset[int] = frozenset()
             cycle_from: int | None = None
-            # A link whose target is not read yet may get one later (a target stored
-            # as member data that a read failed on), so nothing is kept for its chain.
-            settled = True
+            # The link the chain stops at for want of a target. One stored as member
+            # data may still get it on a later read, so the answer is kept with the
+            # link (``_found_in_damage_waiting``) and holds while that has no target.
+            waits_on: ArchiveMember | None = None
             current = found
             while True:
-                if current._member_id is not None:
-                    known = kept.get(current._member_id)
+                member_id = current._member_id
+                held = None
+                if member_id is not None:
+                    known = kept.get(member_id)
                     if known is not None:
                         streams = known
                         break
+                    held = waiting.get(member_id)
+                    if held is not None and not held[1].link_target:
+                        streams, waits_on = held
+                        break
                 on_path[id(current)] = len(path)
                 path.append(current)
-                if not current.is_link:
-                    break
-                if not current.link_target:
-                    settled = False
-                    break
-                target = self._find_link_target(current)
-                if target is None:
-                    break
+                passed.append(frozenset())
+                if held is not None and held[1] is not current:
+                    # The link this answer waited on has its target now: what was
+                    # kept still covers the way to it, and the walk goes on from it.
+                    passed[-1] = held[0]
+                    target = held[1]
+                else:
+                    if not current.is_link:
+                        break
+                    if not current.link_target:
+                        waits_on = current
+                        break
+                    target = self._find_link_target(current)
+                    if target is None:
+                        break
                 cycle_from = on_path.get(id(target))
                 if cycle_from is not None:
                     break
                 current = target
             if cycle_from is not None:
                 # From any member of a cycle the walk passes every other one.
-                for member in path[cycle_from:]:
-                    streams |= self._unreached_streams_holding(member)
+                for at in range(cycle_from, len(path)):
+                    streams |= self._unreached_streams_holding(path[at]) | passed[at]
             for at in range(len(path) - 1, -1, -1):
                 member = path[at]
                 if cycle_from is None or at < cycle_from:
-                    own = self._unreached_streams_holding(member)
+                    own = self._unreached_streams_holding(member) | passed[at]
                     if not own <= streams:
                         streams |= own
-                if settled and member._member_id is not None:
+                if member._member_id is None:
+                    continue
+                if waits_on is None:
                     kept[member._member_id] = streams
+                    waiting.pop(member._member_id, None)
+                else:
+                    waiting[member._member_id] = (streams, waits_on)
             return streams
 
     def _stream_holds_member(

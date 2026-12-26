@@ -1083,6 +1083,53 @@ def test_by_name_access_in_a_cut_stream_walks_a_link_chain_once(
     assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
 
 
+def test_a_refused_report_walks_a_chain_with_no_end_target_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chain whose last link stores an empty target is kept like any other: a
+    callback that refuses the report has it made again on every lookup, and those
+    lookups do not walk the chain again."""
+    import gzip
+
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 300
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for at in range(links):
+            info = tarfile.TarInfo(f"l{at}")
+            info.type = tarfile.SYMTYPE
+            info.linkname = f"l{at + 1}" if at + 1 < links else ""
+            t.addfile(info)
+        info = tarfile.TarInfo("a")
+        info.size = 600_000
+        t.addfile(info, io.BytesIO(random.Random(0).randbytes(600_000)))
+    raw = gzip.compress(tar.getvalue())[:-50_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    class Refused(Exception):
+        pass
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+            raise Refused
+
+    with open_archive(io.BytesIO(raw), format="tar.gz", on_diagnostic=refuse) as ar:
+        assert isinstance(ar.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            for name in ("l0", "l150", f"l{links - 1}"):
+                with pytest.raises(Refused):
+                    ar.get(name)
+    assert followed <= 2 * links
+
+
 @requires("archivey_package_formats")
 @pytest.mark.parametrize("codec", ["gz", "xz"])
 def test_by_name_access_in_a_cut_cpio_inside_a_whole_stream_reports_nothing(
