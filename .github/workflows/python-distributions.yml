@@ -64,7 +64,8 @@ jobs:
       github.event.action != 'edited'
       || (github.event.changes.base != null && github.event.pull_request.base.ref == 'main')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The Windows leg takes 24 to 30 minutes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

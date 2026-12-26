@@ -27,12 +27,14 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
 - [ ] Nothing in the one-time publishing setup changed since the last release (a new
       package or a renamed workflow needs its own; see the header of `publish.yml`).
       Do a TestPyPI dry run first (§6).
-- [ ] First release of a new package only (next: `archivey-compressors`,
-      `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats` and
-      `archivey-package-formats`): you own its name on PyPI and TestPyPI since
+- [ ] First release of a new package only: you own its name on PyPI and TestPyPI since
       before `main` asked for the package (a placeholder upload; a "pending publisher"
       reserves no name), and each has a trusted publisher (the top of `publish.yml`
       lists the fields). The upload of archivey waits for it.
+      Once the placeholder is up, no pending publisher for it is left at
+      <https://pypi.org/manage/account/publishing/>: PyPI looks at those first, and
+      refuses one upload when it finds one for a project that exists (0.7.0's first
+      run). Re-running the failed job then works.
 
 ---
 
@@ -67,6 +69,11 @@ Never list a change to something added in the same release: nobody used the earl
 version, so the **Added** line describes the final behaviour.
 
 Internal refactors, review docs and chore work stay out.
+
+Keep the entry short enough to read in one go: about 1,000 words, and no more than 1,500
+for a release as large as 0.7.0. Put the breaking changes together in one section, and
+several removed names in a table of old and new. Leave out a detail that the docs already
+have.
 
 Write the lines in the user docs voice
 ([`write-user-docs`](../.claude/skills/write-user-docs/SKILL.md) §Voice). In particular,
