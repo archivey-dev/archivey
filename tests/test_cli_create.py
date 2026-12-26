@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 import archivey
+from archivey import writing
 from archivey.cli import create_cmd
 from archivey.cli.create_cmd import archive_name, parse_max_size
 from archivey.cli.errors import CliError
@@ -175,6 +176,9 @@ def test_create_refuses_to_replace(
         (["x.tar", "a", "--compression", "deflate"], "as a whole"),
         (["x.zip", "a", "--level", "11"], "from 0 to 9"),
         (["x.tar", "a", "--level", "9"], "--level 9, but nothing is compressed"),
+        (["x.tar", "a", "--level=-1"], "--level -1, but"),
+        (["x", "a", "--format", "bogus"], "--format 'bogus' is not"),
+        (["x", "a", "--format", "rar"], "tar.zst, zip, gz, bz2, xz, zst."),
         (["-", "a"], "needs --format"),
         (["x.gz", "a"], "holds one file"),
         (["x.zip", "a", "--salvage"], "--salvage"),
@@ -192,6 +196,51 @@ def test_create_usage_errors(
     assert "()" not in err
     assert "=" not in err
     assert sorted(os.listdir(cwd)) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            ["y", "--format", "bogus"],
+            "It can write tar, tar.gz, tar.bz2, tar.xz, tar.zst, zip.\n",
+        ),
+        (["y.gz"], "holds one file"),
+        (["y", "--format", "gz"], "holds one file"),
+    ],
+)
+def test_convert_usage_errors(
+    argv: list[str], message: str, cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["create", "x.zip", "a"]) == EXIT_OK
+    assert main(["convert", "x.zip", *argv]) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert message in err
+    assert "()" not in err
+
+
+def test_format_names_are_those_of_the_library() -> None:
+    assert set(create_cmd._ARCHIVE_ENDINGS) == {
+        fmt.file_extension() for fmt in writing._ARCHIVE_SUFFIXES.values()
+    }
+    assert set(create_cmd._STREAM_ENDINGS) == {
+        s.lstrip(".") for s in writing._STREAM_SUFFIXES
+    }
+
+
+@pytest.mark.parametrize("name", create_cmd._ARCHIVE_ENDINGS)
+def test_create_takes_every_format_name(name: str, cwd: Path) -> None:
+    assert main(["create", "x", "b", "--format", name.upper()]) == EXIT_OK
+    with archivey.open_archive("x") as archive:
+        assert "b/README.md" in [m.name for m in archive.members()]
+
+
+@pytest.mark.parametrize("name", ["x.lz4", "x.tar.lz4"])
+def test_create_names_what_it_can_write(
+    name: str, cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["create", name, "a"]) == EXIT_FAIL
+    assert "cannot write .lz4 files yet. It can write .tar," in capsys.readouterr().err
 
 
 def test_create_goes_on_past_a_missing_file(

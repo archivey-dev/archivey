@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 # A single compressed file rather than an archive, unless the name says ``.tar`` too.
 _STREAM_ENDINGS = ("gz", "bz2", "xz", "zst")
+_ARCHIVE_ENDINGS = ("tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "zip")
 
 
 class OutputOptions(NamedTuple):
@@ -102,7 +103,7 @@ def _in_cli_terms(message: str) -> str:
     """The library's words for a caller in Python, as the command line says them."""
     message = re.sub(r"^\w+\(\) ", "the command ", message)
     return re.sub(
-        r"""\b(format|compression|level|overwrite)=["']?(\w[^\s,"']*)?["']?""",
+        r"""\b(format|compression|level|overwrite)=["']?([^\s,"']+)?["']?""",
         lambda m: f"--{m[1]} {m[2]}" if m[2] else f"--{m[1]}",
         message,
     )
@@ -117,6 +118,20 @@ def _usage_errors() -> Generator[None]:
         raise CliError(_in_cli_terms(exc.raw_message), code=EXIT_USAGE) from exc
     except FileExistsError as exc:
         raise CliError(_in_cli_terms(str(exc)), code=EXIT_FAIL) from exc
+
+
+def _check_format(options: OutputOptions, *, streams: bool) -> None:
+    """Refuse a ``--format`` that cannot be written, before anything is opened. The
+    library would list every format that archivey reads."""
+    known = _ARCHIVE_ENDINGS + _STREAM_ENDINGS
+    if options.format is None or options.format.lower() in known:
+        return
+    names = _ARCHIVE_ENDINGS + (_STREAM_ENDINGS if streams else ())
+    raise CliError(
+        f"--format {quoted(options.format)} is not a format archivey can write. "
+        f"It can write {', '.join(names)}.",
+        code=EXIT_USAGE,
+    )
 
 
 def _destination(output: str, options: OutputOptions, sink: BinaryIO | None) -> Any:
@@ -194,6 +209,7 @@ def run_create(
         raise CliError("nothing to pack: give a file or a folder", code=EXIT_USAGE)
     for path in paths:
         reject_empty_path(path, arg="a path to pack")
+    _check_format(options, streams=True)
     if _is_single_stream(archive, options):
         return _compress(archive, paths, exclude, options, sink)
     err = err if err is not None else sys.stderr
@@ -273,6 +289,13 @@ def run_convert(
     err: TextIO | None = None,
 ) -> int:
     """Write the members of ``archive`` into a new archive of another format."""
+    _check_format(options, streams=False)
+    if _is_single_stream(output, options):
+        raise CliError(
+            "the output would be a compressed file, which holds one file and no "
+            "names. Name a .tar inside it, such as .tar.gz",
+            code=EXIT_USAGE,
+        )
     err = err if err is not None else sys.stderr
     selection = MemberSelection(patterns, exclude, exact=exact)
     limits = None

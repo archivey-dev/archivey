@@ -236,7 +236,10 @@ def create_archive(
             fmt = None if path is None else _readable_format(path)
             if fmt is None:
                 raise
-    if fmt.container == ContainerFormat.RAW_STREAM:
+    if (
+        fmt.container == ContainerFormat.RAW_STREAM
+        and fmt.stream in _STREAM_SUFFIXES.values()
+    ):
         raise _UsageValueError(
             f"{fmt.display_name} holds one stream and no names. Use create_stream(), or "
             f"a TAR inside it, such as {quoted('tar.' + fmt.file_extension())}."
