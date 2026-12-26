@@ -2031,7 +2031,9 @@ The other keys of a format are optional:
 `.acepkg` that is a `.ace` archive with a certain first member. `format` names the wider one, which
 has to come before it in the same manifest, and `check` is the path of a function
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
-short or can't seek, and `name` is the file's name or `None`. It runs every time the wider format's
+short or can't seek, and `name` is the file's name or `None`. If both formats are `sequential`,
+the check also runs inside a compressed file (`.ace.gz`), where `peek` returns at most the first 512
+decompressed bytes. It runs every time the wider format's
 signature matches, so keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the attributes in the

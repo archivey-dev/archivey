@@ -41,7 +41,9 @@ from archivey.internal.caller_stop import CallerStop, carried
 from archivey.internal.streams.callers_source import (
     from_callers_source,
     from_source_callback,
+    from_source_read,
     mark_callers_source,
+    mark_source_read,
 )
 
 _E = TypeVar("_E", bound=BaseException)
@@ -164,6 +166,10 @@ class KeptError:
     """The error was raised by ``on_source_read``
     (:func:`~archivey.internal.streams.callers_source.from_source_callback`)."""
 
+    source_read: bool = False
+    """A read or seek of the caller's source raised the error
+    (:func:`~archivey.internal.streams.callers_source.from_source_read`)."""
+
     stop: BaseException | None = field(default=None, compare=False, repr=False)
     """For a stop from ``on_source_read``, the caller's own instance, raised again. A
     copy would drop fields the caller set (a slot, say), and the caller may compare
@@ -196,6 +202,7 @@ class KeptError:
             first_raise,
             callers_source=callback or from_callers_source(raised),
             source_callback=callback,
+            source_read=from_source_read(raised),
             stop=raised if callback else None,
             stop_traceback=raised.__traceback__ if callback else None,
         )
@@ -221,6 +228,8 @@ class KeptError:
         # child, is not translated).
         if self.callers_source:
             mark_callers_source(again)
+        if self.source_read:
+            mark_source_read(again)
         try:
             raise again from EarlierRaise(f"first raised here:\n{self.first_raise}")
         finally:

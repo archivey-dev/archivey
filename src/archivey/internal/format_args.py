@@ -314,13 +314,49 @@ def _unusable_format(value: str) -> ArchiveFormat | None:
 
     why = why_unusable(value)
     if why is None:
-        return None
+        return _unusable_pair(value)
     name = why[0]
     return (
         ArchiveFormat(name)
         if isinstance(name, ContainerFormat)
         else ArchiveFormat(ContainerFormat.RAW_STREAM, name)
     )
+
+
+def _unusable_pair(value: str) -> ArchiveFormat | None:
+    """The compressed pair ``value`` spells (``ace.gz``, ``ACE_GZIP``) when one of its
+    halves, or both, is a name of an installed package that cannot be used: such a
+    package registered no spellings. ``None`` when no package that cannot be used is
+    involved."""
+    from archivey.internal.autoload import unusable_names
+    from archivey.internal.registry import get_registry
+    from archivey.internal.streams.codecs.registry import single_file_codecs
+
+    unusable = unusable_names()
+    if not unusable:
+        return None
+    containers = [base.container for base in get_registry().stream_pair_bases()]
+    containers += [name for name in unusable if isinstance(name, ContainerFormat)]
+    streams = [codec.stream_format for codec in single_file_codecs()]
+    streams += [name for name in unusable if isinstance(name, StreamFormat)]
+    key = normalize_spelling(value)
+    for container in filter(pair_takes_spelling, containers):
+        for stream in streams:
+            if stream is None or not (container in unusable or stream in unusable):
+                continue
+            pair = ArchiveFormat(container, stream)
+            if key in map(normalize_spelling, _plugin_format_spellings(pair)):
+                # An indexed format is never inside a compression stream, so it spells
+                # no pair.
+                return pair if outer_stream_format(pair) is not None else None
+    return None
+
+
+def pair_takes_spelling(container: ContainerFormat) -> bool:
+    """Whether a plugin codec's pair with ``container`` takes a spelling (``ace.toy``,
+    ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
+    spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
+    return is_plugin_name(container) or container in PAIR_SPELLED_CONTAINERS
 
 
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
@@ -385,20 +421,37 @@ def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | None:
     builds the pair from it): ``open_stream`` peels that layer only and returns the
     tar bytes, as ``gzip.open`` does for a ``.tar.gz``. The compressed pair of every
     other container read in one pass (``.a.gz``, ``.cpio.gz``, a sequential plugin's
-    ``.ace.gz``) is the same. One rule for an explicit ``format=``, a detected format
-    and the accepted-spellings message, so the three cannot disagree. Every other
-    container, an uncompressed tar included, has no compression layer to remove.
-    ``(RAW_STREAM, UNCOMPRESSED)`` comes back as ``UNCOMPRESSED``, which ``open_stream``
-    does not decode: it refuses it at the open, where the message that names
-    ``open_archive`` belongs.
+    ``.ace.gz``) is the same. A container no registered format goes by is taken at its
+    word: only its package could say that it is read in one pass. One rule for an
+    explicit ``format=``, a detected format and the accepted-spellings message, so the
+    three cannot disagree. Every other container, an uncompressed tar included, has no
+    compression layer to remove. ``(RAW_STREAM, UNCOMPRESSED)`` comes back as
+    ``UNCOMPRESSED``, which ``open_stream`` does not decode: it refuses it at the open,
+    where the message that names ``open_archive`` belongs.
     """
     if fmt.container is ContainerFormat.RAW_STREAM:
         return fmt.stream
-    if (
-        fmt.container in SEQUENTIAL_CONTAINERS or is_plugin_name(fmt.container)
-    ) and fmt.stream is not StreamFormat.UNCOMPRESSED:
+    # First: asking about a plugin's container lists the installed packages.
+    if fmt.stream is StreamFormat.UNCOMPRESSED:
+        return None
+    if fmt.container in SEQUENTIAL_CONTAINERS or _pairs_with_streams(fmt.container):
         return fmt.stream
     return None
+
+
+def _pairs_with_streams(container: ContainerFormat) -> bool:
+    """Whether ``container``, one archivey has no constant for, can be inside a
+    compression stream: a registered one when its format is read in one pass, an
+    unusable package's unless its manifest says it is not."""
+    if not is_plugin_name(container):
+        return False
+    from archivey.internal.autoload import unusable_format_sequential
+    from archivey.internal.registry import get_registry
+
+    registry = get_registry()
+    if registry.knows_name(container):
+        return ArchiveFormat(container) in registry.stream_pair_bases()
+    return unusable_format_sequential(container) is not False
 
 
 def _accepted_stream_formats() -> str:

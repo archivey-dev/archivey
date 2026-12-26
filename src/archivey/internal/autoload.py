@@ -313,6 +313,45 @@ def why_unusable(
     return None
 
 
+def unusable_names() -> list[ContainerFormat | StreamFormat]:
+    """The names of formats and codecs that :func:`why_unusable` has an answer for, as
+    the manifests of the installed packages write them. By the same two branches, so
+    that the disk is read once and not for every name."""
+
+    def written(found: FoundPlugin) -> list[ContainerFormat | StreamFormat]:
+        names = found.manifest.names if found.manifest is not None else ()
+        return [name for name in names if not isinstance(name, CompressionAlgorithm)]
+
+    names = [
+        name
+        for found, info in _state.packages.values()
+        for name in written(found)
+        if info.status is not ProviderStatus.LOADED
+        or (info.name, name) in _state.left_out
+    ]
+    if is_off():
+        for found in find_plugins():
+            if found.provider not in _state.packages:
+                names += written(found)
+    return list(dict.fromkeys(names))
+
+
+def unusable_format_sequential(name: ContainerFormat) -> bool | None:
+    """Whether the manifest of an installed package that cannot be used says that its
+    format ``name`` is read in one pass. ``None`` when no such package has the name, or
+    its manifest is for another ``api``, of which only the names are read."""
+    if why_unusable(name, ContainerFormat) is None:
+        return None
+    found = [found for found, _ in _state.packages.values()]
+    if is_off():
+        found += find_plugins()
+    for each in found:
+        for entry in each.manifest.formats if each.manifest is not None else ():
+            if entry.format.container == name:
+                return entry.sequential
+    return None
+
+
 def registered_packages() -> frozenset[str]:
     """The packages this process registered formats of."""
     return frozenset(

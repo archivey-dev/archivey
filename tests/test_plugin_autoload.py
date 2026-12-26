@@ -26,6 +26,7 @@ from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
     ArchiveyUsageError,
+    ContainerFormat,
     FormatDetectionError,
     FormatPolicy,
     PackageNotInstalledError,
@@ -33,10 +34,12 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_stream,
 )
 from archivey.cli import version_report
 from archivey.cli.main import main
 from archivey.core import list_known_formats, list_supported_formats
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.formats import (
     IndexedFormatHandler,
     Magic,
@@ -66,6 +69,7 @@ from tests.plugin_packages import (
     ace_package,
     install,
 )
+from tests.streams_util import NonSeekableBytesIO
 
 ACE = ArchiveFormat("ace")
 DATA = ACE_MAGIC + b"hello"
@@ -1005,3 +1009,308 @@ def test_the_guide_s_one_pass_reader_works_as_written() -> None:
     with registration_scope():
         register_format(ToysHandler)
         check_sample(FormatSample(data, "toys", content))
+
+
+ZPKG = ArchiveFormat("zpkg")
+ZPKG_TABLE = """
+[[format]]
+name = "zpkg"
+extensions = [".zpkg"]
+refines = [{ format = "ace", check = "ace_plugin.check:is_zpkg" }]
+handler = "ace_plugin.reader:AceHandler"
+"""
+ZPKG_DATA = ACE_MAGIC + b"ZPKGhello"
+IS_ZPKG = """
+def is_zpkg(peek, name):
+    return peek(10)[6:10] == b"ZPKG"
+"""
+
+
+def _named(data: bytes, name: str) -> io.BytesIO:
+    source = io.BytesIO(data)
+    source.name = name  # type: ignore[attr-defined]
+    return source
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [{"exclude_libraries": {"ace_library"}}, {"only_libraries": set()}],
+    ids=["excluded", "only"],
+)
+def test_a_refinement_that_needs_a_library_that_is_off_does_not_run(
+    site: Path, policy: dict[str, Any]
+) -> None:
+    """The name's extension decides then, as where the check cannot run at all."""
+    install(site, "ace-library", {"ace_library.py": RECORD_RUN})
+    install(
+        site,
+        "archivey-ace",
+        ace_package(
+            ACE_MANIFEST + ZPKG_TABLE + 'requires = ["ace_library"]\n',
+            {"ace_plugin/check.py": "import ace_library\n" + IS_ZPKG},
+        ),
+        points=POINT,
+    )
+    autoload.load_one(get_registry(), "archivey-ace")
+    config = _config(**policy)
+    assert detect_format(io.BytesIO(ZPKG_DATA), config=config).format == ACE
+    assert detect_format(_named(ZPKG_DATA, "a.zpkg"), config=config).format == ZPKG
+    assert "ace_library" not in sys.modules
+    assert "ace_plugin.check" not in sys.modules
+    assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
+    assert "ace_library" in sys.modules
+
+
+def test_a_refinement_is_asked_inside_a_compression_stream(site: Path) -> None:
+    manifest = ACE_MANIFEST + "sequential = true\n" + ZPKG_TABLE + "sequential = true\n"
+    install(
+        site,
+        "archivey-ace",
+        ace_package(manifest, {"ace_plugin/check.py": IS_ZPKG}),
+        points=POINT,
+    )
+    autoload.load_one(get_registry(), "archivey-ace")
+    diagnostics: list[object] = []
+    found = detect_format(
+        _named(gzip.compress(ZPKG_DATA), "a.zpkg.gz"), on_diagnostic=diagnostics.append
+    )
+    assert found.format == ArchiveFormat("zpkg", "gz")
+    assert diagnostics == []
+    plain = detect_format(io.BytesIO(gzip.compress(DATA)))
+    assert plain.format == ArchiveFormat("ace", "gz")
+    # The policy bars the package: none of its code, and none of its signatures.
+    config = _config(providers={"archivey"})
+    barred = detect_format(io.BytesIO(gzip.compress(ZPKG_DATA)), config=config)
+    assert barred.format == ArchiveFormat.GZ
+
+
+FAR_MANIFEST = ACE_MANIFEST.replace("offset = 0", "offset = 5000")
+
+
+def test_a_far_signature_is_found_in_a_short_file(site: Path) -> None:
+    """Each signature is held to its own end, not to the furthest one's (an ISO's, past
+    32 KiB), so a file and a pipe of the same bytes are the same format."""
+    install(site, "archivey-ace", ace_package(FAR_MANIFEST), points=POINT)
+    autoload.load_one(get_registry(), "archivey-ace")
+    data = bytes(5000) + DATA
+    assert detect_format(NonSeekableBytesIO(data)).format == ACE
+    assert detect_format(io.BytesIO(data)).format == ACE
+    with pytest.raises(FormatDetectionError):
+        detect_format(io.BytesIO(bytes(5000) + ACE_MAGIC[:-1]))
+
+
+def test_a_refinement_is_asked_for_a_far_signature(site: Path) -> None:
+    check = IS_ZPKG.replace("peek(10)[6:10]", "peek(5010)[5006:5010]")
+    package = ace_package(FAR_MANIFEST + ZPKG_TABLE, {"ace_plugin/check.py": check})
+    install(site, "archivey-ace", package, points=POINT)
+    autoload.load_one(get_registry(), "archivey-ace")
+    start = bytes(5000) + ACE_MAGIC
+    zpkg = start + b"ZPKGhello"
+    assert detect_format(io.BytesIO(zpkg)).format == ZPKG
+    assert detect_format(NonSeekableBytesIO(zpkg)).format == ZPKG
+    assert detect_format(io.BytesIO(start + b"hello")).format == ACE
+
+
+@pytest.mark.parametrize("longer_first", [True, False])
+def test_a_longer_far_signature_goes_ahead_of_a_near_one(
+    site: Path, longer_first: bool
+) -> None:
+    """One provider's signatures are asked longest first, on both sides of the near
+    window's end."""
+    longer = ACE_MAGIC + bytes(5000)
+    zpkg = ZPKG_TABLE.replace(
+        'refines = [{ format = "ace", check = "ace_plugin.check:is_zpkg" }]',
+        f'signatures = [{{ offset = 0, hex = "{longer.hex()}" }}]',
+    )
+    head, table, ace = ACE_MANIFEST.partition("[[format]]")
+    manifest = head + zpkg + table + ace if longer_first else ACE_MANIFEST + zpkg
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
+    autoload.load_one(get_registry(), "archivey-ace")
+    assert detect_format(io.BytesIO(longer + b"x")).format == ZPKG
+    assert detect_format(io.BytesIO(longer[:-1] + b"x")).format == ACE
+
+
+def test_a_plugin_far_signature_keeps_the_far_cost_in_its_budget(site: Path) -> None:
+    """The built-in far signatures and the plugins' are two tiers over one window, so
+    its bytes are charged once."""
+    install(site, "archivey-ace", ace_package(FAR_MANIFEST), points=POINT)
+    autoload.load_one(get_registry(), "archivey-ace")
+    info = detect_format(io.BytesIO(bytes(5000) + DATA + bytes(40_000)))
+    assert info.format == ACE
+    assert info.cost_receipt is not None
+    assert info.cost_receipt.far_bytes == BALANCED_BUDGET.max_far_bytes
+
+
+def test_a_far_signature_leaves_a_built_in_trailer_its_file(site: Path) -> None:
+    trailer = b"koly" + struct.pack(">II", 4, 512) + bytes(500)
+    image = bytes(5000) + ACE_MAGIC + bytes(30_000) + trailer
+    dmg = ArchiveFormat("dmg")
+    assert detect_format(io.BytesIO(image)).format == dmg
+    install(site, "archivey-ace", ace_package(FAR_MANIFEST), points=POINT)
+    autoload.load_one(get_registry(), "archivey-ace")
+    assert detect_format(io.BytesIO(image)).format == dmg
+    assert detect_format(io.BytesIO(image[: -len(trailer)])).format == ACE
+
+
+def test_the_manifest_alone_may_say_that_a_format_takes_a_password(site: Path) -> None:
+    reader = """
+import io
+
+from archivey.formats import IndexedFormatHandler, IndexedReader, MemberData
+from archivey.formats import MemberRecord, NeedsPassword, PasswordConfirmVerdict
+from archivey.types import ArchiveFormat, ArchiveMember, MemberType
+
+
+class Reader(IndexedReader):
+    def iter_members(self):
+        yield MemberRecord(ArchiveMember(type=MemberType.FILE, name="a", size=5), "a")
+
+    def open_member(self, member, locator):
+        return NeedsPassword(
+            what="member",
+            check=lambda password: (
+                (b"hello", PasswordConfirmVerdict.CONFIRMED)
+                if password == b"secret"
+                else (None, PasswordConfirmVerdict.REJECTED)
+            ),
+            then=lambda data, verdict: MemberData(io.BytesIO(data)),
+        )
+
+
+class AceHandler(IndexedFormatHandler):
+    format = ArchiveFormat("ace")
+
+    def open(self, source, context):
+        return Reader()
+"""
+    install(
+        site,
+        "archivey-ace",
+        ace_package(
+            ACE_MANIFEST + "password = true\n", {"ace_plugin/reader.py": reader}
+        ),
+        points=POINT,
+    )
+    autoload.load_one(get_registry(), "archivey-ace")
+    with open_archive(io.BytesIO(DATA), password="secret") as archive:
+        assert archive.read("a") == b"hello"
+
+
+TOZ_TABLE = """
+[[codec]]
+name = "toz"
+signatures = [{ offset = 0, hex = "544f5a0001" }]
+handler = "ace_plugin.reader:AceHandler"
+"""
+
+
+@pytest.mark.parametrize(
+    "spelling", ["ace.gz", "cpio.toz", "ACE.toz", "ace_GZIP", "CPIO_toz"]
+)
+@pytest.mark.parametrize("why", ["off", "api"])
+def test_a_compressed_pair_of_an_unusable_package_is_known_by_name(
+    site: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, why: str
+) -> None:
+    manifest = ACE_MANIFEST + "sequential = true\n" + TOZ_TABLE
+    if why == "api":
+        manifest = manifest.replace('"1.0"', '"9.0"')
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
+    if why == "off":
+        monkeypatch.setattr(autoload._state, "listed", False)
+        archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    availability = format_availability(spelling)
+    assert availability.support is FormatSupport.NONE
+    assert "archivey-ace" in [m.name for m in availability.missing]
+    with pytest.raises(PackageNotInstalledError, match="archivey-ace"):
+        open_archive(io.BytesIO(gzip.compress(b"x")), format=spelling)
+    with pytest.raises(PackageNotInstalledError, match="archivey-ace"):
+        open_stream(io.BytesIO(gzip.compress(b"x")), format=spelling)
+
+
+def test_an_unknown_spelling_reads_the_packages_a_few_times_at_most(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not once for each name in the manifests."""
+    manifest = ACE_MANIFEST + ZPKG_TABLE + TOZ_TABLE
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
+    monkeypatch.setattr(autoload._state, "listed", False)
+    archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    calls: list[object] = []
+    find = autoload.find_plugins
+    monkeypatch.setattr(
+        autoload, "find_plugins", lambda *args: calls.append(args) or find(*args)
+    )
+    with pytest.raises(ArchiveyUsageError):
+        format_availability("nonsense")
+    assert len(calls) <= 2
+
+
+def test_a_tar_pair_of_an_unusable_codec_takes_no_spelling(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As once the codec is registered: only the typed pair names it."""
+    install(site, "archivey-ace", ace_package(ACE_MANIFEST + TOZ_TABLE), points=POINT)
+    monkeypatch.setattr(autoload._state, "listed", False)
+    archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    for _ in range(2):
+        with pytest.raises(ArchiveyUsageError):
+            format_availability("tar.toz")
+        archivey.formats.load_provider("archivey-ace")
+    assert format_availability("cpio.toz").format == ArchiveFormat("cpio", "toz")
+
+
+_OUTER_STREAM = """
+from archivey import ArchiveFormat
+from archivey.formats import disable_autoload
+
+print(ArchiveFormat("ace").outer_stream)
+disable_autoload()
+"""
+
+
+def test_the_outer_stream_of_an_uncompressed_format_lists_no_package(
+    site: Path,
+) -> None:
+    """So the caller can still turn autoloading off, which is refused after a use."""
+    install(site, "archivey-ace", ace_package(), points=POINT)
+    assert _run(site, _OUTER_STREAM, "") == "None\n"
+
+
+def test_an_unusable_indexed_format_has_no_compressed_pair(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(site, "archivey-ace", ace_package(), points=POINT)
+    monkeypatch.setattr(autoload._state, "listed", False)
+    archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    assert ArchiveFormat("ace", "gz").outer_stream is None
+    for spelling in ("ace.gz", "ace.nope", "nope.gz"):
+        with pytest.raises(ArchiveyUsageError):
+            open_archive(io.BytesIO(gzip.compress(b"x")), format=spelling)
+
+
+@pytest.mark.parametrize("container", ["iso", "dmg", "cab", "ace"])
+def test_open_stream_refuses_a_pair_no_reader_has(site: Path, container: str) -> None:
+    """An indexed format is not read inside a compression stream, a package's no more
+    than ZIP."""
+    install(site, "archivey-ace", ace_package(), points=POINT)
+    autoload.load_one(get_registry(), "archivey-ace")
+    pair = ArchiveFormat(container, "gz")
+    assert pair.outer_stream is None
+    with pytest.raises(ArchiveyUsageError, match="container format"):
+        open_stream(io.BytesIO(gzip.compress(b"hello")), format=pair)
+
+
+def test_a_replacement_s_requires_is_a_tuple() -> None:
+    class Zip(IndexedFormatHandler):
+        format = ArchiveFormat.ZIP
+        requires = "lz4"  # type: ignore[assignment]
+
+        def open(self, source: object, context: object) -> Any:
+            raise NotImplementedError
+
+    with pytest.raises(ArchiveyUsageError, match="requires must be a tuple"):
+        FormatPolicy(replace={ContainerFormat.ZIP: Zip})

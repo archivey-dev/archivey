@@ -107,8 +107,10 @@ def _zlib_adler_trailer(source: CodecSource) -> int | None:
     """The last four bytes of a zlib ``source`` as its Adler-32 trailer, or ``None``.
 
     ``None`` when the source is shorter than a complete zlib stream (a two-byte header and
-    the four-byte trailer) or cannot be read; :class:`_ZlibAdlerCheckStream` then goes
-    straight to its standard-library confirmation. Restores a stream source's position.
+    the four-byte trailer), cannot seek, or fails its seek to the end;
+    :class:`_ZlibAdlerCheckStream` then goes straight to its standard-library
+    confirmation. A read of the trailer that fails raises. Restores a stream source's
+    position.
     """
     trailer = _source_tail(source, size=4, min_length=6)[1]
     if trailer is None:
