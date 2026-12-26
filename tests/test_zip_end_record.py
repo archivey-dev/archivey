@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import struct
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,7 +25,7 @@ from archivey.diagnostics import (
     DiagnosticPolicy,
     DiagnosticSummary,
 )
-from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.exceptions import ArchiveyError, CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.zip.parser import (
     EOCD_SEARCH_WINDOW,
     locate_classic_record,
@@ -762,3 +763,52 @@ def test_a_zip64_locator_past_a_record_that_does_not_end_there_is_corrupt(
         error = reader.members_report().error
     assert isinstance(error, CorruptionError)
     assert "Corrupt ZIP64 end of central directory locator" in str(error)
+
+
+def _zip64_counting_cut_bytes(cut: int) -> bytes:
+    """A one-member ZIP64 archive whose offsets all count ``cut`` bytes that are not
+    in the file: the directory is found by its place before the end records."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a.txt", b"hello")
+    data = buffer.getvalue()
+    end = data.rfind(b"PK\x05\x06")
+    cd = data.find(b"PK\x01\x02")
+    members = data[:cd]
+    central = bytearray(data[cd:end])
+    struct.pack_into("<L", central, 42, 0xFFFFFFFF)
+    extra = struct.pack("<HHQ", 1, 8, cut)
+    name_len, extra_len, _ = struct.unpack_from("<3H", central, 28)
+    central = central[: 46 + name_len] + extra + central[46 + name_len + extra_len :]
+    struct.pack_into("<H", central, 30, len(extra))
+    cd_size = len(central)
+    cd_offset = cut + len(members)
+    zip64 = struct.pack(
+        "<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, cd_size, cd_offset
+    )
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, cd_offset + cd_size, 1)
+    eocd = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, cd_size, 0xFFFFFFFF, 0)
+    return members + bytes(central) + zip64 + locator + eocd
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["bytesio", "path"])
+@pytest.mark.parametrize(
+    "cut", [(1 << 63) - 10**6, 1 << 63, (1 << 64) - 10**6], ids=["below", "at", "over"]
+)
+def test_a_stored_directory_offset_no_file_can_hold_is_not_looked_at(
+    tmp_path: Path, on_disk: bool, cut: int
+) -> None:
+    """The look for a second directory at the stored offset seeks nowhere past the end
+    of the file: a seek to 2**63 raises ``OverflowError`` on ``BytesIO`` and
+    ``OSError`` on a file, which is no archive error."""
+    data = _zip64_counting_cut_bytes(cut)
+    source: Path | io.BytesIO = io.BytesIO(data)
+    if on_disk:
+        source = tmp_path / "huge-offset.zip"
+        source.write_bytes(data)
+    try:
+        with open_archive(source) as archive:
+            names = [member.name for member in archive.members()]
+    except ArchiveyError:
+        return
+    assert names == ["a.txt"]
