@@ -1,10 +1,9 @@
 # Archivey — Project Context
 
-> Cross-cutting context shared by all capability specs in `openspec/specs/`.
-> Authoritative contracts are the capability specs in this tree. Historical prose
-> (`SPEC` / `ARCHITECTURE` / `COMPARISON`) lives under `dev-docs/history/` and may
-> drift; end-user docs are under `docs/`, decision rationales under
-> `dev-docs/decisions/`.
+> Background for the changes in `openspec/changes/`. What archivey promises is on the
+> handbook pages (`dev-docs/formats/README.md` lists them), in the user docs (`docs/`)
+> and in the tests. Decision rationales are under `dev-docs/decisions/`, and old prose
+> (`SPEC` / `ARCHITECTURE` / `COMPARISON`) under `dev-docs/history/`.
 
 ## What this is
 
@@ -22,22 +21,12 @@ surfaces the inconsistency as an explicit, documented field value (`None` or an
 
 ## OpenSpec authoring
 
-Default change schema is **`library`** (`openspec/config.yaml`): proposal →
-compact specs + design → tasks. Use `--schema minimalist` for tiny deltas that
-skip proposal/design.
-
-- **Specs** keep OpenSpec’s structural headers (`### Requirement:` /
-  `#### Scenario:`) so `openspec validate` works, but bodies stay dense:
-  signatures + matrices, no user stories, one scenario per behavioral axis.
-  Prefer pinning edge cases in **tests** and principles in the **handbook** over
-  growing scenario farms — see
-  `dev-docs/discussions/2026-09-specs-to-handbook-and-tests.md` (thin as you go).
-- **design.md** is where hard technical work lives (investigations, rejected
-  alternatives, module layout). Full design for parsers/codecs/concurrency/
-  safety; a short stub is enough for trivial deltas.
-
-See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
-`openspec/config.yaml`.
+A change has a proposal, a design, tasks and a one-minute brief, and no specs: the
+default schema is `plan` (`openspec/config.yaml`, `openspec/schemas/plan/README.md`).
+The pull request that ships the work edits the handbook page, the user docs and the
+tests. `design.md` is where hard technical work lives: investigations, rejected
+alternatives and module layout. A short stub is enough for a trivial change.
+`CONTRIBUTING.md` §"OpenSpec changes" has the commands.
 
 ## Target environment
 
@@ -45,31 +34,38 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 |------|------------|
 | Python version | 3.11+ |
 | Core dependencies | None (stdlib only) |
-| Optional extras | `[recommended]`, `[seekable]`, `[free-threaded]` and `[all]`, named for what they add, not for a format (member codecs are shared across containers), plus `[bzip3]`, whose library is in none of them. Compressed RAR data needs an outside program, `unrar` or `unar`, which no extra can supply (see `packaging-and-extras`) |
+| Optional extras | `[recommended]`, `[seekable]`, `[free-threaded]` and `[all]`, named for what they add, not for a format (member codecs are shared across containers), plus `[bzip3]`, whose library is in none of them. Compressed RAR data needs an outside program, `unrar` or `unar`, which no extra can supply (see `dev-docs/topics/packaging.md`) |
 | OS support | Linux, macOS, Windows |
 | Thread safety | One thread at a time by default. A reader opened with `concurrent_operations=True` takes member opens and reads from many threads; a pass over the archive still has the reader to itself, and `close()` never waits for another thread (see `dev-docs/topics/concurrency.md`). CI runs the concurrency tests on free-threaded CPython |
 | Concurrency model | Synchronous API only (async is deferred, ADR 0005) |
 
-## Capability map
+## Where the specs went
 
-| Capability | Concern |
-|------------|---------|
-| `archive-reading` | `open_archive()`, the caller-facing `ArchiveReader` surface, iteration, random/sequential access, link following, passwords |
-| `archive-data-model` | `ArchiveMember`, `ArchiveInfo`, `ArchiveFormat`, `MemberType`, compression methods |
-| `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
-| `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
-| `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
-| `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
-| `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
-| `diagnostics` | Lifecycle-aware advisory data: stable codes, exact bounded summaries, reader/stream/format/member/extraction aggregates, policy/callback delivery, and typed escalation |
-| `logging` | The `archivey` logger hierarchy (cross-cutting; library never configures handlers) |
-| `format-*` | Per-format behavioral contracts, for the formats that still have a spec here |
-| (every other format) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/<format>.md`) is the contract, and the format's tests check it. Where another spec names `format-<x>` or "the format's capability spec" for such a format, read that section |
-| `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
-| `testing-contract` | Equivalence matrix, adversarial corpus, round-trip and non-seekable coverage |
-| `fsspec-integration` | Remote archives through fsspec, and an archive as an fsspec file system |
-| `cli` | The `archivey` command-line interface |
-| `packaging-and-extras` | Install-time contract: zero-dep core (incl. native 7z read + RAR metadata), extras→capability mapping, Python/OS matrix, `__version__` |
+Until December 2026 the contract was a set of spec files, one folder for each name
+below. Older documents, archived changes and reviews still use the names. Each now means
+the Guarantees (or Rules) of these pages in `dev-docs/topics/`, and git has the old
+text.
+
+| Old name | Pages |
+|----------|-------|
+| `archive-reading` | `reading-members.md`, `passwords.md`, `volumes.md`, `nested-archives.md`, `limits.md`, `salvage.md`, `member-model.md` §2 (guessed names) |
+| `archive-data-model` | `member-model.md` |
+| `access-mode-and-cost` | `access-modes.md` |
+| `safe-extraction` | `extraction.md` |
+| `format-detection`, `detection-cost` | `detection.md`, `prefixed-archives.md` |
+| `backend-registry`, `format-manifest` | `format-support.md`, `plugin-packages.md` |
+| `format-plugins` | `plugin-interface.md` |
+| `compressed-streams`, `seekable-decompressor-streams` | `member-streams.md`, `seeking.md`, `verification.md`, `process-isolation.md` |
+| `reader-concurrency` | `concurrency.md` |
+| `diagnostics` | `diagnostics.md` |
+| `error-handling` | `errors.md` |
+| `logging` | `logging.md` |
+| `fsspec-integration` | `remote-archives.md` |
+| `cli` | `cli.md` |
+| `packaging-and-extras` | `packaging.md` |
+| `testing-contract` | `testing.md` |
+| `documentation` | `docs-site.md` |
+| `format-<name>` | `dev-docs/formats/<name>.md`; `format-single-file-compressors` is `single-file.md` and the page of each codec |
 
 **7z and RAR are read by archivey's own parsers**, not by `py7zr` or `rarfile`, which
 serve only as test oracles (`dev-docs/topics/testing.md`). 7z reading needs nothing
@@ -88,7 +84,7 @@ These are **decided** deferrals (a conscious "not for v1"):
 - Async API.
 
 Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
-archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
-"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
+archive (RAR volume stitching; 7z volume concatenation). See
+`dev-docs/topics/volumes.md`, and the RAR and 7z handbook pages.
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.

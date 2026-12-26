@@ -63,8 +63,7 @@ of these:
   diff broke — a test that was green on the base branch, a gate the change turned red.
   The *file* does not have to be one the PR already edited; the *failure* has to be one
   the PR caused.
-- It implies no change to a handbook guarantee, a rule in a remaining spec
-  (`openspec/specs/`), `dev-docs/threat-model.md`, a public API
+- It implies no change to a handbook guarantee, `dev-docs/threat-model.md`, a public API
   shape, or a published doc under `docs/`.
 - You **reproduced** it first — a failing test, a red gate, or a traced execution path.
   Bug fixes are red–green, and you verified the test fails against the unfixed code.
@@ -77,12 +76,11 @@ docstring that no longer matches the code, a cross-platform trap (`CONTRIBUTING.
 
 **Stop and ask** — `address-review-findings` §6, one at a time — when the fix needs a
 contract or product call that no rule in `dev-docs/design-rules.md` settles (a VISION
-trade-off, a guarantee or a remaining spec's rule that would have to move, a
-threat-model residual crossing between "closed" and "accepted"), when two authoritative
-sources conflict, when the fix is out of proportion to the PR and you want a scope
-ruling, or when you substantively disagree with a human reviewer. Meanwhile, do
-everything that does not depend on the answer, and say in the escalation what you have
-already done.
+trade-off, a guarantee that would have to move, a threat-model residual crossing between
+"closed" and "accepted"), when two authoritative sources conflict, when the fix is out
+of proportion to the PR and you want a scope ruling, or when you substantively disagree
+with a human reviewer. Meanwhile, do everything that does not depend on the answer, and
+say in the escalation what you have already done.
 
 ## The gate, before every push
 

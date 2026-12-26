@@ -45,6 +45,15 @@ constructor raises first, `open_archive` closes it. `open_stream` builds one too
 `ArchiveStream` it returns closes the source when it is closed (`on_close`), and a
 refusal before that point closes it on the way out.
 
+**A refused open leaves nothing open.** `open_archive()` that raises gives the caller no
+reader, so nobody else can close what it had taken by then: file handles, temporary
+files, child processes. A backend constructor that opens something of its own closes it
+before it lets an exception out, and does not leave that to garbage collection, which
+the exception's traceback holds up. `tests/test_refused_open_releases.py` takes one
+sample of each of 19 formats, fails each of the first and last eight reads or seeks of
+the file, cuts the file at five places, and looks for what is left. Idle
+decoder processes are the exception: they are kept for the next stream on purpose.
+
 `AesDecryptStream` is a `ReadOnlyIOStream`, so it is absent from the
 `DelegatingStream` inventory and from the leak oracle's pinned population
 (it holds no OS handle). `owns_inner` defaults to borrow, matching

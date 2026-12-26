@@ -29,13 +29,14 @@ archivey/
 │                        methods: another
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
 │                        CAB and makeself: another
-├── tests/               ~330 files; one declarative corpus built in every format
+├── tests/               ~430 files; one declarative corpus built in every format
 ├── benchmarks/          the cost harness: seeks, bytes read, decodes; baselines per PR
 ├── scripts/             check.sh / test.sh (the gates), fixture builders,
 │                        investigations, review tooling, release tooling
 ├── docs/                the published user guide (and nothing else)
-├── dev-docs/            maintainer docs: this guide, the handbook, rules, threat model
-├── openspec/            specs (the contract) and changes (designs, past and open)
+├── dev-docs/            maintainer docs: this guide, the handbook (what each format and
+│                        topic guarantees), rules, threat model
+├── openspec/            changes: the designs of larger work, past and open
 ├── review/              commissioned deep reviews and their findings
 └── VISION.md, AGENTS.md, CONTRIBUTING.md, CHANGELOG.md
 ```
@@ -59,7 +60,7 @@ Three things in the tests are worth knowing on day one:
 
 | File | What it holds |
 | --- | --- |
-| `__init__.py` | The export surface. Importing it registers every built-in backend, so `list_supported_formats()` works on a bare `import archivey` |
+| `__init__.py` | The export surface. Importing it loads no reader: the registry is filled the first time a call needs it |
 | `core.py` | `open_archive()`, `open_stream()` and the format queries. The entry points; see [page 3](03-life-of-an-open.md) |
 | `reader.py` | `ArchiveReader`, `ForwardArchiveReader`, `ArchiveStream`, `MemberPass`: the public *interface* (abstract). The implementation is `internal/base_reader.py` |
 | `types.py` | The value types: `ArchiveFormat`, `ArchiveMember`, `ArchiveInfo`, the extraction policies and results, `Verification` |
@@ -68,7 +69,7 @@ Three things in the tests are worth knowing on day one:
 | `diagnostics.py` | `Diagnostic`, `DiagnosticCode` (one value per kind of warning), `DiagnosticPolicy`, and one context dataclass per code |
 | `detection.py`, `detection_cost.py` | `FormatInfo` (the result of detection) and the detection budget |
 | `cost.py` | `CostReceipt`: what listing, opening and seeking cost for this archive (index vs scan, solid or not) |
-| `formats.py` | The **experimental** interface for writing a format: handlers, readers, `register_format`, `register_codec` ([page 5](05-formats-and-plugins.md)) |
+| `formats.py` | The **experimental** interface for writing a format: handlers, readers, `register_format`, `register_codec`, `list_providers` ([page 5](05-formats-and-plugins.md)) |
 | `format_policy.py` | `FormatPolicy`: which readers and optional libraries one open may use |
 | `paths.py` | Helpers for front ends: glob matching of member names, destination naming |
 | `terminal.py` | Printing text from an archive to a terminal without letting its control characters act |
@@ -83,10 +84,10 @@ design weight.
 
 | Module | Role | Size |
 | --- | --- | --- |
-| `base_reader.py` | `ReadBackend` (the per-format factory and its declarations) and `BaseArchiveReader`, which implements the whole public reader on top of four methods a backend supplies. [Page 4](04-readers-and-members.md) | ~5,000 lines |
-| `extraction.py` | `ExtractionCoordinator`: drives a pass and writes members to disk safely, handling links, collisions, partial failures and staging. [Page 8](08-security.md) | ~4,700 |
-| `format_adapter.py` | Turns a format written against `archivey.formats` into a `BaseArchiveReader`. [Page 5](05-formats-and-plugins.md) | ~2,900 |
-| `detection.py` | `detect_format()`: magic bytes, the self-extractor scan, far and trailer magic, probes, the extension. [Topic page](../topics/detection.md) | ~2,000 |
+| `base_reader.py` | `ReadBackend` (the per-format factory and its declarations) and `BaseArchiveReader`, which implements the whole public reader on top of four methods a backend supplies. [Page 4](04-readers-and-members.md) | ~7,200 lines |
+| `extraction.py` | `ExtractionCoordinator`: drives a pass and writes members to disk safely, handling links, collisions, partial failures and staging. [Page 8](08-security.md) | ~6,400 |
+| `format_adapter.py` | Turns a format written against `archivey.formats` into a `BaseArchiveReader`. [Page 5](05-formats-and-plugins.md) | ~5,500 |
+| `detection.py` | `detect_format()`: magic bytes, the self-extractor scan, far and trailer magic, probes, the extension. [Topic page](../topics/detection.md) | ~2,800 |
 
 Grouped by job, the rest:
 
@@ -96,7 +97,10 @@ Grouped by job, the rest:
   `sfx.py` and `trailing_scan.py` (what is in front of and behind an archive),
   `detection_workspace.py` (the one growing buffer detection reads into).
 - **Registry and configuration:** `registry.py` (which backend reads which format, and
-  whether its optional package is installed), `format_args.py`, `enum_args.py`,
+  whether its optional package is installed), `format_table.py` (each format as data, so
+  its reader is imported only when a file needs it), `discovery.py`, `manifest.py` and
+  `providers.py` (finding installed plugin packages, [topic
+  page](../topics/plugin-packages.md)), `format_args.py`, `enum_args.py`,
   `arg_checks.py` (turning loose public arguments into the right types), `config.py`,
   `config_copy.py`, `excluded_libraries.py`.
 - **The reader's bookkeeping:** `reader_state.py` (which calls may run now, and who closes
@@ -137,6 +141,7 @@ data:
 | ISO, SquashFS | `iso.py` and `squashfs.py` in `packages/archivey-disk-images/src/archivey_disk_images/`, each an `IndexedReader` | `archivey.formats` |
 | RPM, deb, ar, CPIO, makeself | `<fmt>.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
 | XAR and macOS packages, CAB | `xar.py`, `pkg.py` and `cab.py` in the same package, each an `IndexedReader` | `archivey.formats` |
+| LHA, ARJ | `lha.py` and `arj.py` in `packages/archivey-legacy-formats/src/archivey_legacy_formats/`, each an `IndexedReader` | `archivey.formats` |
 
 The "tier" column is the most important split in the backends, and it has its own
 section on [page 5](05-formats-and-plugins.md). In short: the internal tier subclasses
@@ -145,10 +150,10 @@ tier is written against the same small interface an outside plugin uses, and arc
 adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
-`rar/reader.py` (~7,500 lines), `zip/reader.py` (~4,700)
-plus the forward reader (~2,700), the disk-images package's `iso.py` (~2,900),
-`sevenzip/reader.py` (~2,300). Size here usually means corner cases with a test each,
-not tangled design.
+`rar/reader.py` (~6,500 lines), `zip/reader.py` (~5,300) plus the forward reader
+(~3,300), `tar/parser.py` (~4,300) and `tar/reader.py` (~4,000), `sevenzip/reader.py`
+(~3,400), and the disk-images package's `iso.py` (~2,600). Size here usually means
+corner cases with a test each, not tangled design.
 
 ## `internal/streams/`: bytes
 

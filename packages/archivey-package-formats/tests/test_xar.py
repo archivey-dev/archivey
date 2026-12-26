@@ -391,7 +391,7 @@ def test_a_toc_checked_with_an_unknown_algorithm_is_unsupported() -> None:
         (
             '<checksum style="sha1"><offset>-1</offset><size>20</size></checksum>',
             1,
-            "offset -1, size 20",
+            "no offset or size",
         ),
         ("", 9, "checksum algorithm 9"),
     ],
@@ -769,7 +769,7 @@ def test_an_unknown_encoding_lists_and_refuses_to_read() -> None:
         (
             "<length>4</length><offset>-1</offset><size>4</size>",
             CorruptionError,
-            "negative",
+            "no offset, length or size",
         ),
         (
             (
@@ -806,6 +806,48 @@ def test_data_damage_on_read(data_xml: str, error: type, message: str) -> None:
         reader.members()
         with pytest.raises(error, match=message):
             reader.read("a")
+
+
+@pytest.mark.parametrize("number", ["1_0", "１０", "+1", "-0", "0x1", "1e1", ""])
+@pytest.mark.parametrize("field", ["offset", "length", "size"])
+def test_a_data_number_is_digits_only(field: str, number: str) -> None:
+    """``int()`` reads ``1_0`` and full-width digits as 10, where xar's ``strtoull``
+    reads 1: one file would give different bytes in the two tools."""
+    fields = {"length": "4", "offset": "0", "size": "4"} | {field: number}
+    data_xml = "".join(f"<{name}>{value}</{name}>" for name, value in fields.items())
+    with pytest.raises(CorruptionError, match="no offset, length or size"):
+        _open(_single(data_xml), format=XAR)
+
+
+def test_space_around_a_data_number_is_not_part_of_it() -> None:
+    raw = _single("<length> 4\n</length><offset>\t3</offset><size>4 </size>")
+    with _open(raw, format=XAR) as reader:
+        assert reader.read("a") == b"3456"
+
+
+@pytest.mark.parametrize("number", ["1_0", "１０", "+0", "-1"])
+def test_a_toc_checksum_number_is_digits_only(number: str) -> None:
+    xml = (
+        f'<xar><toc><checksum style="sha1"><offset>{number}</offset><size>20</size>'
+        "</checksum></toc></xar>"
+    ).encode()
+    with pytest.raises(CorruptionError, match="checksum has no offset or size"):
+        _open(pack_xar(xml, bytes(40), algorithm=1), format=XAR)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<mode>-1</mode><uid>-5</uid><gid>+7</gid>",
+        "<mode>7_5_5</mode><uid>5_0_1</uid><gid>２０</gid>",
+        "<mode>0o755</mode><uid>0x1</uid><gid>1e1</gid>",
+    ],
+)
+def test_a_mode_or_owner_that_is_not_digits_is_skipped(extra: str) -> None:
+    """``int()`` reads ``-1`` in base 8, which masked to 0o7777."""
+    with _open(write_xar([XarFile("a", b"x", extra=extra)])) as reader:
+        (member,) = reader.members()
+        assert (member.mode, member.uid, member.gid) == (None, None, None)
 
 
 def test_stored_data_reads_from_the_heap_offset() -> None:
@@ -1079,7 +1121,9 @@ def test_the_toc_checksum_is_read_at_its_heap_offset() -> None:
     ids=["length", "size"],
 )
 def test_a_negative_length_or_size_is_refused(data_xml: str) -> None:
-    with pytest.raises(CorruptionError, match="'a' has a negative data field"):
+    with pytest.raises(
+        CorruptionError, match="'a' has data with no offset, length or size"
+    ):
         _open(_single(data_xml), format=XAR)
 
 

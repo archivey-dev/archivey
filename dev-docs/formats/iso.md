@@ -24,7 +24,7 @@ ended. Registers keep the status — this page states the behaviour and links th
 | Access cost | `DIRECT` — every file is one extent (or one run of extents) at an absolute sector |
 | Stream capability | `SEEKABLE` |
 | Dependencies | None beside archivey: the package reads every tree |
-| Contract | [Guarantees](#guarantees) below. ISO has no OpenSpec spec of its own |
+| Contract | [Guarantees](#guarantees) below |
 | Refuses | Non-seekable sources (`StreamNotSeekableError`) · raw CD sector images (`.bin`) other than Mode 1 / Mode 2 Form 1, by name, before the tree is parsed (the two data layouts are read through `cd_sectors.cooked_source`) · damaged directory records and descriptors (`CorruptionError`, §4) · a multi-extent file, or a UDF file, whose extents overlap each other (`CorruptionError`) · a UDF tree in a sparable or virtual partition, when the image has no ISO 9660 tree to list instead (`UnsupportedFeatureError`) · reading a zisofs2 member · reading a file stored interleaved, in units with gaps between them (`UnsupportedFeatureError`, §2.3) · writing |
 | Accepts and ignores | `password=` (`PASSWORD_ARGUMENT_UNUSED`) |
 | `fallback_encoding` | Applied to a Rock Ridge or plain name, or a Rock Ridge link target, whose bytes are not valid UTF-8; without it, such a Rock Ridge name takes its Joliet name when the two line up (§2.2) |
@@ -773,8 +773,12 @@ following Volume Descriptor Pointers, keeping the descriptor with the highest se
 number: Primary (the volume name), Partition, and Logical Volume (block size, partition
 maps, where the File Set Descriptor is). Type 1 partition maps and the type 2 metadata
 partition, whose blocks are the data of the metadata file (an Extended File Entry in the
-physical partition). File Entries and Extended File Entries, through strategy-4096
-indirect entries; short and long allocation descriptors; continued allocation
+physical partition). File Entries and Extended File Entries, of ICB strategy 4 and 4096.
+After a strategy-4096 entry the reader looks at the next block, as Linux does: an
+Indirect Entry there names the ICB of the file's newer version, which is the one read;
+any other block makes this entry the newest. An Indirect Entry at the ICB address itself
+is followed too (Linux refuses that layout). At most 64 entries are followed for one
+file. Short and long allocation descriptors; continued allocation
 extents; data inside the File Entry; and extents allocated but not recorded, which read
 as zeros. Every descriptor's tag checksum, identifier, recorded location (but a File
 Identifier's) and CRC must hold, or the image is `CorruptionError`.
@@ -782,7 +786,8 @@ Identifier's) and CRC must hold, or the image is `CorruptionError`.
 **Refused.** Sparable and virtual partitions (rewritable and incrementally written
 discs; `mkudffs --media-type=bdr` writes a virtual one), and extended allocation
 descriptors (UDF 2.01 2.3.10 allows only short and long ones, and Linux refuses them),
-raise `UnsupportedFeatureError`. On a bridge image the reader then lists the ISO 9660
+and a File Entry of an ICB strategy other than 4 and 4096 (Linux refuses it too), raise
+`UnsupportedFeatureError`. On a bridge image the reader then lists the ISO 9660
 trees instead; on a UDF-only image there is nothing else. A damaged UDF tree is
 `CorruptionError` even when Rock Ridge is the listed tree:
 a loop, a File Identifier and File Entry that disagree on whether it is a directory,
@@ -793,17 +798,23 @@ Identifier should start and more after them.
 is one byte per character (Latin-1), 16 or 255 UTF-16BE, a lone surrogate kept as in a
 Joliet name. `raw_name` is the stored bytes without the compression ID, joined by `/`.
 `fallback_encoding` does not apply. The ICB file type gives the member type: a directory, a file
-(type 5, or 0), a symlink (12), or `OTHER` with `extra["special_file_type"]` for a
-device, FIFO or socket with no data. `mode` is the permission bits: UDF keeps execute 1,
-write 2 and read 4 for other, group and owner at bits 0, 5 and 10, the POSIX order.
-setuid, setgid and sticky are bits 6, 7 and 8 of the ICB tag's flags (ECMA-167
-4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is `None`. The times are the
-File Entry's modification, access and attribute times (`ctime`), plus the creation time
-of an Extended File Entry; an invalid one is `None` with `MEMBER_TIMESTAMP_INVALID`. A
-symlink's target is its path components, read at open (at most 64 KiB). Hidden File
-Identifiers are listed; deleted ones and the parent entry are not. Two File Identifiers
-naming one File Entry (a hard link) list as two files with the same data, as ISO 9660
-records sharing an extent do.
+(type 5, or 0, 248 or 249 as in Linux: a real-time file, a recorder's stream, is 249,
+and is a file when it is empty too), a symlink (12), or `OTHER` with
+`extra["special_file_type"]` for a device, FIFO or socket with no data. `mode` is the
+permission bits: UDF keeps execute 1, write 2 and read 4 for other, group and owner at
+bits 0, 5 and 10, the POSIX order. setuid, setgid and sticky are bits 6, 7 and 8 of the
+ICB tag's flags (ECMA-167 4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specified") is
+`None`. The times are the File Entry's modification, access and attribute times
+(`ctime`), plus the creation time of an Extended File Entry; an invalid one is `None`
+with `MEMBER_TIMESTAMP_INVALID`. A symlink's target is its path components, read at open
+(at most 64 KiB). A root component after other components restarts the target at `/`,
+and a type-1 component that carries an identifier (a root agreed between writer and
+reader) is stepped over, both as in Linux. A component of an unknown type, or one cut
+short, costs that link its target and nothing else: the member lists as a symlink with
+`link_target=None` and reports `SYMLINK_TARGET_UNAVAILABLE`, as a Rock Ridge target that
+cannot be trusted does (DR-2). Hidden File Identifiers are listed; deleted ones and the
+parent entry are not. Two File Identifiers naming one File Entry (a hard link) list as
+two files with the same data, as ISO 9660 records sharing an extent do.
 
 **The walk** is depth first: a directory's entries in their stored order, then each
 subdirectory's. Each directory File Entry is entered once; one named again is a loop

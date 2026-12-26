@@ -139,10 +139,11 @@ class PpmdCodec(StreamCodec):
     def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
         if super().available(excluded):
             return True
-        from archivey.internal import kernels
+        # Imported here: that module imports ``rapidgzip_select``.
+        from archivey.internal.streams.codecs.speedups import speedups_can_decode
 
-        # Whether the installed package has the decoder, wherever it would run.
-        return kernels.ppmd(excluded, isolated=False) is not None
+        # Not by asking the kernels, which would import the package for a listing.
+        return speedups_can_decode("ppmd", excluded)
 
     @override
     def backend_uses(

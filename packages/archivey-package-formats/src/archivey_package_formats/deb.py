@@ -420,10 +420,17 @@ class DebReader(SequentialReader):
         return raw[:16].rstrip(b" ").removesuffix(b"/"), int(text)
 
     def _read_version(self, data: bytes) -> None:
-        version = data.split(b"\n", 1)[0].strip()
-        major, dot, _minor = version.partition(b".")
-        if not (major.isdigit() and dot):
-            raise CorruptionError("Debian package has no format version")
+        # dpkg-deb takes the first line, which must end, and reads it as digits, a dot
+        # and digits with nothing before, between or after them.
+        version, line_end, _rest = data.partition(b"\n")
+        if not line_end:
+            raise CorruptionError("Debian package format version has no line end")
+        major, dot, minor = version.partition(b".")
+        if not (major.isdigit() and dot and minor.isdigit()):
+            raise CorruptionError(
+                "Debian package has no format version: debian-binary does not start "
+                "with a line of digits, a dot and digits"
+            )
         # The digits are compared as bytes: int() refuses more than 4300 digits with
         # a ValueError, and the member may hold millions.
         digits = major.lstrip(b"0") or b"0"

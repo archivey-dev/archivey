@@ -10,7 +10,7 @@ checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
 
 [[package]]
 name = "archivey-speedups"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "brotli-decompressor",
  "ppmd-rust",

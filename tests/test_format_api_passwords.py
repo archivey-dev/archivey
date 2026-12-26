@@ -644,7 +644,7 @@ def test_handler_without_supports_password(tmp_path: Path) -> None:
         with open_archive(_one(tmp_path), password="right") as reader:
             codes = [d.code for d in reader.diagnostics.retained]
             assert DiagnosticCode.PASSWORD_ARGUMENT_UNUSED in codes
-            with pytest.raises(PluginError, match="supports_password is False"):
+            with pytest.raises(PluginError, match="does not take passwords"):
                 reader.read("a.txt")
 
 

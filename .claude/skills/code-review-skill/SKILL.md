@@ -195,8 +195,8 @@ public API change the body does not declare is 🟡, and a wrong tier line is �
 **Authoritative sources — open when a finding touches them:**
 [`VISION.md`](../../../VISION.md) (product tie-breaker),
 the Guarantees of the [handbook pages](../../../dev-docs/formats/README.md) (the
-contract, revisable when wrong), and `openspec/specs/` for the rules not moved there
-yet, [`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) (the maintainer's
+contract, revisable when wrong),
+[`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) (the maintainer's
 recurring rulings, written as rules — check one before calling something a maintainer
 decision), [`dev-docs/threat-model.md`](../../../dev-docs/threat-model.md) (the security
 design: trust boundaries and open design gaps),

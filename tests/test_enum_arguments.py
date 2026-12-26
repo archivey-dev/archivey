@@ -408,8 +408,8 @@ def test_every_coerced_enum_is_aliased_or_exempt_on_the_record() -> None:
 
     ``test_the_literal_alias_matches_its_enum`` goes red when an enum already in
     ``LITERAL_ALIASES`` grows a member. Nothing watched the tuple: a sixth enum-typed
-    public parameter would get the coercion, get its spec row and get no alias, so a
-    type checker would reject the string the runtime accepts, with nothing going red.
+    public parameter would get the coercion, get its documented row and get no alias, so
+    a type checker would reject the string the runtime accepts, with nothing going red.
     That is the shape the CLI's derived ``choices=`` closed one level down.
     """
     coerced = _enums_coerced_under_src()

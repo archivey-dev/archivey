@@ -17,7 +17,7 @@ Work this way:
 
 1. Theorems. Write down what the changed code must guarantee, as one-sentence rules
    (invariants), not as inputs. Take them from: every promise a changed function, class,
-   mode or option makes to its callers (docstrings, specs under `openspec/`, the PR
+   mode or option makes to its callers (docstrings, the Guarantees of its `dev-docs/` page, the PR
    body, its "Invariants" list if it has one); every property in
    `dev-docs/threat-model.md` §3 "Defended properties" that the change reaches (resource
    limits, errors typed and honest, concurrency, extraction safety);

@@ -127,6 +127,22 @@ _TYPES = {
     "block special": MemberType.OTHER,
     "socket": MemberType.OTHER,
 }
+_DIGITS = {8: re.compile("[0-7]+"), 10: re.compile("[0-9]+")}
+# What may stand around a number: the white space XML formatting adds.
+_XML_SPACE = " \t\r\n"
+
+
+def _number(text: str, base: int = 10) -> int:
+    """A number of the table of contents: digits of ``base`` and nothing else, or
+    ``ValueError``. ``int()`` would also take a sign, underscores, a base prefix and
+    the digits of other scripts, which xar's ``strtoull`` reads as another value or
+    stops at."""
+    text = text.strip(_XML_SPACE)
+    if not _DIGITS[base].fullmatch(text):
+        raise ValueError(text)
+    return int(text, base)
+
+
 # The shared ``extra["special_file_type"]`` name of each.
 _SPECIAL = {
     "fifo": "fifo",
@@ -412,11 +428,11 @@ class _TocParser:
         if name not in _HEAP_ELEMENTS or fields is None or "offset" not in fields:
             return
         try:
-            offset = int(fields["offset"])
-            length = int(fields.get("length", fields.get("size", "")))
+            offset = _number(fields["offset"])
+            length = _number(fields.get("length", fields.get("size", "")))
         except ValueError:
             return  # a file's data or the TOC checksum raises where it is read
-        if offset < 0 or length <= 0:
+        if length == 0:
             return
         end = offset + length
         if (
@@ -477,16 +493,13 @@ class _TocParser:
 
     def _set_toc_checksum(self, fields: dict[str, str]) -> None:
         try:
-            offset = int(fields.get("offset", ""))
-            size = int(fields.get("size", ""))
+            offset = _number(fields.get("offset", ""))
+            size = _number(fields.get("size", ""))
         except ValueError:
             raise CorruptionError(
-                "the XAR table of contents' checksum has no offset or size"
+                "the XAR table of contents' checksum has no offset or size, or one "
+                "that is not a number"
             ) from None
-        if min(offset, size) < 0:
-            raise CorruptionError(
-                f"the XAR table of contents' checksum is at offset {offset}, size {size}"
-            )
         self.checksum = (fields.get("style", ""), offset, size)
 
     def _finish_file(self, frame: _Frame) -> None:
@@ -508,15 +521,14 @@ class _TocParser:
     def _data(frame: _Frame) -> _Data:
         path = frame.path or ""
         try:
-            offset = int(frame.data["offset"])
-            length = int(frame.data["length"])
-            size = int(frame.data["size"])
+            offset = _number(frame.data["offset"])
+            length = _number(frame.data["length"])
+            size = _number(frame.data["size"])
         except (KeyError, ValueError):
             raise CorruptionError(
-                f"XAR file {quoted(path)} has data with no offset, length or size"
+                f"XAR file {quoted(path)} has data with no offset, length or size, or "
+                "one that is not a number"
             ) from None
-        if min(offset, length, size) < 0:
-            raise CorruptionError(f"XAR file {quoted(path)} has a negative data field")
         digest = None
         unchecked = None
         style = (frame.digest_style or "").lower()
@@ -817,13 +829,13 @@ class XarReader(IndexedReader[_Location]):
         mode = fields.get("mode")
         if mode is not None:
             try:
-                member.mode = int(mode, 8) & 0o7777
+                member.mode = _number(mode, 8) & 0o7777
             except ValueError:
                 pass
         for field in ("uid", "gid"):
             if field in fields:
                 try:
-                    setattr(member, field, int(fields[field]))
+                    setattr(member, field, _number(fields[field]))
                 except ValueError:
                     pass
         member.uname = fields.get("user")

@@ -25,7 +25,7 @@ package an RPM is still recognised, and refused with what to install.
 | Checksums | The main header's SHA-256 and SHA-1 digests from the signature header, each one stored checked as the header is read; each regular file's digest from `FILEDIGESTS` (SHA-256 in current packages, MD5 in old ones), checked as it is read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Refuses | Lead versions other than 3 and 4, and delta RPMs, at the open; a file's data in a payload compressor archivey has no codec for |
-| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names |
 
 Not here, though a reader might look for it: signatures are not checked (only reported),
 the payload digests (`PAYLOADSHA256` and friends) and the MD5 over header and payload

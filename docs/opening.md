@@ -3,37 +3,8 @@
 ## What you can open
 
 `open_archive` takes a path, a binary file object or a folder. A folder opens like an archive of the
-files inside it. For a 7z, RAR, ARJ or CAB archive split into several volumes, the path of any one
-of them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
-hold as open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into
-`.zip.001`, `.zip.002` and so on opens the same way. So does any archive cut into pieces named
-`.part1`, `.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
-`lean.tar.gz.part14` (or from `.part00`, as `split -d` numbers them) open as the one `lean.tar.gz`
-they were cut from, whatever its format. If a part of a numbered set like these (`.7z.001`,
-`.zip.001`, `.tar.gz.part01`) is missing, opening raises `TruncatedError` naming it, rather than
-reading a shorter archive. The names cannot show two cases. The first part of a set numbered from
-`.part00` may be missing: such a set cannot be told from one numbered from `.part01`, so it fails
-when it is read (`CorruptionError`). The last parts may be missing: parts 1 to 5 look like a whole
-set. The archive then ends early, and reading it raises `TruncatedError` where the format shows the
-cut, as a TAR always does (for a TAR, naming the last part when the files are listed; a TAR written
-without its end marker looks the same, and reads if you join the parts into one file). A gzip file
-cut between two of its concatenated members cannot show it, and reads short. A first part found
-alone (`x.tar.gz.part01`, `x.zip.001`) is read as the start of the file that was cut: you see the
-files it holds, then the error comes where it ends, and a whole archive that is merely named like a
-first part reads with no error, except a TAR written without its end marker, which raises as a cut
-one does; open it with `ArchiveyConfig(discover_volumes=False)` to read it as the one file it is. A
-7z archive keeps its index at the end, so its first part alone fails at open. A later part found
-alone (`x.tar.gz.part03`) is refused the same way as a gap; pass `format=` to read it as that one
-file. The volumes of a GNU `tar -M` set open the same ways, as a list or by `.partN` names
-([TAR](formats.md#tar-and-compressed-tar)). A RAR set with a volume missing still opens, as `unrar`
-would, but `members()` raises `TruncatedError` naming the missing volume, and so does reading a
-member with data in it. A part archivey finds on its own that is a symbolic link is refused with
-`OpenError`; pass the parts as a list to read it. If listing the folder fails with an `OSError`,
-such as no permission to list it, archivey finds no other volumes: the path opens alone, and a
-missing part is reported as above. Any other error from the listing is raised as is.
-`ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only the file it
-names ([Security](security.md#hardening) says when that is worth it). A remote archive is never
-searched: pass its volumes as a list ([Remote archives](remote.md#archives-in-several-volumes)).
+files inside it. An archive split into several files opens too, as [Archives in several
+files](#archives-in-several-files) describes.
 
 A file object is read from its current position to its end, so an archive that starts partway
 through a larger file opens as is. Bytes after the archive don't stop it opening. Any that aren't
@@ -48,6 +19,49 @@ archives](remote.md)).
 ??? note "Why not refuse bytes after the archive?"
     They aren't part of any member, so every member is still read correctly. GNU gzip and bzip2 also
     decompress such a file and only warn, though `xz` refuses it.
+
+### Archives in several files
+
+For a 7z, RAR, ARJ or CAB archive split into several volumes, the path of any one of them is enough,
+and archivey finds the others. A ZIP split by 7-Zip into `.zip.001`, `.zip.002` and so on opens the
+same way. So does any archive cut into pieces named `.part1`, `.part2` and so on, as `split` or a
+download site leaves it: `lean.tar.gz.part01` through `lean.tar.gz.part14` (or from `.part00`, as
+`split -d` numbers them) open as the one `lean.tar.gz` they were cut from, whatever its format. The
+volumes of a GNU `tar -M` set open by `.partN` names too ([TAR](formats.md#tar-and-compressed-tar)).
+
+If archivey can't find the volumes by name, such as volumes you hold as open file objects, pass a
+list of them, in order. A remote archive is never searched, so it needs the list too ([Remote
+archives](remote.md#archives-in-several-volumes)).
+
+When part of a set is missing:
+
+- **A part in the middle.** In a numbered set like these (`.7z.001`, `.zip.001`, `.tar.gz.part01`),
+  opening raises `TruncatedError` naming the part, rather than reading a shorter archive.
+- **The first part of a set numbered from `.part00`.** The names can't show this, since what is left
+  looks like a set numbered from `.part01`. It fails when it is read, with `CorruptionError`.
+- **The last parts.** The names can't show this either: parts 1 to 5 look like a whole set. The
+  archive ends early, and reading it raises `TruncatedError` where the format shows the cut. A TAR
+  always does, naming the last part when the files are listed. A gzip file cut between two of its
+  concatenated members can't show it, and reads short.
+- **All but the first part** (only `x.tar.gz.part01` or `x.zip.001` is there). It is read as the
+  start of the file that was cut: you see the files it holds, then the error comes where it ends. A
+  7z archive keeps its index at the end, so its first part alone fails at open.
+- **All but a later part** (only `x.tar.gz.part03` is there). It is refused as a gap is. Pass
+  `format=` to read it as that one file.
+- **A volume of a RAR set.** The archive still opens, as with `unrar`, but `members()` raises
+  `TruncatedError` naming the missing volume, and so does reading a member with data in it.
+
+A whole archive that is merely named like a first part reads with no error. The exception is a TAR
+written without its end marker, which looks the same as a cut one and raises. To read that file on
+its own, open it with `ArchiveyConfig(discover_volumes=False)`. If it is a set of parts whose TAR
+has no end marker, join the parts into one file.
+
+`discover_volumes=False` turns the search off, so a path opens only the file it names
+([Security](security.md#hardening) says when that is worth it). With the search on, a part archivey
+finds that is a symbolic link is refused with `OpenError`; pass the parts as a list to read it. If
+listing the folder fails with an `OSError`, such as no permission to list it, archivey finds no
+other volumes: the path opens alone, and a missing part is reported as above. Any other error from
+the listing is raised as is.
 
 ## Format
 
@@ -276,15 +290,16 @@ decompressing anything. A CRC-32 is four big-endian bytes, so one you computed c
 `zlib.crc32(data).to_bytes(4, "big")`. It is a read-only mapping, not always a `dict`: copy it
 with `dict(member.hashes)` to change it.
 
-- **CRC-32** (`HashAlgorithm.CRC32`): ZIP, 7z and ARJ files, RAR5 files that store one, and `.lz`
-  files read from a source that can seek.
+- **CRC-32** (`HashAlgorithm.CRC32`): ZIP, 7z, RAR and ARJ files that store one, and `.lz` files
+  read from a source that can seek.
 - **BLAKE2sp**: RAR5 files that store one.
 - **MD5**: Debian package files listed in `DEBIAN/md5sums`.
-- **MD5, SHA-1 or a SHA-2 digest**: XAR files, and the files of a macOS installer package outside
-  its payloads.
-- **None:** TAR, SquashFS, CPIO, LHA, ar, RPM, the files in a macOS installer package's payloads,
-  directories, and every other single compressed file. Many of them still check their data as it is
-  read, with a checksum per block, or per file in a form `member.hashes` doesn't hold.
+- **MD5, SHA-1 or a SHA-2 digest**: RPM and XAR files, and the files of a macOS installer package
+  outside its payloads. Most RPM packages use SHA-256, and old ones MD5.
+- **None:** TAR, ISO, SquashFS, DMG, CAB, CPIO, LHA, ar, makeself, the files in a macOS installer
+  package's payloads, directories, and every other single compressed file. Many of them still check
+  their data as it is read, with a checksum per block, or per file in a form `member.hashes` doesn't
+  hold.
 
 When a format stores none, compute one while reading. A dedupe index can key every member by its
 CRC-32, read from the archive when it's stored and computed otherwise, so the same file in a ZIP
@@ -463,20 +478,26 @@ standard library modules stay on. Zstandard comes from `compression.zstd` on Pyt
 `only=` and `exclude=` check the file you open, not what's inside it. `S.XZ` there means a file
 compressed with xz as a whole, such as a `.xz` or `.tar.xz` file, not the xz codec: a ZIP member
 compressed with xz can still be read under `exclude={S.XZ}`, because the file is a ZIP.
+
 A [`CompressionAlgorithm`][archivey.types.CompressionAlgorithm] in `exclude=` reaches further: it
 turns that decoder off, for a file compressed with it as a whole and for every member compressed
-with it. `exclude={CompressionAlgorithm.XZ}` refuses a `.xz` or `.tar.xz` file and still lists an
-xz-compressed ZIP member, but opening, reading or extracting that member raises
-`UnsupportedFeatureError` before anything is decoded. Every xz stream holds LZMA2 data, so
-`exclude={CompressionAlgorithm.LZMA2}` refuses all of that too, and a 7z LZMA2 member as well;
-`exclude={CompressionAlgorithm.XZ}` leaves the 7z member open. A format that compresses data inside
-itself without naming the method on each member, such as a `.deb` with a `data.tar.xz`, an RPM
-package or a SquashFS image, doesn't open at all when you exclude that method. An xz block can run
-a BCJ or Delta filter ahead of LZMA2, and only its header says so, so
-`exclude={CompressionAlgorithm.BCJ}` or `{CompressionAlgorithm.DELTA}` stops a read at the first
-block that uses that filter, with `UnsupportedFeatureError`; xz data whose blocks don't use it reads
-as usual. `only=` takes no
-methods. `providers=`, `exclude_libraries=` and `only_libraries=` are different, since they turn
-off the code that decodes, wherever it runs. No codec or format from a provider you didn't list
-runs in the call, even for a member or an archive inside an archive: reading a member that needs one
-raises `UnsupportedFeatureError`.
+with it. `only=` takes no methods. For example:
+
+- `exclude={CompressionAlgorithm.XZ}` refuses a `.xz` or `.tar.xz` file. It still lists an
+  xz-compressed ZIP member, but opening, reading or extracting that member raises
+  `UnsupportedFeatureError` before anything is decoded. A 7z LZMA2 member can still be read.
+- `exclude={CompressionAlgorithm.LZMA2}` refuses all of that and the 7z member as well, since every
+  xz stream holds LZMA2 data.
+- `exclude={CompressionAlgorithm.BCJ}` or `{CompressionAlgorithm.DELTA}` also covers xz data, where
+  a block can run one of these filters ahead of LZMA2. Only the block's header says so, so a read
+  stops with `UnsupportedFeatureError` at the first block that uses the filter. Xz data whose blocks
+  don't use it reads as usual.
+
+A format that compresses data inside itself without naming the method on each member, such as a
+`.deb` with a `data.tar.xz`, an RPM package or a SquashFS image, doesn't open at all when you
+exclude that method.
+
+`providers=`, `exclude_libraries=` and `only_libraries=` are different, since they turn off the code
+that decodes, wherever it runs. No codec or format from a provider you didn't list runs in the call,
+even for a member or an archive inside an archive: reading a member that needs one raises
+`UnsupportedFeatureError`.

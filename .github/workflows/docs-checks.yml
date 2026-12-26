@@ -52,20 +52,12 @@ jobs:
         # --strict cannot see these: to Markdown a Sphinx role is plain text.
         run: python3 scripts/checks/check_docs_rendered.py site
 
-  # The specs under `openspec/specs/` are the authority, but a change only reaches them
-  # when someone runs `openspec archive` — a step that was missed three times in a row
-  # (#212, #213, #214), each time leaving the authority describing an API or a set of
-  # extras that no longer shipped.
+  # `openspec/changes/` lists the work that is still open, so a finished change is
+  # archived in the pull request that finishes it. Archiving in a separate step was
+  # missed often, and gave a steady stream of bookkeeping pull requests, so this runs on
+  # pull requests too.
   #
-  # Runs on pull requests too, since 2026-08. It originally did not, on the reasoning
-  # that an implementing PR is *meant* to tick its last task while still unarchived — but
-  # that reasoning assumed archiving is a separate step by nature. It is not: most changes
-  # here are proposed and implemented in one PR, where archiving in that same PR is simply
-  # the right move. Deferring it instead produced a steady stream of bookkeeping PRs whose
-  # entire content was `openspec archive` (#214, #215, #222, #227, #238 — five of the
-  # thirty-seven merges in three weeks) and a window on main where the authority was wrong.
-  #
-  # The escape hatch is unchanged and costs one character: a change that is complete but
+  # The escape hatch costs one character: a change that is complete but
   # deliberately *not* being archived yet (design still moving under review, or the archive
   # is deliberately batched with a sibling change) leaves its trailing task unchecked. The
   # gate reads finished-ness from the checkboxes, so an unchecked box is an honest

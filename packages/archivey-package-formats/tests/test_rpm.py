@@ -1488,6 +1488,19 @@ def test_a_payload_field_that_is_not_hexadecimal_names_it() -> None:
         _read_a(data)
 
 
+def test_a_payload_field_takes_no_base_prefix() -> None:
+    """``int()`` reads ``0x000006`` in base 16 as 6."""
+    data = _build(_Package(_tree(), compressor=None))
+    entry = b"./opt/t/a.txt\0"
+    at = data.index(entry) - 104 + 48
+    size = int(data[at : at + 8], 16)
+    data = data[:at] + b"0x%06x" % size + data[at + 8 :]
+    with pytest.raises(
+        CorruptionError, match=r"the filesize field '0x\w+' is not a number"
+    ):
+        _read_a(data)
+
+
 def test_an_unknown_file_type_diagnostic_names_the_member_and_type() -> None:
     data = _build(_Package([_F(b"/opt/odd", mode=0o030644)], compressor=None))
     with _open(data) as reader:

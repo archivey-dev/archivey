@@ -3,6 +3,10 @@
 Kept only for the open changes that name it in their `.openspec.yaml`. New changes use
 [`plan`](../plan/README.md), which has no delta specs.
 
+The main specs that these instructions name (`openspec/specs/`) are gone. When a change
+with this schema ships, its deltas become rules on the handbook pages (`CONTRIBUTING.md`
+§"Archiving an OpenSpec change").
+
 Workflow: **proposal → specs + design → tasks**.
 
 Tuned for a developer-facing Python library:

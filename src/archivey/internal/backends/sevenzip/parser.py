@@ -1185,8 +1185,11 @@ def _parse_plain_header(
                 cur, max_members=max_members if exact else None
             )
         else:
-            raise UnsupportedFeatureError(
-                f"Unsupported 7z header property 0x{prop:02x}"
+            # An ID the format knows (``_read_property`` refuses the others), where
+            # only a top-level section or END may stand: a malformed header, as a
+            # section below this one reports its own ("Expected END in ...").
+            raise CorruptionError(
+                f"7z header has a {prop.name} property (0x{prop:02x}) out of place"
             )
 
 

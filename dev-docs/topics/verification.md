@@ -204,7 +204,7 @@ raises `TruncatedError` before that read returns.
 The member verifier hashes as it reads and compares the stored CRC-32 or BLAKE2sp at the
 end. A match is `CHECKSUM`. RAR5's tweaked-encryption digests are key-derived MACs, not
 plaintext checksums. They are kept out of `hashes` and checked by applying the same
-transform once a password is known (`formats/rar.md`).
+transform once a password is known ([`rar.md`](../formats/rar.md)).
 
 ### 2.4 Codec checks
 

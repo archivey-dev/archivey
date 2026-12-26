@@ -2,8 +2,9 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
-## Unreleased
+## 0.2.1 - 2026-12-25
 
+- Wheels for free-threaded CPython 3.15, on the same platforms as the others.
 - `crc32c` uses the processor's CRC-32C instruction on x86-64 and ARM64, about 10 times
   as fast as before, and `snappy.decompress` is about 30% faster on text. The results
   and the kernel revisions stay the same.

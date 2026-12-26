@@ -57,15 +57,10 @@ Archive a completed change in the experimental workflow.
 
    Read the proposal's Rules That Change. Each rule must be on its handbook page or in
    the user docs, with a test. For a change with delta specs (`schema: library`), do the
-   same for every requirement in `artifactPaths.specs.existingOutputPaths`:
-   `openspec/specs/` is being retired, so the deltas are never applied to it. If a rule
+   same for every requirement in `artifactPaths.specs.existingOutputPaths`: there are no
+   spec files, so the deltas are never applied. If a rule
    is missing, name it and stop: writing it is part of finishing the change
    (`CONTRIBUTING.md` §"Archiving an OpenSpec change").
-
-   Then look at each MODIFIED, REMOVED or RENAMED requirement of those deltas. If its
-   old text is still in `openspec/specs/`, delete it there in the same PR, because its
-   rule now lives on the page (`dev-docs/formats/README.md` §"Moving spec requirements
-   to a page"). An archive with `--skip-specs` leaves it in place.
 
 5. **Perform the archive**
 

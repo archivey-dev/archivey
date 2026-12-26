@@ -50,43 +50,76 @@ Formats:
 - [`directory.md`](directory.md) — a live tree behind the archive API, read at walk time
   and again at open.
 
-Topics:
+Topics, on opening and reading:
 
-- [`cli.md`](../topics/cli.md) — the `archivey` command: exit codes, where `extract`
-  puts the files, and text from outside.
 - [`detection.md`](../topics/detection.md) — how a source's format is decided, in what
   order, and at what cost.
 - [`format-support.md`](../topics/format-support.md) — what an install can read, what
   `format=` takes, and what a `FormatPolicy` decides.
-- [`plugin-packages.md`](../topics/plugin-packages.md) — how formats and plugin packages
-  are found, and whose code runs.
-- [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
-  at byte 0.
 - [`access-modes.md`](../topics/access-modes.md) — the three ways to read, what archivey
   does with a source, and the cost receipt.
+- [`reading-members.md`](../topics/reading-members.md) — opening an archive, listing and
+  finding members, links, and passes.
+- [`member-model.md`](../topics/member-model.md) — `ArchiveMember`, `ArchiveInfo` and
+  `ArchiveFormat`: what each field promises, and when a member is final.
+- [`member-streams.md`](../topics/member-streams.md) — reading bytes: damage, short
+  reads, checksums and what an error leaves behind.
+- [`passwords.md`](../topics/passwords.md) — where a password comes from, when it is
+  tried, and what a wrong one raises.
+- [`volumes.md`](../topics/volumes.md) — archives in several files, found or listed.
+- [`nested-archives.md`](../topics/nested-archives.md) — an archive opened inside
+  another, and the limits they share.
+- [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
+  at byte 0.
+- [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
+  caller's own functions.
+- [`remote-archives.md`](../topics/remote-archives.md) — archives read by range through
+  fsspec, and an archive shown as an fsspec file system.
+
+Topics, on safety and damage:
+
+- [`extraction.md`](../topics/extraction.md) — writing to disk: the checks no option
+  turns off, the policies, links, and the report.
+- [`limits.md`](../topics/limits.md) — every limit and the config object, and what a
+  limit counts.
+- [`errors.md`](../topics/errors.md) — what to catch, what an error carries, and how
+  wrong arguments are refused.
+- [`diagnostics.md`](../topics/diagnostics.md) — what archivey reports without raising,
+  how a policy decides, and what every report carries.
+- [`verification.md`](../topics/verification.md) — what `verified` and `verifiable`
+  mean, which check raises them in each format, and how `verify()` and `verify_all()`
+  behave.
+- [`salvage.md`](../topics/salvage.md) — reading past damage on request: what is
+  searched, and how a found member is marked.
+- [`salvage-segments.md`](../topics/salvage-segments.md) — how salvage mode goes on past
+  damage inside a compressed stream.
+- [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
+  in a child process, how the children are reused, and what a caller sees when one dies.
+
+Topics, on the inside of the library:
+
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its
   inner.
 - [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
-- [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
-  caller's own functions.
-- [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
-  in a child process, how the children are reused, and what a caller sees when one dies.
-- [`testing.md`](../topics/testing.md) — what the test suite must cover, layer by layer.
-- [`docs-site.md`](../topics/docs-site.md) — the rules and checks of the user docs site.
-- [`verification.md`](../topics/verification.md) — what `verified` and `verifiable` mean,
-  which check raises them in each format, and how `verify()` and `verify_all()` behave.
-- [`remote-archives.md`](../topics/remote-archives.md) — archives read by range through
-  fsspec, and an archive shown as an fsspec file system.
-- [`logging.md`](../topics/logging.md) — the `archivey` loggers, and how a diagnostic
-  becomes a log record.
 - [`codec-kernels.md`](../topics/codec-kernels.md) — the archivey-speedups Rust kernels,
   their Python twins with the same API, and the one switch that picks between them.
-- [`salvage-segments.md`](../topics/salvage-segments.md) — how salvage mode goes on past
-  damage inside a compressed stream.
-- [`member-model.md`](../topics/member-model.md) — `ArchiveMember`, `ArchiveInfo` and
-  `ArchiveFormat`: what each field promises, and when a member is final.
+- [`logging.md`](../topics/logging.md) — the `archivey` loggers, and how a diagnostic
+  becomes a log record.
+
+Topics, on packages, the command and the project:
+
+- [`packaging.md`](../topics/packaging.md) — what an install brings, what a missing or
+  turned-off package does, and what can be imported.
+- [`plugin-packages.md`](../topics/plugin-packages.md) — how formats and plugin packages
+  are found, and whose code runs.
+- [`plugin-interface.md`](../topics/plugin-interface.md) — what a reader or codec
+  written on `archivey.formats` declares, and what archivey does for it.
+- [`cli.md`](../topics/cli.md) — the `archivey` command: exit codes, where `extract`
+  puts the files, and text from outside.
+- [`testing.md`](../topics/testing.md) — what the test suite must cover, layer by layer.
+- [`docs-site.md`](../topics/docs-site.md) — the rules and checks of the user docs site.
 
 ## Format page structure
 
@@ -96,7 +129,7 @@ had. Sections are numbered so a brief can cite `zip.md` §2.3.
 | Section | Holds |
 | --- | --- |
 | **At a glance** | Support, costs, dependencies, refusals. Also **anything a reader would reasonably expect and will not find** — a capability the user docs imply, a guarantee the code does not actually enforce, an optimization the shape of the format suggests and nobody built. State it as behaviour ("we do Y") |
-| **Guarantees** | Unnumbered, so §1-§9 keep their numbers. What callers may rely on, one row per rule, each with why it is worth keeping (a "Why" column). Everything else on the page is current behaviour. Required on a page that replaces a retired spec, or that takes over one topic from a spec that stays; [`ar.md`](ar.md) is the first. Rules for this section follow the table |
+| **Guarantees** | Unnumbered, so §1-§9 keep their numbers. What callers may rely on, one row per rule, each with why it is worth keeping (a "Why" column). Everything else on the page is current behaviour. Every page has it, or points at the page that does (a codec's page points at [`single-file.md`](single-file.md#guarantees)); [`ar.md`](ar.md) was the first. Rules for this section follow the table |
 | **1. Shape** | The two to four structural properties that generate everything else, each with its consequences attached in the same breath. Not a spec reproduction; the altitude specs skip |
 | **2. The pipeline here** | Fixed subsections — identify · open and list · member data · extract · write. Each says *who does the work*, *what is format-specific rather than general*, and *what is refused*. "Nothing here is format-specific" is a legitimate and useful answer. Member-metadata mapping lives under *open and list*. A stage that hands work to a **separate process** answers a fourth question — *what crosses the boundary*, in both directions — because none of the first three reach it: [`rar.md`](rar.md) §2.3 is argv construction one way and an exit code plus a byte count the other, and that is the page |
 | **3. In the wild** | Variants, producers and what they get wrong, files that are secretly this format, corpus evidence with its provenance |
@@ -158,11 +191,12 @@ name) is a test. So:
   and the existing test most likely to contradict it, from a file and from a pipe where
   the format reads both, and narrow the row until no test does.
 - **One home, and every restatement follows it.** When a row changes, search for the
-  rule's key words and their synonyms (other specs, the page's own §2 and §5,
+  rule's key words and their synonyms (other pages, the page's own §2 and §5,
   `dev-docs/invariants.md`, docstrings) and update or point each restatement in the
   same PR.
 
-Moving spec requirements to a page:
+Moving spec requirements to a page (the specs are gone, so this is for the delta specs
+of the open changes that still have them):
 
 - **Map every requirement and scenario** in the PR body to a row, a test, or a drop, and
   say why for each drop.
@@ -174,11 +208,6 @@ Moving spec requirements to a page:
   would actually depend on stays a guarantee, and how the code works becomes plain
   description on the page. The PR body still lists each requirement that was downgraded,
   so the maintainer can object to one.
-- **Moving one topic out of a spec that stays.** The section says which topics it
-  covers; the spec's Purpose says those topics live on the page; At a glance gains a
-  Contract row naming where each topic lives. A requirement that spans this topic and
-  another stays in the spec, with its cross-references pointing at the page. Other specs
-  that cite the moved requirement point at the page too.
 - **Group rows when there are several topics**, under a bold label per topic, so a
   reader finds the right rows as the section grows.
 - **§6 attributions already on a page** (a name and a date in brackets) stay until

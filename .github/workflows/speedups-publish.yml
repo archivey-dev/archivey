@@ -23,12 +23,12 @@ name: archivey-speedups wheels
 #   • Run workflow -> target=pypi                            -> real PyPI from the ref
 #
 # Wheels: one abi3 wheel (CPython 3.11 and later) per platform, plus one wheel per
-# free-threaded CPython (3.14t), which abi3 does not cover. maturin gets each
+# free-threaded CPython (3.14t and 3.15t), which abi3 does not cover. maturin gets each
 # interpreter as a path. On Linux the build runs in the pypa manylinux_2_28 or
 # musllinux_1_2 image, whose interpreters live in /opt/python. No 3.13t wheel: PyO3
 # 0.29 and later refuse free-threaded CPython below 3.14, where free threading was
 # still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
-# `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
+# `archivey[recommended]` falls back to the sdist, which PyO3 refuses to build.
 # Each wheel, on every platform, is installed in a clean environment with archivey and
 # its packages archivey-compressors, archivey-dmg, archivey-legacy-formats and
 # archivey-package-formats (they have the Python twins of some kernels) from this
@@ -227,14 +227,14 @@ jobs:
         uses: astral-sh/setup-uv@v5
       - name: Pythons for the build (macOS, Windows) and the tests
         if: matrix.libc != 'musl'
-        run: uv python install 3.11 3.14 3.14t
+        run: uv python install 3.11 3.14 3.14t 3.15t
       - name: Interpreter paths for maturin
         run: |
           # Outside Linux maturin builds on the host; on Linux, in the pypa image.
           if [ "${{ runner.os }}" = Linux ]; then
-            echo "INTERPRETERS=/opt/python/cp311-cp311/bin/python /opt/python/cp314-cp314t/bin/python" >> "$GITHUB_ENV"
+            echo "INTERPRETERS=/opt/python/cp311-cp311/bin/python /opt/python/cp314-cp314t/bin/python /opt/python/cp315-cp315t/bin/python" >> "$GITHUB_ENV"
           else
-            echo "INTERPRETERS=$(uv python find 3.11) $(uv python find 3.14t)" >> "$GITHUB_ENV"
+            echo "INTERPRETERS=$(uv python find 3.11) $(uv python find 3.14t) $(uv python find 3.15t)" >> "$GITHUB_ENV"
           fi
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b  # v1.51.0
@@ -252,7 +252,7 @@ jobs:
         if: matrix.libc != 'musl'
         run: |
           set -euo pipefail
-          for py in 3.11 3.14 3.14t; do
+          for py in 3.11 3.14 3.14t 3.15t; do
             case "$py" in
               *t) wheel="$(ls dist/*-cp${py//[.t]/}-cp${py//./}-*.whl)" ;;
               *)  wheel="$(ls dist/*-abi3-*.whl)" ;;
@@ -271,7 +271,7 @@ jobs:
         run: |
           # Read-only: the container cannot change the wheels the next step uploads.
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD":/w:ro -w /w "quay.io/pypa/musllinux_1_2_${{ matrix.target }}" sh -euc '
-            for tag in cp311-cp311 cp314-cp314 cp314-cp314t; do
+            for tag in cp311-cp311 cp314-cp314 cp314-cp314t cp315-cp315t; do
               case "$tag" in
                 *t) wheel="$(ls dist/*-"$tag"-*.whl)" ;;
                 *)  wheel="$(ls dist/*-abi3-*.whl)" ;;
@@ -526,8 +526,8 @@ jobs:
         if: ${{ !matrix.musl }}
         run: |
           set -euo pipefail
-          uv python install 3.11 3.14 3.14t
-          for py in 3.11 3.14 3.14t; do
+          uv python install 3.11 3.14 3.14t 3.15t
+          for py in 3.11 3.14 3.14t 3.15t; do
             echo "::group::$py"
             venv="$RUNNER_TEMP/venv-$py"
             uv venv --python "$py" "$venv"
@@ -549,7 +549,7 @@ jobs:
         run: |
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e INDEX -e VERSION \
             -v "$PWD":/w:ro -w /w "${{ matrix.musl }}" sh -euc '
-            for tag in cp311-cp311 cp314-cp314 cp314-cp314t; do
+            for tag in cp311-cp311 cp314-cp314 cp314-cp314t cp315-cp315t; do
               echo "$tag"
               rm -rf /tmp/venv
               "/opt/python/$tag/bin/python" -m venv /tmp/venv

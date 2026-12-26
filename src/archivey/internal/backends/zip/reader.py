@@ -212,6 +212,7 @@ from archivey.internal.backends.zip.parser import (
     locate_end_record,
     read_end_record,
     read_local_header,
+    spanned_disk_count,
     spanned_parts_missing,
     step_over_directory,
     unused_zip64_values,
@@ -1083,6 +1084,10 @@ class ZipReader(BaseArchiveReader):
                 self._read_at, file_size, members_end=self._walk_past_members
             )
             walked = self._local_walk
+            if found is None:
+                self._refuse_end_record_in_an_earlier_part(
+                    source, start_offset, end_offset
+                )
             if found is None and walked is not None:
                 if walked.error is None:
                     # The walk got past the members, so the step ran from there.
@@ -1149,6 +1154,12 @@ class ZipReader(BaseArchiveReader):
 
         def read_file_at(offset: int, n: int) -> bytes:
             with self._lock:
+                # A stored offset is any 64-bit number, and a seek past what the
+                # platform's offset type holds raises no archive error. Nothing is
+                # past the end of the file, so that is not looked at.
+                if not 0 <= offset <= whole.seek(0, io.SEEK_END) - n:
+                    handle.seek(handle.tell())
+                    return b""
                 whole.seek(offset)
                 data = read_exact(whole, n)
                 # The region shares this handle, and a view over it trusts ``tell()``.
@@ -1157,6 +1168,23 @@ class ZipReader(BaseArchiveReader):
 
         self._report_end_record_conflicts(read_file_at)
         self._report_trailing_data()
+
+    def _refuse_end_record_in_an_earlier_part(
+        self, source: ArchiveSource, start_offset: int, end_offset: int | None
+    ) -> None:
+        """Raise for a joined set with no end record at its end, when a part before
+        the last ends in the end records of a spanned set: the ``.zip`` was not given
+        last, with more after it than the tail search reads. The local headers of the
+        parts would list only some members as the archive, as for a record found in the
+        wrong part (``SpannedPartsError``)."""
+        starts = self._disk_starts(source, start_offset, end_offset)
+        for part_end in reversed(starts[1:]):
+            disks = spanned_disk_count(self._read_at, part_end)
+            if disks > 1:
+                error = SpannedPartsError(
+                    disks, len(starts), end_early=disks == len(starts)
+                )
+                raise spanned_parts_missing(error) from None
 
     @staticmethod
     def _disk_starts(
@@ -3842,6 +3870,8 @@ class ZipReader(BaseArchiveReader):
         try:
             header = read_local_header(self._read_at, loc.header_offset)
         except TruncatedError as exc:
+            if isinstance(exc.__cause__, EOFError):
+                raise  # the caller's source ended early (``raise_if_source_ended_early``)
             # The directory after every local header is in the file, so a local header
             # the file cuts short sits at a wrong offset: damage, not a cut archive.
             raise CorruptionError(raw_message_of(exc)) from exc

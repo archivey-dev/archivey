@@ -20,8 +20,8 @@ translator returns `None` for propagates unchanged.
   still goes through the translator
 - [ ] Every mapped branch is exercised by a corrupt, truncated, encrypted or
   wrong-password fixture
-- [ ] `OSError`, `KeyboardInterrupt` and `MemoryError` propagate, except where a spec
-  says otherwise
+- [ ] `OSError`, `KeyboardInterrupt` and `MemoryError` propagate, except where a
+  handbook page says otherwise
 
 ## Hierarchy
 

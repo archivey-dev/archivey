@@ -23,7 +23,7 @@ archivey's, which has no public name yet (`archivey.internal.salvage`).
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | crc only: the header's 32-bit sum of a regular file's data bytes, checked as the data is read (GNU cpio stores none for a symlink) |
 | Refuses | An afio large header that declares extra bytes, with `UnsupportedFeatureError` |
-| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names |
 
 Not here, though a reader might look for it: `ArchiveInfo.format_version` is always
 `None` (the variant is in `extra["cpio.variant"]`, §6). An RPM package is a format of

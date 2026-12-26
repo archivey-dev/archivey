@@ -33,6 +33,7 @@ package is found is on a page of its own, [`plugin-packages.md`](plugin-packages
 | Any call may happen again: a member is opened again for a seek back, and a walk is started again to reach a member. The same answer is expected each time, and archivey refuses another where it can see it (a different member, checksum list or block) | A seek or a second read must not return other bytes |
 | What a reader charges with `charge_listing_decoded()` counts toward `max_decoded_bytes` with the first listing, also when it decodes at open. During a member read it does nothing, since archivey counts that output itself | A reader that unpacks its index must be held to the same limit as one that lists it plainly |
 | `archivey.testing` has checks for a reader that need no test framework, no network and no private name: damaged and cut archives, pipes, short reads, closing early, detection, and writing outside the destination. They raise `AssertionError` with the place of the problem | An author cannot know the rules above without trying them. archivey's own format packages run the same checks |
+| A reader whose handler sets `uses_encoding` gets the codec that the caller named in `ReaderContext.encoding`. That is `None` when the caller named none, and also when they asked for a guess (`"auto"`). `decode_name_and_encoding()` applies either | There is no codec to name before the guess is made. A reader that uses the method guesses with no code of its own |
 
 ## 1. One adapter, two shapes
 

@@ -253,3 +253,11 @@ def test_the_private_callback_field_is_checked_when_a_config_is_built() -> None:
     when the first diagnostic is reported."""
     with pytest.raises(ArchiveyUsageError, match="_on_diagnostic"):
         dataclasses.replace(ArchiveyConfig(), _on_diagnostic="not callable")
+
+
+def test_every_field_is_keyword_only() -> None:
+    # A field added or removed in a later version must not move the others under a
+    # positional argument.
+    assert [f.name for f in dataclasses.fields(ArchiveyConfig) if not f.kw_only] == []
+    with pytest.raises(TypeError, match="positional"):
+        ArchiveyConfig("off")  # type: ignore[misc]

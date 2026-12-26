@@ -124,6 +124,28 @@ _RAR3_SUB = 0x7A
 _RAR3_ENDARC = 0x7B
 
 
+#: The old AV (0x76) and signature (0x79) blocks. Old writers did not set their
+#: CRC16, and ``unrar`` does not check it.
+_RAR3_UNCHECKED_BLOCKS = frozenset({0x76, 0x79})
+
+
+#: The old sub block (0x77) and its Unix-owner sub type (``UO_HEAD``). RAR 2.x left
+#: the owner and group names out of the header size and put them in the CRC16, so
+#: ``unrar`` does not check that one either. The sub type follows the common header
+#: and the 4-byte data size.
+_RAR3_OLD_SERVICE = 0x77
+#: The old blocks whose data size ``unrar`` reads without looking at ``LONG_BLOCK``:
+#: the sub block and the recovery record (0x78) of RAR 2.x.
+_RAR3_OLD_DATA_BLOCKS = frozenset({_RAR3_OLD_SERVICE, 0x78})
+_RAR3_OLD_UNIX_OWNER = 0x101
+_RAR3_OLD_SERVICE_SUBTYPE = slice(11, 13)
+
+
+#: Where the CRC16 of a standalone old comment block stops: after the common header and
+#: the unpacked size, version, method and comment CRC16.
+_RAR3_OLD_COMMENT_CRC_END = 13
+
+
 # RAR3 MAIN flags
 _RAR3_MAIN_VOLUME = 0x0001
 
@@ -620,7 +642,8 @@ class _Rar3Block(NamedTuple):
     """The whole header, its CRC field included."""
     data_offset: int
     add_size: int
-    """The data-area size the common header declares (``LONG_BLOCK``), else 0."""
+    """The data-area size the common header declares (``LONG_BLOCK``), else 0. An old
+    sub block or recovery block declares one with the flag clear too."""
     pos: int
     """Where the type-specific fields start in ``hdata``."""
 
@@ -697,6 +720,10 @@ def _read_rar3_block(
                 "size its flags declare"
             )
         add_size, pos = _load_le32(hdata, pos)
+    elif block_type in _RAR3_OLD_DATA_BLOCKS and header_size >= pos + 4:
+        # ``unrar`` reads the data size of these two old blocks whatever the flag
+        # says (``ReadHeader15``), so the walk steps over the same bytes.
+        add_size, _ = _load_le32(hdata, pos)
     else:
         add_size = 0
     return _Rar3Block(
@@ -1162,7 +1189,23 @@ class _Rar3Walk:
                             source, pending.data_offset, pending.data_size
                         )
                     continue
-                # Unknown / skippable block
+                # A block the walk does not read. Its CRC16 is still checked: the
+                # type was read from unverified bytes, so a FILE header with one
+                # damaged byte lands here too, and stepping over it by its sizes
+                # would lose the member without a word.
+                try:
+                    self._check_skipped_block(block)
+                except _RarHeaderCrcError as exc:
+                    if not self._main_passed:
+                        raise
+                    # Its type is not one a damaged header is followed for
+                    # (rar.md, Damaged header rules 3): the listing ends here.
+                    self.damaged = _add_damage(
+                        self.damaged, self._damage_text(exc, block.start)
+                    )
+                    if self._can_salvage() and self._salvage_resume(self.resume_from):
+                        continue
+                    break
                 _seek_after_packed(source, block.data_offset, block.add_size)
             except CorruptionError as exc:
                 # Past damage, a found header that fails after its CRC16 passed
@@ -1255,6 +1298,37 @@ class _Rar3Walk:
             )
 
         return self.kdf_cache.rar3_for(password, salt, reads, proof=True)
+
+    def _check_skipped_block(self, block: _Rar3Block) -> None:
+        """Check the CRC16 of a block the walk steps over, as ``unrar`` checks it.
+
+        It covers the whole header, with the three exceptions ``unrar`` makes
+        (``ReadHeader15``): an old AV or signature block is not checked, since old
+        writers left its CRC16 unset; an old Unix-owner block is not checked, since
+        its CRC16 also covers the names that follow the header; and a standalone old
+        comment block is checked over its fixed fields, since the packed comment that
+        follows them is counted in the header size.
+        """
+        block_type = block.block_type
+        if block_type in _RAR3_UNCHECKED_BLOCKS:
+            return
+        if (
+            block_type == _RAR3_OLD_SERVICE
+            and block.header_size >= _RAR3_OLD_SERVICE_SUBTYPE.stop
+            and int.from_bytes(block.hdata[_RAR3_OLD_SERVICE_SUBTYPE], "little")
+            == _RAR3_OLD_UNIX_OWNER
+        ):
+            return
+        end = block.header_size
+        if block_type == _RAR3_OLD_COMMENT:
+            end = min(end, _RAR3_OLD_COMMENT_CRC_END)
+        self.password_proven = _check_rar3_crc(
+            block.header_crc,
+            block.hdata[2:end],
+            f"block type {block_type:#x}",
+            encrypted=block.encrypted,
+            proven=self.password_proven,
+        )
 
     def _on_main(self, block: _Rar3Block) -> None:
         """Read the archive flags, and the old-style comment, from ``MAIN``."""

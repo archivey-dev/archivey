@@ -1095,6 +1095,20 @@ def test_level_1_extended_headers_longer_than_the_data_are_refused() -> None:
         _open(bytes(_resum(raw)))
 
 
+def test_a_level_1_sizes_record_counts_the_extended_headers() -> None:
+    # The 64-bit sizes record replaces the base header's sizes, and in level 1 the
+    # stored size counts the extended headers: LHa for UNIX reads the records, then
+    # takes their length off (``get_header_level1`` in its header.c).
+    raw = _level_1((0x42, bytes(16)))
+    (stored,) = struct.unpack_from("<I", raw, 7)
+    record = raw.index(b"\x42" + bytes(16), raw[0] + 2)
+    struct.pack_into("<QQ", raw, record + 1, stored, 1)
+    with _open(bytes(raw)) as reader:
+        (member,) = reader.members()
+        assert member.size == 1
+        assert reader.read(member) == b"x"
+
+
 def test_a_level_1_chain_over_the_cap_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
