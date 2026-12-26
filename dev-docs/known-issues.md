@@ -141,10 +141,11 @@ caller's own stream that fails or is closed mid-read:
 - Every codec rapidgzip decodes (gzip, zlib, raw DEFLATE and bzip2) runs in a child
   process (Bug 4). The child's source never raises (a failed read is an end of input);
   this process serves the reads from the caller's stream and raises the caller's
-  exception itself, marked as the caller's, so an `EOFError` from a dropped network
-  stream stays an `EOFError`. The decoder took the fault for the end of its input, so the
-  stream is then given up for good: every later `read`, `seek` and `tell()` raises
-  `ReadError`, even after the caller's source recovers
+  exception itself, marked as the caller's, so no codec takes it for a verdict on the
+  data. (An `EOFError` from an archive's source is `TruncatedError` before it gets
+  here: [`topics/errors.md`](topics/errors.md).) The decoder took the fault for the end
+  of its input, so the stream is then given up for good: every later `read`, `seek` and
+  `tell()` raises `ReadError`, even after the caller's source recovers
   ([`topics/member-streams.md`](topics/member-streams.md) §3).
 
 Pinned by `tests/test_accelerator_bug3_trap.py`. The stdlib codec fallbacks raise an

@@ -12,6 +12,7 @@ oracle, which run unchanged over this object.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import gzip
 import io
 import lzma
@@ -25,13 +26,16 @@ import tempfile
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import pytest
 
-from archivey import detect_format, open_archive
+import archivey
+from archivey import TruncatedError, detect_format, open_archive
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.internal import source as source_module, volumes as volumes_module
-from archivey.internal.detection_workspace import DETECTION_LIMIT
+from archivey.internal.detection_workspace import DETECTION_LIMIT, PrefixWorkspace
+from archivey.internal.measurement import enable_measurement
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
@@ -1791,3 +1795,213 @@ def test_a_relative_rar_set_is_the_one_opened_after_a_chdir(
         monkeypatch.chdir(tmp_path / "two")
         found = {m.name: reader.read(m) for m in reader.members() if m.is_file}
     assert found == expected
+
+
+# --- A source that raises ``EOFError`` ------------------------------------------------
+
+
+def _cut_short(opener: Callable[[BinaryIO], Any], packed: bytes, keep: int) -> BinaryIO:
+    return cast("BinaryIO", opener(io.BytesIO(packed[:keep])))
+
+
+_CUT_SOURCES = {
+    "gzip": (gzip.compress, lambda raw: gzip.GzipFile(fileobj=raw)),
+    "bz2": (bz2.compress, bz2.BZ2File),
+    "xz": (lzma.compress, lzma.LZMAFile),
+}
+
+
+def _two_member_tar() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in ("a", "b"):
+            data = random.Random(name).randbytes(200_000)
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("call", ["open_archive", "detect_format", "open_stream"])
+@pytest.mark.parametrize("name", sorted(_CUT_SOURCES))
+def test_a_cut_decompressing_source_is_truncated_at_open_too(
+    name: str, call: str
+) -> None:
+    """Python's own decompressing files raise ``EOFError`` where their data was cut.
+    A member read reports that as ``TruncatedError``, and so does the open."""
+    compress, opener = _CUT_SOURCES[name]
+    source = _cut_short(opener, compress(_two_member_tar()), 100)
+    with pytest.raises(TruncatedError, match="source ended early") as info:
+        if call == "detect_format":
+            detect_format(source)
+        else:
+            getattr(archivey, call)(source)
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+@pytest.mark.parametrize("format", [None, "tar"])
+def test_a_source_cut_past_detection_is_truncated_in_the_pass(
+    format: str | None, pipe: bool
+) -> None:
+    packed = gzip.compress(_two_member_tar())
+    source = _cut_short(
+        lambda raw: gzip.GzipFile(fileobj=raw), packed, len(packed) * 3 // 4
+    )
+    with (
+        open_archive(source, format=format, pipe=pipe) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        for _member, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+
+
+class _EndsWithEOFError(io.BytesIO):
+    """Raises ``EOFError`` for any read that reaches past ``cut``."""
+
+    def __init__(self, data: bytes, cut: int) -> None:
+        super().__init__(data)
+        self._cut = cut
+
+    def _check(self, size: int | None) -> None:
+        length = len(self.getbuffer())
+        wanted = length if size is None or size < 0 else self.tell() + size
+        if min(wanted, length) > self._cut:
+            raise EOFError
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._check(size)
+        return super().read(size)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._check(len(buffer))
+        return super().readinto(buffer)
+
+
+def test_a_compressed_tar_cut_inside_the_probe_is_not_opened_as_a_bare_stream() -> None:
+    """The probe that looks for a TAR inside a ``.gz`` takes undecodable data for "no TAR
+    inside". The source's own end is no such answer."""
+    data = gzip.compress(_two_member_tar())
+    for call in (detect_format, open_archive):
+        # Past the magic window, inside the first compressed block the probe decodes.
+        with pytest.raises(TruncatedError, match="source ended early: EOFError"):
+            call(_EndsWithEOFError(data, 4096))
+
+
+def _zip_whose_rewind_fails(error: Exception) -> BinaryIO:
+    class RewindFails(io.BytesIO):
+        moved = False
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            self.moved = True
+            return super().read(size)
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            if self.moved and whence == io.SEEK_SET and offset == 0:
+                raise error
+            return super().seek(offset, whence)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a", b"a" * 9000)
+    return RewindFails(buf.getvalue())
+
+
+def test_a_source_that_ends_early_on_the_rewind_after_detection_is_truncated() -> None:
+    with pytest.raises(TruncatedError, match="source ended early") as info:
+        detect_format(_zip_whose_rewind_fails(EOFError("cut")))
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+def test_a_failed_probe_is_raised_over_its_failed_restore() -> None:
+    class Fails(io.BytesIO):
+        seeks = 0
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            self.seeks += 1
+            if self.seeks > 1:
+                raise EOFError(f"seek {self.seeks}")
+            return super().seek(offset, whence)
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.seeks:
+                raise OSError("the probe's read")
+            return super().read(size)
+
+    source = Fails(b"x" * 9000)
+    workspace = PrefixWorkspace(source, BALANCED_BUDGET)
+    with pytest.raises(OSError, match="the probe's read") as info:
+        workspace._read_at_via_seek(source, 100, 10)
+    assert "seek 2" in "".join(getattr(info.value, "__notes__", ()))
+
+
+def test_an_eof_error_from_on_source_read_keeps_its_type() -> None:
+    stop = EOFError("the caller's stop")
+
+    def refuse(_progress: object) -> None:
+        raise stop
+
+    with pytest.raises(EOFError) as info:
+        open_archive(
+            io.BytesIO(_two_member_tar()), on_source_read=refuse, source_read_step=1
+        )
+    assert info.value is stop
+
+
+def _small_members_tar_gz() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        # More than a few buffers: Python 3.15 reads a source 128 KiB at a time.
+        for i in range(200):
+            info = tarfile.TarInfo(f"m{i}")
+            info.size = 4000
+            tar.addfile(info, io.BytesIO(random.Random(i).randbytes(4000)))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("seekable_members", [False, True])
+@pytest.mark.parametrize("name", ["gzip", "xz"])
+def test_a_compressed_tar_gives_the_members_before_its_source_was_cut(
+    name: str, seekable_members: bool
+) -> None:
+    """The gzip codec looks at the last bytes of its source to pick a decoder. That look
+    fails on a cut source, and must not fail the open: the first members are intact."""
+    compress, opener = _CUT_SOURCES[name]
+    packed = compress(_small_members_tar_gz())
+    source = _cut_short(opener, packed, len(packed) * 6 // 10)
+    read = 0
+    with (
+        open_archive(source, seekable_members=seekable_members) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read() == random.Random(read).randbytes(4000)
+            assert member.name == f"m{read}"
+            read += 1
+    assert read > 0
+
+
+@pytest.mark.parametrize("measured", [False, True])
+@pytest.mark.parametrize("inner", ["tar.gz", "gz"])
+def test_an_open_does_not_seek_to_the_end_of_a_decompressing_source(
+    inner: str, measured: bool
+) -> None:
+    """That seek decodes the whole source, only to help pick a decoder."""
+
+    class Watched(gzip.GzipFile):
+        end_seeks = 0
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            self.end_seeks += whence == io.SEEK_END
+            return super().seek(offset, whence)
+
+    data = _small_members_tar_gz() if inner == "tar.gz" else gzip.compress(b"x" * 9000)
+    source = Watched(fileobj=io.BytesIO(gzip.compress(data)))
+    measuring = enable_measurement() if measured else contextlib.nullcontext()
+    with measuring, open_archive(cast("BinaryIO", source)) as reader:
+        for _member, stream in reader.stream_members():
+            assert stream is not None
+            stream.read()
+    assert source.end_seeks == 0
