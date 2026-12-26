@@ -12,8 +12,8 @@ formats](formats.md), as well as single compressed files such as `.gz` or `.xz`,
 interface. Code that lists or reads a ZIP works unchanged on a 7z. It's built for working with an
 archive's contents from your code: you can list the members, read one into memory, or go through all
 of them in one pass, without extracting anything to disk first. It can also extract to disk, with
-checks that stop a hostile archive from writing outside the folder you chose. It doesn't write
-archives yet.
+checks that stop a hostile archive from writing outside the folder you chose. [Creating
+archives](writing.md) is new and experimental.
 
 Each member carries every field its format records: times, permissions, owner, link targets,
 comments, stored checksums, and the format's own extras. When formats record the same thing,

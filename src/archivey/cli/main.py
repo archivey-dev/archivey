@@ -39,6 +39,12 @@ from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
 from archivey.cli.common import refuse_salvage_without_seek
+from archivey.cli.create_cmd import (
+    OutputOptions,
+    parse_max_size,
+    run_convert,
+    run_create,
+)
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import (
     EXIT_BROKEN_PIPE,
@@ -74,6 +80,8 @@ examples:
   archivey x archive.zip -d out '*.py'  extract *.py into out/
   archivey t archive.zip                verify integrity
   archivey cat archive.zip notes.txt    write a member's contents to stdout
+  archivey create new.tar.gz docs/      pack a folder
+  archivey convert old.7z new.zip       write the same files in another format
 """
 
 _CAT_EPILOG = """\
@@ -448,6 +456,55 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     )
 
 
+def _output_options(args: argparse.Namespace) -> OutputOptions:
+    if args.salvage and args.verb not in ("convert",):
+        raise CliError("--salvage is for reading an archive", code=EXIT_USAGE)
+    return OutputOptions(
+        format=args.format,
+        compression=args.compression,
+        level=args.level,
+        overwrite=args.overwrite,
+        reproducible=bool(args.reproducible),
+        stop_on_error=bool(args.stop_on_error),
+    )
+
+
+def _binary_out(common: _Common) -> BinaryIO | None:
+    out = common["out"]
+    buffer = getattr(out, "buffer", None)
+    if buffer is None:
+        return None
+    out.flush()
+    return cast(BinaryIO, _DeadPipeWriter(buffer))
+
+
+def _run_create(args: argparse.Namespace, common: _Common) -> int:
+    return run_create(
+        archive=common["archive"],
+        paths=list(args.patterns),
+        exclude=list(args.exclude),
+        options=_output_options(args),
+        sink=_binary_out(common),
+        config=common["config"],
+    )
+
+
+def _run_convert(args: argparse.Namespace, common: _Common) -> int:
+    return run_convert(
+        archive=common["archive"],
+        output=args.output,
+        **_selection(args),
+        options=_output_options(args),
+        sink=_binary_out(common),
+        password=common["password"],
+        max_size=args.max_size,
+        track_io=common["track_io"],
+        hide_progress=common["hide_progress"],
+        config=common["config"],
+        err=common["err"],
+    )
+
+
 def _refuse_reserved(args: argparse.Namespace, common: _Common) -> NoReturn:
     raise CliError(args._reserved_message, code=EXIT_USAGE)
 
@@ -641,16 +698,108 @@ def _add_cat_verb(
     _add_filter_args(p_cat)
 
 
+def _add_output_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--format",
+        default=None,
+        metavar="FORMAT",
+        help="output format, such as zip or tar.gz (default: from the output's name)",
+    )
+    parser.add_argument(
+        "--compression",
+        default=None,
+        metavar="METHOD",
+        help="a ZIP's method: deflate (default), stored, bzip2, lzma or zstd",
+    )
+    parser.add_argument(
+        "--level",
+        default=None,
+        metavar="LEVEL",
+        help="fast, default, max or the method's own number",
+    )
+    parser.add_argument(
+        "--overwrite",
+        choices=("error", "replace"),
+        default="error",
+        help="when the output exists: refuse (default), or replace it once done",
+    )
+    parser.add_argument(
+        "--reproducible",
+        action="store_true",
+        help=(
+            "same bytes for the same files on any machine: one fixed time "
+            "(SOURCE_DATE_EPOCH, or 1980-01-01), no owners, plain permissions"
+        ),
+    )
+    parser.add_argument(
+        "--stop-on-error",
+        action="store_true",
+        help="give up at the first file that cannot be read, instead of leaving it out",
+    )
+
+
+def _add_create_verb(
+    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
+    common_sub: _ArchiveyArgumentParser,
+) -> None:
+    """Define ``create`` / ``c``."""
+    p_create = _add_verb(
+        sub,
+        "create",
+        aliases=["c"],
+        common_sub=common_sub,
+        run=_run_create,
+        help="pack files and folders into a new archive",
+    )
+    p_create.add_argument("archive", help="the archive to write, or - for stdout")
+    # ``patterns`` is where _parse_cli_args puts positionals that follow an option.
+    p_create.add_argument(
+        "patterns", nargs="*", metavar="PATH", help="files and folders to pack"
+    )
+    p_create.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="leave out what matches, by its name in the archive (repeatable)",
+    )
+    _add_output_args(p_create)
+
+
+def _add_convert_verb(
+    sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
+    common_sub: _ArchiveyArgumentParser,
+) -> None:
+    """Define ``convert``."""
+    p_convert = _add_verb(
+        sub,
+        "convert",
+        common_sub=common_sub,
+        run=_run_convert,
+        help="write an archive's members into a new archive",
+    )
+    p_convert.add_argument("archive", help="archive path")
+    p_convert.add_argument("output", help="the archive to write, or - for stdout")
+    _add_filter_args(p_convert)
+    p_convert.add_argument(
+        "--max-size",
+        type=parse_max_size,
+        default=None,
+        metavar="SIZE",
+        help=(
+            "stop when the members hold more than this together, such as 500M or 10G, "
+            "or none for no limit (default: 2G)"
+        ),
+    )
+    _add_output_args(p_convert)
+
+
 def _add_reserved_verbs(
     sub: argparse._SubParsersAction[_ArchiveyArgumentParser],
     common_sub: _ArchiveyArgumentParser,
 ) -> None:
     """Define the verbs reserved for later, which refuse to run (``_refuse_reserved``)."""
-    for name, hint in (
-        ("hash", "hash emission is not implemented yet"),
-        ("create", "archive creation is not implemented yet"),
-        ("convert", "archive conversion is not implemented yet"),
-    ):
+    for name, hint in (("hash", "hash emission is not implemented yet"),):
         p = _add_verb(
             sub,
             name,
@@ -671,9 +820,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _ArchiveyArgumentParser(
         prog="archivey",
         description=(
-            "Inspect, verify, and safely extract archives. "
+            "Inspect, verify, safely extract, create and convert archives. "
             "Bare invocation defaults to list. "
-            "Forthcoming: hash, create, convert."
+            "Forthcoming: hash."
         ),
         epilog=_TOP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -698,6 +847,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_extract_verb(sub, common_sub)
     _add_info_verb(sub, common_sub)
     _add_cat_verb(sub, common_sub)
+    _add_create_verb(sub, common_sub)
+    _add_convert_verb(sub, common_sub)
     _add_reserved_verbs(sub, common_sub)
 
     return parser

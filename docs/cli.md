@@ -151,6 +151,36 @@ Data reaches stdout as it's decoded, so if a member's checksum fails at the end,
 already written. `cat` then prints the error and exits with `1`, as `zcat` does, so check the exit
 code before you trust the output.
 
+## Creating and converting archives
+
+These two commands are experimental, like the `archivey.writing` module they use.
+
+```bash
+archivey create backup.tar.gz docs/ notes.txt
+archivey create site.zip . --exclude '**/*.log'
+archivey create notes.txt.gz notes.txt
+archivey convert old.7z new.zip
+```
+
+`create` (or `c`) packs files and folders, each under the path you typed. The format comes from the
+name: `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A `.gz`,
+`.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert` writes the members of an
+archive that archivey can read into a new one, and takes the same patterns as `extract`.
+
+- The new file appears only once it's complete. If one is already there, the command stops, unless
+  you pass `--overwrite replace`.
+- A file that can't be read is left out with a warning, and the exit code is `1`. With
+  `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
+  nothing is written either way.
+- A file that grows while it's read, as a log does, is stored with the size it had when it was
+  listed, with a warning, and the exit code is `1`, as with GNU `tar`.
+- `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
+  `--max-size none` removes it. Archivey's other limits still apply.
+- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
+- `--reproducible` gives the same bytes for the same files on another machine. A different version
+  of the compression library can still change them.
+- `-` as the output writes to standard output, and needs `--format`.
+
 ## Choosing members
 
 `list`, `test`, `extract` and `cat` take patterns after the archive name, and work on the members

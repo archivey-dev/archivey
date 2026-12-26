@@ -37,8 +37,8 @@ files.
 
 The first word is a command when it is exactly the name of one, and else an archive to
 list. Commands are never options (`-x` is refused with a hint), and there is one archive
-for each call. `hash`, `create` and `convert` are reserved, and so is the letter `c`,
-which means "create" everywhere else.
+for each call. `hash` is reserved. `create` (`c`) and `convert` write an archive; their
+first word is the output for `create` and the source for `convert`.
 
 Patterns are `archivey.paths.match_glob(pattern, with_contents=True)`, for selecting,
 for `--exclude` and for the warning alike. With an index, patterns are checked before

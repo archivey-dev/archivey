@@ -117,6 +117,7 @@ def test_experimental_names_are_pinned() -> None:
     # A change to these never needs a minor. Adding one takes away a promise to callers.
     assert api_surface.EXPERIMENTAL == (
         "archivey.formats",
+        "archivey.writing",
         "archivey.FormatPolicy.replace",
         "archivey.types.Verification",
         "archivey.ArchiveStream.verified",

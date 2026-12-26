@@ -1,0 +1,731 @@
+"""``archivey.writing``: TAR archives and single compressed streams.
+
+Every kind of output is read back by archivey and by an independent reader: Python's
+``tarfile``, GNU tar where it is installed, and the standard library's decompressors.
+"""
+
+from __future__ import annotations
+
+import bz2
+import gzip
+import io
+import lzma
+import os
+import shutil
+import subprocess
+import tarfile
+import threading
+import tracemalloc
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+import archivey
+from archivey import (
+    ArchiveMember,
+    ArchiveyConfig,
+    ArchiveyError,
+    ArchiveyUsageError,
+    MemberType,
+    UnsupportedFeatureError,
+)
+from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
+from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal.streams.codecs import deps
+from archivey.types import EXTRA_SPECIAL_FILE_TYPE, OverwritePolicy, TarExtra
+from archivey.writing import ArchiveWriter, create_archive, create_stream
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+needs_zstd = pytest.mark.skipif(
+    not deps.zstd.available(), reason="zstd is not installed"
+)
+#: GNU tar on Linux, bsdtar on Windows and macOS.
+TAR = shutil.which("tar")
+GNU_TAR = (
+    TAR is not None
+    and "GNU tar"
+    in subprocess.run(
+        ["tar", "--version"], capture_output=True, text=True, check=False
+    ).stdout
+)
+
+TAR_FORMATS = [
+    "tar",
+    "tar.gz",
+    "tar.bz2",
+    "tar.xz",
+    pytest.param("tar.zst", marks=needs_zstd),
+]
+STREAM_FORMATS = ["gz", "bz2", "xz", pytest.param("zst", marks=needs_zstd)]
+
+WHEN = datetime(2024, 5, 6, 7, 8, 9, tzinfo=UTC)
+
+
+def _decompress(data: bytes, fmt: str) -> bytes:
+    """The stdlib's reading of a compressed file, which refuses a cut one."""
+    if fmt.endswith("gz"):
+        return gzip.decompress(data)
+    if fmt.endswith("bz2"):
+        return bz2.decompress(data)
+    if fmt.endswith("xz"):
+        return lzma.decompress(data)
+    if fmt.endswith("zst"):
+        return deps.zstd.load().decompress(data)
+    return data
+
+
+def _build(fmt: str, fill: Callable[[ArchiveWriter], object], **kwargs: Any) -> bytes:
+    out = io.BytesIO()
+    with create_archive(out, fmt, **kwargs) as archive:
+        fill(archive)
+    return out.getvalue()
+
+
+def _stdlib(data: bytes) -> dict[str, tarfile.TarInfo]:
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        return {info.name: info for info in tar}
+
+
+def _listing(data: bytes, fmt: str | None = None) -> dict[str, ArchiveMember]:
+    with archivey.open_archive(io.BytesIO(data), format=fmt) as reader:
+        return {m.name: m for m in reader.members()}
+
+
+class _WriteOnly:
+    """A pipe: it takes bytes and offers nothing else."""
+
+    def __init__(self) -> None:
+        self.data = b""
+
+    def write(self, data: bytes) -> int:
+        self.data += bytes(data)
+        return len(data)
+
+
+class _Breaking(io.RawIOBase):
+    """Gives ``good`` and then fails, as a source whose checksum is wrong does."""
+
+    def __init__(self, good: bytes) -> None:
+        self._good = io.BytesIO(good)
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._good.read(size)
+        if not data:
+            raise OSError("bad source")
+        return data
+
+
+# -- archives that are complete ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("fmt", TAR_FORMATS)
+def test_round_trip(fmt: str, tmp_path: Path) -> None:
+    path = tmp_path / f"out.{fmt}"
+    big = os.urandom(3_000_000)
+    with create_archive(path) as archive:
+        archive.add_member(ArchiveMember(type=MemberType.DIRECTORY, name="d"))
+        archive.add_bytes("d/a.txt", b"hello", modified=WHEN, mode=0o600)
+        archive.add_stream("d/big", io.BytesIO(big), size=len(big))
+        archive.add_bytes("empty", b"")
+        archive.add_member(
+            ArchiveMember(type=MemberType.SYMLINK, name="link", link_target="d/a.txt")
+        )
+        archive.add_member(
+            ArchiveMember(type=MemberType.HARDLINK, name="hard", link_target="d/a.txt")
+        )
+        assert not path.exists()  # Only a complete archive appears at its path.
+    assert os.listdir(tmp_path) == [path.name]
+
+    with archivey.open_archive(path) as reader:
+        assert [m.name for m in reader.members()] == [
+            "d/",
+            "d/a.txt",
+            "d/big",
+            "empty",
+            "link",
+            "hard",
+        ]
+        assert reader.read("d/a.txt") == b"hello"
+        assert reader.read("d/big") == big
+        assert reader.read("hard") == b"hello"
+        member = reader.get("d/a.txt")
+        assert member is not None
+        assert (member.modified, member.mode) == (WHEN, 0o600)
+    with archivey.open_archive(path) as reader:
+        assert reader.verify_all().ok
+        assert not reader.diagnostics.counts
+
+    data = _decompress(path.read_bytes(), fmt)
+    assert len(data) % 10240 == 0
+    infos = _stdlib(data)
+    assert infos["link"].linkname == "d/a.txt"
+    assert infos["hard"].islnk()
+    assert infos["d"].mode == 0o755
+
+    if TAR:
+        (tmp_path / "plain.tar").write_bytes(data)
+        out = tmp_path / "x"
+        out.mkdir()
+        subprocess.run(
+            [TAR, "-xf", "../plain.tar"], cwd=out, check=True, capture_output=True
+        )
+        assert (out / "d/big").read_bytes() == big
+        assert (out / "link").readlink() == Path("d/a.txt")
+
+
+@pytest.mark.parametrize("fmt", TAR_FORMATS)
+def test_empty_archive(fmt: str) -> None:
+    data = _build(fmt, lambda _: None)
+    # Nothing but zeros is no TAR anyone can recognize, so the format is given.
+    assert _listing(data, fmt) == {}
+    assert _decompress(data, fmt) == b"\0" * 10240
+
+
+NAMES = [
+    "a" * 100,
+    "a" * 101,
+    "d" * 90 + "/" + "f" * 90,  # Fits ustar's prefix.
+    "d" * 155 + "/" + "f" * 100,
+    "d" * 156 + "/" + "f" * 100,
+    "/".join(["long"] * 80),
+    "caf\u00e9/\u65e5\u672c.txt",
+    "caf\u00e9" * 60,
+    "back\\slash",
+    " spaces and\nnewline ",
+    "raw\udcff\udcfe",
+]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_names(name: str) -> None:
+    def fill(archive: ArchiveWriter) -> None:
+        archive.add_bytes(name, b"x")
+        archive.add_member(
+            ArchiveMember(type=MemberType.SYMLINK, name="s", link_target=name)
+        )
+        archive.add_member(ArchiveMember(type=MemberType.DIRECTORY, name=name + "x"))
+
+    data = _build("tar", fill)
+    infos = _stdlib(data)
+    assert set(infos) == {name, "s", name + "x"}
+    assert infos["s"].linkname == name
+    members = _listing(data)
+    if "\udcff" not in name:
+        assert set(members) == {name, "s", name + "x/"}
+        assert members["s"].link_target == name
+    if TAR and GNU_TAR:
+        listed = subprocess.run(
+            [TAR, "-tf", "-", "--quoting-style=literal", "--null"],
+            input=data,
+            capture_output=True,
+            check=True,
+        ).stdout
+        assert name.encode("utf-8", "surrogateescape") in listed
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        WHEN,
+        WHEN + timedelta(microseconds=1),
+        WHEN + timedelta(microseconds=500_000),
+        datetime(1969, 12, 31, 23, 59, 58, 250_000, tzinfo=UTC),
+        datetime(1900, 1, 1, tzinfo=UTC),
+        datetime(2300, 1, 1, tzinfo=UTC),
+        datetime(2024, 5, 6, tzinfo=timezone(timedelta(hours=-3))),
+    ],
+)
+def test_times_are_exact(when: datetime) -> None:
+    member = ArchiveMember(
+        type=MemberType.FILE, name="a", modified=when, accessed=when, ctime=when
+    )
+    data = _build("tar", lambda a: a.add_member(member, b""))
+    read = _listing(data)["a"]
+    assert (read.modified, read.accessed, read.ctime) == (when, when, when)
+    assert _stdlib(data)["a"].mtime == pytest.approx(when.timestamp())
+
+
+def test_no_time_is_stored_when_none_is_given() -> None:
+    data = _build("tar", lambda a: a.add_bytes("a", b"x"))
+    assert _listing(data)["a"].modified is None
+    assert _stdlib(data)["a"].mtime == 0
+
+
+def test_metadata_round_trip() -> None:
+    member = ArchiveMember(
+        type=MemberType.FILE,
+        name="a",
+        mode=0o4755,
+        uid=3_000_000,
+        gid=20,
+        uname="davi" * 10,
+        gname="b\u00e4r",
+        created=WHEN,
+        comment="note",
+        extra={TarExtra.PAX_HEADERS: {"SCHILY.xattr.user.x": "v", "path": "evil"}},
+    )
+    read = _listing(_build("tar", lambda a: a.add_member(member, b"1")))["a"]
+    for field in ("mode", "uid", "gid", "uname", "gname", "created"):
+        assert getattr(read, field) == getattr(member, field), field
+    headers = read.extra[TarExtra.PAX_HEADERS]
+    assert headers["SCHILY.xattr.user.x"] == "v"
+    assert headers["comment"] == "note"  # The reader has no field for it.
+
+
+def test_special_files() -> None:
+    def fill(archive: ArchiveWriter) -> None:
+        for kind, extra in (
+            ("fifo", {}),
+            ("char_device", {TarExtra.DEVMAJOR: 1, TarExtra.DEVMINOR: 3}),
+            ("block_device", {TarExtra.DEVMAJOR: 8, TarExtra.DEVMINOR: 0}),
+        ):
+            archive.add_member(
+                ArchiveMember(
+                    type=MemberType.OTHER,
+                    name=kind,
+                    extra={EXTRA_SPECIAL_FILE_TYPE: kind, **extra},
+                )
+            )
+        for kind in ("socket", "char_device"):  # The second has no numbers.
+            with pytest.raises(UnsupportedFeatureError, match=kind + "|numbers"):
+                archive.add_member(
+                    ArchiveMember(
+                        type=MemberType.OTHER,
+                        name=f"no {kind}",
+                        extra={EXTRA_SPECIAL_FILE_TYPE: kind},
+                    )
+                )
+
+    infos = _stdlib(_build("tar", fill))
+    assert set(infos) == {"fifo", "char_device", "block_device"}
+    assert infos["fifo"].isfifo()
+    assert (infos["char_device"].devmajor, infos["char_device"].devminor) == (1, 3)
+
+
+def test_size_past_8_gib() -> None:
+    # Only the header is written: the point is the size field.
+    out = _WriteOnly()
+    archive = create_archive(out, "tar")  # ty: ignore[invalid-argument-type]
+    size = 9 * 1024**3
+    with pytest.raises(OSError, match="bad source"):
+        archive.add_stream("big", _Breaking(b"x"), size=size)  # ty: ignore[invalid-argument-type]
+    with tarfile.open(fileobj=io.BytesIO(out.data)) as tar:
+        info = tar.next()
+        assert info is not None
+        assert info.size == size
+
+
+@pytest.mark.parametrize("fmt", TAR_FORMATS)
+def test_same_calls_same_bytes(fmt: str, tmp_path: Path) -> None:
+    def fill(archive: ArchiveWriter) -> None:
+        archive.add_bytes("a" * 200, b"x" * 100_000, modified=WHEN)
+
+    first = _build(fmt, fill)
+    assert _build(fmt, fill) == first
+    with create_archive(tmp_path / "other-name", fmt) as archive:
+        fill(archive)
+    assert (tmp_path / "other-name").read_bytes() == first
+
+
+def test_reproducible(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fill(archive: ArchiveWriter) -> None:
+        archive.add_member(
+            ArchiveMember(
+                type=MemberType.FILE,
+                name="a",
+                mode=0o4711,
+                uid=5,
+                uname="me",
+                modified=WHEN,
+                accessed=WHEN,
+            ),
+            b"",
+        )
+
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    read = _listing(_build("tar", fill, reproducible=True))["a"]
+    assert read.modified == datetime(1980, 1, 1, tzinfo=UTC)
+    assert (read.mode, read.uid, read.uname, read.accessed) == (0o755, 0, None, None)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1000000000")
+    read = _listing(_build("tar", fill, reproducible=True))["a"]
+    assert read.modified == datetime.fromtimestamp(1_000_000_000, UTC)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "soon")
+    with pytest.raises(ArchiveyUsageError, match="SOURCE_DATE_EPOCH"):
+        _build("tar", fill, reproducible=True)
+
+
+@pytest.mark.parametrize("level", ["fast", "default", "max", 1, 9])
+@pytest.mark.parametrize("fmt", TAR_FORMATS[1:])
+def test_levels(fmt: str, level: Any) -> None:
+    data = _build(fmt, lambda a: a.add_bytes("a", b"abc" * 1000), level=level)
+    assert _listing(data)["a"].size == 3000
+
+
+def test_memory_stays_flat() -> None:
+    class Zeros(io.RawIOBase):
+        left = 60_000_000
+
+        def read(self, size: int = -1) -> bytes:
+            size = min(size, self.left)
+            self.left -= size
+            return bytes(size)
+
+    class Null:
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+    with create_archive(Null(), "tar") as archive:  # ty: ignore[invalid-argument-type]
+        tracemalloc.start()
+        try:
+            archive.add_stream("z", Zeros(), size=Zeros.left)  # ty: ignore[invalid-argument-type]
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak < 8_000_000
+
+
+# -- archives that failed ---------------------------------------------------------------
+
+
+def _fail_mid_member(archive: ArchiveWriter) -> None:
+    archive.add_bytes("good", b"g" * 5000)
+    archive.add_stream("bad", _Breaking(b"b" * 700), size=700)  # ty: ignore[invalid-argument-type]
+
+
+def _fail_between(archive: ArchiveWriter) -> None:
+    archive.add_bytes("good", b"g" * 5000)
+    raise OSError("bad source")
+
+
+def _fail_at_once(archive: ArchiveWriter) -> None:
+    raise OSError("bad source")
+
+
+FAILURES = [_fail_mid_member, _fail_between, _fail_at_once]
+
+
+@pytest.mark.parametrize("fail", FAILURES)
+@pytest.mark.parametrize("exists", [False, True])
+@pytest.mark.parametrize("fmt", TAR_FORMATS)
+def test_failure_leaves_the_path_alone(
+    fail: Callable[[ArchiveWriter], None], exists: bool, fmt: str, tmp_path: Path
+) -> None:
+    path = tmp_path / f"out.{fmt}"
+    if exists:
+        path.write_bytes(b"old")
+    with (
+        pytest.raises(OSError, match="bad source"),
+        create_archive(path, overwrite="replace") as archive,
+    ):
+        fail(archive)
+    assert os.listdir(tmp_path) == ([path.name] if exists else [])
+    if exists:
+        assert path.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("fail", FAILURES)
+@pytest.mark.parametrize("fmt", TAR_FORMATS)
+def test_failed_stream_output_is_refused(
+    fail: Callable[[ArchiveWriter], None], fmt: str, tmp_path: Path
+) -> None:
+    out = _WriteOnly()
+    with (
+        pytest.raises(OSError, match="bad source"),
+        create_archive(out, fmt) as archive,  # ty: ignore[invalid-argument-type]
+    ):
+        fail(archive)
+    data = out.data
+    assert data
+
+    try:
+        with archivey.open_archive(io.BytesIO(data), format=fmt) as reader:
+            complete = reader.verify_all().ok
+    except ArchiveyError:
+        complete = False
+    assert not complete
+
+    with pytest.raises((tarfile.TarError, EOFError, OSError, lzma.LZMAError)):
+        if fmt == "tar.zst":
+            data = b""  # tarfile reads zstd from Python 3.14 on.
+            raise EOFError
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            tar.extractall(tmp_path / "x", filter="data")
+
+    if TAR and fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
+        flag = {"tar": [], "tar.gz": ["-z"], "tar.bz2": ["-j"], "tar.xz": ["-J"]}[fmt]
+        run = subprocess.run(
+            [TAR, *flag, "-tf", "-"], input=data, capture_output=True, check=False
+        )
+        assert run.returncode != 0
+
+
+def test_a_caught_failure_cannot_be_closed_over(tmp_path: Path) -> None:
+    path = tmp_path / "out.tar"
+    archive = create_archive(path)
+    with pytest.raises(OSError, match="bad source"):
+        _fail_mid_member(archive)
+    for call in (
+        lambda: archive.add_bytes("next", b""),
+        archive.close,
+        archive.close,
+    ):
+        with pytest.raises(ArchiveyUsageError, match="cannot be"):
+            call()
+    archive.abort()
+    assert os.listdir(tmp_path) == []
+    with pytest.raises(ArchiveyUsageError), create_archive(path) as archive:  # noqa: SIM117
+        with pytest.raises(OSError, match="bad source"):
+            _fail_mid_member(archive)
+
+
+@pytest.mark.parametrize("extra", [-1, 1])
+@pytest.mark.parametrize("size", [1, 10, 2 << 20])
+def test_wrong_size(extra: int, size: int) -> None:
+    out = io.BytesIO()
+    archive = create_archive(out, "tar")
+    with pytest.raises(ArchiveyUsageError, match="announced"):
+        archive.add_stream("a", io.BytesIO(bytes(size + extra)), size=size)
+    archive.abort()
+    with pytest.raises(tarfile.TarError):
+        _stdlib(out.getvalue())
+
+
+def test_errors_before_the_first_byte_leave_the_writer_usable() -> None:
+    def fill(archive: ArchiveWriter) -> None:
+        with pytest.raises(OSError, match="bad source"):
+            archive.add_stream("a", _Breaking(b""), size=3)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(ArchiveyUsageError, match="needs size="):
+            archive.add_stream("a", io.BytesIO(b""))
+        with pytest.raises(ArchiveyUsageError, match="UTF-16"):
+            archive.add_bytes("\ud800", b"")
+        with pytest.raises(ArchiveyUsageError, match="hard link"):
+            archive.add_member(
+                ArchiveMember(type=MemberType.HARDLINK, name="h", link_target="later")
+            )
+        archive.add_bytes("a", b"ok")
+        with pytest.raises(ArchiveyUsageError, match="second time"):
+            archive.add_bytes("./a", b"")
+
+    assert set(_listing(_build("tar", fill))) == {"a"}
+
+
+@pytest.mark.parametrize(
+    "name", ["", ".", "/etc/x", "a/../b", "..", "C:\\x", "c:/x", "a\0b", "dir/"]
+)
+def test_refused_names(name: str) -> None:
+    with pytest.raises(ArchiveyUsageError, match="refuses the name"):
+        _build("tar", lambda a: a.add_bytes(name, b""))
+
+
+def test_an_archive_nobody_closed_is_given_up(tmp_path: Path) -> None:
+    archive = create_archive(tmp_path / "out.tar")
+    with pytest.warns(ResourceWarning, match="unclosed"):
+        archive.__del__()
+    assert os.listdir(tmp_path) == []
+
+
+def test_reentry_is_refused() -> None:
+    archive = create_archive(io.BytesIO(), "tar")
+
+    class Reentrant(io.RawIOBase):
+        def read(self, size: int = -1) -> bytes:
+            archive.add_bytes("inner", b"")
+            return b""
+
+    with pytest.raises(ArchiveyUsageError, match="busy"):
+        archive.add_stream("a", Reentrant(), size=0)  # ty: ignore[invalid-argument-type]
+    archive.close()
+
+
+def test_dropped_metadata_is_reported() -> None:
+    member = ArchiveMember(type=MemberType.FILE, name="a", windows_attrs=2)
+    archive = create_archive(io.BytesIO(), "tar")
+    archive.add_member(member, b"")
+    archive.close()
+    assert archive.diagnostics.counts == {DiagnosticCode.MEMBER_METADATA_DROPPED: 1}
+
+    policy = DiagnosticPolicy(raise_on={DiagnosticCode.MEMBER_METADATA_DROPPED})
+    config = ArchiveyConfig(diagnostic_policy=policy)
+    archive = create_archive(io.BytesIO(), "tar", config=config)
+    with pytest.raises(DiagnosticRaisedError):
+        archive.add_member(member, b"")
+    archive.add_bytes("a", b"")  # Nothing was written for the refused one.
+    archive.close()
+
+
+# -- destinations -----------------------------------------------------------------------
+
+
+def test_overwrite(tmp_path: Path) -> None:
+    path = tmp_path / "out.tar"
+    path.write_bytes(b"old")
+    path.chmod(0o600)
+    with pytest.raises(FileExistsError, match="overwrite="):
+        create_archive(path)
+    with create_archive(path, overwrite=OverwritePolicy.REPLACE):  # ty: ignore[invalid-argument-type]
+        assert path.read_bytes() == b"old"
+    assert len(path.read_bytes()) == 10240
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(ArchiveyUsageError, match="skip"):
+        create_archive(path, overwrite="skip")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(IsADirectoryError):
+        create_archive(tmp_path, "tar")
+    assert os.listdir(tmp_path) == ["out.tar"]
+
+
+def test_a_file_that_appears_meanwhile_survives(tmp_path: Path) -> None:
+    path = tmp_path / "out.tar"
+    archive = create_archive(path)
+    path.write_bytes(b"theirs")
+    with pytest.raises(FileExistsError):
+        archive.close()
+    assert os.listdir(tmp_path) == ["out.tar"]
+    assert path.read_bytes() == b"theirs"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_a_symlink_destination_stays_a_link(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real/x.tar").write_bytes(b"old")
+    (tmp_path / "x.tar").symlink_to("real/x.tar")
+    create_archive(tmp_path / "x.tar", overwrite="replace").close()
+    assert (tmp_path / "x.tar").is_symlink()
+    assert (tmp_path / "real/x.tar").stat().st_size == 10240
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_named_pipe_destination(tmp_path: Path) -> None:
+    pipe = tmp_path / "p.tar"
+    os.mkfifo(pipe)
+    got: list[bytes] = []
+    reader = threading.Thread(target=lambda: got.append(pipe.read_bytes()))
+    reader.start()
+    with create_archive(pipe) as archive:
+        archive.add_bytes("a", b"x")
+    reader.join(10)
+    assert set(_listing(got[0])) == {"a"}
+
+
+def test_stream_destinations() -> None:
+    class Short(io.RawIOBase):
+        data = b""
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, data: Any) -> int:
+            piece = bytes(data[:7])
+            self.data += piece
+            return len(piece)
+
+    out = Short()
+    with create_archive(out, "tar") as archive:  # ty: ignore[invalid-argument-type]
+        archive.add_bytes("a", b"x" * 100)
+    assert not out.closed
+    assert set(_listing(out.data)) == {"a"}
+    with pytest.raises(ArchiveyUsageError, match="binary stream"):
+        create_archive(io.StringIO(), "tar")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ArchiveyUsageError, match="path or a writable"):
+        create_archive(3, "tar")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ArchiveyUsageError, match="needs format="):
+        create_archive(io.BytesIO())
+
+
+def test_format_choice(tmp_path: Path) -> None:
+    with pytest.raises(ArchiveyUsageError, match="cannot tell"):
+        create_archive(tmp_path / "out.bin")
+    with pytest.raises(ArchiveyUsageError, match="create_stream"):
+        create_archive(tmp_path / "out.gz", "gz")
+    with pytest.raises(UnsupportedFeatureError, match="cannot write"):
+        create_archive(tmp_path / "out.7z", "7z")
+    with pytest.raises(UnsupportedFeatureError, match="cannot write"):
+        create_archive(tmp_path / "out", "tar.lz4")
+    with pytest.raises(ArchiveyUsageError, match="nothing is compressed"):
+        create_archive(tmp_path / "out.tar", level=3)
+    with pytest.raises(ArchiveyUsageError, match="from 0 to 9"):
+        create_archive(tmp_path / "out.tgz", level=10)
+    with pytest.raises(ArchiveyUsageError):
+        create_archive(tmp_path / "out.tgz", level=True)
+    assert os.listdir(tmp_path) == []
+
+
+# -- create_stream ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fmt", STREAM_FORMATS)
+def test_stream_round_trip(fmt: str, tmp_path: Path) -> None:
+    path = tmp_path / f"a.txt.{fmt}"
+    data = os.urandom(1000) * 3000
+    with create_stream(path) as out:
+        shutil.copyfileobj(io.BytesIO(data), out)
+        assert out.write(memoryview(b"")) == 0
+        assert out.tell() == len(data)
+    assert _decompress(path.read_bytes(), fmt) == data
+    with archivey.open_stream(path) as stream:
+        assert stream.read() == data
+    target = io.BytesIO()
+    with create_stream(target, fmt) as out:
+        out.write(data)
+    assert target.getvalue() == path.read_bytes()
+
+
+@pytest.mark.parametrize("fmt", STREAM_FORMATS)
+def test_stream_of_nothing(fmt: str) -> None:
+    target = io.BytesIO()
+    create_stream(target, fmt).close()
+    assert _decompress(target.getvalue(), fmt) == b""
+
+
+@pytest.mark.parametrize("size", [0, 10, 3_000_000])
+@pytest.mark.parametrize("fmt", STREAM_FORMATS)
+def test_stream_given_up(fmt: str, size: int, tmp_path: Path) -> None:
+    path = tmp_path / f"a.{fmt}"
+    target = io.BytesIO()
+    for dest in (path, target):
+        with pytest.raises(OSError, match="stop"), create_stream(dest, fmt) as out:
+            out.write(os.urandom(size))
+            raise OSError("stop")
+        assert out.closed
+    assert os.listdir(tmp_path) == []
+    assert target.getvalue()
+    with pytest.raises((EOFError, lzma.LZMAError, ValueError, OSError, Exception)):
+        _decompress(target.getvalue(), fmt)
+        pytest.fail("the output reads as complete")
+    with (
+        pytest.raises(ArchiveyError),
+        archivey.open_stream(io.BytesIO(target.getvalue()), format=fmt) as stream,
+    ):
+        stream.read()
+
+
+def test_stream_destination_that_fails() -> None:
+    class Full:
+        def write(self, data: bytes) -> int:
+            raise OSError("disk full")
+
+    out = create_stream(Full(), "gz")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(OSError, match="disk full"):
+        out.write(b"x")
+    with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
+        out.write(b"x")
+    with pytest.raises(ArchiveyUsageError, match="cannot be completed"):
+        out.close()
+
+
+def test_stream_nobody_closed(tmp_path: Path) -> None:
+    out = create_stream(tmp_path / "a.gz")
+    with pytest.warns(ResourceWarning, match="unclosed"):
+        out.__del__()  # ty: ignore[unresolved-attribute]
+    assert os.listdir(tmp_path) == []
+
+
+def test_stream_format_choice(tmp_path: Path) -> None:
+    with pytest.raises(ArchiveyUsageError, match="create_archive"):
+        create_stream(tmp_path / "a", "tar.gz")
+    with pytest.raises(ArchiveyUsageError, match="cannot tell"):
+        create_stream(tmp_path / "a.txt")
