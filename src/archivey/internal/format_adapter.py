@@ -684,10 +684,7 @@ class _PluginAdapter(BaseArchiveReader):
         ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
         for a stream format too, and bzip2 and LZMA Alone end at their first stream.
         ``block`` is :meth:`_decompress_block`'s: ``LZ4`` is then one raw block."""
-        if isinstance(data, _TakenBytes):
-            # The decoder reads the take from here on, and how far is not the
-            # plugin's to say (``_take_span_checked``).
-            self._takes_given_inward.add(data)
+        taken = data if isinstance(data, _TakenBytes) else None
         # Full-count here, where a plugin's stream enters the codec layer: STORED hands
         # it straight through, and no codec below would refuse an over-read for it.
         data = _full_count(data)
@@ -742,6 +739,11 @@ class _PluginAdapter(BaseArchiveReader):
             params=params,
             collector=self._diagnostics_collector,
         )
+        if taken is not None:
+            # The decoder reads the take from here on, and how far is not the
+            # plugin's to say (``_take_span_checked``). Only now: a refusal above
+            # opened no decoder, and the take is still the plugin's to finish.
+            self._takes_given_inward.add(taken)
         # A decoder over a view reads the view's span.
         hint = read_span_hint(data)
         if hint is not None:

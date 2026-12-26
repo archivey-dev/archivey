@@ -1051,6 +1051,51 @@ def test_a_span_with_stored_data_after_a_decoded_take_starts_at_the_takes_end(
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("call", ["decompress", "open_nested"])
+def test_a_refused_hand_over_leaves_the_take_the_plugins_to_finish(
+    pipe: bool, call: str
+) -> None:
+    """A take that archivey refused to read (``decompress`` or ``open_nested`` raised
+    before anything read it) was not taken over: the walk still stands at its start,
+    so a stored span yielded next is the plugin's bug, not data after the take."""
+    magic = b"REFT\0\1"
+
+    class Reader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            assert stream.read(len(magic)) == magic
+            taken = stream.take(10)
+            with pytest.raises(UnsupportedFeatureError):
+                if call == "decompress":
+                    self._context.decompress(taken, StreamFormat.GZIP, one_stream=True)
+                else:
+                    list(self._context.open_nested(taken, ArchiveFormat.SEVEN_Z))
+            member = ArchiveMember(type=MemberType.FILE, name="trailer", size=5)
+            yield MemberSpan(member, 5)
+
+    class Handler(SequentialFormatHandler):
+        format = ArchiveFormat("refusedTake")
+        magic = (Magic(0, b"REFT\0\1"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return Reader(context)
+
+    data = magic + b"0123456789" + b"TRAIL"
+    with registration_scope():
+        register_format(Handler)
+        source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+        with (
+            pytest.raises(PluginError, match=r"take\(\) still holds 10 bytes"),
+            open_archive(source, pipe=pipe) as archive,
+        ):
+            for _member, stream in archive.stream_members():
+                if stream is not None:
+                    stream.read()
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_damaged_member_of_a_nested_zip_does_not_end_the_pass(
     boxes: None, pipe: bool
 ) -> None:
