@@ -18,12 +18,16 @@ files.
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
 | With `--json`, stdout holds only JSON: one object per line for `list` and `hash`, one for `info`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
 | `hash` prints a line only for a file it read to the end without an error, and one line for each path. `sha256sum -c` accepts the lines in a folder where `extract` wrote every file under its own name | A checksum of damaged data looks like any other. A second line for an older copy of a file would fail the check |
-| With `--exact`, a name from a listing selects that member, and a folder its contents, whatever characters the name holds | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file |
+| With `--exact`, the `name` that `list --json` prints selects that member, and a folder its contents, whatever `*`, `?`, `[` or `\` it holds. The exception is a name that is not valid text, which has `�` there | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file. The plain listing escapes some characters, so its names are not for scripts |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
 | `4` to `127` are not used | They stay free for later meanings |
 | A pattern that matches nothing is named on stderr. When the patterns select no member at all, `test`, `extract`, `hash` and `cat` exit with `1` | A typo in a script would otherwise do nothing and look fine |
 | An empty archive name or `-d ""` is a usage error | An unset variable must not mean the current directory |
 | `extract --dry-run` ends with the same exit code and the same lines per member as the real run, with two exceptions. When the files would move into a folder that exists, it does not list the renames that the move makes, and it does not check that it may write there: a real move that is refused exits with `1` | It is asked for to know what will happen |
+
+The maintainer approved the design of `--json`, `--exact` and `hash` on 2026-12-25 (recorded
+in [PR 2385](https://github.com/archivey-dev/archivey/pull/2385)): the keys are the names of
+the Python API, and a change to them follows its rules.
 
 **For people**
 
