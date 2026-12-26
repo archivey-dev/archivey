@@ -3,10 +3,6 @@
 Maintainer runbook for cutting a versioned release (`vX.Y.Z`). Work top to bottom;
 check boxes in the PR that prepares the release (or keep a local copy).
 
-The one-time **repo rename / PyPI Trusted Publishing / Pages** steps are done;
-[`release-repo-cutover.md`](release-repo-cutover.md) records them and the clean-up that
-is left. This page is the **every release** loop.
-
 Package version is the static `[project].version` in `pyproject.toml` (not derived
 from the git tag). Six more packages are published from the same tag and repeat it:
 `packages/archivey-cli/pyproject.toml` in its `version` and its
