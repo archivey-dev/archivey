@@ -78,11 +78,12 @@ final yet, so the predicate is asked as each one comes, and nothing is known up 
 
 **Decoder memory.** The thread count leaves room for one dictionary, the largest of the
 folders the threads take, for each thread, for the part being read and for the ordinary
-decoder. A folder decoded without threads can declare more than that last share. Then no
-part after it starts before the pass is past it, and the parts before it are dropped,
-and the steps under way awaited, before its decoder opens (`_FoldersAhead.enter`). A
-zstd window is not in the folder's properties, so such a folder always counts as too
-large. A worker still in a step of a part that was dropped counts as a decoder.
+decoder. A folder decoded without threads takes the place of that ordinary decoder. If it
+declares more than `max_decoder_memory` leaves beside the others, no part after it starts
+before the pass is past it. The parts before it are dropped, and the steps under way
+awaited, before its decoder opens (`_FoldersAhead.enter`). A zstd window is not in the
+folder's properties, so such a folder always counts as too large. A worker still in a step
+of a part that was dropped counts as a decoder.
 
 **Skipped members.** A pass cannot know which members its caller will skip in the loop.
 When a unit in the window is skipped, only the current one is decoded until one is read
