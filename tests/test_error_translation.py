@@ -555,3 +555,22 @@ def test_a_key_error_shows_its_key_escaped_once() -> None:
     assert exception_detail(exc) == "na\x1bme"
     message = str(CorruptionError(f"({exception_detail(exc, with_type=True)})"))
     assert message.startswith("(KeyError: na\\x1bme)")
+
+
+@pytest.mark.parametrize("opener", ["archive", "streaming", "pipe", "stream"])
+def test_a_source_closed_before_the_open_is_a_usage_error(opener: str) -> None:
+    """A closed file object handed to ``open_archive`` or ``open_stream`` is a mistake
+    in the calling code, so it raises the closed-source ``ArchiveyUsageError``, not
+    io's ``ValueError``."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a", b"x")
+    source = io.BytesIO(
+        gzip.compress(b"x") if opener == "stream" else buffer.getvalue()
+    )
+    source.close()
+    with pytest.raises(ArchiveyUsageError, match="source has been closed"):
+        if opener == "stream":
+            open_stream(source)
+        else:
+            open_archive(source, streaming=opener == "streaming", pipe=opener == "pipe")
