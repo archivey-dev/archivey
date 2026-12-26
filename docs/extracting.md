@@ -373,6 +373,13 @@ holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
 turns it off.
 
+A ZIP read from a pipe is first copied into a temporary folder inside the destination, because
+only the end of a ZIP says which members to keep. Those copies count toward `max_entries` and
+`max_extracted_bytes` while they are held, also for a member that is then not written, such as one
+your `filter` drops. Close to a limit, a ZIP from a pipe can stop where the same file opened by
+path extracts. Files that `overwrite="skip"` or `"error"` keeps out because they already exist don't
+use up `max_entries`, up to that many of them.
+
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000
     times with DEFLATE and about 23,000 times with bzip2, so a check on every member would stop
