@@ -1655,6 +1655,41 @@ def test_a_damaged_decompress_layer_reports_only_for_the_members_it_holds(
         assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
 
 
+def test_a_link_through_a_damaged_decompress_layer_reports_its_check(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A stored link whose chain passes through a link inside the layer reads the file
+    that link names: unchecked bytes chose it, so the layer's unreached check is
+    reported though the first link and the file it ends at are both stored outside
+    the layer. The stored file read by its own name depends on nothing in the layer."""
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            ("second", MemberType.FILE, b"two"),
+            ("alias", MemberType.SYMLINK, b"inner"),
+        ],
+        end=False,
+    )
+    layer = build_toys([("inner", MemberType.SYMLINK, b"second"), *_LAYER_FILES])
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(layer, mtime=0)[:-40_000]
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("second") == b"two"
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        assert r.read("alias") == b"two"
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("second") == b"two"
+        for _ in range(2):
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.read("alias")
+        assert r.read("second") == b"two"
+
+
 def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
     rpmish: ArchiveFormat,
 ) -> None:

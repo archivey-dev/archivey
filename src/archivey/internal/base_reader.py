@@ -3343,17 +3343,19 @@ class BaseArchiveReader(ArchiveReader):
         the check failed, with nothing said. That raises, as ``members()`` does;
         ``members_report()`` returns the members with the error, and a member from that
         report opens. Any other damage goes to :meth:`_found_in_damaged_listing`, for
-        each stream that ``found``, or the member a link reads its data from, sits in
-        (``_stream_holds_member``): a member outside a stream is read as it is."""
+        each stream that ``found``, a link on the way from it, or the member the chain
+        ends at sits in (``_members_a_name_reads_through``, ``_stream_holds_member``):
+        a member outside a stream is read as it is."""
         if self._walk_error is None:
             return
         if isinstance(self._walk_error, StreamChecksumError):
             self._raise_listing_error()
-        target = found.link_target_member
+        if not self._stream_checks_unreached:
+            return
+        read_through = self._members_a_name_reads_through(found)
         for at, (stream, codec) in enumerate(self._stream_checks_unreached):
-            if not (
-                self._stream_holds_member(codec, found)
-                or (target is not None and self._stream_holds_member(codec, target))
+            if not any(
+                self._stream_holds_member(codec, member) for member in read_through
             ):
                 continue
             if at in self._found_in_damage_reported:
@@ -3373,6 +3375,31 @@ class BaseArchiveReader(ArchiveReader):
             # The report ran the caller's callback, after the listing's own closed
             # check: one that closed the reader there cancels this lookup.
             self._state.check_open("a lookup by name")
+
+    def _members_a_name_reads_through(
+        self, found: ArchiveMember
+    ) -> list[ArchiveMember]:
+        """``found``, each link its chain passes through, and the member the chain ends
+        at.
+
+        A link's target text chooses which bytes a read by name returns, so a link in a
+        stream whose check was not reached counts as much as the member read at the
+        end: ``link_target_member`` alone names only that end. A cycle or a dead end
+        stops the walk where it is; the read that follows raises for those."""
+        chain = [found]
+        seen = {id(found)}
+        current = found
+        while current.is_link and current.link_target:
+            target = self._find_link_target(current)
+            if target is None or id(target) in seen:
+                break
+            chain.append(target)
+            seen.add(id(target))
+            current = target
+        end = found.link_target_member
+        if end is not None and id(end) not in seen:
+            chain.append(end)
+        return chain
 
     def _stream_holds_member(
         self, codec: BinaryIO | None, member: ArchiveMember

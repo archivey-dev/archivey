@@ -326,6 +326,9 @@ is a promise.
    plugin's walk starts part-way with `ForwardStream.decompress`. That stream's report
    is for the members read from it only: a member stored before the switch never passed
    through it, so a lookup of that member reports nothing and `STRICT` reads it. A
+   link counts by every member its chain passes through, not only the one it ends at:
+   a link inside the stream chooses which file a read returns, so a stored link that
+   goes through it is reported too (DR-1). A
    whole stream is still reported where the listing stopped before its end: an early
    header error in the archive inside it leaves the stream's check unreached. An RPM is
    not such a case: its listing comes from its header, not from a walk of the payload.
