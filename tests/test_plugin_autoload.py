@@ -1225,6 +1225,25 @@ def test_a_compressed_pair_of_an_unusable_package_is_known_by_name(
         open_stream(io.BytesIO(gzip.compress(b"x")), format=spelling)
 
 
+def test_an_unknown_spelling_reads_the_packages_a_few_times_at_most(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not once for each name in the manifests."""
+    manifest = ZOO_MANIFEST + ZPKG_TABLE + TOZ_TABLE
+    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    monkeypatch.setattr(autoload._state, "listed", False)
+    archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    calls: list[object] = []
+    find = autoload.find_plugins
+    monkeypatch.setattr(
+        autoload, "find_plugins", lambda *args: calls.append(args) or find(*args)
+    )
+    with pytest.raises(ArchiveyUsageError):
+        format_availability("nonsense")
+    assert len(calls) <= 2
+
+
 def test_a_tar_pair_of_an_unusable_codec_takes_no_spelling(
     site: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

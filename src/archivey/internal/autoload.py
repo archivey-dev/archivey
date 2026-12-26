@@ -315,17 +315,25 @@ def why_unusable(
 
 def unusable_names() -> list[ContainerFormat | StreamFormat]:
     """The names of formats and codecs that :func:`why_unusable` has an answer for, as
-    the manifests of the installed packages write them."""
-    found = [found for found, _ in _state.packages.values()]
-    if is_off():
-        found += find_plugins()
+    the manifests of the installed packages write them. By the same two branches, so
+    that the disk is read once and not for every name."""
+
+    def written(found: FoundPlugin) -> list[ContainerFormat | StreamFormat]:
+        names = found.manifest.names if found.manifest is not None else ()
+        return [name for name in names if not isinstance(name, CompressionAlgorithm)]
+
     names = [
         name
-        for each in found
-        for name in (each.manifest.names if each.manifest is not None else ())
-        if not isinstance(name, CompressionAlgorithm)
+        for found, info in _state.packages.values()
+        for name in written(found)
+        if info.status is not ProviderStatus.LOADED
+        or (info.name, name) in _state.left_out
     ]
-    return [name for name in dict.fromkeys(names) if why_unusable(name, type(name))]
+    if is_off():
+        for found in find_plugins():
+            if found.provider not in _state.packages:
+                names += written(found)
+    return list(dict.fromkeys(names))
 
 
 def unusable_format_sequential(name: ContainerFormat) -> bool | None:
