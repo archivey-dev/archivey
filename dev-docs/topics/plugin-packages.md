@@ -57,9 +57,11 @@ also inside a compression stream: such a TAR-like format in gzip is never report
 plain `.gz`.
 
 The table may say that a format refines another of the same package, as a macOS `.pkg`
-refines XAR. The check is the package's code. Where it cannot run, a name with the
-narrower format's extension decides, and any other file is the wider format. Both opens
-name the same package.
+refines XAR. The check is the package's code. Where it cannot run, or the policy turns
+off its package or a library the narrower format needs, a name with the narrower
+format's extension decides, and any other file is the wider format. Between two
+sequential formats the check also runs inside a compression stream, on the first 512
+decoded bytes. Both opens name the same package.
 
 A format whose signature is too weak keeps a probe of core's own
 (`internal/hint_checks.py`), today for the header of a binary CPIO. It runs where any

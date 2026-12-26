@@ -74,9 +74,12 @@ def _lzo1x(block: bytes, limit: int) -> bytes:
         raise CorruptionError(str(exc)) from None
 
 
-def _one_shot(decode: Callable[[bytes, int], bytes]) -> types.SimpleNamespace:
+def _one_shot(
+    decode: Callable[[bytes, int], bytes], *, noun: str = "data"
+) -> types.SimpleNamespace:
     """A decoder of a format package, which takes ``(data, max_length)``, in the API of
-    the package's one-shot kernels."""
+    the package's one-shot kernels. ``noun`` is what the kernel's wrong-``out_size``
+    message calls its input."""
 
     def decompress(
         data: bytes | bytearray | memoryview,
@@ -92,7 +95,7 @@ def _one_shot(decode: Callable[[bytes, int], bytes]) -> types.SimpleNamespace:
         out = decode(raw_bytes(data), limit)
         if out_size is not None and len(out) != out_size:
             raise CorruptionError(
-                f"the data decodes to {len(out)} bytes, not {out_size}"
+                f"the {noun} decodes to {len(out)} bytes, not {out_size}"
             )
         return out
 
@@ -104,7 +107,7 @@ PYTHON = types.SimpleNamespace(
     crc16_arc=crc16_arc_twin,
     zipcrypto=zipcrypto_twin,
     filters=filters_twin,
-    lzo1x=_one_shot(_lzo1x),
+    lzo1x=_one_shot(_lzo1x, noun="block"),
     lzw=lzw_twin,
     lzx=lzx_twin,
     bcj2=bcj2_twin,
@@ -203,11 +206,28 @@ def test_lzo_parity() -> None:
         for size in ("out_size", "max_size"):
             got = lzo(PYTHON, block, size, limit)
             assert got == lzo(RUST, block, size, limit), (case, size)
+
+
+def test_lzo_parity_without_a_compressor() -> None:
+    """Blocks that need no LZO1X compressor, so this part runs wherever the package is
+    tested: random bytes, and one literal run with its end marker, sound and damaged."""
+    rng = random.Random(1)
     for case in range(SEEDS):
         block = rng.randbytes(rng.randint(0, 64))
         for size in ("out_size", "max_size"):
             got = lzo(PYTHON, block, size, 4096)
             assert got == lzo(RUST, block, size, 4096), (case, size)
+    for case in range(SEEDS):
+        literals = rng.randbytes(rng.randint(1, 238))
+        block = bytes([17 + len(literals)]) + literals + b"\x11\0\0"
+        if case % 3 == 0:
+            block = damage(rng, block)
+        limit = len(literals) + rng.choice((-1, 0, 0, 1, 4096))
+        for size in ("out_size", "max_size"):
+            got = lzo(PYTHON, block, size, limit)
+            assert got == lzo(RUST, block, size, limit), (case, size)
+        if case % 3:
+            assert lzo(RUST, block, "out_size", len(literals)) == ("ok", literals)
 
 
 def lzo(codecs: object, block: bytes, size: str, limit: int) -> tuple[str, object]:
