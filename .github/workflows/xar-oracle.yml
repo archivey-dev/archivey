@@ -13,17 +13,10 @@ permissions:
 jobs:
   oracle:
     name: macOS / xar multi-stream oracle
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.12 --no-dev
-      - name: Run oracle
-        run: |
-          uv run --no-sync python scripts/investigations/xar_multistream_oracle.py --out results.md
-          cat results.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: xar-oracle
-          path: results.md
+      - run: uv sync --python 3.15 --all-packages --all-extras || uv sync --python 3.12 --all-packages --all-extras
+      - run: which sha256sum; sha256sum --version; uv run --no-sync pytest -v --no-cov tests/test_cli_hash.py tests/test_cli_json.py
