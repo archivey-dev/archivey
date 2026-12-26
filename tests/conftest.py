@@ -598,6 +598,18 @@ def pytest_configure(config: pytest.Config) -> None:
     settings.load_profile("archivey")
 
 
+def _hide_speedup_from_listings(monkeypatch: pytest.MonkeyPatch, kernel: str) -> None:
+    """Make a codec's ``available()``, which does not ask ``kernels``, miss ``kernel``."""
+    from archivey.internal.streams.codecs import speedups
+
+    find = speedups.speedups_can_decode
+
+    def without(module: str, excluded: frozenset[OptionalLibrary]) -> bool:
+        return module != kernel and find(module, excluded)
+
+    monkeypatch.setattr(speedups, "speedups_can_decode", without)
+
+
 @pytest.fixture
 def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
     """Decode PPMd with pyppmd (or refuse it, where that is absent or turned off) also
@@ -605,6 +617,7 @@ def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
     from archivey.internal import kernels
 
     monkeypatch.setattr(kernels, "ppmd", lambda excluded, *, isolated: None)
+    _hide_speedup_from_listings(monkeypatch, "ppmd")
 
 
 @pytest.fixture
@@ -621,6 +634,7 @@ def brotli_through_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
         return None if name == "brotli" else find(name, excluded, isolated=isolated)
 
     monkeypatch.setattr(kernels, "decoding_kernels", without_brotli)
+    _hide_speedup_from_listings(monkeypatch, "brotli")
 
 
 @pytest.fixture

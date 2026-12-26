@@ -1111,7 +1111,7 @@ for formats (rulings R6 and R7) and one for compressions (R11); sizes measured o
   stays bound in core, where the decoder is.
 - `archivey-speedups`: the Rust kernels, a library that archivey imports and not a
   plugin (§6). It is `archivey-codecs` on main today, never published; R12 renames it
-  before its first release, with the extra `[speedups]` and the library name
+  before its first release, with the library name
   `archivey_speedups`, so that it is not taken for the package that adds compressors.
   The rename is its own change, outside this plan's steps.
 

@@ -1391,10 +1391,16 @@ class PackagedCodec(PluginCodec):
 
     @override
     def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
-        # Whether the installed archivey-speedups has the decoder, wherever it would
-        # run; ``open`` checks that it can run there.
-        return super().available(excluded) or self._speedup_runs(
-            excluded, isolated=False
+        # Whether the installed archivey-speedups has the decoder, asked without
+        # importing it; ``open`` checks that it runs where it has to.
+        if super().available(excluded):
+            return True
+        installed = None if self.hint is None else self.hint.speedup_installed
+        return (
+            installed is not None
+            and self.entry is not None
+            and not bars_provider(self.package, excluded)
+            and installed(excluded)
         )
 
     @override
