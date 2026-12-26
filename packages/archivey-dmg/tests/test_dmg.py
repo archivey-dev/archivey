@@ -789,6 +789,12 @@ def test_volume_names_follow_the_mount_points() -> None:
     ]
 
 
+def test_a_volume_label_with_a_nul_is_untitled() -> None:
+    # A NUL cannot be in a path component: a catalog record with such a name is left
+    # out, and a label with one names its volume as an empty label does.
+    assert volume_names(["a\0b", "Data", "\0"]) == ["Untitled", "Data", "Untitled 1"]
+
+
 def _volume_names_by_probing(labels: list[str]) -> list[str]:
     """The naming rule spelled out: probe `` 1``, `` 2``, ... against every name
     taken so far, compared but for case."""

@@ -106,7 +106,7 @@ _HELD_MEMBER_BYTES = 512
 
 def volume_names(labels: list[str]) -> list[str]:
     """The top-level directory names for several volumes (D1): the label, ``Untitled``
-    when it is empty, ``.`` or ``..``, and a name already taken (exactly, or but for
+    when it is empty, ``.``, ``..`` or holds a NUL, and a name already taken (exactly, or but for
     case) gets `` 1``, `` 2``, ... as macOS names its mount points.
 
     Linear in the number of labels: ``taken`` holds the names casefolded, and
@@ -117,7 +117,8 @@ def volume_names(labels: list[str]) -> list[str]:
     names = []
     for label in labels:
         base = label.replace("/", ":")
-        if base in ("", ".", ".."):
+        if base in ("", ".", "..") or "\0" in base:
+            # None of these can be one component of a member's path.
             base = _UNTITLED
         name = base
         if name.casefold() in taken:
