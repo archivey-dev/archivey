@@ -1452,6 +1452,21 @@ def test_stub_volume_fallback_keeps_the_stub_pass_cost(tmp_path: Path) -> None:
     assert info.unavailable_tiers.count(near_magic) == 1
 
 
+def test_stub_volume_fallback_sums_the_far_cost_of_both_passes(tmp_path: Path) -> None:
+    from archivey.detection_cost import BALANCED_BUDGET
+
+    stub = tmp_path / "vol.exe"
+    stub.write_bytes(b"MZ" + bytes(3 * 1024 * 1024))
+    volume = bytes(32_768) + b"\x01CD001" + bytes(8192)
+    (tmp_path / "vol.7z.001").write_bytes(volume)
+    info = detect_format(stub)
+    assert info.format == ArchiveFormat.ISO
+    receipt = info.cost_receipt
+    assert receipt is not None
+    assert receipt.passes == 2
+    assert receipt.far_bytes == 2 * BALANCED_BUDGET.max_far_bytes
+
+
 def _incompressible_tar_bz2(first_member: int) -> bytes:
     import bz2
     import os

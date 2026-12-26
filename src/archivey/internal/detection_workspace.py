@@ -168,6 +168,8 @@ class PrefixWorkspace:
         self._receipt = (
             receipt if receipt is not None else MutableDetectionCostReceipt()
         )
+        # How much of this source's far window ``charge_far`` has charged.
+        self._far_charged = 0
         self._buf = bytearray()
         self._closed = False
         # A random-access handle: a path's own (owned, closed on exit) or a seekable
@@ -704,8 +706,11 @@ class PrefixWorkspace:
     def charge_far(self, end: int) -> None:
         """Charge the far window from the source's start up to ``end``. The built-in
         far signatures and the plugins' are matched against one window at two steps:
-        what an earlier step charged is not charged again."""
-        self._receipt.far_bytes = max(self._receipt.far_bytes, end)
+        what an earlier step of this pass charged is not charged again. The mark is the
+        workspace's, as a receipt can sum the passes over two sources."""
+        if end > self._far_charged:
+            self._receipt.far_bytes += end - self._far_charged
+            self._far_charged = end
 
     def charge_scanned(self, nbytes: int) -> None:
         self._receipt.scanned_bytes += nbytes
