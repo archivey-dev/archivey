@@ -426,8 +426,8 @@ class ListingLimitTracker:
 
         ZIP, 7z and RAR4 keep a symlink's target in the member's data, which is read
         only once every member is registered, so :meth:`account_member` saw ``None``
-        for it. Weighing it here is what makes ``max_metadata_bytes`` hold for the
-        ``link_target`` field the spec names.
+        for it. Weighing it here is what makes ``max_metadata_bytes`` hold for
+        ``link_target`` too.
         """
         self._add_bytes(str_retained_bytes(target), enforce=enforce)
 

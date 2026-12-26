@@ -154,14 +154,12 @@ def test_sweep_reports_a_doc_still_naming_a_removed_name(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setattr(prep, "ROOT", tmp_path)
-    spec = tmp_path / "openspec" / "specs" / "x" / "spec.md"
-    spec.parent.mkdir(parents=True)
-    spec.write_text("The reader SHALL use `OldName`.\nUnrelated OldNamed line.\n")
-    report = prep.sweep([prep.Moved("name", "OldName", "src/a.py")], [spec])
+    page = tmp_path / "dev-docs" / "topics" / "x.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("The reader uses `OldName`.\nUnrelated OldNamed line.\n")
+    report = prep.sweep([prep.Moved("name", "OldName", "src/a.py")], [page])
     assert report[0].startswith("`OldName` is no longer defined")
-    assert report[1:] == [
-        "    openspec/specs/x/spec.md:1: The reader SHALL use `OldName`."
-    ]
+    assert report[1:] == ["    dev-docs/topics/x.md:1: The reader uses `OldName`."]
 
 
 def test_sweep_only_reports_a_raise_where_the_doc_names_the_function(
@@ -207,8 +205,11 @@ def test_outcome_names_what_a_non_red_run_means() -> None:
 def test_tier_is_light_only_when_every_path_is_maintainer_prose_or_tests() -> None:
     light = prep.tier(["dev-docs/x.md", "tests/test_x.py", "mkdocs.yml", "NOTES.md"])
     assert (light.name, light.api_changed, light.api_paths) == ("light", False, [])
-    # A spec is a contract, and a nested `.md` outside the light folders is not prose.
-    assert prep.tier(["dev-docs/x.md", "openspec/specs/x/spec.md"]).name == "standard"
+    # A change is the plan that code follows, and a nested `.md` outside the light
+    # folders is not prose.
+    assert (
+        prep.tier(["dev-docs/x.md", "openspec/changes/x/design.md"]).name == "standard"
+    )
     # User docs get the Opus round, so they are standard.
     for user_docs in ("docs/extracting.md", "README.md", "CHANGELOG.md", "SECURITY.md"):
         assert prep.tier([user_docs]).name == "standard", user_docs

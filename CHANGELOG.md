@@ -105,8 +105,9 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
 
 ### Other breaking changes
 
-- **Breaking:** what 0.6.0 deprecated is gone. With these fields gone, the later arguments
-  of `ArchiveyConfig` move up, so pass them by keyword.
+- **Breaking:** `ArchiveyConfig` takes keyword arguments only: a positional one raises
+  `TypeError`.
+- **Breaking:** what 0.6.0 deprecated is gone:
   - the names that had left the package root; import them from their submodule, such as
     `archivey.config.DecoderLimits`;
   - `extract_all(on_error=, on_blocked=, abort_on=)` with their enums,

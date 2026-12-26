@@ -457,7 +457,7 @@ def test_extract_aborted_on_a_damaged_index_claims_no_unmatched_pattern(
 ) -> None:
     """The pass reaches the damage and aborts, so the patterns are never judged: the
     command exits 1 with the listing error and no "matched no members" claim. The
-    spec lets the aborted run leave the ``-d`` directory it created; nothing is
+    aborted run may leave the ``-d`` directory it created; nothing is
     written into it."""
     archive = _cut_rar(tmp_path, file_index=2)
     monkeypatch.chdir(tmp_path)
