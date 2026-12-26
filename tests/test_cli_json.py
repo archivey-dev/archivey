@@ -351,19 +351,37 @@ def test_exact_tells_a_file_from_a_folder_of_the_same_name(tmp_path: Path) -> No
     assert names("--exclude", "d/") == ["d"]
 
 
-@pytest.mark.parametrize("root", [".", "./"])
-def test_exact_root_brings_what_is_in_it(root: str, tmp_path: Path) -> None:
+def test_exact_root_folder(tmp_path: Path) -> None:
     infos = [_info(n) for n in ("./a", "./s/b", "../up", "/abs")]
     dot = tarfile.TarInfo(".")
     dot.type = tarfile.DIRTYPE
     path = _tar(tmp_path / "root.tar", [dot, *infos])
-    assert [r["name"] for r in _list(path, "--exact", root)] == [".", "a", "s/b"]
+    assert [r["name"] for r in _list(path, "--exact", "./")] == [".", "a", "s/b"]
+    code, out, err = _run(["list", "--json", str(path), "--exact", "."])
+    assert (code, out.count("\n")) == (EXIT_OK, 1)
+    assert "with --exact, './' brings its contents" in err
+
+
+def test_exact_takes_a_file_called_dot(tmp_path: Path) -> None:
+    path = tmp_path / "dots.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        for name in (".", "..", "item"):
+            zf.writestr(name, name)
+    for argv, expected in (
+        (["."], ["."]),
+        ([".."], [".."]),
+        (["./"], ["item"]),
+        (["--exclude", "."], ["..", "item"]),
+    ):
+        code, out, err = _run(["list", "--json", str(path), "--exact", *argv])
+        assert (code, err) == (EXIT_OK, "")
+        assert [json.loads(line)["name"] for line in out.splitlines()] == expected
 
 
 def test_exact_says_that_a_name_is_a_folder(tmp_path: Path) -> None:
     """Also for an exclude, which would otherwise do nothing in silence."""
     path = _tar(tmp_path / "t.tar", [_info("d/x"), _info("y")])
-    hint = "warning: 'd' is a folder here; with --exact its name is 'd/'\n"
+    hint = "warning: 'd' is a folder here; with --exact, 'd/' brings its contents\n"
     code, _, err = _run(["test", str(path), "--exact", "d"])
     assert (code, hint in err) == (EXIT_FAIL, True)
     code, _, err = _run(["test", str(path), "--exact", "--exclude", "d"])

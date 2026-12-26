@@ -20,32 +20,40 @@ class _ExactName:
     """The ``--exact`` predicate for one name, spelled as the listing spells it.
 
     A folder's listed name ends in ``/``, and that is what brings its contents, also
-    where the archive has no entry for the folder. Without the ``/`` the name is a
-    file's: an archive can hold a file ``d`` and a folder ``d/``, and a pass over a pipe
-    that meets the file cannot know whether the folder follows. The one folder listed
-    without a ``/`` is ``.``, the root that ``tar cf x.tar .`` stores: everything that
-    is not above it or absolute is in it.
+    where the archive has no entry for the folder. Without the ``/`` the name is that of
+    one member: an archive can hold a file ``d`` and a folder ``d/``, and a pass over a
+    pipe that meets the file cannot know whether the folder follows.
+
+    The one folder listed without a ``/`` is ``.``, the root that ``tar cf x.tar .``
+    stores, and a file can have that name too. So ``.`` is that entry alone, and ``./``
+    brings everything that is not above the root or absolute.
     """
 
     def __init__(self, text: str) -> None:
         if not text:
             raise CliError("invalid member name: it is empty", code=EXIT_USAGE)
         self.text = text
-        self.is_root = text in (".", "./")
+        # Whether a member was offered that the name selects as it was meant, and one
+        # that only the name with a "/" at its end would bring.
         self.matched = False
-        # A member of the folder that ``text`` would name with a "/" was offered.
         self.names_folder = False
 
     def __call__(self, member: ArchiveMember) -> bool:
         name = member.name
-        if self.is_root:
-            hit = not name.startswith(("/", "../"))
+        if self.text == "./":
+            if name == ".":
+                hit = member.is_dir
+            else:
+                hit = name != ".." and not name.startswith(("/", "../"))
+        elif self.text.endswith("/"):
+            hit = name.startswith(self.text)
         else:
-            hit = name == self.text or (
-                self.text.endswith("/") and name.startswith(self.text)
-            )
-            if not hit and name.startswith(self.text + "/"):
+            hit = name == self.text
+            if (name == "." and hit and member.is_dir) or name.startswith(
+                self.text + "/"
+            ):
                 self.names_folder = True
+                return hit
         self.matched = self.matched or hit
         return hit
 
@@ -205,8 +213,8 @@ class MemberSelection:
             # would otherwise extract the folder in silence.
             if isinstance(name, _ExactName) and name.names_folder and not name.matched:
                 print(
-                    f"warning: {name.text!r} is a folder here; with --exact its name is "
-                    f"{name.text + '/'!r}",
+                    f"warning: {name.text!r} is a folder here; with --exact, "
+                    f"{name.text + '/'!r} brings its contents",
                     file=err,
                 )
         if self._included_any and not self._selected_any:
