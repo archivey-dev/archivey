@@ -1293,3 +1293,91 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     assert behind == {
         id(m) for m in (after_secret, folder, still_after, stored, damaged)
     }
+
+
+def _rar3_block(block_type: int, body: bytes = b"", *, crc: int | None = None) -> bytes:
+    """A RAR 1.5-4 block of ``block_type`` with no data area. ``crc`` replaces the
+    CRC16 over the whole header."""
+    header = struct.pack("<BHH", block_type, 0, 7 + len(body)) + body
+    if crc is None:
+        crc = zlib.crc32(header) & 0xFFFF
+    return struct.pack("<H", crc) + header
+
+
+def _rar3_old_comment_block(packed: bytes) -> bytes:
+    """A standalone old comment block: its CRC16 covers the 13 fixed bytes, and the
+    packed comment after them is counted in the header size."""
+    fixed = struct.pack("<BHHHBBH", 0x75, 0, 13 + len(packed), len(packed), 20, 0x30, 0)
+    return struct.pack("<H", zlib.crc32(fixed) & 0xFFFF) + fixed + packed
+
+
+@pytest.mark.parametrize("bit", range(8))
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_rar4_a_damaged_type_byte_is_a_damaged_header(bit: int, pipe: bool) -> None:
+    """A FILE header whose type byte is damaged fails its CRC16 like any other, so the
+    listing ends there in ``CorruptionError``. Without the check the block is stepped
+    over by its sizes and the member is lost with no error. The two types whose CRC16
+    old writers left unset (0x76 and 0x79) are followed as ``unrar`` follows them, and
+    then a header that passes follows, so the member is the only loss."""
+    data = (_FIXTURES / "file_version__rar4.rar").read_bytes()
+    offset, _ = _headers(data)[1]
+    assert data[offset + 2] == 0x74
+    damaged = _flip(data, offset + 2, value=0x74 ^ (1 << bit))
+    source = _pipe(damaged) if pipe else io.BytesIO(damaged)
+    with open_archive(source, pipe=pipe) as reader:
+        report = reader.members_report()
+    names = [m.name for m in report.members]
+    if damaged[offset + 2] in (0x76, 0x79):
+        assert names == ["file.txt;1", "file.txt"]
+        return
+    assert names == ["file.txt;1"]
+    assert isinstance(report.error, CorruptionError)
+    assert not isinstance(report.error, TruncatedError)
+
+
+def test_rar4_salvage_searches_on_past_a_damaged_type_byte() -> None:
+    data = (_FIXTURES / "file_version__rar4.rar").read_bytes()
+    offset, _ = _headers(data)[1]
+    damaged = _flip(data, offset + 2, value=0x70)
+    with open_archive(io.BytesIO(damaged), config=SALVAGE) as reader:
+        report = reader.members_report()
+    assert [m.name for m in report.members] == ["file.txt;1", "file.txt"]
+    assert isinstance(report.error, CorruptionError)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param(_rar3_block(0x77, b"old sub"), id="skippable"),
+        pytest.param(_rar3_block(0x78, b"recovery"), id="old-recovery"),
+        pytest.param(_rar3_block(0x76, b"av", crc=0), id="old-av-unset-crc"),
+        pytest.param(_rar3_block(0x79, b"sign", crc=0), id="old-sign-unset-crc"),
+        pytest.param(_rar3_old_comment_block(b"abc"), id="old-comment"),
+    ],
+)
+def test_rar4_a_sound_block_of_another_type_is_stepped_over(block: bytes) -> None:
+    """Blocks the walk does not read are stepped over when their CRC16 passes. An old
+    AV or signature block is stepped over whatever its CRC16, since old writers did
+    not set it, and a standalone old comment block's CRC16 covers its 13 fixed bytes
+    only (both as in ``unrar``)."""
+    archive = _parse(
+        _rar3_start()
+        + _rar3_stored("a.txt", b"a")
+        + block
+        + _rar3_stored("b.txt", b"b")
+        + _rar3_end()
+    )
+    assert [m.filename for m in archive.members] == ["a.txt", "b.txt"]
+    assert archive.damaged is None
+
+
+def test_rar4_a_block_of_another_type_that_fails_its_crc_ends_the_listing() -> None:
+    archive = _parse(
+        _rar3_start()
+        + _rar3_stored("a.txt", b"a")
+        + _rar3_block(0x77, b"old sub", crc=0x1234)
+        + _rar3_stored("b.txt", b"b")
+        + _rar3_end()
+    )
+    assert [m.filename for m in archive.members] == ["a.txt"]
+    assert archive.damaged is not None
