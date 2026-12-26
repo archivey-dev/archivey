@@ -100,7 +100,7 @@ def test_a_reader_that_leaves_an_inner_archive_early(
 ) -> None:
     """The walk closed the inner reader after two members: an open behind it walks
     again, and never reads through the closed one."""
-    monkeypatch.setattr(BoxesReader, "consume", "first2")
+    monkeypatch.setattr(BoxesReader, "first_two_only", True)
     data = _boxes(
         (b"T", _box_tar([("a", b"a"), ("b", b"b"), ("c", b"c")])),
         (b"X", _box_tar([("x", b"x"), ("y", b"y"), ("z", b"z")], xz=True)),

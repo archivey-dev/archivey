@@ -13,10 +13,11 @@ from __future__ import annotations
 import gzip
 import inspect
 import io
+import itertools
 import lzma
 import random
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -81,6 +82,12 @@ _KINDS = {
 
 
 class BoxesReader(SequentialReader):
+    # Set by ``test_nested_random_access.py``. ``rename(box, place, name)``: the name a
+    # box's member at ``place`` lists under.
+    rename: Callable[[int, int, str], str] | None = None
+    # Take each box's first two members, then close the iterator.
+    first_two_only = False
+
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
 
@@ -93,14 +100,33 @@ class BoxesReader(SequentialReader):
             if not size:
                 return
             kind = _KINDS[stream.read_exact(1)]
-            for span in self._context.open_nested(stream.take(size), kind):
+            spans = iter(self._context.open_nested(stream.take(size), kind))
+            if self.first_two_only:
+                spans = _first_two(spans)
+            for place, span in enumerate(spans):
                 member = span.member
+                rename = type(self).rename
+                if rename is not None:
+                    member.name = rename(box, place, member.name)
+                    yield span
+                    continue
                 member.name = f"{box}/{member.name}"
                 if member.type is MemberType.HARDLINK and member.link_target:
                     # As the inner archive stores it: archivey normalizes it.
                     member.link_target = f"{box}/{member.link_target}"
                 yield span
             box += 1
+
+
+def _first_two(spans: Iterator[MemberSpan]) -> Iterator[MemberSpan]:
+    """The first two of ``spans``, then ``spans`` closed (``open_nested``: stop
+    early by closing the iterator)."""
+    try:
+        yield from itertools.islice(spans, 2)
+    finally:
+        close = getattr(spans, "close", None)
+        if close is not None:
+            close()
 
 
 class BoxesHandler(SequentialFormatHandler):
