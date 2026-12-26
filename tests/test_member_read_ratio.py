@@ -21,6 +21,7 @@ import pytest
 from archivey import (
     ArchiveMember,
     ArchiveyConfig,
+    CorruptionError,
     ResourceLimitError,
     TruncatedError,
     open_archive,
@@ -39,6 +40,7 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.types import MemberType
+from tests import tar_build
 from tests.conftest import requires
 from tests.streams_util import (
     FailsOnce,
@@ -157,6 +159,82 @@ def test_small_members_together_past_the_ratio_stop_the_reader(tmp_path: Path) -
         for _member, stream in reader.stream_members():
             assert stream is not None
             _drain(stream)
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gz"])
+def test_a_member_the_archive_ends_inside_counts_the_bytes_it_has(
+    compressed: bool,
+) -> None:
+    """A tar cut inside a member that declares 8 MiB holds 4 KiB of it. Opening that
+    member must not count 8 MiB as read: the next read of a hard link to a small file
+    would be refused as the archive expanding 1365:1."""
+    small = b"hello world\n"
+    data = (
+        tar_build.block(b"a.txt", size=len(small))
+        + tar_build.data(small)
+        + tar_build.block(b"link", typeflag=b"1", linkname=b"a.txt")
+        + tar_build.block(b"big.bin", size=8 * _MIB)
+        + bytes(4096)
+    )
+    if compressed:
+        data = gzip.compress(data)
+    with open_archive(
+        io.BytesIO(data), format="tar.gz" if compressed else "tar"
+    ) as reader:
+        report = reader.members_report()
+        assert isinstance(report.error, TruncatedError)
+        assert [m.name for m in report.members] == ["a.txt", "link", "big.bin"]
+        reader.open("big.bin").close()
+        assert reader.read("link") == small
+        with reader.open("big.bin") as stream, pytest.raises(TruncatedError):
+            _drain(stream)
+        # 4 KiB were read, so the links still read.
+        assert reader.read("link") == small
+
+
+def _cut_inside_big(small: bytes) -> bytes:
+    return (
+        tar_build.block(b"a.txt", size=len(small))
+        + tar_build.data(small)
+        + tar_build.block(b"link", typeflag=b"1", linkname=b"a.txt")
+        + tar_build.block(b"big.bin", size=8 * _MIB)
+        + bytes(4096)
+    )
+
+
+def test_a_pass_over_a_cut_member_leaves_its_missing_bytes_uncounted() -> None:
+    """The pass yields the cut member before the walk learns that the archive ends
+    inside it. Its recorded size must not stay counted once the walk has ended there."""
+    small = b"hello world\n"
+    with open_archive(io.BytesIO(_cut_inside_big(small)), format="tar") as reader:
+        with pytest.raises(TruncatedError):
+            for _member, stream in reader.stream_members():
+                if stream is not None:
+                    _drain(stream)
+        assert reader.read("link") == small
+
+
+def test_a_member_the_stream_fails_inside_counts_the_bytes_it_has() -> None:
+    """A ``.tar.gz`` holds all 8 MiB of its last member, with a damaged byte in that
+    member's compressed data: the listing ends in ``CorruptionError``, and the member
+    decodes short of its recorded size, as a cut one does."""
+    small = b"hello world\n"
+    tar = _cut_inside_big(small)[:-4096] + bytes(8 * _MIB) + bytes(1024)
+    # A full flush halfway through the member byte-aligns the next deflate block, whose
+    # type is then set to the reserved value: every zlib refuses it at that byte.
+    half = len(tar) // 2
+    deflater = zlib.compressobj(6, wbits=31)
+    head = deflater.compress(tar[:half]) + deflater.flush(zlib.Z_FULL_FLUSH)
+    tail = deflater.compress(tar[half:]) + deflater.flush()
+    raw = head + bytes([tail[0] | 0x06]) + tail[1:]
+    with open_archive(io.BytesIO(bytes(raw)), format="tar.gz") as reader:
+        report = reader.members_report()
+        assert isinstance(report.error, CorruptionError)
+        assert not isinstance(report.error, TruncatedError)
+        assert [m.name for m in report.members] == ["a.txt", "link", "big.bin"]
+        # By member: by name, the first lookup reports the unreached stream check.
+        reader.open(report.members[2]).close()
+        assert reader.read(report.members[1]) == small
 
 
 # A ZIP, TAR or 7z read straight from a pipe has no size to divide by and no codec

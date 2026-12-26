@@ -309,6 +309,29 @@ is a promise.
    and it cannot be told whether the bytes that failed belong to the members' stream).
    bzip2 and xz give a failed check and junk the same error, so on them a failed check
    that is met after the trailer is the last of these.
+   When the listing itself ends on damage before the stream's end, the members before
+   it came out of a stream whose check was never reached, and a damaged compressed byte
+   can decode to wrong bytes for a while before anything notices. `members()` and a pass
+   raise the listing's error. A call that finds its member by name returns it (DR-2:
+   what is recoverable is delivered), so the first such call reports
+   `DIGEST_UNVERIFIABLE` with `listing_ended_early`, once (DR-1: bytes that nothing
+   vouches for are not handed out in silence). Where the policy or the caller's
+   callback refuses that report, every later by-name lookup is refused too.
+   The report is only for a stream the walk had not read to its end when it stopped,
+   which the codec stream is asked at that moment: a TAR that was cut and then
+   compressed whole ends its listing at the stream's end, where the stream's check ran
+   and passed, so nothing is reported. The listing error's type does not tell the two
+   apart, since both can be `TruncatedError`. A sequential plugin format inside a
+   compressed stream (`.cpio.xz`) reports the same way, and so does a stream that a
+   plugin's walk starts part-way with `ForwardStream.decompress`. That stream's report
+   is for the members read from it only: a member stored before the switch never passed
+   through it, so a lookup of that member reports nothing and `STRICT` reads it. A
+   link counts by every member its chain passes through, not only the one it ends at:
+   a link inside the stream chooses which file a read returns, so a stored link that
+   goes through it is reported too (DR-1). A
+   whole stream is still reported where the listing stopped before its end: an early
+   header error in the archive inside it leaves the stream's check unreached. An RPM is
+   not such a case: its listing comes from its header, not from a walk of the payload.
 6. A check that the compressor reaches while the last member is read raises
    `CorruptionError` from that read. When the scan stops at a byte that is not zero,
    nothing is said about the checksum: the bytes can belong to a second compressed file
@@ -970,7 +993,13 @@ the limit, so padding does not change the verdict. A plain tar has nothing to de
 and is checked against the archive size. A member read through `open()` or
 `stream_members()` gets a ratio guard of its own only when it is sparse; every other
 member's data is its own bytes of the stream, and is counted toward the archive-wide
-total at its size (§6).
+total at its size (§6). The exception is the last member of a listing that ended on
+damage: the archive can end, or stop decoding, inside its data, so its recorded size can
+pass the bytes it has. It is left out of the total, a size counted for it before the
+walk ended is dropped (`BaseArchiveReader._end_walk`), and a link to it gets a guard
+that counts what is read, so a later read of another member is not refused as a bomb for
+bytes the archive never held. A guard on the member itself would judge it against the
+sizes counted for the others, which a well compressed archive alone puts past the ratio.
 
 **`extract_all` is one forward pass in both modes.** Random access does not list the
 archive first: `TarReader._list_before_extraction` leaves the listing to the pass,
