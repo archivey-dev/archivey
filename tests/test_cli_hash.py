@@ -19,6 +19,7 @@ import pytest
 
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
+from tests.conftest import requires_unrar_cli
 
 
 def _sha256(data: bytes) -> str:
@@ -298,3 +299,40 @@ def test_salvage_marks_what_it_found(tmp_path: Path) -> None:
         "first.txt": True,
         "second.txt": False,
     }
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize(
+    "name",
+    [
+        "basic_nonsolid__.rar",
+        "basic_solid__rar4.rar",
+        "encryption__.rar",
+        "file_version__.rar",
+        "hardlinks_solid__.rar",
+        "links_before_data_solid__.rar",
+        "stdin_vol_m3.part1.rar",
+    ],
+)
+def test_rar_checksums_are_those_of_the_files_unrar_extracts(
+    name: str, tmp_path: Path
+) -> None:
+    path = Path(__file__).parent / "fixtures" / "rar" / name
+    subprocess.run(
+        ["unrar", "x", "-y", "-ppassword", str(path), f"{tmp_path}{os.sep}"],
+        check=True,
+        capture_output=True,
+    )
+    extracted = {
+        file.relative_to(tmp_path).as_posix(): _sha256(file.read_bytes())
+        for file in tmp_path.rglob("*")
+        if file.is_file() and not file.is_symlink()
+    }
+    assert extracted
+    run = _Run(path, "--password", "password", "--json")
+    assert run.code == EXIT_OK, run.err
+    assert {
+        record["name"]: record["computed"]["sha256"]
+        for record in run.records
+        if record["computed"] is not None
+    } == extracted
