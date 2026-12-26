@@ -18,5 +18,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.15 --all-packages --all-extras || uv sync --python 3.12 --all-packages --all-extras
+      - run: uv sync --python 3.12 --all-packages
       - run: which sha256sum; sha256sum --version; uv run --no-sync pytest -v --no-cov tests/test_cli_hash.py tests/test_cli_json.py
