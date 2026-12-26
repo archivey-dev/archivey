@@ -159,8 +159,11 @@ listing of each folder of `out/` the extraction goes into, not a copy of everyth
 report shows what extracting into `out/` as it is now would do, with the path each member would be
 written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
 drive or network share that doesn't take links: there the real run can still fail a member.
-A member that would clash with a file already in `out/` fails under the default `overwrite="error"`,
-as it would for real, and is skipped, replaced or renamed under the other policies.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
+link whose relative target leaves the destination and comes back through that symlink's name, such
+as `../out/x`. A member that would clash with a file already in `out/` fails under the default
+`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
+policies.
 
 ## What each policy does with unusual members
 
@@ -207,6 +210,8 @@ The rest depend on the policy:
   writes it as `hi%ED%A0%80`. `"trusted"` writes it as 7-Zip does, which some filesystems refuse.
 - **`line\nbreak`, with a control character such as a newline:** `"strict"` refuses it.
   `"standard"` writes it as `line%0Abreak`. `"trusted"` writes it as is.
+- **`del\x7f`, with DEL or one of the controls U+0080 to U+009F:** `"strict"` refuses it.
+  `"standard"` and `"trusted"` write it as is, since every filesystem takes these characters.
 - **`what?.txt`, with a character Windows doesn't allow:** `"strict"` and `"standard"` write it as
   `what%3F.txt`. `"trusted"` writes it as is.
 - **`back\slash` in a TAR:** `"strict"` refuses it. `"standard"` writes it as `slash` in a folder
@@ -238,6 +243,8 @@ policy.
     because each one means a different name somewhere else: a backslash is a folder on Windows
     and a character on Linux, a newline splits the name across two lines of a listing, and bytes
     that aren't UTF-8 have no spelling every system shares. Archive tools disagree on them too.
+    It also refuses DEL and the controls U+0080 to U+009F: no listing shows them, and some
+    terminals run U+009B as the start of a command.
 
     Under `"standard"` a name that isn't valid UTF-8 is percent-escaped instead: Linux writes it as
     is, but macOS refuses it. `%E9` is the byte's value, as in URLs, and a `%` in a rewritten name is

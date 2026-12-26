@@ -81,6 +81,7 @@ from archivey.internal.source import (
     report_parts,
     seek_is_expensive,
 )
+from archivey.internal.streams.archive_stream import raise_if_closed_source
 from archivey.internal.streams.streamtools import (
     is_seekable,
     is_stream,
@@ -2076,6 +2077,7 @@ def _coerce_path_or_stream(
     raise_if_text_stream(item)
     if not is_stream(item):
         reject_source(item)
+    raise_if_closed_source(item)
     return item
 
 

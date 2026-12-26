@@ -82,6 +82,11 @@ are under the name of the package, at the end.
   use `info.provider != "archivey"`.
 - **Breaking:** an `IndexedReader` sets `listing_cost`, a `ListingCost`, in place of
   `member_list_upfront`.
+- **Breaking:** a format whose extension has a `/` or `\` in it is refused, as a codec's
+  already was. More dots, as in `.toya.old`, and spaces stay legal.
+- A package's signature that ends past the first 32,774 bytes, which is all detection
+  reads for one by default, is listed in the `problems` of `list_providers()`. The
+  format stays.
 - **Breaking:** a plugin that breaks the interface while an archive is read raises
   `archivey.exceptions.PluginError`, which names the plugin, and no longer
   `ArchiveyUsageError`, `TypeError` or `ValueError`.
@@ -150,6 +155,10 @@ These work in 0.7 with a `DeprecationWarning` and go in the next minor release.
   thinned to save memory is `SEEK_TABLE_THINNED`, which `STRICT` accepts.
 - **Breaking:** for type checkers, `extra["zip.compress_type"]` is an `object`; use the
   key's constant for the value's type.
+- **Breaking:** `ExtractionPolicy.STRICT`, the default, refuses a member name with DEL
+  or one of the controls U+0080 to U+009F, as it refuses the controls below U+0020. No
+  listing shows these characters, and some terminals run U+009B as the start of a
+  command. `STANDARD` and `TRUSTED` write such a name as stored.
 
 ### Added
 

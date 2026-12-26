@@ -483,7 +483,11 @@ class _Headers:
             chain += record
             pos += following
             (following,) = struct.unpack_from("<H", record, len(record) - 2)
-        # Level 1 counts the extended headers in the stored size.
+        header.end = pos
+        common = self._walk_extended(header, bytes(chain), 0, 2, first)
+        # Level 1 counts the extended headers in the stored size. Taken off after
+        # the walk, as LHa for UNIX does (``get_header_level1``), so that a 64-bit
+        # sizes record, which replaces the stored size, has them taken off too.
         if len(chain) > header.stored:
             raise CorruptionError(
                 "the extended headers of the member at offset "
@@ -491,8 +495,6 @@ class _Headers:
                 "than its stored size"
             )
         header.stored -= len(chain)
-        header.end = pos
-        common = self._walk_extended(header, bytes(chain), 0, 2, first)
         if common is not None:
             self._check_header_crc(header, raw + chain, length + 2 + common)
         return header

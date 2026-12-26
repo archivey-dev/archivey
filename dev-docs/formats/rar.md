@@ -580,6 +580,9 @@ Unix-owner block (0x77 with sub type `UO_HEAD`, 0x101, from RAR 2.x) is not chec
 because its CRC16 also covers the owner and group names, which follow the header outside
 its size; and a standalone old comment's CRC16 covers its 13 fixed bytes. A FILE header
 whose type byte turned into 0x76 is therefore still stepped over, as in `unrar`.
+The data of an old sub block (0x77) or recovery record (0x78) is stepped over by the
+size its header declares even with `LONG_BLOCK` clear, since `unrar` reads that size
+without looking at the flag.
 
 *A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
 packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC

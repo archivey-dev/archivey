@@ -936,11 +936,12 @@ def is_stream(obj: object) -> TypeGuard[BinaryIO]:
     ``io.RawIOBase`` / ``io.BufferedIOBase`` instances qualify unless they are
     write-only (see :func:`_is_write_only`). ``io.TextIOBase`` (``TextIOWrapper``,
     ``StringIO``) does not — ``read()`` returns ``str``, not ``bytes``. A handle that
-    can no longer answer, such as a closed one, still qualifies: its first read
-    reports the closed file as the raw ``ValueError`` topics/errors.md lets
-    escape. A closed *buffered* writer is the exception, because its ``readable()``
-    still answers ``False`` while ``writable()`` raises; it passes too. Anything else
-    must expose the full method set in :data:`_IO_METHODS` and a ``closed`` attribute.
+    can no longer answer, such as a closed one, still qualifies: this check is about the
+    interface only. The places a caller's stream comes in (``raise_if_closed_source``)
+    then refuse a closed one with ``ArchiveyUsageError``. A closed *buffered* writer is
+    the exception, because its ``readable()`` still answers ``False`` while
+    ``writable()`` raises; it passes too. Anything else must expose the full method set
+    in :data:`_IO_METHODS` and a ``closed`` attribute.
 
     The duck-typed branch checks names, not return types, so a duck whose ``read()``
     returns ``str`` passes. That is a caller bug this does not catch: proving

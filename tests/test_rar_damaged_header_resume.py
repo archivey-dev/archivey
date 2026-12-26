@@ -1365,8 +1365,9 @@ def test_rar4_salvage_searches_on_past_a_damaged_type_byte() -> None:
 @pytest.mark.parametrize(
     "block",
     [
-        pytest.param(_rar3_block(0x77, b"old sub"), id="skippable"),
-        pytest.param(_rar3_block(0x78, b"recovery"), id="old-recovery"),
+        # These two open with their data size, which unrar reads whatever the flag.
+        pytest.param(_rar3_block(0x77, bytes(4) + b"old sub"), id="skippable"),
+        pytest.param(_rar3_block(0x78, bytes(4) + b"recovery"), id="old-recovery"),
         pytest.param(_rar3_block(0x76, b"av", crc=0), id="old-av-unset-crc"),
         pytest.param(_rar3_block(0x79, b"sign", crc=0), id="old-sign-unset-crc"),
         pytest.param(_rar3_old_comment_block(b"abc"), id="old-comment"),

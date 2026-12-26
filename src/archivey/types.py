@@ -2286,6 +2286,7 @@ class ExtractionPolicy(Enum):
     names, Windows reserved names such as ``CON``, names with ``:``, names with
     characters that reorder how they display, and names another OS or reader takes
     differently (a ``\\``, a control character, bytes that are not UTF-8) are refused.
+    The control characters are U+0001 to U+001F and U+007F to U+009F.
     Files keep their permissions
     without the setuid, setgid and sticky bits and without write access for group and
     others, and a file its owner cannot execute is executable by nobody. Directories
@@ -2294,7 +2295,8 @@ class ExtractionPolicy(Enum):
     """For archives you mostly trust, such as your own. As ``STRICT``, but trailing dots
     and spaces are kept (a folder named only dots or spaces, such as ``...``, is still
     refused), a ``\\``, a control character or bytes that are not UTF-8 are written in
-    a portable spelling (``a\\b`` as ``a/b``, ``caf\\xe9`` as ``caf%E9``), an absolute
+    a portable spelling (``a\\b`` as ``a/b``, ``caf\\xe9`` as ``caf%E9``; DEL and the
+    controls U+0080 to U+009F are kept as stored), an absolute
     name is extracted inside the destination (``/etc/x`` as ``etc/x``, as tar and unzip
     do), and permissions are kept as stored
     without the setuid, setgid and sticky bits."""
