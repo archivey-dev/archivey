@@ -375,7 +375,10 @@ The first listing, per volume (`listing.HfsWalk`):
   `\0\0\0\0HFS+ Private Data`, and the hidden folders, charged to
   `max_metadata_bytes`;
 - the attributes tree (`read_attributes`), names and values up to 1 KiB kept (the
-  decmpfs header whole), charged;
+  decmpfs header whole), charged. An attribute in a fork may go on in extent records,
+  each keyed by the fork blocks before it: a record that does not continue the extents
+  so far, or that holds more blocks than the fork has, drops the attribute with
+  `MEMBER_HEADER_RECORD_SKIPPED`, since its value would hold other blocks (DR-1);
 - pass 2 (`catalog_entries`): one member per folder and file record, in catalog order
   (parent id, then name), skipping the hidden folders' contents and the journal files.
   Each folder path it builds and caches is charged to `max_metadata_bytes`, so a deep

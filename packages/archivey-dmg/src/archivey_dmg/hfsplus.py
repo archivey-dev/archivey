@@ -915,7 +915,7 @@ def read_attributes(
         for key, data in tree.leaf_records():
             if len(key) < 14:
                 raise CorruptionError("an HFS+ attribute key is shorter than 14 bytes")
-            cnid, _, length = struct.unpack_from(">IIH", key, 4)
+            cnid, start_block, length = struct.unpack_from(">IIH", key, 4)
             if 14 + 2 * length > len(key):
                 bad.add(cnid)
                 continue
@@ -963,10 +963,15 @@ def read_attributes(
                     blocks = sum(count for _, count in extents)
                 else:
                     extents, blocks = kept
+                # The key holds the fork blocks before this record, as a key of
+                # the extents overflow file does. A record that does not go on
+                # where the extents so far end (one repeated, or one missing
+                # before it) would put other blocks into the value.
+                continues = start_block == blocks
                 extents += added
                 blocks += sum(count for _, count in added)
-                if blocks > existing.fork.total_blocks:
-                    # More blocks than the fork has: the attribute is damaged and
+                if not continues or blocks > existing.fork.total_blocks:
+                    # Or more blocks than the fork has. The attribute is damaged and
                     # dropped, so its later extent records find nothing to grow.
                     bad.add(cnid)
                     del attrs[name]
