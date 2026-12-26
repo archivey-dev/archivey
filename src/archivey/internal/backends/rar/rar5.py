@@ -1982,15 +1982,30 @@ def _walk_rar5_file_extras(
                 redir_type, xpos = load_vint(xdata, xpos)
                 redir_flags, xpos = load_vint(xdata, xpos)
                 redir_name, xpos = _load_vstr(xdata, xpos)
-                if redir_type != _RAR5_XREDIR_NONE:
-                    extras.file_redir = (
+                # The last record decides, as in ``unrar``: one of type 0 after a
+                # link's makes the member a plain file again, with its data.
+                extras.file_redir = (
+                    None
+                    if redir_type == _RAR5_XREDIR_NONE
+                    else (
                         redir_type,
                         redir_flags,
                         redir_name.decode("utf8", "surrogateescape"),
                     )
+                )
             elif xtype == _RAR5_XFILE_VERSION:
                 _vflags, xpos = load_vint(xdata, xpos)
-                extras.file_version, xpos = load_vint(xdata, xpos)
+                file_version, xpos = load_vint(xdata, xpos)
+                # Version 0 names no version, and ``unrar`` passes over it. A
+                # second number is one no writer stores: ``unrar`` adds it to the
+                # name after the first, so the first is kept and this one reported.
+                if file_version:
+                    if extras.file_version:
+                        raise CorruptionError(
+                            "a second file version record "
+                            f"({file_version} after {extras.file_version})"
+                        )
+                    extras.file_version = file_version
             elif xtype == _RAR5_XFILE_OWNER:
                 extras.owner = _parse_rar5_owner(xdata, xpos)
             # SERVICE / unknown: ignore
