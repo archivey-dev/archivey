@@ -44,8 +44,8 @@ class Destination:
     #: Whether a failed write disappears, so that nothing has to be made unreadable.
     vanishes = False
 
-    def is_own(self, identity: tuple[int, int] | None, name: str) -> bool:
-        """Whether a file on disk, whose path ends in ``name``, is the output."""
+    def is_own(self, identity: tuple[int, int] | None, path: str) -> bool:
+        """Whether the file on disk at ``path`` is the output."""
         return identity is not None and identity == self.identity
 
     def write(self, data: bytes, /) -> None:
@@ -139,15 +139,15 @@ class PathDestination(Destination):
         self._old = _identity(self._path)
 
     @override
-    def is_own(self, identity: tuple[int, int] | None, name: str) -> bool:
-        if super().is_own(identity, name):
+    def is_own(self, identity: tuple[int, int] | None, path: str) -> bool:
+        if super().is_own(identity, path):
             return True
         # The file that the output replaces. Another hard link to it keeps the old
         # contents, so that one is a file like any other.
         return (
             identity is not None
             and identity == self._old
-            and _same_name(name, self._path)
+            and _same_entry(path, self._path)
         )
 
     @override
@@ -206,13 +206,26 @@ def _identity(file: int | str) -> tuple[int, int] | None:
     return None
 
 
-def _same_name(one: str, other: str) -> bool:
-    """Whether two paths end in one name, also where the file system folds it."""
-    first, second = (
-        unicodedata.normalize("NFC", os.path.basename(path)).casefold()
-        for path in (one, other)
-    )
-    return first == second
+def _same_entry(listed: str, typed: str) -> bool:
+    """Whether ``typed`` reaches the entry of a folder that was ``listed``, given that
+    both are the same file. They can still be two hard links to it."""
+    folder, name = os.path.split(listed)
+    typed_folder, typed_name = os.path.split(typed)
+    try:
+        if not os.path.samefile(folder or ".", typed_folder or "."):
+            return False
+        if name == typed_name:
+            return True
+        # A file system that ignores case lists the one spelling it has.
+        return _folded(name) == _folded(typed_name) and typed_name not in os.listdir(
+            folder or "."
+        )
+    except OSError:  # The folder is gone.
+        return False
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _exists_error(path: str) -> FileExistsError:

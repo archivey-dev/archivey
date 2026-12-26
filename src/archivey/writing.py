@@ -56,6 +56,7 @@ from archivey.internal.arg_checks import (
     check_instance,
     describe_value,
 )
+from archivey.internal.backends.directory_reader import DirectoryReader
 from archivey.internal.backends.zip.forward_reader import ZipForwardReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector, DiagnosticScope
@@ -639,7 +640,7 @@ class ArchiveWriter:
         self, reader: DiskReader, transfer: Transfer, member: ArchiveMember, name: str
     ) -> bool:
         named = _named(member, name)
-        if self._is_own_output(member):
+        if self._is_own_output(reader, member):
             self._report_own_output(named)
             return True
 
@@ -722,7 +723,7 @@ class ArchiveWriter:
         late: list[ArchiveMember] = []
         with self._collector.inside(self._scope):
             for member, stream in reader.stream_members(members):
-                if self._is_own_output(member):
+                if self._is_own_output(reader, member):
                     self._report_own_output(member)
                     continue
                 if (
@@ -766,8 +767,13 @@ class ArchiveWriter:
             limits=limits,
         )
 
-    def _is_own_output(self, member: ArchiveMember) -> bool:
-        return self._writer.output.destination.is_own(identity_of(member), member.name)
+    def _is_own_output(
+        self, reader: ForwardArchiveReader, member: ArchiveMember
+    ) -> bool:
+        if not isinstance(reader, DirectoryReader):
+            return False
+        path = os.path.join(reader._root, member.name)
+        return self._writer.output.destination.is_own(identity_of(member), path)
 
     def _report_own_output(self, member: ArchiveMember) -> None:
         self._report_skipped(member, "it is the archive being written", failed=False)

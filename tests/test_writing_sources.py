@@ -29,6 +29,7 @@ from archivey.config import ExtractionLimits
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import DiagnosticRaisedError, LinkTargetNotFoundError
 from archivey.internal.writing import disk
+from archivey.internal.writing.destination import _same_entry
 from archivey.writing import ArchiveWriter, create_archive
 from tests.conftest import run_7z
 
@@ -272,18 +273,32 @@ def test_the_archive_does_not_pack_its_second_name(
 
 
 @posix
-@pytest.mark.parametrize("other", ["a_kept", "z_kept"])
+@pytest.mark.parametrize("other", ["a_kept", "z_kept", "sub/out.zip", "OUT.ZIP"])
 def test_a_second_name_of_the_replaced_archive_is_a_file(
     tree: Path, other: str
 ) -> None:
     out = tree / "out.zip"
     out.write_bytes(b"old")
-    os.link(out, tree / other)
+    try:
+        os.link(out, tree / other)
+    except FileExistsError:
+        pytest.skip("the file system ignores case")
     with create_archive(out, overwrite="replace") as archive:
         archive.add_path(tree, name="")
     names = set(_skipped(archive))
     assert "out.zip" in names and other not in names
     assert _read(out.read_bytes())[other] == (MemberType.FILE, b"old")
+
+
+def test_the_replaced_archive_is_found_where_case_does_not_matter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed, typed = str(tmp_path / "Out.zip"), str(tmp_path / "out.zip")
+    Path(listed).write_bytes(b"")
+    assert _same_entry(listed, typed)
+    monkeypatch.setattr(os, "listdir", lambda path: ["Out.zip", "out.zip"])
+    assert not _same_entry(listed, typed)
+    assert _same_entry(listed, listed)
 
 
 @posix
@@ -720,6 +735,13 @@ def test_a_copied_hard_link_does_not_take_a_name_back(fmt: str, tmp_path: Path) 
     # The other way round, the link is the member that counts.
     _linked_tar(path, ("f", b"v1"), ("h", b"v2"), ("h", "f"))
     data, archive = _convert(path, fmt, filter=no_f)
+    assert _contents(data)[-1] == ("h", MemberType.FILE, None, b"v1")
+    assert not _skipped(archive)
+    # A later member that is left out takes no name.
+    _linked_tar(path, ("h", b"v0"), ("f", b"v1"), ("h", "f"), ("h", b"later"))
+    data, archive = _convert(
+        path, fmt, filter=lambda m: None if m.size == 5 else no_f(m)
+    )
     assert _contents(data)[-1] == ("h", MemberType.FILE, None, b"v1")
     assert not _skipped(archive)
 
