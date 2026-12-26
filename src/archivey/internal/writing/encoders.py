@@ -272,8 +272,12 @@ class EncodedOutput:
     def __init__(self, destination: Destination, encoder: Encoder) -> None:
         self.destination = destination
         self._encoder = encoder
+        #: The bytes given to ``write``, counted before each write: when this has not
+        #: moved, nothing went out.
+        self.taken = 0
 
     def write(self, data: bytes, /) -> None:
+        self.taken += len(data)
         self._put(self._encoder.compress(data))
 
     def _put(self, data: bytes) -> None:
