@@ -220,13 +220,16 @@ The rest depend on the policy:
   `overwrite="replace"` it takes that file's place, and the first result says `overwritten`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
-- **A folder with mode `rwx------`:** every policy writes it as is. A folder with mode
-  `rwxrwsrwx` is written as `rwxr-xr-x` under `"strict"`, as `rwxrwxrwx` under `"standard"`, and as
-  is under `"trusted"`. A folder that no member names, made because a member sits under it, gets
-  whatever your system gives a new folder.
+- **A folder with mode `rwx------`, on Linux or macOS:** every policy writes it as is. A folder
+  with mode `rwxrwsrwx` is written as `rwxr-xr-x` under `"strict"`, as `rwxrwxrwx` under
+  `"standard"`, and as is under `"trusted"`. This holds for a folder the extraction creates: a
+  folder that is already there keeps the mode it has. A folder that no member names, made because
+  a member sits under it, gets whatever your system gives a new folder. Windows has no such
+  modes: there, only a missing owner write permission carries over, as the read-only attribute.
 - **A folder with mode `r-xr-xr-x`:** `"strict"` writes it as `rwxr-xr-x`, because it always gives
-  you full access to a folder you extract. `"standard"` and `"trusted"` write it as is, so a later
-  extraction into that folder fails, and so does deleting it, until you add write permission.
+  you full access to a folder you extract. `"standard"` and `"trusted"` write it as is, so nothing
+  can be added to that folder or removed from it, by a later extraction or by hand, until you add
+  write permission.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and
   `"trusted"` write it as is.
 
@@ -376,12 +379,12 @@ holds reads too:
 `config=archivey.ArchiveyConfig(decoder_limits=archivey.config.DecoderLimits(max_ratio=None))`
 turns it off.
 
-A ZIP read from a pipe is first copied into a temporary folder inside the destination, because
-only the end of a ZIP says which members to keep. Those copies count toward `max_entries` and
-`max_extracted_bytes` while they are held, also for a member that is then not written, such as one
-your `filter` drops. Close to a limit, a ZIP from a pipe can stop where the same file opened by
-path extracts. Files that `overwrite="skip"` or `"error"` keeps out because they already exist don't
-use up `max_entries`, up to that many of them.
+When a ZIP is read from a pipe, the contents of each file are first held in a temporary folder
+inside the destination, because only the end of a ZIP says which members to keep. Those held files
+count toward `max_entries` and `max_extracted_bytes` while they are held, also for a member that is
+then not written, such as one your `filter` drops. Close to a limit, a ZIP from a pipe can stop
+where the same file opened by path extracts. Files that `overwrite="skip"` or `"error"` keeps out
+because they already exist don't use up `max_entries`, up to that many of them.
 
 ??? note "Why ignore small outputs?"
     Small files compress very well without being dangerous. 1 MiB of zeros compresses about 1,000
