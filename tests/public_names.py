@@ -55,7 +55,10 @@ OUR_PACKAGES_USE = {
     "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "deb.py": _WALK,
     # Its digests over a payload's stored bytes, which the TAR reader reads.
-    "makeself.py": (("archivey.internal.watched_take", "take_watched"),),
+    "makeself.py": (
+        ("archivey.internal.watched_take", "over_taken"),
+        ("archivey.internal.watched_take", "take_watched"),
+    ),
     # A message's offset in the file, for a reader that got the archive alone, and
     # whether a byte after a cabinet is the program's.
     "cab.py": (

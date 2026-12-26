@@ -96,6 +96,7 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
     _TakenBytes,
+    _TakenLayer,
     _TakenView,
     _view_of_taken,
 )
@@ -2342,6 +2343,11 @@ class _NestedData(io.RawIOBase):
         try:
             with self._collector.member_ids_from(self._first), self._quiet():
                 data = stream.read(len(buffer))
+        except CorruptionError as e:
+            damage = self.nest.damage() if self.nest is not None else None
+            if damage is None:
+                raise
+            raise damage from e
         finally:
             self._pass_on_diagnostics()
         buffer[: len(data)] = data
@@ -2389,7 +2395,13 @@ class _OpenNest:
     def is_open(self) -> bool:
         """Whether the walk is still inside it: its view is closed with its reader, or
         ended by a walk that moved on without reading the inner archive to its end."""
-        return not (self._view.ended or self._view.closed)
+        return not (self._view.gone() or self._view.closed)
+
+    def damage(self) -> CorruptionError | None:
+        """The damage that ended the bytes the inner reader reads, when they are
+        decoded ones (``over_taken``)."""
+        view = self._view
+        return view.damage() if isinstance(view, _TakenLayer) else None
 
     def open(self, inner: ArchiveMember, listed: ArchiveMember) -> _NestedData:
         """The data of ``inner``, a member the inner reader has listed, from its

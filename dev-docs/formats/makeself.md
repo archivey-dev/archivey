@@ -6,8 +6,8 @@ payloads: one or more compressed TARs. archivey parses the script and never runs
 then reads each TAR in one forward pass, from a pipe too, or with random access on a
 file. The reader is written against `archivey.formats` and ships in
 [`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
-RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal hook,
-for the payload digests over bytes read with random access (§2.3).
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). It uses one internal module,
+`archivey.internal.watched_take`, for payloads read with random access (§2.3).
 
 ## At a glance
 
@@ -50,7 +50,7 @@ is not repeated here. The tests §8 names explore each row's cases.
 | The listing is every payload's TAR members, in payload order, and `extra["makeself.payloads"]` is how many payloads there are | makeself 2.2.0 to 2.4.0 add a payload at each `--append` and unpack them all, in this order. Listing only the first would hide files |
 | Every archive can be read forward-only, from a file, a seekable stream or a pipe. The archive is solid: `REQUIRES_DECOMPRESSION` listing and `SOLID` access | The sizes come first and the payloads follow in order, so nothing needs a seek. Callers choose between one pass and lookups by the costs (DR-10) |
 | `format_version` is the version the header states. `extra` holds `makeself.label`, `makeself.script` and `makeself.target_dir` when they are not empty, `makeself.compression`, `makeself.encryption` when there is one (`"base64"` or `"openssl"`), and `makeself.signed` | They tell a caller what the installer is and what it would run, without running it. `makeself.signed` says a gpg signature is there, not that it holds: archivey does not check it |
-| Opening members out of order costs what it does in the same compressed TAR, once a first open has reached its member. This needs a source that can seek, and a payload that is neither base64 nor encrypted | An installer can hold thousands of files, and decoding everything before each one again would make lookups useless. Base64 and encrypted payloads are decoded front to back, so there each such open starts over |
+| Opening members out of order costs what it does in the same compressed TAR, once a first open has reached its member. This needs a source that can seek. It holds for base64 and encrypted payloads too, except that a jump back into a base64 layer decodes it again from the last noted place before the target. Those places are about 256 KiB of decoded data apart | An installer can hold thousands of files, and decoding everything before each one again would make lookups useless |
 | With another `format=` than `"makeself"`, an open that raises `CorruptionError` on a makeself file says in its message that the file is a makeself archive and how to open it. This needs a source that can seek | Someone who knows the payload is a `.tar.gz` may name that format. Reading it that way would list only what one payload holds and check no digest, so the error names the format that reads it all |
 
 **Checksums and damage**
@@ -182,19 +182,32 @@ careless tool. It is not every way the shell sets a variable (`for`, `read`, `ev
 
 ### 2.3 Member data
 
-On a seekable source, a payload that is neither base64 nor encrypted is a `take()` of
+On a seekable source, a payload is a `take()` of
 the file's own bytes, stepping back over what the header read took of it. `open_nested`
 gives the TAR reader a seekable view of them, so a salvage search can go back, and a
 member opened out of order is reached through the compression's restart points
 (`_DataWalk`). The first open after a listing still decodes up to its member, as in a
 `.deb` ([deb.md](deb.md) says why).
 
-Otherwise a payload is a `_Payload` stream (left-over header bytes, then
-`ForwardStream.take`), which feeds the digests as it is read, base64-decoded by
-`_Base64Reader` when the header says so (text after a padded group decodes on, as GNU
-`base64 -d -i` does), and handed to `ReaderContext.open_nested` as a TAR in the
-payload's compressor. After the TAR's last member the rest of the payload is read for
-the digests.
+On a pipe a payload is a `_Payload` stream (left-over header bytes, then
+`ForwardStream.take`), which feeds the digests as it is read. After the TAR's last
+member the rest of it is read for the digests.
+
+Either way, `_Base64Reader` and `_OpenSSLReader` go over it when the header says so, and
+the result goes to `ReaderContext.open_nested` as a TAR in the payload's compressor.
+Text after a padded group decodes on, as GNU `base64 -d -i` does. Both layers seek where
+the stream under them does:
+
+- **openssl:** CBC decrypts from any block, with the encrypted block before it as the IV.
+- **base64:** any character may be one to skip, so no offset in the text can be computed.
+  The layer notes a place to start from about every 256 KiB of output as it decodes.
+
+`over_taken` tells `open_nested` that such a layer stands for the taken bytes. A layer
+over seekable bytes ends its data at damage and does not raise, because a decompressor
+reading with random access drops the bytes it decoded since its last restart point when
+its source raises, and the last files before the damage would be lost. The walk
+and the member streams then raise the layer's error (`damage`), not the truncation the
+TAR reader saw.
 
 #### The payload digests
 
