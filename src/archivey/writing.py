@@ -464,6 +464,7 @@ class ArchiveWriter:
             member.name, is_dir=member.type is MemberType.DIRECTORY, call=call
         )
         _checked_mode(member.mode, call)
+        _check_fields(member, call)
         if name != member.name:
             member = member.replace(name=name)
         if member.type is MemberType.FILE:
@@ -546,6 +547,25 @@ def _zip_method(value: object, call: str) -> CompressionAlgorithm | None:
         f"{call} takes {', '.join(repr(m.value) for m in METHODS)} for compression=, "
         f"but got {value!r}."
     )
+
+
+_FIELD_TYPES: dict[type, tuple[str, ...]] = {
+    datetime: ("modified", "accessed", "created", "ctime"),
+    int: ("size", "uid", "gid", "windows_attrs"),
+    str: ("uname", "gname", "comment", "link_target"),
+}
+
+
+def _check_fields(member: ArchiveMember, call: str) -> None:
+    """Refuse a field of a wrong type here, by its name."""
+    for kind, fields in _FIELD_TYPES.items():
+        for field in fields:
+            value = getattr(member, field)
+            if value is not None and not isinstance(value, kind):
+                raise _UsageTypeError(
+                    f"{call} takes a {kind.__name__} or None as the member's {field}, "
+                    f"but got {describe_value(value)}."
+                )
 
 
 def _checked_mode(mode: object, call: str) -> int | None:
