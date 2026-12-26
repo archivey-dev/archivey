@@ -6362,6 +6362,29 @@ def test_rar4_lone_wrong_survivor_fails_on_its_crc(name: str) -> None:
 
 
 @requires_binary("unrar")
+@pytest.mark.parametrize(
+    "name", ["encryption_large__rar4.rar", "encryption_large_solid__rar4.rar"]
+)
+@pytest.mark.parametrize("member", ["large1.txt", "large2.txt"])
+def test_rar4_compressed_member_with_no_password_gives_no_bytes(
+    name: str, member: str
+) -> None:
+    """With no password at all, a short read is refused as a stored member's is.
+
+    ``unrar -p-`` decodes the ciphertext as if it were plain and, for some members,
+    writes bytes before it fails; a read that stops early would return them.
+    """
+    with open_archive(_fixture(name)) as archive:
+        found = next(m for m in archive.members() if m.name == member)
+        assert found.is_encrypted
+        with (
+            pytest.raises(EncryptionError, match="Password required"),
+            archive.open(member) as stream,
+        ):
+            stream.read(16)
+
+
+@requires_binary("unrar")
 @pytest.mark.parametrize("passwords", [["wrong3", "password"], ["password", "wrong3"]])
 def test_rar4_damaged_member_is_not_reported_as_a_wrong_password(
     tmp_path: Path, passwords: list[str]

@@ -2512,10 +2512,25 @@ class RarReader(BaseArchiveReader):
         if enc is not None and _psw_check_usable(enc):
             return self._passwords.checked_data_password(enc, member)
         if self._archive.is_solid:
-            return self._archive_data_password()
-        if raw.is_encrypted:
-            return self._unchecked_data_password(member)
-        return self._unrar_data_password()
+            password = self._archive_data_password()
+        elif raw.is_encrypted:
+            password = self._unchecked_data_password(member)
+        else:
+            password = self._unrar_data_password()
+        if password is None and (
+            raw.is_encrypted or id(raw) in self._behind_encryption
+        ):
+            # ``unrar -p-`` decodes a RAR 1.5-4 member's ciphertext as if it were
+            # plain and can write bytes before it fails. The header says the data is
+            # encrypted, so with no password the read is refused before it starts,
+            # as a stored member's is (``_stored_data_password``).
+            raise EncryptionError(
+                "Password required to read this encrypted member",
+                archive_name=self._archive_name,
+                member_name=member.name,
+                source_format=ArchiveFormat.RAR,
+            )
+        return password
 
     def _archive_data_password(self) -> str | None:
         """The password for an ``unrar`` spawn that decodes the whole archive.
