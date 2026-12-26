@@ -24,6 +24,8 @@ class WriteBackend:
 
     #: Whether ``begin`` takes a file whose size is not known yet.
     unknown_size = False
+    #: Whether each member picks its own compression.
+    member_compression = False
     #: Whether a hard link can point at an earlier member.
     hard_links = False
 
@@ -69,7 +71,7 @@ class WriteBackend:
     def microseconds(self, moment: datetime | None) -> int | None:
         """``moment`` as microseconds since 1970. Exact: no float is involved.
 
-        A time without a zone, such as one read from a ZIP, is this machine's local time, as
+        A time without a zone, such as ZIP's DOS times, is this machine's local time, as
         extraction reads it, or UTC in reproducible output."""
         if moment is None:
             return None
