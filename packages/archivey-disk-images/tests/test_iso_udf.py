@@ -576,6 +576,57 @@ def test_a_real_time_file_is_a_file_with_or_without_data(file_type: int) -> None
         assert reader.read(members["full.m2ts"]) == b"stream"
 
 
+_COMPONENT = struct.Struct("<BBH")
+
+
+def _named(name: str) -> bytes:
+    return _COMPONENT.pack(5, len(name) + 1, 0) + b"\x08" + name.encode()
+
+
+def _with_symlink(
+    monkeypatch: pytest.MonkeyPatch, components: bytes
+) -> tuple[dict[str, object], list[DiagnosticCode]]:
+    """The members of an image with a file ``ok`` and a symlink ``l`` holding these
+    path components, and the diagnostics of its listing."""
+    monkeypatch.setattr(udf_builder, "symlink_data", lambda target: components)
+    root = directory("", Node("ok", b"y"), Node("l", file_type=12, target="x"))
+    with open_archive(io.BytesIO(build_udf(root))) as reader:
+        members = {m.name: m for m in reader.members()}
+        assert reader.read("ok") == b"y"
+        return members, [d.code for d in reader.diagnostics.retained]
+
+
+@pytest.mark.parametrize("root", [1, 2])
+def test_a_root_component_after_a_name_restarts_the_symlink_target(
+    monkeypatch: pytest.MonkeyPatch, root: int
+) -> None:
+    """As Linux reads it (``udf_pc_to_char``): what came before the root is dropped."""
+    components = _named("a") + _COMPONENT.pack(root, 0, 0) + _named("b")
+    members, codes = _with_symlink(monkeypatch, components)
+    assert members["l"].type is MemberType.SYMLINK
+    assert members["l"].link_target == "/b"
+    assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE not in codes
+
+
+@pytest.mark.parametrize(
+    "components",
+    [
+        _named("a") + _COMPONENT.pack(9, 0, 0) + _named("b"),
+        _named("a") + _COMPONENT.pack(5, 40, 0) + b"\x08b",
+    ],
+    ids=["unknown-type", "cut-short"],
+)
+def test_a_symlink_whose_components_do_not_parse_lists_with_no_target(
+    monkeypatch: pytest.MonkeyPatch, components: bytes
+) -> None:
+    """One odd symlink does not cost the image: the member lists, its target is
+    withheld and reported, as for a Rock Ridge target that cannot be trusted."""
+    members, codes = _with_symlink(monkeypatch, components)
+    assert members["l"].type is MemberType.SYMLINK
+    assert members["l"].link_target is None
+    assert codes.count(DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE) == 1
+
+
 def _superseded(
     strategy: int = 4096, *, indirect: bool = True
 ) -> tuple[bytearray, int]:

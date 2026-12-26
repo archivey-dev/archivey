@@ -807,7 +807,11 @@ ICB tag's flags (ECMA-167 4/14.6.8). A uid or gid of `0xFFFFFFFF` ("not specifie
 `None`. The times are the File Entry's modification, access and attribute times
 (`ctime`), plus the creation time of an Extended File Entry; an invalid one is `None`
 with `MEMBER_TIMESTAMP_INVALID`. A symlink's target is its path components, read at open
-(at most 64 KiB). Hidden File Identifiers are listed; deleted ones and the parent entry
+(at most 64 KiB). A root component after other components restarts the target at `/`,
+as in Linux. A component of an unknown type, or one cut short, costs that link its
+target and nothing else: the member lists as a symlink with `link_target=None` and
+reports `SYMLINK_TARGET_UNAVAILABLE`, as a Rock Ridge target that cannot be trusted
+does (DR-2). Hidden File Identifiers are listed; deleted ones and the parent entry
 are not. Two File Identifiers naming one File Entry (a hard link) list as two files with
 the same data, as ISO 9660 records sharing an extent do.
 

@@ -346,6 +346,8 @@ class UdfName:
     raw_path: bytes  # the stored identifiers, compression IDs dropped, joined by "/"
     entry: UdfEntry
     link_target: str | None = None  # a symbolic link's target
+    # What is wrong with a symbolic link's path components, when they give no target.
+    link_problem: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1009,8 +1011,14 @@ class UdfVolume:
             if span.offset is not None
         )
 
-    def symlink_target(self, entry: UdfEntry) -> str:
-        """A symlink's target from its path components (ECMA-167 4/14.16)."""
+    def symlink_target(self, entry: UdfEntry) -> tuple[str | None, str | None]:
+        """A symlink's target from its path components (ECMA-167 4/14.16), or ``None``
+        and what is wrong with the components when they do not parse.
+
+        A root component after other components restarts the target at ``/``, as in
+        Linux (``udf_pc_to_char``). A component of an unknown type or one cut short
+        costs the link its target and nothing else: Linux skips the first and reads
+        past the second, which gives a target the writer did not record."""
         data = self.read_data(entry, _MAX_SYMLINK_BYTES, "symbolic link")
         parts: list[str] = []
         absolute = False
@@ -1019,10 +1027,12 @@ class UdfVolume:
             kind, length = data[offset], data[offset + 1]
             ident = data[offset + 4 : offset + 4 + length]
             if len(ident) < length:
-                raise self._corrupt("a symbolic link's path component is cut short")
+                return None, "a path component is cut short"
             offset += 4 + length
-            if kind in (1, 2) and not parts:
-                absolute = True  # the root, or a root the implementation names
+            if kind in (1, 2):
+                # The root, or a root the implementation names.
+                parts.clear()
+                absolute = True
             elif kind == 3:
                 parts.append("..")
             elif kind == 4:
@@ -1030,9 +1040,9 @@ class UdfVolume:
             elif kind == 5:
                 parts.append(decode_dstring(ident))
             else:
-                raise self._corrupt(f"a symbolic link has path component type {kind}")
+                return None, f"path component type {kind}"
         target = "/".join(parts)
-        return "/" + target if absolute else target
+        return ("/" + target if absolute else target), None
 
     # --- the tree ---------------------------------------------------------------
 
@@ -1069,8 +1079,10 @@ class UdfVolume:
                         )
                     seen.add(entry.location)
                     children.append((path + "/", raw_path + b"/", entry))
-                target = self.symlink_target(entry) if entry.is_symlink else None
-                yield UdfName(path, raw_path, entry, target)
+                target, problem = (
+                    self.symlink_target(entry) if entry.is_symlink else (None, None)
+                )
+                yield UdfName(path, raw_path, entry, target, problem)
             stack.extend(reversed(children))
 
     def _children(self, directory: UdfEntry) -> Iterator[tuple[str, bytes, UdfEntry]]:
