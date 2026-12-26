@@ -23,6 +23,7 @@ from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     PackageNotInstalledError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.internal.streams import codecs as codecs_module
@@ -768,6 +769,59 @@ def test_zip_ppmd_member_without_an_end_mark_is_corrupt(
                 with ar.open(member) as stream:
                     while stream.read(chunk):
                         pass
+
+
+def _read_without_speedups(data: bytes, *, pipe: bool) -> bytes:
+    from archivey import FormatPolicy
+    from archivey.types import OptionalLibrary
+    from tests.streams_util import NonSeekableBytesIO
+
+    config = ArchiveyConfig(
+        formats=FormatPolicy(
+            exclude_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+        )
+    )
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe, config=config) as ar:
+        parts = [s.read() for _, s in ar.stream_members() if s is not None]
+    return b"".join(parts)
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_zip_empty_ppmd_member_reads_as_empty_with_pyppmd(pipe: bool) -> None:
+    # A pipe gives the decoder no packed size, so the member's input is handed over at
+    # the end of the data, when the declared output (none) is already complete. The end
+    # check must still see those bytes: they are the end mark.
+    import pyppmd
+
+    enc = pyppmd.Ppmd8Encoder(6, 16 << 20, 0)
+    body = _zip_ppmd_header(0) + enc.encode(b"") + enc.flush(True)
+    data = _build_minimal_zip(b"empty", body, b"", 98)
+    assert _read_without_speedups(data, pipe=pipe) == b""
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    ("stream", "error"),
+    [
+        (bytes.fromhex("ff00ff00"), TruncatedError),
+        (bytes.fromhex("ff00ff0000") + b"x", CorruptionError),
+        (bytes(20), CorruptionError),
+        (b"", TruncatedError),
+    ],
+    ids=["cut", "one-byte-more", "long-surplus", "no-input"],
+)
+def test_zip_empty_ppmd_member_with_a_bad_stream_fails_with_pyppmd(
+    pipe: bool, stream: bytes, error: type[Exception]
+) -> None:
+    # The same member with a stream that is not the empty one: cut inside its five
+    # bytes, or with input after its end mark. A file and a pipe refuse it alike.
+    data = _build_minimal_zip(b"empty", _zip_ppmd_header(0) + stream, b"", 98)
+    with pytest.raises(error) as caught:
+        _read_without_speedups(data, pipe=pipe)
+    assert isinstance(caught.value, TruncatedError) is (error is TruncatedError)
 
 
 @pytest.mark.parametrize("method", [8, 12, 14, 93, 98])
