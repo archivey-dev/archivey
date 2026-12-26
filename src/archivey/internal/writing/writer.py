@@ -141,7 +141,8 @@ class MemberWriter:
 
     def _abandon(self) -> None:
         try:
-            if not self._in_member and not self.output.destination.vanishes:
+            shown = self._in_member and not self.backend.member_unseen
+            if not shown and not self.output.destination.vanishes:
                 self.backend.poison()
         except (OSError, ValueError):
             pass  # The destination is what failed: nothing more can be written to it.
