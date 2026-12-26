@@ -309,6 +309,12 @@ is a promise.
    and it cannot be told whether the bytes that failed belong to the members' stream).
    bzip2 and xz give a failed check and junk the same error, so on them a failed check
    that is met after the trailer is the last of these.
+   When the listing itself ends on damage before the stream's end, the members before
+   it came out of a stream whose check was never reached, and a damaged compressed byte
+   can decode to wrong bytes for a while before anything notices. `members()` and a pass
+   raise the listing's error. A call that finds its member by name returns it, so the
+   first such call reports `DIGEST_UNVERIFIABLE` with `listing_ended_early`, once
+   (DR-2: data that nothing vouches for is not handed out in silence).
 6. A check that the compressor reaches while the last member is read raises
    `CorruptionError` from that read. When the scan stops at a byte that is not zero,
    nothing is said about the checksum: the bytes can belong to a second compressed file

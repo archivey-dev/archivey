@@ -3261,18 +3261,29 @@ class BaseArchiveReader(ArchiveReader):
                 # This frame joins the error's traceback, so it must not hold it.
                 del error
 
-    def _raise_checksum_over_listing(self) -> None:
-        """Raise the listing's error when it is a failed checksum of the archive's
-        compressed stream, for a call that found its member by name.
+    def _judge_found_by_name(self) -> None:
+        """Say what a listing that ended on damage means for a member found by name.
 
         Other damage ends the listing after the members it found, so a member found by
-        name is read as it is. A whole-stream checksum covers the members themselves,
-        and nothing says which (``_verify_all_failures``): a name lookup that returned one
-        would hand out bytes the check failed, with nothing said. ``members()`` raises
-        the same error; ``members_report()`` returns the members with it, and a
-        member from that report opens."""
+        name is read as it is. A failed checksum of the archive's compressed stream
+        covers the members themselves, and nothing says which
+        (``_verify_all_failures``): a name lookup that returned one would hand out bytes
+        the check failed, with nothing said. That raises, as ``members()`` does;
+        ``members_report()`` returns the members with the error, and a member from that
+        report opens. Any other damage goes to :meth:`_found_in_damaged_listing`."""
+        if self._walk_error is None:
+            return
         if isinstance(self._walk_error, StreamChecksumError):
             self._raise_listing_error()
+        self._found_in_damaged_listing()
+
+    def _found_in_damaged_listing(self) -> None:
+        """Hook: a member was found by name in a listing that ended on damage other
+        than a failed stream checksum.
+
+        For a format whose members sit inside one compressed stream, the stream's own
+        check was never reached, so the bytes of the members before the damage are not
+        vouched for; such a reader reports that here, once. Nothing by default."""
 
     @overload
     def _report_to_return(self, report: MemberListReport) -> MemberListReport: ...
@@ -5573,7 +5584,7 @@ class BaseArchiveReader(ArchiveReader):
             self._materialize_members()
             found = self._last_by_exact_name(name)
             if found is not None:
-                self._raise_checksum_over_listing()
+                self._judge_found_by_name()
                 return found
             self._raise_listing_error()
             return default
@@ -5612,7 +5623,7 @@ class BaseArchiveReader(ArchiveReader):
                 if found is None:
                     self._raise_listing_error()
                     raise KeyError(f"Member {member!r} not found")
-                self._raise_checksum_over_listing()
+                self._judge_found_by_name()
                 member = found
             else:
                 # Checked before the identity comparison below, which reads a private

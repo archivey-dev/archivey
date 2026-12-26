@@ -1063,6 +1063,8 @@ class TarReader(BaseArchiveReader):
         self._salvage_segments: SalvageSegments | None = None
         self._segments: SegmentedStream | None = None
         self._phases: dict[int, int] = {}
+        # Whether ``_found_in_damaged_listing`` has made its one report.
+        self._early_end_reported = False
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -2992,6 +2994,20 @@ class TarReader(BaseArchiveReader):
                 return
             offset += len(chunk)
 
+    @override
+    def _found_in_damaged_listing(self) -> None:
+        """Report, once, that the compressed stream's checksum was never reached.
+
+        A damaged byte of a compressed stream can decode to wrong bytes for a while
+        before the decoder or a TAR header check notices, so the members listed before
+        the damage may hold them. A pass or ``members()`` raises the listing's error;
+        a call that finds its member by name returns it, and this is what tells its
+        caller (``STRICT`` refuses it)."""
+        if self._early_end_reported:
+            return
+        self._early_end_reported = True
+        self._emit_stream_checksum_unverified(reason="listing_ended_early")
+
     def _emit_stream_checksum_unverified(self, *, reason: str) -> None:
         """Report a compressed stream whose checksum the trailing scan could not check.
 
@@ -2999,7 +3015,9 @@ class TarReader(BaseArchiveReader):
         before the stream's end, ``"trailing_stream_truncated"`` when the compressed
         stream ended before its footer, and ``"trailing_decode_failed"`` when the
         tail failed to decode in another way (see
-        :meth:`_verify_nothing_but_zeros_to_eof`). Only for a codec that can carry
+        :meth:`_verify_nothing_but_zeros_to_eof`), and ``"listing_ended_early"`` when
+        the listing ended on damage before the stream's end
+        (:meth:`_found_in_damaged_listing`). Only for a codec that can carry
         such a checksum; the zstd, lz4 and xz ones are optional, so the message says
         "if it carries one".
         """
@@ -3016,6 +3034,11 @@ class TarReader(BaseArchiveReader):
             what = (
                 "ends before its footer, past the end-of-archive marker: the stream's "
                 "checksum, if it carries one, was never reached"
+            )
+        elif reason == "listing_ended_early":
+            what = (
+                "was not read to its end, because the listing ended on damage: the "
+                "stream's checksum, if it carries one, was never reached"
             )
         elif stream in _STREAMS_WITH_UNTYPED_CHECKSUM:
             what = (

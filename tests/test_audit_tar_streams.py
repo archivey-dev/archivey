@@ -29,7 +29,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode, DigestContext
+from archivey.diagnostics import Diagnostic, DiagnosticCode, DigestContext
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -714,6 +714,19 @@ def _one_member_tar(payload: bytes) -> bytes:
     return tar.getvalue()
 
 
+def _tar_of(files: dict[str, bytes]) -> bytes:
+    """An uncompressed tar of ``files``, with no record padding after the trailer."""
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for name, payload in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            t.addfile(info, io.BytesIO(payload))
+    raw = tar.getvalue()
+    used = sum(512 + -(-len(payload) // 512) * 512 for payload in files.values())
+    return raw[: used + 1024]
+
+
 def _stored_codec(codec: str, raw: bytes) -> bytes:
     """``raw`` compressed so that incompressible bytes are stored verbatim, with the
     codec's whole-stream checksum on."""
@@ -823,6 +836,64 @@ def test_by_name_access_raises_a_failed_stream_checksum(codec: str) -> None:
         [member] = report.members
         # A caller who has seen the report can still take the bytes.
         assert ar.read(member) == damaged
+
+
+def test_by_name_access_after_other_stream_damage_reports_the_unreached_check() -> None:
+    """tar.md, trailing data rule 5: a listing of a ``.tar.xz`` that ends on damage
+    before the stream's end never reached the stream's check, and a damaged byte can
+    decode to wrong bytes before anything notices. A member found by name still reads,
+    and the first such call reports ``DIGEST_UNVERIFIABLE``, once; ``STRICT`` refuses.
+    No by-name read returns wrong bytes with nothing said."""
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    tar = _tar_of(files)
+    sound = lzma.compress(tar)
+    reported = 0
+    for at in range(24, len(sound) - 32, 8):
+        damaged = bytearray(sound)
+        damaged[at] ^= 0x08
+        seen: list[Diagnostic] = []
+        try:
+            ar = open_archive(
+                io.BytesIO(bytes(damaged)), format="tar.xz", on_diagnostic=seen.append
+            )
+        except CorruptionError:
+            continue
+        with ar:
+            for name, stored in files.items():
+                try:
+                    got = ar.read(name)
+                except (CorruptionError, KeyError):
+                    continue
+                unverified = [
+                    d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+                ]
+                assert got == stored or unverified, (at, name)
+                if ar.members_report().error is not None:
+                    assert len(unverified) == 1, (at, name)
+                    context = unverified[0].context
+                    assert isinstance(context, DigestContext)
+                    assert context.reason == "listing_ended_early"
+                    reported += 1
+    assert reported, "fixture premise: some damage ends the listing after a member"
+
+
+def test_by_name_access_after_other_stream_damage_is_refused_under_strict() -> None:
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    tar = _tar_of(files)
+    damaged = bytearray(lzma.compress(tar))
+    # Inside the LZMA data of the last member: the listing ends after "a" and "b".
+    damaged[len(damaged) - 80] ^= 0x08
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    source = io.BytesIO(bytes(damaged))
+    with (
+        open_archive(source, format="tar.xz", config=config) as ar,
+        pytest.raises(DiagnosticRaisedError),
+    ):
+        ar.read("a")
 
 
 @requires("archivey_package_formats")
