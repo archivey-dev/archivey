@@ -13,6 +13,8 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
 A minor release: installed packages can now add formats, and most formats beyond the
 common ones have moved to five packages of archivey's own. `archivey[recommended]` and
 `archivey-cli` install all five; a plain `pip install archivey` no longer reads those
@@ -1152,7 +1154,8 @@ What goes in this file, from 0.2.0 on:
 `scripts/release/release.py start` writes the compare links below this comment.
 -->
 
-[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/archivey-dev/archivey/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/archivey-dev/archivey/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/archivey-dev/archivey/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/archivey-dev/archivey/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/archivey-dev/archivey/compare/v0.5.1...v0.6.0
