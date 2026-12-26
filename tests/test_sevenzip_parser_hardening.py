@@ -992,6 +992,29 @@ def test_a_repeated_header_section_is_refused_as_in_7zip(
 
 
 @pytest.mark.parametrize(
+    "stray",
+    [
+        pytest.param(b"\x01", id="header"),
+        pytest.param(b"\x06", id="pack-info"),
+        pytest.param(b"\x11", id="name"),
+        pytest.param(b"\x17", id="encoded-header"),
+    ],
+)
+@requires_binary("7z")
+def test_a_section_out_of_place_in_the_header_is_corrupt_as_in_7zip(
+    stray: bytes, tmp_path: Path
+) -> None:
+    # A property ID that the format knows, where the header's END belongs. The header
+    # is malformed, not a feature archivey lacks (DR-4), and 7-Zip fails it too. The
+    # sections below the header answer the same way ("Expected END in ...").
+    archive = tmp_path / "stray.7z"
+    archive.write_bytes(_archive(b"", b"\x01" + _FILES_SECTION + stray + b"\x00"))
+    assert run_7z(["l", str(archive)]).returncode != 0
+    with raises_corruption_not_truncation(match="out of place"):
+        open_archive(archive)
+
+
+@pytest.mark.parametrize(
     ("section", "before", "after"),
     [
         ("FILES_INFO", b"\x05\x00", b"\x00"),
