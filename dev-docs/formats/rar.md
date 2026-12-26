@@ -2373,12 +2373,23 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   member was then read from the wrong place and failed, though `open()` read it and
   `unrar t` passed it. Once a member placed in the output fails its check, the members
   left in its stream are still read from the output, where they fail as they would
-  anyway, and from the next solid stream on each member gets its own run, as `open()`
-  gives it (agent decision, from the reading-members guarantee "the next block
-  reads"). A sound pass pays nothing. The damaged one decodes each later stream once
-  for each member read from it. Not covered: a pass that does not read the damaged
-  member to its end sees no failure, so the first member it reads after it can still
-  fail from the wrong place. The pipe reader has its own check (`_LineCheck`).
+  anyway. At the next solid stream the pass leaves that output and starts one new
+  output over the whole solid streams left, built as the runs of a stream source are
+  (`_solid_stream_groups`, `_solid_pass_runs`), and cuts it from offset 0 by the same
+  rules (agent decision, from the reading-members guarantee "the next block reads").
+  So each later stream is still decoded once: with four streams of two members and
+  the first two damaged, the pass started 3 `unrar` runs, where one run for each
+  later member took 7. A sound pass pays nothing. The new output is a synthetic
+  archive, charged to the spool limit, for a source on disk too. A file copy whose
+  source is read from it is not kept from it, so the copy reads its source by its
+  own run. Not covered: a pass that does not read the damaged member to its end sees
+  no failure, so the members it reads from the next solid stream can still fail from
+  the wrong place (the stream after that one reads). And where a synthetic archive
+  cannot hold the streams left (a member of an unknown compression version, data out
+  of reach, a RAR 1.5-4 member past 4 GiB), the pass stays in the output it has, and
+  the later members fail from it, as they did before. The members salvage found
+  have their own output, which is not moved this way. The pipe reader has its own
+  check (`_LineCheck`).
 
 - **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
   encrypted members that share a password with one `unrar` run, as it does plaintext

@@ -236,35 +236,126 @@ def test_random_access_gives_each_member_the_same_outcome(case: _Case) -> None:
     assert seen == case.outcomes
 
 
-@requires_binary("unrar")
-@pytest.mark.parametrize("source", ["path", "stream"])
-def test_a_rar_pass_reads_the_solid_stream_after_one_that_decodes_short(
-    tmp_path: Path, source: str
-) -> None:
-    """``unrar`` writes fewer bytes than the headers say for a damaged solid stream
-    (here 22 of 1680), so the place of every later member in its output moves. The
-    members of the damaged stream fail, and the pass reads the next stream as
-    ``open()`` does. ``solid_groups__.rar`` is ``rar -s2``: ``a.txt`` and ``b.txt`` in
-    one stream, ``c.txt`` and ``d.txt`` in the next; ``unrar t`` passes the last two."""
-    path = Path(__file__).parent / "fixtures" / "rar" / "solid_groups__.rar"
-    with open_archive(path) as reader:
-        want = {m.name: reader.read(m) for m in reader.members()}
-    data = bytearray(path.read_bytes())
-    data[69] ^= 0x10
-    damaged = tmp_path / "damaged.rar"
-    damaged.write_bytes(data)
+_SOLID_GROUPS = Path(__file__).parent / "fixtures" / "rar" / "solid_groups__.rar"
 
+
+def _count_unrar_runs(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Every ``unrar p`` a RAR reader starts from here on, by the member it names."""
+    from archivey.internal.backends.rar import reader as rar_reader
+
+    runs: list[object] = []
+    original = rar_reader.open_unrar_p
+
+    def spy(path: Path, **kwargs: object):
+        runs.append(kwargs.get("member"))
+        return original(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rar_reader, "open_unrar_p", spy)
+    return runs
+
+
+def _read_pass(
+    source: Path | io.BytesIO, skip: tuple[str, ...] = ()
+) -> dict[str, bytes | None]:
+    """What a pass reads for each member not in ``skip``; ``None`` for one that
+    fails in ``CorruptionError``."""
     got: dict[str, bytes | None] = {}
-    with open_archive(damaged if source == "path" else io.BytesIO(data)) as reader:
+    with open_archive(source) as reader:
         for member, stream in reader.stream_members():
+            if member.name in skip:
+                continue
             assert stream is not None
             try:
                 got[member.name] = stream.read()
             except CorruptionError:
                 got[member.name] = None
+    return got
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("source", ["path", "stream"])
+def test_a_rar_pass_reads_the_solid_stream_after_one_that_decodes_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """``unrar`` writes fewer bytes than the headers say for a damaged solid stream
+    (here 22 of 1680), so the place of every later member in its output moves. The
+    members of the damaged stream fail, and the pass reads the next stream from one
+    new output, not from one run for each member. ``solid_groups__.rar`` is
+    ``rar -s2``: ``a.txt`` and ``b.txt`` in one stream, ``c.txt`` and ``d.txt`` in
+    the next; ``unrar t`` passes the last two."""
+    with open_archive(_SOLID_GROUPS) as reader:
+        want = {m.name: reader.read(m) for m in reader.members()}
+    data = bytearray(_SOLID_GROUPS.read_bytes())
+    data[69] ^= 0x10
+    damaged = tmp_path / "damaged.rar"
+    damaged.write_bytes(data)
+
+    runs = _count_unrar_runs(monkeypatch)
+    got = _read_pass(damaged if source == "path" else io.BytesIO(data))
     assert got == {
         "a.txt": None,
         "b.txt": None,
         "c.txt": want["c.txt"],
         "d.txt": want["d.txt"],
     }
+    # The archive's output, then one over the second stream.
+    assert len(runs) == 2
+
+
+@requires_binary("unrar")
+def test_a_rar_pass_that_skips_the_damaged_members_fails_the_next_stream(
+    tmp_path: Path,
+) -> None:
+    """The limit of the above: the pass learns that its output moved from a member
+    that fails its check. One that reads neither ``a.txt`` nor ``b.txt`` reads the
+    whole next stream from the wrong place, and each member of it fails. It
+    returns no wrong bytes."""
+    data = bytearray(_SOLID_GROUPS.read_bytes())
+    data[69] ^= 0x10
+    damaged = tmp_path / "damaged.rar"
+    damaged.write_bytes(data)
+    assert _read_pass(damaged, skip=("a.txt", "b.txt")) == {
+        "c.txt": None,
+        "d.txt": None,
+    }
+
+
+@requires_binary("rar")
+@requires_binary("unrar")
+@pytest.mark.parametrize("source", ["path", "stream"])
+def test_a_rar_pass_decodes_each_stream_after_damage_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Four solid streams of two members, the first and the second damaged. However
+    far each damaged stream decodes, the pass starts at most one new output for
+    each, and reads the two sound streams whole from the last."""
+    import subprocess
+
+    rng = random.Random(86)
+    names = [f"{letter}.txt" for letter in "abcdefgh"]
+    for name in names:
+        text = "".join(rng.choice("abcdefghij \n") for _ in range(3000))
+        (tmp_path / name).write_text(text)
+    archive = tmp_path / "groups.rar"
+    subprocess.run(
+        ["rar", "a", "-s2", "-m3", "-ma5", "-inul", archive.name, *names],
+        cwd=tmp_path,
+        check=True,
+    )
+    with open_archive(archive) as reader:
+        members = reader.members()
+        want = {m.name: reader.read(m) for m in members}
+        offsets = {m.name: m._raw.data_offset for m in members}  # type: ignore[union-attr]
+    data = bytearray(archive.read_bytes())
+    for name in ("a.txt", "c.txt"):
+        data[offsets[name] + 6] ^= 0x10
+    archive.write_bytes(data)
+
+    runs = _count_unrar_runs(monkeypatch)
+    got = _read_pass(archive if source == "path" else io.BytesIO(data))
+    assert got["a.txt"] is None
+    assert got["c.txt"] is None
+    assert {name: got[name] for name in names[4:]} == {
+        name: want[name] for name in names[4:]
+    }
+    assert len(runs) <= 3
