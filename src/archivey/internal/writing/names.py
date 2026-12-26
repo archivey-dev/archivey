@@ -1,0 +1,50 @@
+"""The rules for a member name the caller gives a writer."""
+
+from __future__ import annotations
+
+import re
+
+from archivey.exceptions import _UsageTypeError, _UsageValueError
+from archivey.internal.arg_checks import describe_value
+from archivey.terminal import quoted
+
+_DRIVE = re.compile(r"[A-Za-z]:[/\\]")
+
+
+def checked_name(name: object, *, is_dir: bool, call: str) -> str:
+    """``name`` as it is stored: no ``./`` or doubled slash, and a folder's ends in ``/``.
+
+    A name no archive should be given on purpose is refused: one that is empty, holds a
+    NUL, is absolute, or climbs with ``..``. A backslash stays, since it is an ordinary
+    character in a Linux or macOS file name.
+    """
+    if not isinstance(name, str):
+        raise _UsageTypeError(
+            f"{call} takes a str name, but got {describe_value(name)}."
+        )
+    problem = None
+    if "\0" in name:
+        problem = "it holds a NUL character"
+    elif name.startswith("/") or _DRIVE.match(name):
+        problem = "it is an absolute path"
+    elif ".." in name.split("/"):
+        problem = "it holds a '..' part"
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if problem is None and not parts:
+        problem = "it names nothing"
+    if problem is None and name.endswith("/") and not is_dir:
+        problem = "only a folder's name ends in '/'"
+    if problem is not None:
+        raise _UsageValueError(f"{call} refuses the name {quoted(name)}: {problem}.")
+    return "/".join(parts) + ("/" if is_dir else "")
+
+
+def encode_name(text: str, *, what: str) -> bytes:
+    """``text`` as UTF-8, with the bytes a surrogate escape stands for put back."""
+    try:
+        return text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        raise _UsageValueError(
+            f"The {what} {quoted(text)} holds half of a UTF-16 pair, which UTF-8 "
+            f"cannot store."
+        ) from None
