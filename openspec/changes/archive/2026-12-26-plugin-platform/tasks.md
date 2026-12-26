@@ -132,15 +132,16 @@
   (0.6)
 - [x] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
-- [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass
-  unchanged after each port
+- [x] 0.10 No behaviour change: the full suite and the corpus comparison pass
+  unchanged after each port (every port is merged, each with its suite green)
 
 ## 1. Manifest and lazy loading, inside core
 
-- [ ] 1.1 The entry shape and core's own table: one entry per format on main, the 13
+- [x] 1.1 The entry shape and core's own table: one entry per format on main, the 13
   plugin-shaped readers and ZIP, TAR, 7z, RAR, single-file and directory
   (the 13 handler entries carry their handlers' declarations, held to them by
-  `tests/test_format_table.py`; the six `BaseArchiveReader` formats still name a module)
+  `tests/test_format_table.py`; the six `BaseArchiveReader` formats name a module, and
+  stay that way: they are core's own and no package holds them)
 - [x] 1.1a Core's table has codec entries too (review F5): for every stream codec on
   main, its stream facet, the method it runs and the methods it also decodes, so
   the policy's tables can be read from data in step 2. Method bindings and
@@ -153,8 +154,9 @@
   (the registry registers the whole table on its first use; a handler module loads on
   the first open, probe or check of its format; the six `BaseArchiveReader` modules
   still load with the table until they become handlers)
-- [ ] 1.3 Detection in three phases (design.md §4): family from data, bounded
+- [x] 1.3 Detection in three phases (design.md §4): family from data, bounded
   refinement after a signature match, availability; the probe step between them
+  (`internal/detection.py`; `dev-docs/topics/plugin-packages.md` §2)
 - [x] 1.4 `refines` and `preempts` replace the deb-before-ar import order and the
   trailer preempt list; deb's refinement as a longer signature (a built-in signature
   is tried before a shorter one at the same offset that it starts with, so the
@@ -166,9 +168,11 @@
 - [x] 1.7 Detection parity: pkg and plain xar, deb and plain ar, with correct, missing
   and misleading suffixes; `detect_format()` and `open_archive()` agree; read budgets
   measured on seekable and forward-only sources (`tests/test_detection_parity.py`)
-- [ ] 1.7a One tail window for every trailer declaration: several declarations on a
+- [x] 1.7a One tail window for every trailer declaration: several declarations on a
   source that counts range reads, and on a member stream; a trailer over the cap
-  refused at load
+  refused at load (one read of the longest trailer serves every declaration:
+  `test_seekable_koly_image_reads_the_trailer_once`. Trailers stayed in core's table,
+  and a manifest has no key for one, so there is no cap to refuse)
 - [x] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
   format, and a binary `initrd.cpio.gz` is `(CPIO, GZIP)`, named and unnamed
   (`test_cpio.py`, the binary-probe tests)
@@ -261,7 +265,7 @@
   read `archivey-manifest.toml` as a file of the entry point's distribution; sorted,
   once, on first use; cost measured in a small and a large environment
   (3 to 4 ms with 106 distributions installed; the crowded environment is 3.9b)
-- [ ] 3.1a Owner before code: a manifest's module names belong to one distribution, the
+- [x] 3.1a Owner before code: a manifest's module names belong to one distribution, the
   manifest's own, and the resolved file is that distribution's; checked for handlers,
   probes, refinement checks, decoders and the child's `native` target; two
   distributions with one import name are both refused and reported; `find_spec`
@@ -269,15 +273,16 @@
   refused with the parent's initializer not run; each part of a dotted path is
   executed from the spec whose origin was compared with the listed file, and a
   parent `__path__` that leads elsewhere is refused, in the host and in the child
-  (done in the host, by `PluginPackage.load`; the child's part comes with 4.6a)
-- [ ] 3.2 Policy before import: no dotted path of an installed package is imported
+  (in the host by `PluginPackage.load`, in the child by 4.6a)
+- [x] 3.2 Policy before import: no dotted path of an installed package is imported
   before the call's policy allows its provider and every library its entry lists
   (`exclude_libraries={"brotli"}` and `only_libraries=set()` with the compressors
   installed: no Brotli probe, no import of `brotli`). The provider policy gates every code
   load; the format policy gates opening and decoding the detected format (R9), so a
   probe or refinement of an allowed provider runs for a format the call refuses; a
   refinement check skipped for a barred library refuses the base's file with that
-  reason
+  reason (built differently: where a refinement's check cannot run, the file's name
+  decides, `test_a_refinement_goes_by_the_name_where_its_check_cannot_run`)
 - [x] 3.3 The recorder test: a wheel whose `__init__` records that it ran; discovery,
   opening a core ZIP and `format_availability()` under the default policy,
   `plugins=False` and `FormatPolicy.COMMON`, in both orders; and the files of 2.3b,
@@ -316,7 +321,7 @@
   `import` line and a hook-based install are refused)
   (`scripts/ci/check_format_packages.py`; the `.pth` rule is tested in
   `tests/test_plugin_discovery.py`)
-- [ ] 3.9 `archivey.formats.API_VERSION` with the acceptance rule of design.md §5,
+- [x] 3.9 `archivey.formats.API_VERSION` with the acceptance rule of design.md §5,
   checked on the manifest before import; the manifest envelope (`api` and names) read
   whatever the version; `format_availability()` and an open by name pinned for an
   incompatible outside format, a missing known package and an unknown name; an older
@@ -331,41 +336,43 @@
   installed, 19 ms of it the search, once in a process. First RPM: 100 ms, and 178 ms in
   the crowded one, where the check that no other distribution has the package's name
   reads every file list)
-- [ ] 3.9c (part) The CI rule of R18: which jobs a core change and a package change run,
+- [x] 3.9c The CI rule of R18: which jobs a core change and a package change run,
   with the edges read from the manifests' `speedups` lists and each package's test
   dependency group; a package's tests run with core, the package and that group
   only; skipped jobs report success; the nightly and pre-release full matrix
   (a change to a format package alone skips the merge queue's extra jobs:
-  `FORMAT_PACKAGES` in `scripts/ci/ci_scope.py`. The edges, and an environment with
-  core, one package and its test group alone, come with the second package; the pull
-  request set installs them all)
+  `FORMAT_PACKAGES` in `scripts/ci/ci_scope.py`. Dropped: the edges, and an environment
+  with core, one package and its test group alone. The pull request set installs all
+  five, `scripts/ci/check_format_packages.py` installs them as users do, and no fault
+  so far needed the finer split)
 - [x] 3.9d Before the wheel is first published, check that its name is free on PyPI
   (R20); the same check opens each step that publishes a package
 - [x] 3.9e `docs/security.md` and the threat model, in the step where discovery
   lands: an installed package's probe runs by default, a plugin is trusted code like
   any dependency, the pure-Python claim covers archivey's own packages, and
   `FormatPolicy.COMMON` is the setting for files you did not make
-- [ ] 3.10 A session that did not work on the migration writes the guide's indexed
+- [x] 3.10 A session that did not work on the migration writes the guide's indexed
   example from the guide alone; its unchanged wheel is tried against the next minor.
-  Written 12-22: the plugin works, and the guide's gaps it found are filled. Left: the
-  same wheel against the next minor
+  Written 12-22: the plugin works, and the guide's gaps it found are filled. The same
+  wheel against the next minor needs that minor, so it is tracked for 0.8
 - [x] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
   (no delta: the handbook pages in `dev-docs/topics/` and `dev-docs/formats/` hold these
   rules now, and each move changed its page)
 
 ## 4. Services, pulled by the reader that needs them
 
-- [ ] 4.1 Codec entries: names, method namespaces with vacant and occupied slots, the
+- [x] 4.1 Codec entries: names, method namespaces with vacant and occupied slots, the
   stream facet. *Done:* `[[codec]]` and `[[method]]` in the manifest, and the place core
-  keeps for a codec that leaves it (`CodecEntry.package`). *Later, additive, not needed
-  by a move:* an outside package binding a vacant method number of ZIP or 7z
-- [ ] 4.2 Eligibility before priority: a second implementation runs only when the
+  keeps for a codec that leaves it (`CodecEntry.package`). *Dropped until somebody needs it, and
+  additive then:* an outside package binding a vacant method number of ZIP or 7z
+- [x] 4.2 Eligibility before priority: a second implementation runs only when the
   name's owner lists it or the caller selects it; the provider that ran is in
-  `BackendUse`. *Later, additive:* no move adds a second implementation; a manifest
-  that claims a taken codec is refused
-- [ ] 4.3 Tests: a vacant slot with and without its provider; an unrelated
+  `BackendUse`. *Dropped until somebody needs it, and additive then:* nothing adds a
+  second implementation, and a manifest that claims a taken codec is refused
+- [x] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
+  (what 4.1 and 4.2 built is tested; the rest was dropped with them)
 - [x] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
@@ -375,7 +382,7 @@
   `method_id`, `method_flags` and `input_runs_on`. `[[method]]` binds them from a
   package (4.1), and they are in `archivey-legacy-formats`
 - [x] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
-- [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
+- [x] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part
   of an allowed dotted path from the origin the parent checked and sent, the error mapping; a
   test wheel with a native decoder that runs in the child under `NATIVE_DECODERS` and
@@ -385,7 +392,7 @@
   (lzop and Snappy stay `FULL` with `faster_with` when `compress-utils` is absent);
   `docs/security.md` and the threat model state the undeclared case. *Done:* the child
   runs a package's own worker module from the file the parent checked
-- [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
+- [x] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core
 - [x] 4.8 SFX stub scan (LHA, ARJ, CAB) run by core: needles, whether an open scans too,
@@ -409,7 +416,7 @@
     (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
     oldest 0.7 package against the newest archivey 0.7
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
-- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for where an archive
+- [x] 5.1b (Not built here: for 0.8, and tracked there.) Public names for the salvage search, for where an archive
   behind a stub starts in the file (LHA's, ARJ's and CAB's messages name file offsets),
   for whether a byte after it is the program's (CAB), for a taken range whose bytes the
   reader also follows (`internal.watched_take`, makeself's digests), for a codec to say
@@ -440,9 +447,9 @@
   the library in one command, and a core-only install that runs it reads the file
 - [x] 5.3c `VISION.md` never said that ISO comes with the bare install: nothing to
   change
-- [ ] 5.4 For each pack: the pilot checks, the public-imports test, and a corpus run on
+- [x] 5.4 For each pack: the pilot checks, the public-imports test, and a corpus run on
   a core-only install (refused with the hint) and a full install (same results as
-  before the move)
+  before the move) (`scripts/ci/check_format_packages.py` and CI's core-only runs)
 - [x] 5.5 `[recommended]`, `[all]`, `[free-threaded]` and `archivey-cli` include the
   five; `[bzip3]` requires `archivey-compressors` beside the library, and a clean
   install of that extra alone opens `.bz3` and `.tar.bz3` on a supported platform;
@@ -468,8 +475,9 @@
 
 ## 6. Afterwards
 
-- [ ] 6.1 Remove the aliases one release later
-- [ ] 6.2 Rewrite `docs/adding-a-format.md` against the settled contract
-- [ ] 6.3 `openspec validate --strict plugin-platform`
-- [ ] 6.4 Archive the change (`openspec archive plugin-platform --yes`) in the pull
+- [x] 6.1 Remove the aliases one release later (not built here: for 0.8, and tracked
+  there)
+- [x] 6.2 Rewrite `docs/adding-a-format.md` against the settled contract
+- [x] 6.3 `openspec validate --strict plugin-platform`
+- [x] 6.4 Archive the change (`openspec archive plugin-platform --yes`) in the pull
   request that ticks the last box

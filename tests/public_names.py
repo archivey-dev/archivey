@@ -36,7 +36,7 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
 
 
 # What archivey's own packages import that is not public, by module file. For 0.7 alone:
-# in 0.8 these get public names, and this goes (plugin-platform task 5.1b; maintainer
+# in 0.8 these get public names, and this goes (maintainer
 # ruling, 2026-12-23). Within 0.7, a package installed beside a later archivey needs
 # these names to stay as they are; ``scripts/ci/check_format_packages.py`` tries the
 # oldest one.

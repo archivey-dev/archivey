@@ -1,5 +1,5 @@
 """The formats of installed plugin packages in the registry
-(``openspec/changes/plugin-platform`` design.md §3).
+(``openspec/changes/archive/2026-12-26-plugin-platform`` design.md §3).
 
 The registry's first use registers what :func:`archivey.internal.discovery.find_plugins`
 finds (:func:`register_installed`), after core's own formats. Only the manifests are

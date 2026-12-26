@@ -245,6 +245,10 @@ costs only the member being read:
   and places that can't start processes. A damaged or crafted PPMd member can crash your process
   when pyppmd decodes it, and so can a crafted `.bz3` file; rapidgzip isn't used.
 
+A [plugin's](adding-a-format.md#a-native-decoder-library) native decoder follows this setting only
+if the plugin tells archivey about it. archivey can't see one that a plugin calls by itself, and
+that one runs in your process.
+
 AES decryption and checksums always run in your process. A child that crashes raises
 `CorruptionError`, and one killed from outside raises `ResourceUnavailableError` (SIGKILL, most
 often the out-of-memory killer) or `ReadError`. No setting limits how long a decoder takes; for that, see

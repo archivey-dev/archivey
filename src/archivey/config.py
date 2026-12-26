@@ -148,9 +148,11 @@ class ProcessIsolation(Enum):
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
-    inflate64, pyppmd, libbzip3, rapidgzip and compress-utils, including the trial
-    decodes format detection runs. LZO without compress-utils decodes in Python, in the
-    caller's process.
+    inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
+    including the trial decodes format detection runs. What archivey decodes in Python
+    stays in the caller's process: LZO and Snappy without a package for them, and 7z's
+    BCJ2 and Apple's LZFSE and LZVN, where archivey-speedups is not used under this
+    setting.
 
     Each open decoder has a process of its own, and processes are reused for later
     decoders. Measured on one Linux machine

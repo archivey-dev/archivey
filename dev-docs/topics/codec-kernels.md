@@ -18,9 +18,10 @@ The code is in `src/archivey/internal/kernels/` (archivey's side) and
 `packages/archivey-speedups/` (the package). Other pages own parts of this, and this
 page links them rather than repeating them:
 
-- The design and its rulings are openspec change `rust-codecs-package`
-  (`openspec/changes/rust-codecs-package/design.md`): D3 the decoder API, D4 the
-  revisions, D4a the switch, D5 installing and isolation, D7 and D8 wheels and release.
+- The design and its rulings are the archived openspec change `rust-codecs-package`
+  (`openspec/changes/archive/2026-12-26-rust-codecs-package/design.md`): D3 the decoder
+  API, D4 the revisions, D4a the switch, D5 installing and isolation, D7 and D8 wheels
+  and release.
 - What each format does with its kernel is on the format's page:
   [`cab.md`](../formats/cab.md) (LZX), [`7z.md`](../formats/7z.md) (BCJ2 and the branch
   filters), [`unix-compress.md`](../formats/unix-compress.md) (LZW),
@@ -73,6 +74,27 @@ page links them rather than repeating them:
     (§2.1, §2.6 to §2.8).
   - Rust parsers. The package holds decoding kernels only; archive parsing stays in
     Python.
+
+## Guarantees
+
+What a program that calls `archivey_speedups` itself may rely on, as archivey does. What
+archivey promises with and without the package is DR-5
+([`design-rules.md`](../design-rules.md#dr-5-same-input-same-outcome)). The tests are
+`packages/archivey-speedups/tests/`: `test_api.py` for the API, `test_parity.py` against
+the Python twins.
+
+| Guarantee | Why |
+| --- | --- |
+| The package has no dependency and does not import archivey. It holds decoders, filters and checksums that archivey calls, and no archive parser, file access or policy | It can be used, and reviewed, alone |
+| A checksum is a function like `zlib.crc32`: `name(data, value)`, which goes on from an earlier value | A caller already knows how to use it |
+| A stream decoder is shaped like `lzma.LZMADecompressor`: `decompress(data, max_length)`, `eof`, `needs_input`, `unused_data`. It never returns more than `max_length` bytes | The same, and a caller can bound what one call returns |
+| Where the format has no end marker (LZW, LZX), input that stops early only means that more is needed, until `flush()`. LZW's `flush()` reports a cut it can only suspect in `truncation`, and does not raise | The bytes before a cut are kept, and a cut the data cannot prove is not called damage |
+| A function that decodes one block takes `out_size=`, and `decompress` raises when the block gives another size. Where a container records only the most a block may hold, it takes `max_size=` instead | A crafted block cannot make the caller hold more than it asked for |
+| Memory is bounded by an argument, by the input's length or by the format's own window, never by a size that only the data declares | The same |
+| Errors are `CorruptDataError`, `TruncatedDataError` and `UnsupportedDataError`, all a `CodecError` and a `ValueError`. After a decode error, an LZW, LZX or BCJ2 decoder raises it again on every later decoding call | A caller can catch one class, and cannot go on from a broken state |
+| `getstate()` and `from_state()` save and restore the LZW, LZX, BCJ2, filter and ZipCrypto objects. Fed again from `total_in`, the new object gives the bytes that follow `total_out`. A state from another kernel or revision, or a damaged one, is refused. BCJ2 has no `copy()`, and takes its four streams again | It is what a seek point inside a compressed stream needs. Two copies of a BCJ2 decoder would share their input streams |
+| `KERNELS` gives each kernel a revision, raised by every change in its output, its errors or its saved state. Changed arguments or error classes get a new key, and no key is removed before 1.0 | archivey and the package are upgraded apart, and each has to know what the other does (§2.5) |
+| The version is in `Cargo.toml` alone, and a `speedups-vX.Y.Z` tag that does not match it stops the release. Every wheel passes the package's tests on its own platform before the upload | A wheel cannot be replaced once it is on PyPI |
 
 ## 1. Shape
 
@@ -201,8 +223,8 @@ panic in the child comes back as `ChildPanic`, which `is_panic` counts as a pani
   package. The failure is remembered for the rest of the process, so a CAB with many
   folders does not try a child per folder.
 - **BCJ2 decodes as its twin.** The child protocol carries one input stream, and BCJ2
-  reads four. Until the protocol carries four (task 2.7 of the change), the switch gives
-  the twin under `isolated`.
+  reads four. Until the protocol carries four, the switch gives the twin under
+  `isolated`.
 - **LZFSE and LZVN decode as their twins.** The child cannot run them yet, so under
   `isolated` their switches give the twins.
 - **CRC-16, CRC-32C and ZipCrypto stay in the caller's process** under every setting, as
@@ -344,7 +366,7 @@ with the twin directly, messages included.
 ## 6. Open questions
 
 - **BCJ2 in the decoder child.** It needs the child protocol to carry four input
-  streams (task 2.7). Until then, `NATIVE_DECODERS` gets the Python speed for BCJ2.
+  streams. Until then, `NATIVE_DECODERS` gets the Python speed for BCJ2.
 - **LZFSE and LZVN in the decoder child.** They are one-shot calls like LZO1X, so the
   child can carry them; it does not yet. Until then, `NATIVE_DECODERS` gets the Python
   speed for them.
@@ -368,8 +390,8 @@ touches just a twin or a decoder a twin wraps.
 
 ## 8. References
 
-- openspec change `rust-codecs-package`: `design.md` (D1 to D8, the questions) and
-  `tasks.md`.
+- The archived openspec change `rust-codecs-package`: `design.md` (D1 to D8, the
+  questions) and `tasks.md`.
 - `packages/archivey-speedups/README.md` and `CHANGELOG.md`.
 - [`process-isolation.md`](process-isolation.md) §2.2, the decoder child.
 - [`design-rules.md`](../design-rules.md#dr-5-same-input-same-outcome), DR-5.
