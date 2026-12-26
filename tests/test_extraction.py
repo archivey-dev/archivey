@@ -2278,6 +2278,36 @@ def test_a_folder_made_as_a_parent_is_counted_once_by_any_path(
     assert (dest / "tail").exists() is not dry_run
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_folder_at_the_path_of_a_replaced_link_is_counted_again(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """The caller's ``alias -> real``: two files make ``real/s1`` and ``real/s2`` through
+    it. A directory member then replaces the link, so ``alias/s1`` and ``alias/s2``
+    are new folders at paths the run already spelled, and each is an entry: the run
+    would make nine, which seven do not hold."""
+    dest = tmp_path / "out"
+    (dest / "real").mkdir(parents=True)
+    (dest / "alias").symlink_to("real")
+    specs = [
+        ("file", "alias/s1/x", b"1"),
+        ("file", "alias/s2/x", b"2"),
+        ("dir", "alias", None),
+        ("dir", "alias/s1", None),
+        ("dir", "alias/s2", None),
+        ("file", "t1", b"3"),
+        ("file", "t2", b"4"),
+    ]
+    with pytest.raises(ResourceLimitError):
+        open_and_extract(
+            io.BytesIO(_tar_bytes(specs)),
+            dest,
+            overwrite="replace",
+            limits=ExtractionLimits(max_entries=7),
+            dry_run=dry_run,
+        )
+
+
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 @pytest.mark.parametrize("overwrite", ["skip", "error"])
 def test_a_rerun_from_a_pipe_counts_a_case_twin_as_a_file_does(

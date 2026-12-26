@@ -2926,10 +2926,16 @@ class ExtractionCoordinator:
         existed = self._occupied(dest_path)
         callers = self._is_callers_directory(dest_path)
         parent_entries = self._state.parent_entries
-        if parent_entries and (
-            dest_path in parent_entries
-            # By where it is, too: the caller's link can give one folder two paths.
-            or (existed and self._physical_path(dest_path) in parent_entries)
+        # Only a folder that is there: one a member replaced with the caller's link it
+        # was made through is gone from this path, and a folder made here now is new.
+        if (
+            parent_entries
+            and existed
+            and (
+                dest_path in parent_entries
+                # By where it is, too: the caller's link can give one folder two paths.
+                or self._physical_path(dest_path) in parent_entries
+            )
         ):
             # The run made this folder for a member under it, and counted it then.
             # Every directory member that names it merges into it: an appended tar
@@ -3066,8 +3072,7 @@ class ExtractionCoordinator:
         ``dest_path`` once REPLACE has cleared the way: ``path`` and its ancestors that
         are not there, and the caller's entry that is no directory where the nearest of
         them goes (``_make_room_for_parents`` removes it). None under any other entry in
-        the
-        way: nothing can be made there, and the member fails by itself."""
+        the way: nothing can be made there, and the member fails by itself."""
         dest = self._state.dest
         folders = 0
         probe = path
