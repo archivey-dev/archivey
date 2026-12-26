@@ -209,8 +209,10 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   nothing.
 - A file that can't be read is left out with a warning, and the exit code is `1`. With
   `--stop-on-error` nothing is written instead. If the error comes in the middle of a large file,
-  such as a damaged member over 1 MB, nothing is written either way. `--exclude` that file to
-  convert the rest.
+  such as a damaged member over 1 MB, nothing is written either way. In a ZIP, and
+  wherever each file is compressed on its own, `--exclude` that file to convert the rest. That
+  doesn't help with a `.tar.gz` or another archive compressed as a whole, or with one that is cut
+  short: the damage stops the files after it too.
 - A file that grows after it was listed, as a log does, goes into an archive with the size it had
   when it was listed, with a warning, and the exit code is `1`, as with GNU `tar`. A single
   compressed file, such as `log.gz`, gets everything up to the end.
