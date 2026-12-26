@@ -107,6 +107,7 @@ from archivey.internal.format_table import (
 )
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
+from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.read_progress import LOCAL_REPORT_STEP
@@ -454,9 +455,16 @@ def open_archive(
 ) -> ForwardArchiveReader: ...
 
 
-# What the deprecated ``pipe=`` holds when the caller left it out, so that ``None`` is
-# refused as the wrong type it is.
-_LEFT_OUT: Any = object()
+class _LeftOut:
+    """What the deprecated ``pipe=`` holds when the caller left it out, so that ``None``
+    is refused as the wrong type it is. ``help(open_archive)`` shows its repr."""
+
+    @override
+    def __repr__(self) -> str:
+        return "<left out>"
+
+
+_LEFT_OUT: Any = _LeftOut()
 
 
 @public_boundary
