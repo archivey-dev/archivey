@@ -182,6 +182,19 @@ def closed_source_error(member_name: str | None = None) -> ArchiveyUsageError:
     )
 
 
+def raise_if_closed_source(stream: object) -> None:
+    """Refuse a caller's file object that is already closed, before anything probes it.
+
+    Called where a caller's stream comes in (``ArchiveSource.for_stream``, each
+    stream of a volume list, ``detect_format``), so that every way in gives
+    :func:`closed_source_error`. ``closed`` decides, not the error of a probe: a probe
+    of a closed ``io`` stream raises a bare ``ValueError``, and a closed
+    ``gzip.GzipFile`` an ``AttributeError``.
+    """
+    if getattr(stream, "closed", False) is True:
+        raise closed_source_error()
+
+
 def as_closed_source_error(
     exc: BaseException, member_name: str | None
 ) -> ArchiveyUsageError | None:

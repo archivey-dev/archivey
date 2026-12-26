@@ -283,3 +283,7 @@ archivey unchanged, so a missing object's `FileNotFoundError` or an HTTP 401 can
 URL, credentials included. Don't log those errors as they are. Remove the credentials first, or
 keep them out of the URL by passing them as options to `fsspec.open`, where your store's library
 accepts them.
+
+When the store itself can't be read by range, the error is archivey's own and a plain `OSError`,
+not an `ArchiveyError`: a file system that gives no size for the file, one that answers a range
+request with more bytes than were asked for, or one that keeps answering with fewer.

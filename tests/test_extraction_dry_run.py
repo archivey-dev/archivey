@@ -31,7 +31,7 @@ from archivey import ExtractionPolicy, ResourceLimitError, open_archive
 from archivey.cli.exit_codes import EXIT_OK, EXIT_POLICY
 from archivey.cli.main import main
 from archivey.config import ExtractionLimits
-from archivey.exceptions import ExtractionError
+from archivey.exceptions import ExtractionError, FilterRejectionError
 from archivey.internal import dry_run as dry_run_module
 from archivey.internal.windows_reparse import is_junction
 from archivey.terminal import display_path
@@ -512,6 +512,35 @@ def test_link_past_a_missing_name_meets_what_dest_holds(
         assert dry == real, policy
         if policy is not ExtractionPolicy.TRUSTED:
             assert real[0][1] is ExtractionStatus.BLOCKED, policy
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+def test_a_link_back_through_dests_own_symlink_name_is_the_stated_exception(
+    tmp_path: Path,
+) -> None:
+    """The one difference ``docs/extracting.md`` states for links ("And it refuses one
+    link that the real run creates"): ``out`` is a symlink to a folder, and a member's
+    relative target leaves the destination and comes back through the name ``out``.
+    If either half of this changes, that sentence changes with it."""
+    blob = _tar([("x", "file", b"data"), ("l", "sym", "../out/x")])
+    (tmp_path / "real").mkdir()
+    os.symlink("real", tmp_path / "out")
+
+    with (
+        open_archive(io.BytesIO(blob)) as reader,
+        pytest.raises(FilterRejectionError, match="escapes destination"),
+    ):
+        reader.extract_all(tmp_path / "out", dry_run=True)
+    assert list((tmp_path / "real").iterdir()) == []
+
+    with open_archive(io.BytesIO(blob)) as reader:
+        report = reader.extract_all(tmp_path / "out")
+    assert [entry.status for entry in report.results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert os.readlink(tmp_path / "real" / "l") == "../out/x"
+    assert (tmp_path / "real" / "l").read_bytes() == b"data"
 
 
 # --- what the dry run does and does not touch ---------------------------------------

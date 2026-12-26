@@ -159,8 +159,11 @@ listing of each folder of `out/` the extraction goes into, not a copy of everyth
 report shows what extracting into `out/` as it is now would do, with the path each member would be
 written to. It can't tell what only a write to `out/` would show, such as a full disk, or an exFAT
 drive or network share that doesn't take links: there the real run can still fail a member.
-A member that would clash with a file already in `out/` fails under the default `overwrite="error"`,
-as it would for real, and is skipped, replaced or renamed under the other policies.
+And it refuses one link that the real run creates: when `out/` is itself a symlink to a folder, a
+link whose relative target leaves the destination and comes back through that symlink's name, such
+as `../out/x`. A member that would clash with a file already in `out/` fails under the default
+`overwrite="error"`, as it would for real, and is skipped, replaced or renamed under the other
+policies.
 
 ## What each policy does with unusual members
 

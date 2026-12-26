@@ -260,8 +260,8 @@ is a promise.
 2. The bytes of a candidate decide what it is: `H+` or `HX` at offset 1024 is HFS+, and
    `NXSB` at offset 32 is APFS. Partition names and types only describe.
 3. Several volumes list in partition order, each in a top-level folder with the volume's
-   name. An empty name is `Untitled`, and a name already taken gets the first free ` 1`,
-   ` 2`, and so on. Links stay inside their volume.
+   name. An empty name, `.`, `..` or a name with a NUL is `Untitled`, and a name already
+   taken gets the first free ` 1`, ` 2`, and so on. Links stay inside their volume.
 
 #### HFS+ rules
 
