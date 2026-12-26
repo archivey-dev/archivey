@@ -106,7 +106,7 @@ callbacks still run on your own thread. On four cores, a 7z archive made with 7-
 a ZIP of large files reads about three times faster.
 
 `decode_threads="auto"` uses one thread for each CPU your program may run on. In a container with a
-CPU limit, give a number instead, because archivey can't see that limit.
+CPU quota, such as `docker run --cpus`, give a number instead, because archivey can't see the quota.
 
 A very large file in a ZIP reads through the rapidgzip accelerator instead, if you have it: it can
 split one file over all the cores. You can leave both on.

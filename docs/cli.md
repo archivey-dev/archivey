@@ -24,9 +24,9 @@ archivey hash photos.zip            # print the SHA-256 of each file
 
 `test`, `extract`, `cat` and `hash` decompress the large files inside a ZIP, and most 7z archives,
 on all the CPU cores they may use, which can take a few hundred MiB of memory. An archive read from
-a pipe or a URL doesn't get the extra threads. In a container with a CPU limit the command still
-starts one thread for each core of the machine. A program using the library [turns this on
-itself](reading.md#decoding-on-several-threads).
+a pipe or a URL doesn't get the extra threads. In a container with a CPU quota, such as
+`docker run --cpus`, the command still starts one thread for each core. A program using the library
+[turns this on itself](reading.md#decoding-on-several-threads).
 
 ## Listing and inspecting
 
