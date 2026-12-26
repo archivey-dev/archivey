@@ -280,6 +280,52 @@ def test_patterns_are_judged_on_what_the_zip_lists(
         assert warning in run.err
 
 
+@pytest.mark.parametrize(
+    "patterns, hashed, unread",
+    [
+        ([], ["hidden", "listed"], []),
+        (["hidden"], [], ["hidden"]),
+        (["hidden", "listed"], ["listed"], ["hidden"]),
+        (["--exclude", "xxxxxx"], ["listed"], ["hidden"]),
+        (["listed", "xxxxxx"], ["listed"], []),
+    ],
+)
+def test_a_name_the_zip_directory_changes_is_never_left_out_in_silence(
+    patterns: list[str], hashed: list[str], unread: list[str], tmp_path: Path
+) -> None:
+    """The pass from a pipe matches the patterns with the name before the data."""
+    path = _zip(tmp_path / "t.zip", {"hidden": b"1", "listed": b"2"})
+    path.write_bytes(path.read_bytes().replace(b"hidden", b"xxxxxx", 1))
+    data = {"hidden": b"1", "listed": b"2"}
+
+    run = _Run(path, *patterns)
+    assert run.code == EXIT_OK
+    assert run.out == _lines(*((n, data[n]) for n in data if n in hashed + unread))
+
+    run = _Run("-", *patterns, stdin=path.read_bytes())
+    assert run.code == (EXIT_FAIL if unread else EXIT_OK)
+    assert run.out == _lines(*((n, data[n]) for n in hashed))
+    for name in unread:
+        assert f"FAIL {name}: " in run.err
+    if unread:
+        run = _Run("-", "--json", *patterns, stdin=path.read_bytes())
+        assert [r["name"] for r in run.records if r["error"]] == unread
+
+
+def test_a_zip_symlink_has_no_line_from_a_pipe(tmp_path: Path) -> None:
+    """Only the directory, at the end of the ZIP, says that it is one."""
+    path = tmp_path / "t.zip"
+    link = zipfile.ZipInfo("link")
+    link.create_system = 3
+    link.external_attr = 0o120777 << 16
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(link, "a")
+        zf.writestr("a", b"1")
+    for run in (_Run(path, "-v"), _Run("-", "-v", stdin=path.read_bytes())):
+        assert (run.code, run.out) == (EXIT_OK, _lines(("a", b"1")))
+        assert "skip link\n" in run.err
+
+
 def test_a_hard_link_to_no_file_fails_alike_from_a_pipe(tmp_path: Path) -> None:
     path = _tar(tmp_path / "t.tar", [("a", b"data"), ("b", "=nope"), ("c", "=b")])
     runs = [_Run(path, "--json"), _Run("-", "--json", stdin=path.read_bytes())]
