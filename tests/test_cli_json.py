@@ -24,6 +24,8 @@ from archivey.cli.filters import MemberSelection
 from archivey.cli.json_output import archive_record, json_value, member_record
 from archivey.cli.main import main
 from archivey.detection import FormatInfo
+from archivey.exceptions import CorruptionError
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.types import ArchiveInfo, ArchiveMember, MemberType
 
 
@@ -236,6 +238,24 @@ def test_info_json_of_an_archive_that_does_not_open(tmp_path: Path) -> None:
     assert "open:" in err
 
 
+def test_info_json_when_the_open_archive_refuses_its_info(
+    sample_zip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The object says what the open detected, on a pipe too, where nothing can be
+    detected a second time."""
+
+    def refuse(self: BaseArchiveReader) -> ArchiveInfo:
+        raise CorruptionError("damaged index")
+
+    monkeypatch.setattr(BaseArchiveReader, "info", property(refuse))
+    monkeypatch.setattr("archivey.cli.info_cmd._can_reread", lambda path: False)
+    code, out, err = _run(["info", "--json", str(sample_zip)])
+    assert code == EXIT_FAIL
+    record = json.loads(out)
+    assert (record["format"], record["cost"]) == ("zip", None)
+    assert "damaged index" in err
+
+
 def test_info_json_of_an_unknown_file_prints_nothing(tmp_path: Path) -> None:
     path = tmp_path / "x.bin"
     path.write_bytes(b"nothing here")
@@ -265,6 +285,17 @@ def test_exact_selects_each_listed_name_and_no_other(windows: bool) -> None:
     names = ["a[1].txt", "a1.txt", "s*.md", "st.md", "q?", "qq", "[!a]", "**", "b\\c"]
     for name in names:
         assert _selected(names, [name], windows=windows) == [name]
+
+
+def test_exact_takes_the_names_that_list_json_prints(tmp_path: Path) -> None:
+    names = ["b\\c", "esc\x1b", "new\nline", "s*.md", "st.md", "[!a]", "é", "bad\udcff"]
+    path = _tar(tmp_path / "t.tar", [_info(n) for n in names], errors="surrogateescape")
+    listed = [r["name"] for r in _list(path)]
+    assert listed == [*names[:-1], "bad\ufffd"]
+    for name in names[:-1]:
+        assert [r["name"] for r in _list(path, "--exact", name)] == [name]
+    # The documented exception: the name in the JSON is not the one in the archive.
+    assert _list(path, "--exact", listed[-1]) == []
 
 
 def test_exact_still_brings_a_folders_contents() -> None:

@@ -157,13 +157,23 @@ def run_info(
             detected = reader.format_info
             assert detected is not None
             if json_line:
-                # Read first: a damaged index can raise here, and the handler below
-                # then prints the object without it.
-                record = archive_record(
-                    archive, detected, reader.info, reader.diagnostics.retained
-                )
+                refused: ArchiveyError | None = None
+                info = None
+                try:
+                    info = reader.info
+                except ArchiveyError as exc:
+                    refused = exc
+                # Printed after a refusal too, with what detection found, as the plain
+                # output does. The handler below can't detect again on a pipe.
                 identity_printed = True
-                write_json_line(record, out)
+                write_json_line(
+                    archive_record(
+                        archive, detected, info, reader.diagnostics.retained
+                    ),
+                    out,
+                )
+                if refused is not None:
+                    raise refused
                 return EXIT_OK
             _print_identity(archive, detected, out)
             identity_printed = True

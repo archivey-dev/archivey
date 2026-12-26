@@ -17,12 +17,16 @@ files.
 | `0` means that everything asked for was done. `test` with something it could not test or could not check exits with `1`, and so does a listing that ended on damage, after it printed what it found | A script that checks only for `0` must not take half an answer for a whole one |
 | `3` means that `extract` ran to its end, wrote every member it may write, and refused at least one. A run that stopped early is never `3` | "The safe files are there" is worth telling apart from a failure |
 | With `--json`, stdout holds only JSON: one object per line for `list`, one for `info`. Every key is always there, `null` means unknown, and a key goes or changes its meaning only as a name of the Python API does | A script can rely on `.size` without asking first which format it has. One object per line is read without loading a million members |
-| With `--exact`, a name from a listing selects that member, and a folder its contents, whatever characters the name holds | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file |
+| With `--exact`, the `name` that `list --json` prints selects that member, and a folder its contents, whatever `*`, `?`, `[` or `\` it holds. The exception is a name that is not valid text, which has `�` there | `a[1].txt` as a pattern selects `a1.txt`: a script would read the wrong file. The plain listing escapes some characters, so its names are not for scripts |
 | When the reader of the output goes away, the command stops quietly with `141`, on Windows too, and also when it was only printing help or an error | A `test` cut off by `head` has not passed |
 | `4` to `127` are not used | They stay free for later meanings |
 | A pattern that matches nothing is named on stderr. When the patterns select no member at all, `test`, `extract` and `cat` exit with `1` | A typo in a script would otherwise do nothing and look fine |
 | An empty archive name or `-d ""` is a usage error | An unset variable must not mean the current directory |
 | `extract --dry-run` ends with the same exit code and the same lines per member as the real run, with two exceptions. When the files would move into a folder that exists, it does not list the renames that the move makes, and it does not check that it may write there: a real move that is refused exits with `1` | It is asked for to know what will happen |
+
+The maintainer approved the design of `--json` and `--exact` on 2026-12-25 (recorded in
+[PR 2385](https://github.com/archivey-dev/archivey/pull/2385)): the keys are the names of
+the Python API, and a change to them follows its rules.
 
 **For people**
 

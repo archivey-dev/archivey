@@ -166,10 +166,11 @@ that match:
 given more than once. On Windows, `\` works in place of `/`. Quote patterns, so the shell doesn't
 expand them first.
 
-With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves. Use it
-in a script that passes on names it got from somewhere, because `archivey cat a.zip 'a[1].txt'`
-prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints `a[1].txt`. A folder still
-brings its contents.
+With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
+`archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
+`a[1].txt`. A folder still brings its contents. Use it in a script that passes on names, and take
+them from the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing
+escapes some characters. A name that isn't valid text can't be selected this way.
 
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
 matches or `--exclude` leaves nothing, `test`, `extract` and `cat` exit with `1`; `list` exits with
