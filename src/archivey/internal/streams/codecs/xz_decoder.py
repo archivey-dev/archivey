@@ -1240,6 +1240,24 @@ def _prune_block_ends(walker: _XzBlockWalker, out: int) -> None:
         ends.popleft()
 
 
+def _walk_failed_call(walker: _XzBlockWalker, raised_on: bytes) -> None:
+    """Give ``walker`` the input of the liblzma call that raised, to name the block
+    that failed in it (:func:`_failed_block` with ``in_call``).
+
+    The tiny-chunk give-up of a walk kept for block checks (``checks_only``) is off
+    for this feed. That rule bounds the cost of walking a whole stream beside
+    liblzma's decode. This walk is bounded another way: it reads one call's input,
+    which liblzma was already given, once per failure. With it on, a call that spans
+    many small blocks made the walk give up, and then no block was named and nothing
+    after the damage was recovered. A walk that gave up before this call stays
+    stopped."""
+    checks_only, walker.checks_only = walker.checks_only, False
+    try:
+        walker.feed(raised_on)
+    finally:
+        walker.checks_only = checks_only
+
+
 def _failed_block(
     walker: _XzBlockWalker,
     out: int,
@@ -1793,7 +1811,7 @@ class _XzState:
         walk takes it first and every block it finds is one that may have passed."""
         walker = self._walker
         if walker is not None and raised_on is not None:
-            walker.feed(raised_on)
+            _walk_failed_call(walker, raised_on)
         if walker is None or walker.gave_up:
             self.failed = None
             return
@@ -2117,7 +2135,7 @@ class _XzBlockResume:
             plain = self._dec.decompress(chunk, max_length)
         except lzma.LZMAError as e:
             # As ``_XzState._fail_in_stream``: the walk takes the call's input first.
-            self._walker.feed(chunk)
+            _walk_failed_call(self._walker, chunk)
             self._fail(in_call=True)
             raise lzma_error_to_archivey(
                 e, "XZ block decompression error", self._limits

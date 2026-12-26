@@ -37,7 +37,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.internal.config import StreamConfig
+from archivey.internal.config import DecoderLimits, StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import (
@@ -1408,18 +1408,36 @@ def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]
 
 
 @pytest.mark.parametrize("change", ["deleted", "inserted", "flipped"])
-@pytest.mark.parametrize("blocks", [[2], [1, 3], [2, 7], [0, 4]])
+@pytest.mark.parametrize(
+    ("size", "blocks"),
+    [
+        (8000, [2]),
+        (8000, [1, 3]),
+        (8000, [2, 7]),
+        (8000, [0, 4]),
+        (1000, [3]),
+        (1000, [40]),
+        (1000, [3, 30, 60]),
+        (2000, [3, 20]),
+    ],
+)
 def test_the_listing_names_the_same_lost_blocks_as_a_pass(
-    change: str, blocks: list[int]
+    change: str, size: int, blocks: list[int]
 ) -> None:
     """salvage-segments.md Guarantees: each lost range is one
     ``ARCHIVE_REGION_SKIPPED`` that tells where; DR-5: the same whatever reads first.
 
     The listing decodes in large calls, and liblzma hands out nothing of a call that
     raises, so the intact blocks before the damaged one in that call's input are in
-    no output. The damaged block is still the one named, in the first engine and in
-    the one that resumes after a lost range."""
-    blob, starts = _stream(_text(80_000, 5), block=8000)
+    no output. The damaged block is still the one named. These rows pin the first
+    engine (``_XzState``); the two that resume have their own test below, because
+    here the second decode names their block again, a block at a time.
+
+    The rows of 1000 and 2000 bytes put many blocks of under 1 KiB in one call. The
+    walk that names the block must not give up on them as a walk kept for block
+    checks does (``_walk_failed_call``): nothing after the damage was recovered
+    when it did."""
+    blob, starts = _stream(_text(80_000, 5), block=size)
     damaged = bytearray(blob)
     for block in reversed(blocks):
         at = starts[block][0] + 40
@@ -1436,3 +1454,47 @@ def test_the_listing_names_the_same_lost_blocks_as_a_pass(
     passed = _outcome(bytes(damaged), listing_first=False)
     assert passed[1] == want
     assert listed == passed
+
+
+@pytest.mark.parametrize("block", [8000, 1000])
+@pytest.mark.parametrize("engine", ["index", "salvage"])
+def test_a_resume_that_fails_inside_one_call_names_every_block_of_the_call(
+    engine: str, block: int
+) -> None:
+    """salvage-segments.md Guarantees: each lost range tells where.
+
+    Both engines that resume inside a stream, the one from the index
+    (``_XzBlockResume``) and the one from a block salvage found
+    (``_XzSegmentResume``), are given the rest of the stream in one call. liblzma
+    raises at the damaged block and the call's output is dropped, so the blocks
+    before it in the call are in no output. Each is named as one that may have
+    passed (``FailedUnit.pending``), up to the damaged one, and ``XzDecoder._settle``
+    then finds the first that fails. With 1000-byte blocks the call holds more tiny
+    chunks than a walk kept for block checks follows; the walk still names them."""
+    blob, starts = _stream(_text(80_000, 5), block=block)
+    first, damaged = 1, len(starts) * 3 // 4
+    broken = _flipped(blob, starts[damaged][0] + 40)
+    source = io.BytesIO(broken)
+    resume: Any
+    if engine == "index":
+        bounds = _read_xz_index_backwards(io.BytesIO(blob), len(blob))
+        resume = xz_decoder._XzBlockResume(
+            bounds[first], source, DecoderLimits(), lambda _check: None
+        )
+    else:
+        resume = xz_decoder._XzSegmentResume(
+            starts[first][0],
+            xz_decoder.XzBlockStart(lzma.CHECK_CRC64, xz_decoder.IndexWalks(len(blob))),
+            source,
+            DecoderLimits(),
+            lambda _check: None,
+        )
+    with pytest.raises(CorruptionError):
+        resume.feed(source.read())
+    failed = resume.failed
+    assert failed is not None
+    assert (failed.offset, failed.decoded) == (starts[first][0], 0)
+    # The walk goes on past the damaged block when the damage leaves it walkable;
+    # the settle step stops at the first block that fails.
+    wanted = [start for start, _ in starts[first : damaged + 1]]
+    assert [start for start, *_ in failed.pending][: len(wanted)] == wanted
