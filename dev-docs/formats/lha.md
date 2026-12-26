@@ -23,7 +23,7 @@ LHA archive, behind a self-extracting stub too, and refuses it with
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16/ARC of each member's data, checked by the read; an 8-bit header sum (levels 0 and 1) or a header CRC-16 (the common record, levels 1 to 3), checked when the header is read |
 | Refuses | Methods it does not decode, when read; a header level past 3; a pipe, with `StreamNotSeekableError` |
-| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8 |
 
 Not here, though a reader might look for it: PMarc's `-pm1-` and `-pm2-`
 methods are not decoded; MacLHA's resource fork, when the member has a data fork too, is

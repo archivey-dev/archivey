@@ -14,10 +14,12 @@ implementation is a later phase.
 
 from __future__ import annotations
 
+import platform
 import re
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,6 +91,60 @@ def test_every_extra_package_is_used_by_src() -> None:
         "its implementation phase, add it to _PENDING_IMPLEMENTATION with a justification. "
         "See dev-docs/library-analysis.md and dev-docs/topics/packaging.md."
     )
+
+
+_PLATFORMS = [
+    ("cpython", "linux", "x86_64"),
+    ("cpython", "linux", "aarch64"),
+    ("cpython", "linux", "riscv64"),
+    ("cpython", "linux", "armv7l"),
+    ("cpython", "darwin", "arm64"),
+    ("cpython", "darwin", "x86_64"),
+    ("cpython", "win32", "AMD64"),
+    ("cpython", "win32", "ARM64"),
+    ("cpython", "win32", "x86"),
+    ("pypy", "linux", "x86_64"),
+]
+
+
+@pytest.mark.parametrize(("implementation", "system", "machine"), _PLATFORMS)
+def test_speedups_or_the_packages_they_replace(
+    monkeypatch: pytest.MonkeyPatch, implementation: str, system: str, machine: str
+) -> None:
+    """[recommended] brings archivey-speedups where it has a wheel, and pyppmd and
+    brotli elsewhere, never both; and the install advice knows the same platforms."""
+    markers = pytest.importorskip("packaging.requirements")
+    from archivey.internal.streams.codecs import speedups
+
+    environment = {
+        "platform_python_implementation": {"cpython": "CPython", "pypy": "PyPy"}[
+            implementation
+        ],
+        "sys_platform": system,
+        "platform_machine": machine,
+        "python_version": "3.14",
+    }
+
+    def installed(extra: str) -> set[str]:
+        parsed = map(markers.Requirement, _load_optional_dependencies()[extra])
+        return {
+            r.name for r in parsed if not r.marker or r.marker.evaluate(environment)
+        }
+
+    monkeypatch.setattr(sys, "implementation", SimpleNamespace(name=implementation))
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    wheel = speedups._speedups_have_wheels()
+    monkeypatch.undo()
+
+    recommended = installed("recommended")
+    assert ("archivey-speedups" in recommended) == wheel
+    assert ("brotli" in recommended) == (not wheel)
+    assert ("pyppmd" in recommended) == (not wheel and implementation == "cpython")
+    free_threaded = installed("free-threaded")
+    assert ("archivey-speedups" in free_threaded) == wheel
+    # These two turn the GIL back on.
+    assert not free_threaded & {"brotli", "pyppmd"}
 
 
 def test_pending_allowlist_entries_are_still_unimplemented() -> None:

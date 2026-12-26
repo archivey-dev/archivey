@@ -251,7 +251,10 @@ from archivey.internal.streams.archive_stream import (
     as_closed_source_error,
     compose_translators,
 )
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    from_source_read,
+)
 from archivey.internal.streams.counting import (
     CountingReader,
     OutputCountingStream,
@@ -1602,6 +1605,8 @@ class BaseArchiveReader(ArchiveReader):
             # Checked before the backend's translator, which may map every ValueError
             # to corruption (ZIP's bad-offset rule).
             raise closed from exc
+        if from_source_read(exc):
+            raise exc
         translated = self._translate_exception(exc)
         if translated is None:
             raise exc
@@ -4555,7 +4560,7 @@ class BaseArchiveReader(ArchiveReader):
                 # The entry's mode named a device, FIFO or socket and it was typed a
                 # link provisionally, so the backend's own emit (gated on FILE while
                 # the member is typed) did not run. It is a data-bearing FILE from
-                # here, and the data-model spec asks for the advisory with the key.
+                # here, and every one of those reports the advisory with the key.
                 self._emit_special_file_has_data(
                     member,
                     member_id if member_id is not None else member._member_id,

@@ -6,6 +6,8 @@ from __future__ import annotations
 import io
 import os
 import random
+import struct
+from typing import Any
 
 import pytest
 
@@ -300,6 +302,68 @@ def test_state_from_another_kernel_is_refused() -> None:
         filters.RiscvDecoder.from_state(state)
     with pytest.raises(UnsupportedDataError):
         zipcrypto.Decryptor.from_state(state)
+
+
+def _made_lzw_state(
+    *,
+    at_fill: bool = False,
+    max_width: int = 16,
+    entries: list[tuple[int, int]] | None = None,
+    previous: int | None = None,
+    code_width: int = 9,
+) -> bytes:
+    """A saved block-mode LZW decoder state with these fields, in the layout
+    ``kernels/lzw.rs`` ``save`` writes. The header (magic, kernel, revision) is a real
+    state's, so this follows a revision bump."""
+    head = lzw.Decompressor(max_width=max_width, block_mode=True).getstate()[:8]
+    entries = entries or []
+    size = 257 + len(entries)
+    # finished, truncation, nine-bit setting, at_fill, need_header
+    body = bytes([0, 0, 2 if at_fill else 0, at_fill, 0])
+    body += struct.pack("<4Q", 0, 0, 0, 0) + b"\0"  # segment counters, skip reason
+    body += bytes([max_width, 1]) + struct.pack("<II", size, size)
+    body += b"".join(struct.pack("<IB", prefix, suffix) for prefix, suffix in entries)
+    body += struct.pack("<QB", 0, 0)  # bit buffer
+    body += b"\0" if previous is None else b"\1" + struct.pack("<I", previous)
+    body += bytes([code_width]) + struct.pack("<QQ", 0, 0)  # code width, era counters
+    body += struct.pack("<I", 0) + b"\0" + struct.pack("<4Q", 0, 0, 0, 0)
+    return head + body
+
+
+def test_lzw_state_helper_writes_a_state_that_loads() -> None:
+    """The layout above is the kernel's: a possible state loads and decodes."""
+    state = _made_lzw_state(entries=[(97, 98)], previous=98)
+    d = lzw.Decompressor.from_state(state)
+    # 9-bit codes 257 ("ab") and 258, the entry the first one adds: "b" then "a".
+    assert d.decompress(struct.pack("<I", 257 | 258 << 9)[:3]) == b"abba"
+
+
+@pytest.mark.parametrize(
+    ("fields", "data", "refusal"),
+    [
+        # The clear code is never the previous code: a clear leaves none. The next
+        # code not in the table yet would repeat its expansion, which is empty.
+        ({"previous": 256}, b"\x01\x01", "previous code that is the clear code"),
+        # Nor is it an entry's prefix, which is the previous code of its time.
+        ({"entries": [(256, 0)]}, b"\x01\x01", "the clear code as its prefix"),
+        # Only a 9-bit stream stops at a full table to learn whether it widens. With
+        # 16 bits, leaving that stop restarts the code count over a table left full.
+        (
+            {"at_fill": True, "entries": [(0, 0)] * (60000 - 257)},
+            bytes(40000),
+            "nine-bit table",
+        ),
+        ({"at_fill": True, "max_width": 9, "code_width": 10}, b"", "nine-bit table"),
+    ],
+    ids=["previous-clear", "prefix-clear", "fill-at-16-bits", "fill-after-widening"],
+)
+def test_lzw_state_no_decoder_could_save_is_corrupt(
+    fields: dict[str, Any], data: bytes, refusal: str
+) -> None:
+    """Loaded, the first and third made ``decompress`` index past a table: a panic,
+    which is no ``CodecError``."""
+    with pytest.raises(CorruptDataError, match=refusal):
+        lzw.Decompressor.from_state(_made_lzw_state(**fields)).decompress(data)
 
 
 @pytest.mark.parametrize("cut", [0, 1, 5, 20])

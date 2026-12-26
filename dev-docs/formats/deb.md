@@ -23,7 +23,7 @@ both tars with archivey's own TAR reader, in the one forward pass.
 | Checksums | MD5 per installed file, from `DEBIAN/md5sums`, in `member.hashes` and checked on a full read |
 | Name encoding | Bytes, as TAR's: UTF-8 first, then `fallback_encoding`, then escaped |
 | Refuses | A format version other than 2.x (`UnsupportedFeatureError`); a member other than `_*` before the data tar, a data-tar member in `DEBIAN/`, or a control-tar member outside it (`CorruptionError`) |
-| Contract | [Guarantees](#guarantees) below, with the tests in §8. No OpenSpec spec |
+| Contract | [Guarantees](#guarantees) below, with the tests in §8 |
 
 Not here, though a reader might look for it: the old pre-ar format (`0.939000`), signature
 checking (a `_gpgorigin` member is skipped, not verified), `conffiles` and the other

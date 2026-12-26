@@ -109,6 +109,9 @@ _ZIP_EXTRA_ZIP64 = 0x0001
 _ZIP_EXTRA_NTFS = 0x000A
 # Info-ZIP Extended Timestamp: Unix times, flagged present (`_zip_timestamps`).
 _ZIP_EXTRA_EXTENDED_TIMESTAMP = 0x5455
+# The DOS date word of 2038-01-18, the day from which unzip 6.00 reads a 32-bit Unix
+# time with its top bit set as a time after 2038 (`_zip_timestamps`).
+_DOS_DATE_2038_01_18 = (2038 - 1980) << 9 | 1 << 5 | 18
 # WinZip AES: the encryption strength and the real compression method.
 _ZIP_EXTRA_WINZIP_AES = 0x9901
 
@@ -187,6 +190,10 @@ def _zip_timestamps(
        signaling which of modification/access/"creation" follow (in that order), each a
        signed 32-bit Unix time interpreted as UTC. The central directory typically
        carries only the modification time even when the flags advertise more.
+
+    A Unix time of 3 or 4 with its top bit set is a time after 2038-01-19 when the
+    entry's DOS date is 2038-01-18 or later, as unzip 6.00 reads it, and a time
+    before 1970 otherwise.
 
     The two "creation" times come back raw, apart from each other: ``ntfs_ctime``
     from the NTFS field and ``ut_ctime`` from the Extended Timestamp's third time.
@@ -279,11 +286,24 @@ def _zip_timestamps(
                 break
             cursor += attr_size
 
+    # A 32-bit Unix time with its top bit set is before 1970 or after 2038-01-19, and
+    # the field does not say which. unzip 6.00 takes the entry's DOS date for it
+    # (measured, dev-docs/formats/zip.md §6 Decisions): from 2038-01-18 on, a day
+    # early since the DOS stamp is local time, the value is read unsigned.
+    after_2038 = entry.dos_date >= _DOS_DATE_2038_01_18
+
+    def unix_time(seconds: int) -> datetime:
+        """``seconds``, a signed 32-bit field's value, as the time it stands for."""
+        if seconds < 0 and after_2038:
+            seconds += 1 << 32
+        # Every value the field can hold, read either way, is a valid datetime on
+        # every platform, and a pre-1970 date is legitimate.
+        return unix32_to_datetime(seconds)
+
     if unix_field is not None and ut_field is None:
-        # Signed, as the Extended Timestamp's times are read below.
         atime, mtime = struct.unpack_from("<ii", unix_field.data)
-        accessed = unix32_to_datetime(atime)
-        modified = unix32_to_datetime(mtime)
+        accessed = unix_time(atime)
+        modified = unix_time(mtime)
         accessed_from = modified_from = unix_field.tag
 
     if ut_field is not None:
@@ -295,9 +315,7 @@ def _zip_timestamps(
                     ut_field[cursor : cursor + 4], "little", signed=True
                 )
                 cursor += 4
-                # A signed 32-bit field: a pre-1970 date is legitimate, and every
-                # value it can hold is a valid datetime on every platform.
-                when = unix32_to_datetime(ts)
+                when = unix_time(ts)
                 if bit == 0x01:
                     modified, modified_from = when, _ZIP_EXTRA_EXTENDED_TIMESTAMP
                 elif bit == 0x02:

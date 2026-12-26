@@ -26,7 +26,7 @@ with archivey.open_archive("debian-12.iso") as image:
 A SquashFS image may need more, depending on how it was compressed:
 `archivey-compressors` for LZO, `archivey-compressors` and `lz4` for LZ4, and
 `backports.zstd` for Zstandard before Python 3.14. LZO is read 20 to 30 times faster
-with `compress-utils`. `pip install "archivey[recommended]"` brings those, this package
+with `archivey-speedups`. `pip install "archivey[recommended]"` brings those, this package
 and archivey's other optional parts. Where a call takes a format, use
 `archivey_disk_images.ISO` or `.SQUASHFS`. `IsoExtra` and `SquashfsExtra`, beside them,
 have the keys the readers add to `extra`.

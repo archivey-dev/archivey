@@ -2584,7 +2584,7 @@ class ZipForwardReader(ZipReader):
                 # compressed size the overlap guard refuses, not skipped. The pass
                 # would have to rebuild the guard's bound (the next local header or
                 # the directory, per member) to tell those apart, so it reports
-                # them: a crafted-only difference (DR-5a), in the spec and zip.md.
+                # them: a crafted-only difference (DR-5a), named in zip.md.
                 self._report_local_method(
                     cast("_ZipLocator", member._raw), member, local_method
                 )
