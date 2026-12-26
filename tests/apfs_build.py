@@ -761,7 +761,8 @@ def write_apfs(
         struct.pack_into("<QQ", sb, 128, omap_obj, root_oid)
         struct.pack_into("<Q", sb, 176, next_inode[0])
         struct.pack_into("<Q", sb, 264, volume_flags)
-        raw_vname = vname.encode()
+        # A name with surrogate escapes stores bytes that are not UTF-8.
+        raw_vname = vname.encode("utf-8", "surrogateescape")
         sb[704 : 704 + len(raw_vname)] = raw_vname
         layout.blocks[apsb_at] = _object(sb, volume_oids[vi], xid, T_FS)
         superblocks.append(apsb_at)

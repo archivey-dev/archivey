@@ -502,7 +502,7 @@ class HfsWalk:
                 raise
             _target_unreadable(self._context, member, "HFS+", exc)
             return
-        member.link_target = self._context.decode_name(raw)
+        member.link_target, _ = self._context.decode_name_and_encoding(raw)
 
     def _add_xattrs(
         self, member: ArchiveMember, cnid: int, *, compressed: bool
@@ -551,12 +551,35 @@ class ApfsWalk:
         self._top = top
         self.failure: ArchiveyError | None = None
 
+    def _top_as_stored(self) -> tuple[bytes, str | None]:
+        """The volume's folder as bytes, and the fallback codec that decoded its name
+        (``None`` for UTF-8, and for a folder not named from the label).
+
+        A volume name is UTF-8 too, and one that is not was decoded as a member name
+        is. So the folder's text may hold surrogate escapes: its bytes are the stored
+        name where the folder is that name unchanged, and never a strict encoding of
+        the text."""
+        if not self._top:
+            return b"", None
+        raw = self._volume.raw_name
+        text, codec = self._context.decode_name_and_encoding(raw)
+        if self._top == text:
+            return raw, codec
+        named_from_label = codec is not None and self._top.startswith(
+            text.replace("/", ":")
+        )
+        return (
+            self._top.encode("utf-8", "surrogateescape"),
+            codec if named_from_label else None,
+        )
+
     def members(self) -> Iterator[MemberRecord[Locator]]:
         tree = self._tree
         name = self._volume.name
         lost = 0
         problems: list[str] = []
         root = tree.inodes.get(apfs.ROOT_DIRECTORY)
+        raw_top, top_codec = self._top_as_stored()
         if self._top:
             member = (
                 self._base(self._top, root)
@@ -564,23 +587,33 @@ class ApfsWalk:
                 else ArchiveMember(type=MemberType.FILE, name=self._top)
             )
             member.type = MemberType.DIRECTORY
+            member.raw_name, member.name_encoding = raw_top, top_codec
             yield MemberRecord(member, None)
         if root is None and not tree.damage:
             problems.append("its root directory has no inode")
         # The first path of each file reached, for the hard links after it.
         first: dict[int, str] = {}
         directories = {apfs.ROOT_DIRECTORY}
-        stack: list[tuple[int, str]] = [(apfs.ROOT_DIRECTORY, "")]
+        # A directory to walk: its inode, its path with the "/" after it (as text and
+        # as stored), and the fallback codec that decoded a name on that path.
+        stack: list[tuple[int, str, bytes, str | None]] = [
+            (apfs.ROOT_DIRECTORY, "", raw_top + b"/" if self._top else b"", top_codec)
+        ]
         while stack:
-            parent, prefix = stack.pop()
-            below: list[tuple[int, str]] = []
+            parent, prefix, raw_prefix, above = stack.pop()
+            below: list[tuple[int, str, bytes, str | None]] = []
             for child in sorted(tree.children.get(parent, ()), key=lambda c: c.name):
-                entry = self._context.decode_name(child.name)
+                # An APFS name is UTF-8. One that is not (damage, or a crafted image)
+                # is decoded as any member name is, and the member says with which
+                # codec.
+                entry, codec = self._context.decode_name_and_encoding(child.name)
                 if _bad_name(entry):
                     problems.append(f"a directory record names {quoted(entry)}")
                     continue
                 within = prefix + entry
                 path = f"{self._top}/{within}" if self._top else within
+                raw_path = raw_prefix + child.name
+                codec = codec or above
                 inode = tree.inodes.get(child.file_id)
                 if inode is None:
                     if tree.damaged(child.file_id, apfs.INODE) is not None:
@@ -605,14 +638,16 @@ class ApfsWalk:
                     directories.add(child.file_id)
                     member = self._base(path, inode)
                     member.type = MemberType.DIRECTORY
+                    member.raw_name, member.name_encoding = raw_path, codec
                     self._add_xattrs(member, child.file_id, compressed=False)
                     yield MemberRecord(member, None)
-                    below.append((child.file_id, within + "/"))
+                    below.append((child.file_id, within + "/", raw_path + b"/", codec))
                     continue
                 made = self._entry(path, child.file_id, inode, kind, first)
                 if made is None:
                     lost += 1
                     continue
+                made.member.raw_name, made.member.name_encoding = raw_path, codec
                 yield made
             stack.extend(reversed(below))
         self._check_link_counts(first)
@@ -846,7 +881,9 @@ class ApfsWalk:
                 raise
             _target_unreadable(self._context, member, "APFS", exc)
             return
-        member.link_target = self._context.decode_name(raw.split(b"\0", 1)[0])
+        member.link_target, _ = self._context.decode_name_and_encoding(
+            raw.split(b"\0", 1)[0]
+        )
 
     def _add_xattrs(self, member: ArchiveMember, oid: int, *, compressed: bool) -> None:
         """D2, as for HFS+: names and small values in ``extra``. The symlink target,
