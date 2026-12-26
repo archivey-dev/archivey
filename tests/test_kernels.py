@@ -68,6 +68,7 @@ from archivey.internal.streams.codecs import (
     decoder_worker,
     deps,
     open_codec_stream,
+    speedups,
 )
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
@@ -275,6 +276,12 @@ def _fake(monkeypatch: pytest.MonkeyPatch, **kernels: int) -> types.SimpleNamesp
     package = deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=True)
     package._module = module  # type: ignore[assignment]
     monkeypatch.setattr(deps, "archivey_speedups", package)
+    # The real one looks for a file, which the fake has none of.
+    monkeypatch.setattr(
+        speedups,
+        "speedups_can_decode",
+        lambda kernel, excluded: package.name not in excluded and kernel in kernels,
+    )
     monkeypatch.setattr(_select, "_too_old_logged", set())
     return module
 
