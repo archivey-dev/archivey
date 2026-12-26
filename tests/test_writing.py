@@ -26,6 +26,7 @@ import pytest
 
 import archivey
 from archivey import (
+    ArchiveFormat,
     ArchiveMember,
     ArchiveyConfig,
     ArchiveyError,
@@ -340,7 +341,7 @@ def test_only_a_time_without_a_zone_depends_on_the_machine(
 ) -> None:
     def build(when: datetime, **kwargs: Any) -> set[bytes]:
         found = set()
-        for zone in ("UTC", "America/Sao_Paulo"):
+        for zone in ("UTC", "<-03>3"):
             with monkeypatch.context() as patched:
                 patched.setenv("TZ", zone)
                 time.tzset()
@@ -727,6 +728,8 @@ def test_format_choice(tmp_path: Path) -> None:
     # The endings a caller types, not the names of the enum.
     with pytest.raises(UnsupportedFeatureError, match=r"\.7z files yet.*\.tar\.gz"):
         create_archive(tmp_path / "out.7z", "7z")
+    with pytest.raises(UnsupportedFeatureError, match="cannot write DIRECTORY"):
+        create_archive(io.BytesIO(), ArchiveFormat.DIRECTORY)
     with pytest.raises(UnsupportedFeatureError, match="cannot write"):
         create_archive(tmp_path / "out", "tar.lz4")
     with pytest.raises(ArchiveyUsageError, match="nothing is compressed"):

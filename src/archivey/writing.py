@@ -103,7 +103,9 @@ _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
 
 
 def _ending(fmt: ArchiveFormat) -> str:
-    return f".{fmt.file_extension()}"
+    extension = fmt.file_extension()
+    # A folder, for one, has no ending.
+    return f".{extension}" if extension else fmt.display_name
 
 
 def _readable_format(path: str) -> ArchiveFormat | None:
