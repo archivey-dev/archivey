@@ -52,6 +52,7 @@ from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
 from tests.conftest import requires_binary, run_7z
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.memory_util import collector_paused
+from tests.salvage_util import SALVAGE
 
 _COPY = b"\x00"
 _DELTA = b"\x03"
@@ -989,6 +990,36 @@ def test_a_repeated_header_section_is_refused_as_in_7zip(
         else:
             with raises_corruption_not_truncation(match="repeats its"):
                 open_archive(archive)
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        pytest.param(b"\x01", id="header"),
+        pytest.param(b"\x06", id="pack-info"),
+        pytest.param(b"\x11", id="name"),
+        pytest.param(b"\x17", id="encoded-header"),
+    ],
+)
+@requires_binary("7z")
+def test_a_section_out_of_place_in_the_header_is_corrupt_as_in_7zip(
+    stray: bytes, tmp_path: Path
+) -> None:
+    # A property ID that the format knows, where the header's END belongs. The header
+    # is malformed, not a feature archivey lacks (DR-4), and 7-Zip fails it too. The
+    # sections below the header answer the same way ("Expected END in ...").
+    archive = tmp_path / "stray.7z"
+    archive.write_bytes(_archive(b"", b"\x01" + _FILES_SECTION + stray + b"\x00"))
+    assert run_7z(["l", str(archive)]).returncode != 0
+    with raises_corruption_not_truncation(match="out of place"):
+        open_archive(archive)
+    # Damage is what salvage is for: the header now goes to it, where the old
+    # "unsupported" error went past. It finds no other end header to use.
+    with open_archive(archive, config=SALVAGE) as reader:
+        report = reader.members_report()
+    assert report.members == ()
+    assert type(report.error) is CorruptionError
+    assert "salvage found no end header" in str(report.error)
 
 
 @pytest.mark.parametrize(

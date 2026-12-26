@@ -99,7 +99,10 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # detection workspace, ``volumes``), so :func:`seek_is_expensive` can type-test it here
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
-from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.callers_source import (
+    from_source_callback,
+    mark_source_read,
+)
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
@@ -1315,7 +1318,15 @@ class ArchiveSource(ReadOnlyIOStream):
     def _raise_failed(self, exc: BaseException) -> None:
         """Settle the source after a read or seek that raised ``exc``, and raise what it
         becomes: a caller's stop in a new carrier, an ``EOFError`` as
-        ``TruncatedError``. Returns for anything else, for the caller to re-raise."""
+        ``TruncatedError``. Returns for anything else, for the caller to re-raise.
+
+        It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
+        error boundaries raise it as itself. That includes what the source raises for a
+        seek to an offset read from the archive, which the readers guard. Two kinds are
+        not marked, because the readers may translate them: an ``ArchiveyError``, which
+        is the verdict of an archivey stream under this one, and
+        ``io.UnsupportedOperation``, which becomes
+        ``StreamNotSeekableError``."""
         try:
             raise_if_source_ended_early(exc)
         except TruncatedError as ended:
@@ -1324,6 +1335,8 @@ class ArchiveSource(ReadOnlyIOStream):
         self._resync(exc)
         if isinstance(exc, Exception):
             raise_recarried(exc)
+            if not isinstance(exc, (ArchiveyError, io.UnsupportedOperation)):
+                mark_source_read(exc)
 
     def _resync(self, exc: BaseException) -> None:
         """After a read that raised ``exc``, have the next read put a seekable source

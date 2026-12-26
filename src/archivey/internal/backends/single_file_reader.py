@@ -891,11 +891,14 @@ class SingleFileReader(BaseArchiveReader):
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
         if self._segments is not None:
-            return self._open_salvaged(member, watched=False)
+            with self._translated_errors(member.name):
+                return self._open_salvaged(member, watched=False)
         if self._seekable:
             # Reentrant: every open builds a fresh codec (path → independent FD; stream →
-            # SharedSource view). No per-open scratch on self.
-            return self._open_codec_parts()
+            # SharedSource view). No per-open scratch on self. A codec can read the source
+            # as it opens (gzip's length field), so a closed source can show here.
+            with self._translated_errors(member.name):
+                return self._open_codec_parts()
 
         # Non-seekable: serve the one-shot stream opened at init; a second open fails loudly.
         if self._pending_parts is not None:
