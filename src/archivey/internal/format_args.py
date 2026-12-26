@@ -324,7 +324,7 @@ def _unusable_format(value: str) -> ArchiveFormat | None:
 
 
 def _unusable_pair(value: str) -> ArchiveFormat | None:
-    """The compressed pair ``value`` spells (``zoo.gz``, ``ZOO_GZIP``) when one of its
+    """The compressed pair ``value`` spells (``ace.gz``, ``ACE_GZIP``) when one of its
     halves, or both, is a name of an installed package that cannot be used: such a
     package registered no spellings. ``None`` when no package that cannot be used is
     involved."""
@@ -353,7 +353,7 @@ def _unusable_pair(value: str) -> ArchiveFormat | None:
 
 
 def pair_takes_spelling(container: ContainerFormat) -> bool:
-    """Whether a plugin codec's pair with ``container`` takes a spelling (``zoo.toy``,
+    """Whether a plugin codec's pair with ``container`` takes a spelling (``ace.toy``,
     ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
     spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
     return is_plugin_name(container) or container in PAIR_SPELLED_CONTAINERS
@@ -421,7 +421,7 @@ def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | None:
     builds the pair from it): ``open_stream`` peels that layer only and returns the
     tar bytes, as ``gzip.open`` does for a ``.tar.gz``. The compressed pair of every
     other container read in one pass (``.a.gz``, ``.cpio.gz``, a sequential plugin's
-    ``.zoo.gz``) is the same. A container no registered format goes by is taken at its
+    ``.ace.gz``) is the same. A container no registered format goes by is taken at its
     word: only its package could say that it is read in one pass. One rule for an
     explicit ``format=``, a detected format and the accepted-spellings message, so the
     three cannot disagree. Every other container, an uncompressed tar included, has no

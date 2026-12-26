@@ -6,6 +6,7 @@ streaming and safely extracting archives:
 
 - LHA and LZH archives (`.lzh`, `.lha`)
 - ARJ archives (`.arj`), password-protected and split into volumes too
+- Zoo archives (`.zoo`)
 - Unix `compress` files (`.Z`), and TAR and other archives inside them (`.tar.Z`)
 - files that old ZIP archives store with Shrink, Reduce, Implode or PKWARE's DCL Implode
 
@@ -26,8 +27,9 @@ with archivey.open_archive("gcc-1.42.tar.Z") as tar:
 ```
 
 `pip install "archivey[recommended]"` brings this package and archivey's other optional
-parts. Where a call takes a format, use `archivey_legacy_formats.LHA`, `.ARJ` or `.Z`.
-`LhaExtra` and `ArjExtra`, beside them, have the keys the readers add to a member's
+parts. Where a call takes a format, use `archivey_legacy_formats.LHA`, `.ARJ`, `.ZOO` or
+`.Z`.
+`LhaExtra`, `ArjExtra` and `ZooExtra`, beside them, have the keys the readers add to a member's
 `extra`.
 
 It is released together with archivey, under the same version number. The [formats

@@ -94,9 +94,9 @@ with urllib.request.urlopen(URL) as response:
 
 This works for TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files. A RAR
 archive in one volume works too when RARLAB `unrar` 7.00 or later is installed. 7z, ISO, SquashFS,
-DMG, CAB, XAR, LHA and ARJ archives and macOS installer packages need a source that can seek, so for
-them `open_archive` raises `StreamNotSeekableError`, and the download needs to be saved first, as in
-the previous recipe.
+DMG, CAB, XAR, LHA, ARJ and Zoo archives and macOS installer packages need a source that can seek,
+so for them `open_archive` raises `StreamNotSeekableError`, and the download needs to be saved
+first, as in the previous recipe.
 
 If the download stops partway, the call raises `TruncatedError` or another `CorruptionError`. From
 a TAR, the members written before then stay in `data/`. A ZIP keeps its index at the end, so its

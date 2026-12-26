@@ -212,9 +212,12 @@ def test_cut_data_is_truncated(entry: LegacyEntry) -> None:
 
 
 @pytest.mark.parametrize("entry", _one_of_each())
-@pytest.mark.parametrize("extra", [b"\x00", b"\x01\x02"], ids=["zero", "junk"])
+@pytest.mark.parametrize("extra", [b"\x00", b"\x01\x02\x03\x04"], ids=["zero", "junk"])
 def test_bytes_after_the_end_are_refused(entry: LegacyEntry, extra: bytes) -> None:
-    """The member's size ends the data; a whole byte after it is not padding (DR-3)."""
+    """The member's size ends the data; a whole byte after it is not padding (DR-3).
+
+    The junk is longer than one coded literal: after a member that ends on a byte
+    boundary, ``01 02`` is the extra zero literal that Implode allows."""
     with pytest.raises(CorruptionError, match="left after its end"):
         _read_one(entry, entry.compressed + extra)
 

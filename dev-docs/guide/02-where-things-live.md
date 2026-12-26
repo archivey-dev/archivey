@@ -25,7 +25,7 @@ archivey/
 │   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS:
 │                        another
 │   ├── archivey-dmg/    Apple disk images, with HFS+, APFS and encryption: another
-│   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
+│   ├── archivey-legacy-formats/   LHA, ARJ, Zoo, Unix compress (.Z) and ZIP's old
 │                        methods: another
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
 │                        CAB and makeself: another
@@ -141,7 +141,7 @@ data:
 | ISO, SquashFS | `iso.py` and `squashfs.py` in `packages/archivey-disk-images/src/archivey_disk_images/`, each an `IndexedReader` | `archivey.formats` |
 | RPM, deb, ar, CPIO, makeself | `<fmt>.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
 | XAR and macOS packages, CAB | `xar.py`, `pkg.py` and `cab.py` in the same package, each an `IndexedReader` | `archivey.formats` |
-| LHA, ARJ | `lha.py` and `arj.py` in `packages/archivey-legacy-formats/src/archivey_legacy_formats/`, each an `IndexedReader` | `archivey.formats` |
+| LHA, ARJ, Zoo | `lha.py`, `arj.py` and `zoo.py` in `packages/archivey-legacy-formats/src/archivey_legacy_formats/`, each an `IndexedReader` | `archivey.formats` |
 
 The "tier" column is the most important split in the backends, and it has its own
 section on [page 5](05-formats-and-plugins.md). In short: the internal tier subclasses

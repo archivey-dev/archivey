@@ -259,6 +259,7 @@ def _speedup_files() -> list[Path]:
     found = [
         *_FIXTURES.glob("external/lha_lhasa/*"),
         *_FIXTURES.glob("external/arj_310/*.arj"),
+        *_FIXTURES.glob("external/zoo_210/*.zoo"),
         *_FIXTURES.glob("external/cab_libarchive/*.cab"),
         *_FIXTURES.glob("external/lzop/*.lzo"),
         *_FIXTURES.glob("sevenzip/riscv*.7z"),

@@ -72,7 +72,7 @@ archivey = "archivey.fsspec:ArchiveyFileSystem"
 # that version or a later patch of the same minor, as each asks for archivey.
 # scripts/release/release.py moves these, and tests/test_format_packages.py checks them.
 recommended = [
-    # LHA, ARJ and .Z files, and the DOS-era ZIP methods.
+    # LHA, ARJ, Zoo and .Z files, and the DOS-era ZIP methods.
     "archivey-legacy-formats~=0.6.3.dev0",
     # ISO and other CD and DVD images, and SquashFS images.
     "archivey-disk-images~=0.6.3.dev0",

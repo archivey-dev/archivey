@@ -85,7 +85,7 @@ What is read without a program, and with which options, is in
 | `archivey-package-formats` | RPM, Debian packages, ar, CPIO, XAR, macOS installer packages, pbzx, CAB, makeself |
 | `archivey-disk-images` | ISO 9660, UDF and raw CD images, SquashFS |
 | `archivey-dmg` | Apple disk images |
-| `archivey-legacy-formats` | LHA, ARJ, `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode methods |
+| `archivey-legacy-formats` | LHA, ARJ, Zoo, `.Z`, and ZIP's Shrink, Reduce, Implode and DCL Implode methods |
 | `archivey-compressors` | LZ4, mozlz4, Brotli, lzop, LZO, bzip3, Snappy |
 
 | Guarantee | Why |

@@ -244,6 +244,9 @@ full table.
 
 ### archivey-legacy-formats
 
+- Zoo archives (`.zoo`) are read: stored, LZW and LZH members, generations, comments and
+  time zones. Files marked deleted are counted, and listed with
+  `ZooOptions(include_deleted=True)`.
 - A set of ARJ volumes opens from any one of them.
 - A damaged header in an LHA or ARJ archive no longer hides what follows it: the rest is
   listed, then the listing raises `CorruptionError`.

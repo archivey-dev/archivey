@@ -110,6 +110,7 @@ jobs:
           export ARCHIVEY_FUZZ_BUDGET_DMG_APFS=$((8 * scale))
           export ARCHIVEY_FUZZ_BUDGET_LHA=$((8 * scale))
           export ARCHIVEY_FUZZ_BUDGET_ARJ=$((8 * scale))
+          export ARCHIVEY_FUZZ_BUDGET_ZOO=$((8 * scale))
           export ARCHIVEY_FUZZ_BUDGET_AR=$((6 * scale))
           export ARCHIVEY_FUZZ_BUDGET_CPIO=$((8 * scale))
           export ARCHIVEY_FUZZ_BUDGET_RPM=$((8 * scale))

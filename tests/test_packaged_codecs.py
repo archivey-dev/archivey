@@ -60,7 +60,7 @@ from archivey.internal.streams.codecs import decoder_worker, registry as codec_r
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
 from tests.conftest import requires
-from tests.plugin_packages import RAN, RECORD_RUN, install, zoo_package
+from tests.plugin_packages import RAN, RECORD_RUN, ace_package, install
 from tests.zip_legacy_build import build_zip, shrink_entry
 
 TOZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("toz"))
@@ -568,19 +568,19 @@ def test_the_earlier_package_is_asked_first_whatever_it_adds(
     site: Path, codec_first: bool
 ) -> None:
     """``toz``'s signature starts with the format's, which another package has."""
-    zoo = zoo_package().copy()
-    manifest = zoo["zoo_plugin/archivey-manifest.toml"]
-    zoo["zoo_plugin/archivey-manifest.toml"] = manifest.replace(
-        "5a4f4f500001", MAGIC[:3].hex()
+    ace = ace_package().copy()
+    manifest = ace["ace_plugin/archivey-manifest.toml"]
+    ace["ace_plugin/archivey-manifest.toml"] = manifest.replace(
+        "414345500001", MAGIC[:3].hex()
     )
     install(
         site,
-        "archivey-zoo" if codec_first else "archivey-aaa",
-        zoo,
-        points="z = zoo_plugin",
+        "archivey-zzz" if codec_first else "archivey-aaa",
+        ace,
+        points="z = ace_plugin",
     )
     _install(site, _package())
-    expected = TOZ if codec_first else ArchiveFormat("zoo")
+    expected = TOZ if codec_first else ArchiveFormat("ace")
     assert detect_format(io.BytesIO(toz(TEXT))).format == expected
 
 
@@ -589,13 +589,13 @@ def test_a_longer_signature_goes_first_within_one_package_whatever_it_is_of(
 ) -> None:
     also = """
 [[format]]
-name = "zoo"
+name = "ace"
 signatures = [{ offset = 0, hex = "544f5a00015a" }]
-handler = "toz_plugin.reader:ZooHandler"
+handler = "toz_plugin.reader:AceHandler"
 """
     _install(site, _package(MANIFEST + also))
     assert detect_format(io.BytesIO(toz(TEXT))).format == TOZ
-    assert detect_format(io.BytesIO(MAGIC + b"Z")).format == ArchiveFormat("zoo")
+    assert detect_format(io.BytesIO(MAGIC + b"Z")).format == ArchiveFormat("ace")
 
 
 # -- names that are taken --------------------------------------------------------------

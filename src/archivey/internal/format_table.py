@@ -329,6 +329,17 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         methods=(CompressionAlgorithm("lzh"), CompressionAlgorithm("arj_fast")),
     ),
     HandlerEntry(
+        "archivey-legacy-formats",
+        ArchiveFormat("zoo"),
+        uses_encoding=True,
+        non_seekable_reason=(
+            "its directory entries and comments can be anywhere in the file"
+        ),
+        extensions=(".zoo",),
+        magic=((20, b"\xdc\xa7\xc4\xfd"),),
+        replaceable=True,
+    ),
+    HandlerEntry(
         "archivey-disk-images",
         ArchiveFormat("iso"),
         uses_encoding=True,

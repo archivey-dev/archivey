@@ -35,22 +35,23 @@ session needs and points at the rest.
 ## What this repo is
 
 This repo (`archivey`) is the clean-slate **v2** of the Archivey archive library: read,
-stream, and safely extract ZIP / TAR / RAR / 7z / ISO / SquashFS / CPIO / ar / RPM / makeself / CAB / XAR / LHA / ARJ /
-directory / single-file-compressed archives behind one uniform interface. The previous
-v1 tree is [`davitf/archivey-old`](https://github.com/davitf/archivey-old).
+stream, and safely extract ZIP / TAR / RAR / 7z / ISO / SquashFS / CPIO / ar / RPM /
+makeself / CAB / XAR / LHA / ARJ / Zoo / directory / single-file-compressed archives
+behind one uniform interface. The previous v1 tree is
+[`davitf/archivey-old`](https://github.com/davitf/archivey-old).
 
 It is a **pure Python library** — no server and no web UI. It does ship a CLI
 (`archivey list|test|extract|info`, `docs/cli.md`), but "running the
 application" normally means exercising the library API:
 `archivey.open_archive(path)` / `reader.extract_all(dest)` plus the detection
 helpers (`detect_format`, `format_availability`, `list_supported_formats`).
-All backends ship: ZIP, TAR, **7z**, **RAR**, directory, and
-single-file-compressed (gz/bz2/xz/lzip/LZMA Alone/zstd/zlib). RPM, ar, deb,
-CPIO, XAR, macOS packages, CAB and makeself ship in `packages/archivey-package-formats`,
-ISO and SquashFS in `packages/archivey-disk-images`, DMG in `packages/archivey-dmg`,
-LHA, ARJ, `.Z` and the old ZIP methods in `packages/archivey-legacy-formats`, and LZ4,
-mozlz4, Brotli, lzop, bzip3 and Snappy in `packages/archivey-compressors`;
-`[recommended]` installs all five.
+All backends ship: ZIP, TAR, **7z**, **RAR**, directory, and single-file-compressed
+(gz/bz2/xz/lzip/LZMA Alone/zstd/zlib). RPM, ar, deb, CPIO, XAR, macOS packages, CAB and
+makeself ship in `packages/archivey-package-formats`, ISO and SquashFS in
+`packages/archivey-disk-images`, DMG in `packages/archivey-dmg`, LHA, ARJ, Zoo, `.Z` and
+the old ZIP methods in `packages/archivey-legacy-formats`, and LZ4, mozlz4, Brotli,
+lzop, bzip3 and Snappy in `packages/archivey-compressors`; `[recommended]` installs all
+five.
 
 7z and RAR are read with **native** parsers, not `py7zr` / `rarfile`, which are test
 oracles only; RAR member data goes through an external `unrar` (or `unar`). ADRs 0001 and

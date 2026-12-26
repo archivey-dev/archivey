@@ -740,7 +740,8 @@ class ArchiveEofContext(_JsonSafeContext):
       end-of-central-directory record and its declared comment, ``"cpio"`` for the
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
-      end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
+      end-of-file byte 0x1A), ``"zoo"`` for the furthest byte a Zoo archive's directory
+      uses, ``"cab"`` for the end a cabinet's header declares (a
       signature the header places after it is skipped, and so is the rest of a Windows
       program the cabinet is stored in), ``"xar"`` for the furthest byte
       a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is

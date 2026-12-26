@@ -95,7 +95,7 @@ class MemberStreams(Flag):
 class ContainerFormat(OpenName):
     """The archive format that holds the members, the first half of an
     :class:`~archivey.ArchiveFormat`: a constant for each one archivey ships, or any
-    other name, such as a plugin's (``ContainerFormat("zoo")``).
+    other name, such as a plugin's (``ContainerFormat("ace")``).
 
     A string, equal to a plain string of the same spelling. Building one checks the
     spelling only (ASCII letters, digits, ``.``, ``_`` and ``-``); a name no format
@@ -285,7 +285,7 @@ class ArchiveFormat:
     A pair built by hand from strings, such as ``ArchiveFormat("tar", "gz")`` from a
     config file, is converted to the two name types at construction. A string that
     spells a constant in any case gives that constant, and any other well-formed one is
-    kept as written: a plugin's format is ``ArchiveFormat("zoo")``. Whether a format
+    kept as written: a plugin's format is ``ArchiveFormat("ace")``. Whether a format
     goes by the name is checked when a call uses it, which raises
     :class:`~archivey.ArchiveyUsageError` if none does.
     """
@@ -410,7 +410,7 @@ class ArchiveFormat:
         from its two names (``"TAR_LZIP"``), or one of them alone when the other says
         nothing: the container's for an ``UNCOMPRESSED`` stream, the stream's for a
         ``RAW_STREAM`` container. A registered plugin's name is shown in capitals
-        (``"ZOO"``), and one no format goes by as it is written.
+        (``"ACE"``), and one no format goes by as it is written.
         """
         name = _FORMAT_NAMES.get(self)
         if name is not None:
@@ -1175,13 +1175,13 @@ class ExtraKey(str, Generic[_V]):
     to its spelling, so ``extra["zip.compress_type"]`` finds the same value, typed
     ``object``. A format plugin makes its own::
 
-        class ZooExtra:
-            GENERATION: Final = ExtraKey[int]("zoo.generation")
+        class AceExtra:
+            GENERATION: Final = ExtraKey[int]("ace.generation")
 
     and lists them in its handler's ``extra_keys``. The type is for the type checker:
     archivey does not check the value.
 
-    At run time ``ExtraKey[int]("zoo.generation")`` is the plain string. The readers use
+    At run time ``ExtraKey[int]("ace.generation")`` is the plain string. The readers use
     these constants as dictionary keys, and some serializers (``orjson``, ``PyYAML``'s
     ``safe_dump``) refuse a key that is a subclass of ``str``.
     """

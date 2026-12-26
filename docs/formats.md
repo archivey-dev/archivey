@@ -38,7 +38,7 @@ read.
 | [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [CAB](#cab) (`.cab`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [makeself](#makeself) (`.run`) | `[recommended]`, or the package `archivey-package-formats` alone. The payload also needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
-| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
+| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`), [Zoo](#zoo) (`.zoo`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
 | [CPIO](#cpio) (`.cpio`), [ar](#ar) (`.a`, `.lib`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [A directory on disk](#directory) | Core |
 
@@ -48,8 +48,8 @@ These are not read at all, and opening one raises `FormatDetectionError`:
 
 - Windows images and virtual disks: WIM and ESD (`.wim`, `.esd`), MSI (`.msi`), VHD and VHDX
   (`.vhd`, `.vhdx`), VMDK (`.vmdk`) and QCOW2 (`.qcow2`). 7-Zip reads them.
-- Older archive formats: ACE (`.ace`), StuffIt (`.sit`), Zoo (`.zoo`) and ARC (`.arc`). The
-  Unarchiver's `unar` reads them.
+- Older archive formats: ACE (`.ace`), StuffIt (`.sit`) and ARC (`.arc`). The Unarchiver's `unar`
+  reads them.
 - ZPAQ (`.zpaq`), which the `zpaq` tool reads.
 
 Where this page names a diagnostic, such as `ARCHIVE_TRAILING_DATA`, archivey records it on the
@@ -599,6 +599,31 @@ The [ARJ development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/arj.md) cover the
 per-system fields and the ARJ-SECURITY envelope.
 
+### Zoo
+
+Zoo archives, from the `zoo` command on Unix, DOS, VMS and the Amiga. The package
+`archivey-legacy-formats` reads them, which `[recommended]` includes and you can install alone. It
+decodes the methods itself, in Python, at about 3 to 9 MB a second. LZH members read faster with
+[archivey-speedups](install.md#faster-decoders-archivey-speedups). Each member is compressed on its
+own and read directly.
+
+- **Supported:** stored, LZW and LZH members, long names, directories, comments, time zones and Unix
+  permissions.
+- **Older versions:** an archive can keep several generations of a file. All are listed, only the
+  latest has `is_current` set, and `extract_all()` writes that one. `member.extra["zoo.generation"]`
+  is the number.
+- **Deleted files:** `zoo` only marks a file as deleted, and its data stays until the archive is
+  packed. archivey leaves these out and counts them in `reader.info.extra["zoo.deleted_count"]`. To
+  list and read them, pass `ArchiveyConfig(format_options=[ZooOptions(include_deleted=True)])`, with
+  `ZooOptions` from `archivey_legacy_formats`. `extract_all()` still leaves them out.
+- **Not supported:** self-extracting programs.
+- **Checksums:** each member stores a CRC-16 of its data, checked when you read it to its end.
+- **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding`.
+
+The [Zoo development
+docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/zoo.md) cover the
+directory's layout and the methods.
+
 ### CPIO
 
 CPIO is the old Unix archive format still used inside RPM packages, Linux initramfs images and macOS
@@ -739,8 +764,8 @@ Whether a format can be read that way depends on where it keeps what archivey ne
   makeself, and every single-file compressor. RAR can too, for an archive in one volume, when
   `unrar` 7.00 or later is installed.
 - **Need a source that can seek:** 7z, ISO 9660, SquashFS, DMG, XAR and macOS installer packages,
-  CAB, LHA and ARJ. Opening one with `pipe=True` raises `StreamNotSeekableError`. Copy it to a file
-  or an `io.BytesIO` first, and open that without `pipe=True`.
+  CAB, LHA, ARJ and Zoo. Opening one with `pipe=True` raises `StreamNotSeekableError`. Copy it to a
+  file or an `io.BytesIO` first, and open that without `pipe=True`.
 
 Some formats behave differently from a pipe:
 

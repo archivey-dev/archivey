@@ -54,8 +54,8 @@ support for PPMd, Deflate64, Brotli, LZ4, Zstandard on older Pythons, and AES en
 
 Archivey's own Python code handles the rest. The core package has the 7z BCJ2, ARM64 and RISC-V
 filters, ZipCrypto, and the wrapping around each compressed stream in formats such as gzip and xz.
-Archivey's format packages, which `[recommended]` includes too, have LZX in CAB files, the LHA and
-ARJ methods, `.Z`, the old ZIP methods, the legacy LZ4 frame, LZO and Snappy. Other packages in
+Archivey's format packages, which `[recommended]` includes too, have LZX in CAB files, the LHA, ARJ
+and Zoo methods, `.Z`, the old ZIP methods, the legacy LZ4 frame, LZO and Snappy. Other packages in
 `[recommended]` make LZO and Snappy much faster, and the optional
 [archivey-speedups](install.md#faster-decoders-archivey-speedups) package replaces many of these
 decoders with faster ones in Rust.

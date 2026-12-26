@@ -41,7 +41,7 @@ import io
 import stat
 import struct
 import typing
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
@@ -86,7 +86,7 @@ from archivey_legacy_formats import LHA, LhaExtra
 from archivey_legacy_formats.lharc_decoder import DECODERS as _OLD_DECODERS
 from archivey_legacy_formats.lzh_decoder import (
     METHODS as _LZH_METHODS,
-    LzhReads,
+    LzhStream,
     decompressor,
 )
 
@@ -236,7 +236,7 @@ def _dos_datetime(stamp: int) -> datetime | None:
         return None
 
 
-class _Crc16:
+class RunningCrc16:
     """A running CRC-16, for :class:`~archivey.formats.MemberDigest`."""
 
     def __init__(self, crc: Crc16 = crc16) -> None:
@@ -859,7 +859,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             return locator
         # A decoded member's probe decodes only the header, not a whole chunk: the
         # listing makes it for every MacLHA member.
-        read = stream.read_head if isinstance(stream, _LzhStream) else stream.read
+        read = stream.read_head if isinstance(stream, LzhStream) else stream.read
         head = bytearray()
 
         def probe(n: int) -> bytes:
@@ -956,7 +956,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             MemberDigest(
                 "crc16",
                 locator.crc.to_bytes(2, "big"),
-                new=functools.partial(_Crc16, self._crc16),
+                new=functools.partial(RunningCrc16, self._crc16),
             ),
         )
         if method in _STORED:
@@ -986,7 +986,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 member_name=member.name,
             )
 
-    def _decode(self, locator: _Location) -> BinaryIO | _LzhStream:
+    def _decode(self, locator: _Location) -> BinaryIO | LzhStream:
         """The member's decoded bytes, the MacBinary wrapper included."""
         if locator.method in _STORED:
             return self._source.view(locator.offset, locator.stored)
@@ -994,63 +994,12 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             raise UnsupportedFeatureError(f"LHA method {locator.method} is not decoded")
         if self._lzh is None:
             self._lzh = self._context.speedup("lzh") or decompressor
-        return _LzhStream(self._source, locator, locator.size, self._lzh)
+        view = self._source.view(locator.offset, locator.stored)
+        return LzhStream(view, locator.method, locator.size, self._lzh)
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
         return ReaderArchiveInfo(is_solid=False)
-
-
-class _LzhStream(io.RawIOBase):
-    """One member's decoded bytes."""
-
-    # close() reads these, even after a failed __init__.
-    _view: BinaryIO | None = None
-    _closer: Callable[[], None] | None = None
-
-    def __init__(
-        self,
-        source: ReaderSource,
-        locator: _Location,
-        size: int,
-        make: LzhFactory,
-    ) -> None:
-        self._view = source.view(locator.offset, locator.stored)
-        decoder = make(locator.method, size)
-        self._closer = decoder.close
-        self._decoder = LzhReads(decoder, self._more)
-
-    def _more(self) -> bytes | None:
-        assert self._view is not None
-        data = self._view.read(_DATA_CHUNK)
-        return data or None
-
-    def read_head(self, n: int) -> bytes:
-        """Up to ``n`` bytes, decoding no more than they need."""
-        return self._decoder.read_head(n)
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            if not len(view):
-                return 0
-            data = self._decoder.read(len(view))
-            view[: len(data)] = data
-            return len(data)
-
-    @override
-    def close(self) -> None:
-        if self._closer is not None:
-            # Gives back the decoder child an archivey-speedups decompressor runs in.
-            closer, self._closer = self._closer, None
-            closer()
-        if self._view is not None:
-            self._view.close()
-        super().close()
 
 
 # ── MacBinary ──────────────────────────────────────────────────────────────────────
@@ -1116,11 +1065,11 @@ class _MacBinaryStream(io.RawIOBase):
     decoded and dropped, and the CRC-16 is checked over every decoded byte."""
 
     # close() reads it, even after a failed __init__
-    _inner: BinaryIO | _LzhStream | None = None
+    _inner: BinaryIO | LzhStream | None = None
 
     def __init__(
         self,
-        inner: BinaryIO | _LzhStream,
+        inner: BinaryIO | LzhStream,
         locator: _Location,
         context: ReaderContext,
         crc: Crc16 = crc16,
@@ -1128,7 +1077,7 @@ class _MacBinaryStream(io.RawIOBase):
         assert locator.fork is not None
         self._inner = inner
         self._context = context
-        self._crc = _Crc16(crc)
+        self._crc = RunningCrc16(crc)
         self._expected = locator.crc
         self._skip = _MACBINARY_SIZE
         self._left = locator.fork

@@ -7,7 +7,7 @@ distribution the entry point belongs to. It imports and runs nothing of any pack
 
 :meth:`PluginPackage.load` is the one place where a manifest's text becomes code. The
 import system finds a module by name on ``sys.path`` and knows nothing of
-distributions, so a policy that allows ``archivey-zoo`` would also run whatever else
+distributions, so a policy that allows ``archivey-ace`` would also run whatever else
 answers to its module names. ``load`` therefore ties each module it executes to a file
 of that distribution: one distribution alone may expose the top-level name, and each
 part of a dotted path is executed from a spec whose origin is the listed file. The
