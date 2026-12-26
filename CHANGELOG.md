@@ -13,6 +13,23 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `archivey` commands: `--exclude` with a pattern that has no slash, such as `*.log` or
+  `docs`, now matches in every folder. It used to match only at the top of the archive.
+  Write `/docs` for only the top one. The patterns that choose members, and
+  `match_glob()`, did not change.
+
+### Added
+
+- Archivey writes archives: ZIP, and TAR plain or with gzip, bzip2, xz or zstd. The new
+  module `archivey.writing` is experimental, so its names can still change.
+  `create_archive()` packs files, folders, bytes and streams, and copies the members of
+  an archive you are reading. `create_stream()` compresses one file. A write that fails
+  leaves no file behind. See [Writing archives](docs/writing.md).
+- `archivey create` packs files and folders, and `archivey convert` writes an archive
+  again in another format.
+
 ## [0.7.0] - 2026-12-26
 
 Most formats beyond the common ones are now read by five separate packages, and any
