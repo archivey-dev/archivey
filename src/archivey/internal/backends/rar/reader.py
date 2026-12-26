@@ -2555,6 +2555,10 @@ class RarReader(BaseArchiveReader):
         an encrypted one needs that member's password. An encrypted member without a
         usable check (RAR3/4) is judged by decoding it
         (:meth:`_unchecked_data_password`).
+
+        Raises :class:`EncryptionError` when the member's data is encrypted, or is
+        packed data behind encrypted data in its solid group, and no password is
+        available, before any program is started.
         """
         raw = member._raw
         assert isinstance(raw, RarMemberInfo)
@@ -2564,10 +2568,28 @@ class RarReader(BaseArchiveReader):
         if enc is not None and _psw_check_usable(enc):
             return self._passwords.checked_data_password(enc, member)
         if self._archive.is_solid:
-            return self._archive_data_password()
-        if raw.is_encrypted:
-            return self._unchecked_data_password(member)
-        return self._unrar_data_password()
+            password = self._archive_data_password()
+        elif raw.is_encrypted:
+            password = self._unchecked_data_password(member)
+        else:
+            password = self._unrar_data_password()
+        if password is None and (
+            raw.is_encrypted
+            or (id(raw) in self._behind_encryption and has_packed_data(raw))
+        ):
+            # ``unrar -p-`` decodes a RAR 1.5-4 member's ciphertext as if it were
+            # plain and can write bytes before it fails. The header says the data is
+            # encrypted, so with no password the read is refused before it starts,
+            # as a stored member's is (``_stored_data_password``). A plain member
+            # behind an encrypted one with nothing packed needs no decode, and the
+            # caller serves it with no program.
+            raise EncryptionError(
+                "Password required to read this encrypted member",
+                archive_name=self._archive_name,
+                member_name=member.name,
+                source_format=ArchiveFormat.RAR,
+            )
+        return password
 
     def _archive_data_password(self) -> str | None:
         """The password for an ``unrar`` spawn that decodes the whole archive.
