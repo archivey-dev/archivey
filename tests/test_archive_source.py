@@ -32,12 +32,23 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 import pytest
 
 import archivey
-from archivey import TruncatedError, detect_format, open_archive
+from archivey import (
+    ArchiveyConfig,
+    TruncatedError,
+    detect_format,
+    open_archive,
+    open_stream,
+)
+from archivey.config import AcceleratorMode
 from archivey.detection_cost import BALANCED_BUDGET
 from archivey.internal import source as source_module, volumes as volumes_module
 from archivey.internal.detection_workspace import DETECTION_LIMIT, PrefixWorkspace
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.source import ArchiveSource
+from archivey.internal.streams.decompressor_stream import (
+    _is_data_verdict,
+    _may_recover,
+)
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
     OverReadError,
@@ -2095,3 +2106,64 @@ def test_an_error_of_the_callers_source_is_raised_as_itself(
         with pytest.raises(type(error)) as info:
             _read_every_member(_RaisesFrom(data, at, error, pipe), pipe)
         assert info.value is error, f"read {at} of {whole.reads}"
+
+
+def test_an_error_of_the_source_after_rapidgzip_hands_over_is_raised_as_itself() -> (
+    None
+):
+    """Bytes after the data make the standard library take over from rapidgzip, which
+    turns its errors into archivey's own."""
+    pytest.importorskip("rapidgzip")
+    data = gzip.compress(random.Random(0).randbytes(3_000_000)) + b"JUNKJUNK" * 4
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+
+    def read(source: _RaisesFrom) -> None:
+        with open_stream(cast("BinaryIO", source), config=config) as stream:
+            while stream.read(65536):
+                pass
+
+    error = zlib.error("s")
+    whole = _RaisesFrom(data, 0, error, pipe=False)
+    read(whole)
+    for at in range(whole.reads - 3, whole.reads + 1):
+        with pytest.raises(zlib.error) as info:
+            read(_RaisesFrom(data, at, error, pipe=False))
+        assert info.value is error, f"read {at} of {whole.reads}"
+
+
+def test_a_source_that_ends_early_in_a_zip_local_header_is_truncated() -> None:
+    """The ZIP reader takes a local header that the file cuts short for damage, since
+    the directory after it is there. The source's own end is not damage."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a", b"a" * 200_000)
+        archive.writestr("b", b"b" * 200_000)
+        cut = archive.getinfo("b").header_offset + 10
+    source = _EndsWithEOFError(buf.getvalue(), buf.getbuffer().nbytes)
+    with open_archive(source) as reader:
+        reader.members()
+        source._cut = cut
+        with pytest.raises(TruncatedError, match="source ended early") as info:
+            reader.read("b")
+    assert isinstance(info.value.__cause__, EOFError)
+
+
+def test_an_error_of_the_source_is_no_verdict_on_the_data() -> None:
+    """A decoder that reads the source itself drops its seek points, and decodes again,
+    only for an error about the data."""
+    error = ValueError("s")
+    assert _is_data_verdict(error)
+    with pytest.raises(ValueError):
+        ArchiveSource.for_stream(
+            cast("BinaryIO", _RaisesFrom(b"x", 1, error, pipe=False))
+        ).read(1)
+    assert not _is_data_verdict(error)
+    assert not _may_recover(error)
+    # The words that ``bz2`` uses for damaged data.
+    error = OSError("Invalid data stream")
+    assert _may_recover(error)
+    with pytest.raises(OSError):
+        ArchiveSource.for_stream(
+            cast("BinaryIO", _RaisesFrom(b"x", 1, error, pipe=False))
+        ).read(1)
+    assert not _may_recover(error)

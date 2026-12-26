@@ -49,9 +49,10 @@ Errors that aren't about the archive also pass through as themselves. A missing 
 catch `OSError` next to `ArchiveyError` if your program cares about both.
 
 If you pass your own stream to archivey, an exception that the stream raises while archivey reads it
-also comes through as itself, whatever its type, so `except ArchiveyError` doesn't catch it. The one
-exception is `EOFError`, which becomes `TruncatedError`: streams such as `gzip.GzipFile` raise it
-when their own data is cut short.
+also comes through as itself, whatever its type, so `except ArchiveyError` doesn't catch it. There
+are two exceptions. `EOFError` becomes `TruncatedError`: streams such as `gzip.GzipFile` raise it
+when their own data is cut short. And if you close the stream while archivey still needs it, you get
+`ArchiveyUsageError`.
 
 Any other exception type from inside archivey is a bug, and we'd like to hear about it.
 

@@ -1318,7 +1318,13 @@ class ArchiveSource(ReadOnlyIOStream):
     def _raise_failed(self, exc: BaseException) -> None:
         """Settle the source after a read or seek that raised ``exc``, and raise what it
         becomes: a caller's stop in a new carrier, an ``EOFError`` as
-        ``TruncatedError``. Returns for anything else, for the caller to re-raise."""
+        ``TruncatedError``. Returns for anything else, for the caller to re-raise.
+
+        It is marked first (:func:`~.streams.callers_source.from_source_read`), so the
+        error boundaries raise it as itself. Two kinds are not marked, because the
+        readers may translate them: an ``ArchiveyError``, which is the verdict of an
+        archivey stream under this one, and ``io.UnsupportedOperation``, which becomes
+        ``StreamNotSeekableError``."""
         try:
             raise_if_source_ended_early(exc)
         except TruncatedError as ended:

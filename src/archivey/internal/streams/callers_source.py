@@ -34,8 +34,10 @@ _FROM_READ = "_archivey_raised_by_a_source_read"
 def from_source_read(exc: BaseException) -> bool:
     """Whether a read or seek of the caller's source raised ``exc`` in this process.
 
-    The error boundaries raise such an exception as itself: a ``zlib.error`` from a
-    source that decompresses says nothing about the archive in it. Unlike
+    The error boundaries raise such an exception as itself, and a decoder's stream
+    does not take it for a verdict on the data: a ``zlib.error`` from a source that
+    decompresses says nothing about the archive in it. Any code below the boundaries
+    that translates an exception by its type must check this first. Unlike
     :func:`from_callers_source`, it does not make a decoder keep the error and raise it
     again on every later read: a stall passes, and the next read goes on.
     """
