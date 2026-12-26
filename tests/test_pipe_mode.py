@@ -302,7 +302,9 @@ def test_the_deprecated_flag_reads_as_open_pipe_does(streaming: bool) -> None:
         old = archivey.open_archive(io.BytesIO(data), streaming=streaming, pipe=True)
     with old as reader:
         assert (_first_pass(reader), _final(reader)) == expected
-    assert [w.filename for w in caught] == [__file__]
+    # A file an earlier test left open can add its ResourceWarning here.
+    ours = [w for w in caught if w.category is DeprecationWarning]
+    assert [w.filename for w in ours] == [__file__]
 
 
 def test_passing_pipe_false_warns_and_changes_nothing() -> None:
