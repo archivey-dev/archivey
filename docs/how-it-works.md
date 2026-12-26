@@ -50,12 +50,15 @@ member's last byte comes out.
 
 The decoders come from three places. Python's standard library covers zlib, bzip2 and LZMA, and
 Zstandard on Python 3.14 and later. The `[recommended]` extra includes third-party packages that add
-support for PPMd, Deflate64, Brotli, LZ4, LZO, Snappy, Zstandard on older Pythons, and AES
-encryption. Archivey's own code handles the rest: the 7z BCJ2, ARM64 and RISC-V filters, ZipCrypto,
-LZX in CAB files, the LHA and ARJ methods, `.Z`, the legacy LZ4 frame, the old ZIP methods, and the
-wrapping around each compressed stream in formats such as gzip and xz. That code is in Python, and
-the optional [archivey-speedups](install.md#faster-decoders-archivey-speedups) package replaces many
-of these decoders with faster ones in Rust.
+support for PPMd, Deflate64, Brotli, LZ4, Zstandard on older Pythons, and AES encryption.
+
+Archivey's own Python code handles the rest. The core package has the 7z BCJ2, ARM64 and RISC-V
+filters, ZipCrypto, and the wrapping around each compressed stream in formats such as gzip and xz.
+Archivey's format packages, which `[recommended]` includes too, have LZX in CAB files, the LHA and
+ARJ methods, `.Z`, the old ZIP methods, the legacy LZ4 frame, LZO and Snappy. Other packages in
+`[recommended]` make LZO and Snappy much faster, and the optional
+[archivey-speedups](install.md#faster-decoders-archivey-speedups) package replaces many of these
+decoders with faster ones in Rust.
 
 Some decoders written in C can crash on bad data, so archivey runs those in a child process, and can
 run every decoder in one. [Security](security.md#decoders-in-a-child-process) says which.
