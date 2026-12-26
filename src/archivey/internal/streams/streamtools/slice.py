@@ -134,11 +134,12 @@ class SlicingStream(ReadOnlyIOStream):
     """
 
     # A view that cannot seek whose inner read raised: it cannot vouch for where the
-    # inner is, so every later read refuses.
+    # inner is, so a later read refuses unless the inner's ``tell()`` shows that it
+    # handed out exactly the bytes this view counted.
     _lost_position = False
-    # Where the inner of a view that cannot seek stood at this view's first read, if
-    # it could say: what lets the view tell, after a failed read, that the inner did
-    # not move.
+    # What ``tell()`` of the inner of a view that cannot seek gave at this view's first
+    # read, if it could say: what lets the view tell, after a failed read, that the
+    # inner handed out no byte this view did not count.
     _inner_origin: int | None = None
 
     def __init__(
@@ -334,10 +335,17 @@ class SlicingStream(ReadOnlyIOStream):
             return None
 
     def _inner_still_in_place(self) -> bool:
-        """Whether the inner, after a read of it raised, is where this view's count
-        says. A decoder over a source that can seek goes back by itself after an
-        error of its source, and says so with ``tell()``. An inner that cannot say
-        where it is, or that stands anywhere else, is taken to have moved."""
+        """Whether the inner, after a read of it raised, has handed out exactly the
+        bytes this view counted.
+
+        ``tell()`` on these inners counts the bytes they handed out, so an unchanged
+        count means that no byte was lost between the inner and this view. It does not
+        show that the inner can go on after its source's error: that is the inner's
+        own guarantee (``DecompressorStream._after_failure`` seeks its source back or
+        refuses, ``AesDecryptStream`` keeps the ciphertext it took, and
+        ``ArchiveSource`` refuses after a failed read of a source that cannot seek).
+        An inner given to a forward-only view must keep it. An inner that cannot say
+        its count, or whose count differs, is taken to have lost bytes."""
         if self._inner_origin is None:
             return False
         try:

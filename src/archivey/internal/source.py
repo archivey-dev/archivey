@@ -100,7 +100,7 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # without a lazy import.
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
-    closed_source_error,
+    raise_if_closed_source,
 )
 from archivey.internal.streams.callers_source import (
     from_source_callback,
@@ -112,7 +112,6 @@ from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
     SlicingStream,
     ensure_bufferedio,
-    is_closed_file_error,
     is_seekable,
     read_within_reach,
     source_byte_size,
@@ -652,15 +651,11 @@ class ArchiveSource(ReadOnlyIOStream):
         object stays open when the archive closes. Without ``pipe`` an
         :class:`ArchiveSource` is returned as it is.
         """
-        try:
-            return cls._for_stream(stream, pipe=pipe, length=length)
-        except ValueError as exc:
-            # A file object closed before the open is the caller's mistake: measuring
-            # it raises io's own ``ValueError``, and the caller gets the usage error
-            # that a read of a closed source gives.
-            if is_closed_file_error(exc) and getattr(stream, "closed", False) is True:
-                raise closed_source_error() from exc
-            raise
+        # A file object closed before the open is the caller's mistake: the caller
+        # gets the usage error that a read of a closed source gives, not what
+        # measuring the object would raise.
+        raise_if_closed_source(stream)
+        return cls._for_stream(stream, pipe=pipe, length=length)
 
     @classmethod
     def _for_stream(
