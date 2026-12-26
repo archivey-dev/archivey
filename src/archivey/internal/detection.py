@@ -2104,9 +2104,8 @@ def _detect_format_body(
         # ones further in (the SFX scan, far magic, trailer magic): it is tried in its
         # own tier after them (step 4a).
         far = [e for e in all_far if not _is_plugin_format(e.format)]
-        plugin_far = [e for e in all_far if _is_plugin_format(e.format)]
         near = [e for e in all_near if not _is_plugin_format(e.format)]
-        plugin_near = [e for e in all_near if _is_plugin_format(e.format)]
+        plugin_magic = [e for e in magic_entries if _is_plugin_format(e.format)]
         data = _read_near_window(workspace, budget, all_near, near, trailers)
 
         detection = _DetectionPass(
@@ -2136,7 +2135,7 @@ def _detect_format_body(
         if magic_fmt is None:
             magic_fmt = _match_magic_behind_prefix(data, registry.magic_prefix_walks())
         if magic_fmt is not None:
-            return _near_magic_hit(detection, magic_fmt)
+            return _magic_hit(detection, magic_fmt)
 
         # 2. Self-extracting archives. A known non-archive signature is not a stub.
         non_archive = _non_archive_signature(data)
@@ -2149,9 +2148,9 @@ def _detect_format_body(
         # 3. Far magic (ISO's CD001 at offset 32 769). A cut-short tier is recorded for
         # the plugins' signatures too.
         _record_far_limit(detection, all_far)
-        info = _far_magic(detection, far)
-        if info is not None:
-            return info
+        magic_fmt = _far_magic(detection, far)
+        if magic_fmt is not None:
+            return _magic_hit(detection, magic_fmt)
 
         # 4. Trailer magic (UDIF's koly block). After far magic, so an ISO whose
         # CD001 already matched is read as that ISO — an uncompressed UDIF image
@@ -2165,16 +2164,13 @@ def _detect_format_body(
                 _ConflictEvidence.MAGIC,
             )
 
-        # 4a. A plugin's exact magic, near and then far, now that no built-in signature
+        # 4a. A plugin's exact magic, near or far, now that no built-in signature
         # matched (step 1 says why it waits). Before the header checks and
         # the probes, which are weaker evidence than an exact magic. So a plugin format
         # is decided only after the far window (about 32 KiB) and the trailer are read.
-        magic_fmt = _match_magic(data, plugin_near)
+        magic_fmt = _plugin_magic(detection, plugin_magic)
         if magic_fmt is not None:
-            return _near_magic_hit(detection, magic_fmt)
-        info = _far_magic(detection, plugin_far)
-        if info is not None:
-            return info
+            return _magic_hit(detection, magic_fmt)
 
         # 5. Self-checking headers (a v7 TAR header, by its checksum; uuencode's
         # ``begin`` line, base64 lines that decode to a known magic).
@@ -2392,41 +2388,8 @@ class _DetectionPass:
         return _attach_receipt(info, self.workspace)
 
 
-def _refined_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> ArchiveFormat:
-    """``magic_fmt``, or a narrower format that shares its magic and claims this source
-    (a macOS installer package's XAR). Every exact magic hit at the source's start, near
-    or far, passes here.
-
-    On a source that can seek, the check may read past the near window, up to the
-    budget's read ceiling. A forward-only source gives it what has arrived: waiting on a
-    pipe could hold detection, and a PKG cannot be opened from one anyway.
-    """
-    workspace = detection.workspace
-    refinements = _allowed_refinements(
-        detection.registry,
-        workspace.excluded_libraries,
-        detection.formats._allows_provider,
-    )
-    if magic_fmt not in refinements:
-        return magic_fmt
-    peek = RefinementPeek(
-        workspace.candidate_view(
-            0, limit=workspace.read_ceiling, arrived=workspace.forward_only
-        ),
-        workspace.isolation,
-    )
-    named = detection.ext_match
-    return _refined(
-        magic_fmt,
-        refinements,
-        peek,
-        name=detection.name,
-        named=None if named is None else named[0],
-    )
-
-
-def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInfo:
-    """The answer for an exact magic in the near window (step 1 or 4a)."""
+def _magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInfo:
+    """The answer for an exact magic at its fixed offset (steps 1, 3 and 4a)."""
     workspace = detection.workspace
     trailers = detection.trailers
     # A bzip2 or xz header can be the first block of a UDIF image. The
@@ -2435,7 +2398,30 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
         trailer_fmt = _match_trailer(workspace, trailers)
         if trailer_fmt is not None:
             magic_fmt = trailer_fmt
-    magic_fmt = _refined_hit(detection, magic_fmt)
+    # A narrower format that shares the magic (a macOS installer package's XAR). On a
+    # source that can seek, the check may read past the near window, up to the
+    # budget's read ceiling. A forward-only source gives it what has arrived: waiting
+    # on a pipe could hold detection, and a PKG cannot be opened from one anyway.
+    refinements = _allowed_refinements(
+        detection.registry,
+        workspace.excluded_libraries,
+        detection.formats._allows_provider,
+    )
+    if magic_fmt in refinements:
+        peek = RefinementPeek(
+            workspace.candidate_view(
+                0, limit=workspace.read_ceiling, arrived=workspace.forward_only
+            ),
+            workspace.isolation,
+        )
+        named = detection.ext_match
+        magic_fmt = _refined(
+            magic_fmt,
+            refinements,
+            peek,
+            name=detection.name,
+            named=None if named is None else named[0],
+        )
     # On a forward-only source the inner-container probe reads what has arrived
     # too: a short ``.gz`` on a held-open pipe decodes its first TAR header
     # without waiting for the writer to close the pipe. A random-access
@@ -2558,7 +2544,7 @@ def _record_far_limit(detection: _DetectionPass, far: list[MagicSignature]) -> N
 
 def _far_magic(
     detection: _DetectionPass, far: list[MagicSignature]
-) -> FormatInfo | None:
+) -> ArchiveFormat | None:
     """Steps 3 and 4a: exact magic past the default window, from an extended peek.
 
     A signature the budget does not reach is dropped (:func:`_record_far_limit` has
@@ -2580,14 +2566,27 @@ def _far_magic(
     far_data = workspace.peek_prefix(far_needed)
     # Charge the bytes actually requested even when the window came up short.
     workspace.charge_far(len(far_data))
-    far_fmt = _match_magic(far_data, reachable_far)
-    if far_fmt is None:
-        return None
-    far_fmt = _refined_hit(detection, far_fmt)
-    return detection.conclude(
-        FormatInfo(far_fmt, DetectionConfidence.CERTAIN, "magic"),
-        _ConflictEvidence.MAGIC,
-    )
+    return _match_magic(far_data, reachable_far)
+
+
+def _plugin_magic(
+    detection: _DetectionPass, entries: list[MagicSignature]
+) -> ArchiveFormat | None:
+    """Step 4a: the first of the plugins' ``entries`` that matches, in the registry's
+    order (:meth:`BackendRegistry.magic_entries`), whether it ends in the near window or
+    past it. The far window is asked only for the signatures that go ahead of the
+    first near one that matches."""
+    ahead: list[MagicSignature] = []
+    near_fmt = None
+    for entry in entries:
+        if entry.offset + len(entry.magic) > DETECTION_LIMIT:
+            ahead.append(entry)
+            continue
+        near_fmt = _match_magic(detection.data, [entry])
+        if near_fmt is not None:
+            break
+    far_fmt = _far_magic(detection, ahead)
+    return near_fmt if far_fmt is None else far_fmt
 
 
 def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:

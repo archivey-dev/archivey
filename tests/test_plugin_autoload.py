@@ -1108,6 +1108,25 @@ def test_a_refinement_is_asked_for_a_far_signature(site: Path) -> None:
     assert detect_format(io.BytesIO(start + b"hello")).format == ZOO
 
 
+@pytest.mark.parametrize("longer_first", [True, False])
+def test_a_longer_far_signature_goes_ahead_of_a_near_one(
+    site: Path, longer_first: bool
+) -> None:
+    """One provider's signatures are asked longest first, on both sides of the near
+    window's end."""
+    longer = ZOO_MAGIC + bytes(5000)
+    zpkg = ZPKG_TABLE.replace(
+        'refines = [{ format = "zoo", check = "zoo_plugin.check:is_zpkg" }]',
+        f'signatures = [{{ offset = 0, hex = "{longer.hex()}" }}]',
+    )
+    head, table, zoo = ZOO_MANIFEST.partition("[[format]]")
+    manifest = head + zpkg + table + zoo if longer_first else ZOO_MANIFEST + zpkg
+    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    autoload.load_one(get_registry(), "archivey-zoo")
+    assert detect_format(io.BytesIO(longer + b"x")).format == ZPKG
+    assert detect_format(io.BytesIO(longer[:-1] + b"x")).format == ZOO
+
+
 def test_a_plugin_far_signature_keeps_the_far_cost_in_its_budget(site: Path) -> None:
     """The built-in far signatures and the plugins' are two tiers over one window, so
     its bytes are charged once."""
@@ -1182,7 +1201,7 @@ handler = "zoo_plugin.reader:ZooHandler"
 """
 
 
-@pytest.mark.parametrize("spelling", ["zoo.gz", "cpio.toz", "ZOO.toz", "tar.toz"])
+@pytest.mark.parametrize("spelling", ["zoo.gz", "cpio.toz", "ZOO.toz"])
 @pytest.mark.parametrize("why", ["off", "api"])
 def test_a_compressed_pair_of_an_unusable_package_is_known_by_name(
     site: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, why: str
@@ -1202,6 +1221,38 @@ def test_a_compressed_pair_of_an_unusable_package_is_known_by_name(
         open_archive(io.BytesIO(gzip.compress(b"x")), format=spelling)
     with pytest.raises(PackageNotInstalledError, match="archivey-zoo"):
         open_stream(io.BytesIO(gzip.compress(b"x")), format=spelling)
+
+
+def test_a_tar_pair_of_an_unusable_codec_takes_no_spelling(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As once the codec is registered: only the typed pair names it."""
+    install(site, "archivey-zoo", zoo_package(ZOO_MANIFEST + TOZ_TABLE), points=POINT)
+    monkeypatch.setattr(autoload._state, "listed", False)
+    archivey.formats.disable_autoload()
+    autoload.register_installed(get_registry())
+    for _ in range(2):
+        with pytest.raises(ArchiveyUsageError):
+            format_availability("tar.toz")
+        archivey.formats.load_provider("archivey-zoo")
+    assert format_availability("cpio.toz").format == ArchiveFormat("cpio", "toz")
+
+
+_OUTER_STREAM = """
+from archivey import ArchiveFormat
+from archivey.formats import disable_autoload
+
+print(ArchiveFormat("zoo").outer_stream)
+disable_autoload()
+"""
+
+
+def test_the_outer_stream_of_an_uncompressed_format_lists_no_package(
+    site: Path,
+) -> None:
+    """So the caller can still turn autoloading off, which is refused after a use."""
+    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    assert _run(site, _OUTER_STREAM, "") == "None\n"
 
 
 def test_an_unusable_indexed_format_has_no_compressed_pair(

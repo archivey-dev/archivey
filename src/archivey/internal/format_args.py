@@ -363,9 +363,18 @@ def _unusable_pair(value: str) -> ArchiveFormat | None:
             return None
         unusable, stream = True, why[0]
     assert isinstance(container, ContainerFormat) and isinstance(stream, StreamFormat)
+    if not unusable or not pair_takes_spelling(container):
+        return None
     pair = ArchiveFormat(container, stream)
     # An indexed format is never inside a compression stream, so it spells no pair.
-    return pair if unusable and outer_stream_format(pair) is not None else None
+    return pair if outer_stream_format(pair) is not None else None
+
+
+def pair_takes_spelling(container: ContainerFormat) -> bool:
+    """Whether a plugin codec's pair with ``container`` takes a spelling (``zoo.toy``,
+    ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
+    spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
+    return is_plugin_name(container) or container in PAIR_SPELLED_CONTAINERS
 
 
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
@@ -440,9 +449,10 @@ def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | None:
     """
     if fmt.container is ContainerFormat.RAW_STREAM:
         return fmt.stream
-    if (
-        fmt.container in SEQUENTIAL_CONTAINERS or _pairs_with_streams(fmt.container)
-    ) and fmt.stream is not StreamFormat.UNCOMPRESSED:
+    # First: asking about a plugin's container lists the installed packages.
+    if fmt.stream is StreamFormat.UNCOMPRESSED:
+        return None
+    if fmt.container in SEQUENTIAL_CONTAINERS or _pairs_with_streams(fmt.container):
         return fmt.stream
     return None
 

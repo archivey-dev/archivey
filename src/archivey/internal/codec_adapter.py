@@ -49,13 +49,12 @@ from archivey.internal.format_adapter import (
     source_read,
 )
 from archivey.internal.format_args import (
-    PAIR_SPELLED_CONTAINERS,
     add_plugin_spellings,
+    pair_takes_spelling,
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget, module_installed
-from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
 from archivey.internal.providers import CORE_PROVIDER, check_new_provider
@@ -1166,7 +1165,7 @@ def _check_new_stream(who: str, stream: StreamFormat) -> None:
     pairs = [
         ArchiveFormat(base.container, stream) for base in registry.stream_pair_bases()
     ]
-    for each in (raw, *(p for p in pairs if _spelled(p))):
+    for each in (raw, *(p for p in pairs if pair_takes_spelling(p.container))):
         clash = plugin_spelling_clash(each)
         if clash is not None:
             spelling, owner = clash
@@ -1821,15 +1820,8 @@ def _add_spellings(registry: BackendRegistry, stream: StreamFormat) -> None:
     add_plugin_spellings(ArchiveFormat(ContainerFormat.RAW_STREAM, stream))
     for base in registry.stream_pair_bases():
         pair = ArchiveFormat(base.container, stream)
-        if _spelled(pair):
+        if pair_takes_spelling(pair.container):
             add_plugin_spellings(pair)
-
-
-def _spelled(pair: ArchiveFormat) -> bool:
-    """Whether a codec's pair with ``pair.container`` takes a spelling (``zoo.toy``,
-    ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
-    spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
-    return is_plugin_name(pair.container) or pair.container in PAIR_SPELLED_CONTAINERS
 
 
 def register_plugin_codec(
