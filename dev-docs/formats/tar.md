@@ -323,8 +323,12 @@ is a promise.
    and passed, so nothing is reported. The listing error's type does not tell the two
    apart, since both can be `TruncatedError`. A sequential plugin format inside a
    compressed stream (`.cpio.xz`) reports the same way, and so does a stream that a
-   plugin's walk starts part-way with `ForwardStream.decompress`. An RPM is not such a
-   case: its listing comes from its header, not from a walk of the payload.
+   plugin's walk starts part-way with `ForwardStream.decompress`. That stream's report
+   is for the members read from it only: a member stored before the switch never passed
+   through it, so a lookup of that member reports nothing and `STRICT` reads it. A
+   whole stream is still reported where the listing stopped before its end: an early
+   header error in the archive inside it leaves the stream's check unreached. An RPM is
+   not such a case: its listing comes from its header, not from a walk of the payload.
 6. A check that the compressor reaches while the last member is read raises
    `CorruptionError` from that read. When the scan stops at a byte that is not zero,
    nothing is said about the checksum: the bytes can belong to a second compressed file

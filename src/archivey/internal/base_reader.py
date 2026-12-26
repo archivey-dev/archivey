@@ -618,7 +618,8 @@ STREAMS_WITH_CHECKSUM = frozenset(
 )
 
 # The ``_record_once`` key of the report a by-name lookup makes in a damaged listing
-# (``BaseArchiveReader._judge_found_by_name``). Member ids start at 0.
+# (``BaseArchiveReader._judge_found_by_name``): this, less the position of the stream it
+# reports. Member ids start at 0.
 _FOUND_IN_DAMAGE_KEY = -1
 
 
@@ -1398,11 +1399,15 @@ class BaseArchiveReader(ArchiveReader):
         # The id of the last member a walk listed before it ended on damage, whose
         # recorded size nothing vouches for (``_end_walk``); ``None`` otherwise.
         self._size_unvouched: int | None = None
-        # Whether ``_found_in_damaged_listing`` has run to its end.
-        self._found_in_damage_reported = False
+        # The positions in ``_stream_checks_unreached`` whose report has gone through
+        # (``_judge_found_by_name``).
+        self._found_in_damage_reported: set[int] = set()
         # The compressed streams the members sit in that a walk which ended on damage
-        # had not read to their end (``_end_walk``), so their checks never ran.
-        self._stream_checks_unreached: tuple[StreamFormat, ...] = ()
+        # had not read to their end (``_end_walk``), so their checks never ran, each
+        # with its codec stream.
+        self._stream_checks_unreached: tuple[
+            tuple[StreamFormat, BinaryIO | None], ...
+        ] = ()
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -3260,7 +3265,7 @@ class BaseArchiveReader(ArchiveReader):
         if error is not None:
             # Asked here, where the walk stopped: a later read can move the streams.
             self._stream_checks_unreached = tuple(
-                stream
+                (stream, codec)
                 for stream, codec in self._streams_members_sit_in()
                 if stream in STREAMS_WITH_CHECKSUM
                 and not (codec is not None and ask_verification_proofs(codec).ended)
@@ -3328,7 +3333,7 @@ class BaseArchiveReader(ArchiveReader):
                 # This frame joins the error's traceback, so it must not hold it.
                 del error
 
-    def _judge_found_by_name(self) -> None:
+    def _judge_found_by_name(self, found: ArchiveMember) -> None:
         """Say what a listing that ended on damage means for a member found by name.
 
         Other damage ends the listing after the members it found, so a member found by
@@ -3337,19 +3342,45 @@ class BaseArchiveReader(ArchiveReader):
         (``_verify_all_failures``): a name lookup that returned one would hand out bytes
         the check failed, with nothing said. That raises, as ``members()`` does;
         ``members_report()`` returns the members with the error, and a member from that
-        report opens. Any other damage goes to :meth:`_found_in_damaged_listing`."""
+        report opens. Any other damage goes to :meth:`_found_in_damaged_listing`, for
+        each stream that ``found``, or the member a link reads its data from, sits in
+        (``_stream_holds_member``): a member outside a stream is read as it is."""
         if self._walk_error is None:
             return
         if isinstance(self._walk_error, StreamChecksumError):
             self._raise_listing_error()
-        if self._found_in_damage_reported:
-            return
-        with self._diagnostics_collector.inside(self._listing_scope), self._walk_lock:
-            if not self._found_in_damage_reported:
-                self._record_once(_FOUND_IN_DAMAGE_KEY, self._found_in_damaged_listing)
-                # After the report went through: a policy or a callback that raised
-                # there refuses every later lookup too (``_record_once``).
-                self._found_in_damage_reported = True
+        target = found.link_target_member
+        for at, (stream, codec) in enumerate(self._stream_checks_unreached):
+            if not (
+                self._stream_holds_member(codec, found)
+                or (target is not None and self._stream_holds_member(codec, target))
+            ):
+                continue
+            if at in self._found_in_damage_reported:
+                continue
+            with (
+                self._diagnostics_collector.inside(self._listing_scope),
+                self._walk_lock,
+            ):
+                if at not in self._found_in_damage_reported:
+                    self._record_once(
+                        _FOUND_IN_DAMAGE_KEY - at,
+                        lambda stream=stream: self._found_in_damaged_listing(stream),
+                    )
+                    # After the report went through: a policy or a callback that
+                    # raised there refuses every later lookup too (``_record_once``).
+                    self._found_in_damage_reported.add(at)
+            # The report ran the caller's callback, after the listing's own closed
+            # check: one that closed the reader there cancels this lookup.
+            self._state.check_open("a lookup by name")
+
+    def _stream_holds_member(
+        self, codec: BinaryIO | None, member: ArchiveMember
+    ) -> bool:
+        """Hook: whether ``member``'s data is read through the compressed stream that
+        ``_streams_members_sit_in`` gave with ``codec``. Every member by default; a
+        reader whose stream starts part-way through the archive says which."""
+        return True
 
     # What a compressed stream is around, in ``_found_in_damaged_listing``'s report.
     _STREAM_HOLDS: ClassVar[str] = "archive"
@@ -3363,10 +3394,10 @@ class BaseArchiveReader(ArchiveReader):
         was read to its end (``_end_walk``). None by default."""
         return ()
 
-    def _found_in_damaged_listing(self) -> None:
+    def _found_in_damaged_listing(self, stream: StreamFormat) -> None:
         """A member was found by name in a listing that ended on damage other than a
-        failed stream checksum: report each compressed stream the members sit in whose
-        check was never reached.
+        failed stream checksum: report ``stream``, a compressed stream the member sits
+        in whose check was never reached.
 
         A damaged byte of a compressed stream can decode to wrong bytes for a while
         before the decoder or the format's own header checks notice, so the members
@@ -3383,24 +3414,23 @@ class BaseArchiveReader(ArchiveReader):
         ``TruncatedError``), so the codec stream is asked.
 
         Nothing for a codec that carries no checksum; the zstd, lz4 and xz ones are
-        optional, so the message says "if it carries one". Called once per reader that
+        optional, so the message says "if it carries one". Called once per stream that
         the report goes through, under the walk lock (``_judge_found_by_name``)."""
-        for stream in self._stream_checks_unreached:
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.DIGEST_UNVERIFIABLE,
-                message=(
-                    f"The {stream.value} stream around this {self._STREAM_HOLDS} was "
-                    "not read to its end, because the listing ended on damage: the "
-                    "stream's checksum, if it carries one, was never reached, so "
-                    "damage to the members already read may go unseen."
-                ),
-                context=DigestContext(
-                    archive_name=self._archive_name,
-                    algorithm=f"{stream.value} stream checksum",
-                    reason="listing_ended_early",
-                ),
-                logger=integrity_logger,
-            )
+        self._diagnostics_collector.emit(
+            code=DiagnosticCode.DIGEST_UNVERIFIABLE,
+            message=(
+                f"The {stream.value} stream around this {self._STREAM_HOLDS} was "
+                "not read to its end, because the listing ended on damage: the "
+                "stream's checksum, if it carries one, was never reached, so "
+                "damage to the members already read may go unseen."
+            ),
+            context=DigestContext(
+                archive_name=self._archive_name,
+                algorithm=f"{stream.value} stream checksum",
+                reason="listing_ended_early",
+            ),
+            logger=integrity_logger,
+        )
 
     @overload
     def _report_to_return(self, report: MemberListReport) -> MemberListReport: ...
@@ -5701,7 +5731,7 @@ class BaseArchiveReader(ArchiveReader):
             self._materialize_members()
             found = self._last_by_exact_name(name)
             if found is not None:
-                self._judge_found_by_name()
+                self._judge_found_by_name(found)
                 return found
             self._raise_listing_error()
             return default
@@ -5740,7 +5770,7 @@ class BaseArchiveReader(ArchiveReader):
                 if found is None:
                     self._raise_listing_error()
                     raise KeyError(f"Member {member!r} not found")
-                self._judge_found_by_name()
+                self._judge_found_by_name(found)
                 member = found
             else:
                 # Checked before the identity comparison below, which reads a private

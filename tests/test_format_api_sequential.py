@@ -1630,6 +1630,31 @@ def test_by_name_access_after_damage_in_a_decompress_layer_reports_its_check(
     assert unverified.context.algorithm == "gz stream checksum"
 
 
+def test_a_damaged_decompress_layer_reports_only_for_the_members_it_holds(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A member stored before the ``decompress()`` switch is not in the layer's stream:
+    its bytes never passed through it, so the layer's unreached check says nothing
+    about it. It reads with no report, under ``STRICT`` too, before and after a lookup
+    of a member inside the layer, which is refused."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000])
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+        assert r.get("docs/a.txt") is not None
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+        for _ in range(2):
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.read("x.bin")
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+
+
 def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
     rpmish: ArchiveFormat,
 ) -> None:

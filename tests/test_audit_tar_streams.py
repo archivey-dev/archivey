@@ -21,6 +21,7 @@ import pytest
 
 from archivey import (
     ArchiveFormat,
+    ArchiveReader,
     ArchiveyConfig,
     ContainerFormat,
     DiagnosticPolicy,
@@ -32,6 +33,7 @@ from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
 from archivey.diagnostics import Diagnostic, DiagnosticCode, DigestContext
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
@@ -900,6 +902,30 @@ def test_by_name_access_after_other_stream_damage_is_refused_under_strict() -> N
         ):
             with pytest.raises(DiagnosticRaisedError):
                 call(name)
+
+
+def test_a_callback_that_closes_the_reader_on_the_report_cancels_the_lookup() -> None:
+    """The report of a by-name lookup runs the caller's callback after the listing's
+    own closed check: a callback that closes the reader there cancels that lookup, as
+    one that closes it during the listing does."""
+    import lzma
+
+    files = {name: random.Random(i).randbytes(300) for i, name in enumerate("abc")}
+    damaged = bytearray(lzma.compress(_tar_of(files)))
+    damaged[len(damaged) - 80] ^= 0x08
+    for call in ("get", "read", "open"):
+        holder: list[ArchiveReader] = []
+
+        def close(diagnostic: Diagnostic, holder: list[ArchiveReader] = holder) -> None:
+            if diagnostic.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+                holder[0].close()
+
+        ar = open_archive(
+            io.BytesIO(bytes(damaged)), format="tar.xz", on_diagnostic=close
+        )
+        holder.append(ar)
+        with ar, pytest.raises(ArchiveyUsageError):
+            getattr(ar, call)("a")
 
 
 def test_by_name_access_after_other_stream_damage_keeps_a_callbacks_refusal() -> None:

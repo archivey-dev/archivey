@@ -2510,16 +2510,24 @@ class _Layer:
     only) gives member data views of it, at the offsets ``forward`` counts.
     ``drawn`` says a decode stage under ``stream`` draws every byte it decodes from
     the config's budget, skipped members' bytes too, so its members draw nothing more.
+    ``codecs`` holds the codec stream of each ``decompress()`` layer its bytes come
+    through, outermost first (none for the archive's own bytes).
     """
 
-    __slots__ = ("drawn", "forward", "shared", "stream")
+    __slots__ = ("codecs", "drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
+        self,
+        stream: ReadAheadStream,
+        shared: SharedSource | None,
+        *,
+        drawn: bool,
+        codecs: tuple[BinaryIO, ...] = (),
     ) -> None:
         self.stream = stream
         self.shared = shared
         self.drawn = drawn
+        self.codecs = codecs
         self.forward: ForwardStream
 
 
@@ -3508,6 +3516,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             )
             self._layer_streams.append(decoded)
             self._note_walk_layer_codec(walk, stream_format, decoded)
+            layer_codec = decoded
             decoded = self._guarded_layer(self._budget_drawn(decoded, stage=True))
             assert self._source is not None
             buffered = ReadAheadStream(
@@ -3541,7 +3550,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                     self._guarded_layer(self._budget_drawn(decoded, stage=True))
                 )
             # A walk started over meets the layer it opened the first time.
-            self._note_walk_layer_codec(walk, stream_format, self._layer_codecs[key])
+            layer_codec = self._layer_codecs[key]
+            self._note_walk_layer_codec(walk, stream_format, layer_codec)
             layer = self._random_access_layer(
                 walk,
                 shared,
@@ -3549,8 +3559,23 @@ class SequentialReaderAdapter(_PluginAdapter):
                 stream_format=stream_format,
                 layer_name=stream_format.name.lower(),
             )
+        layer.codecs = (*parent.codecs, layer_codec)
         walk.layer = layer
         return layer.forward
+
+    @override
+    def _stream_holds_member(
+        self, codec: BinaryIO | None, member: ArchiveMember
+    ) -> bool:
+        """The outer codec holds every member. A ``decompress()`` layer's holds the
+        members the walk read from it or from a layer inside it: one stored before
+        the switch never passed through its stream."""
+        if codec is self._codec_stream:
+            return True
+        record = member._raw
+        return not isinstance(record, _Span) or any(
+            codec is held for held in record.layer.codecs
+        )
 
     def _note_walk_layer_codec(
         self, walk: _Walk, stream_format: StreamFormat, codec: BinaryIO
