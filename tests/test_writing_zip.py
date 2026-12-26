@@ -192,6 +192,9 @@ def test_stored_of_unknown_size_to_a_stream_is_refused(tmp_path: Path) -> None:
         datetime(2050, 1, 1, tzinfo=UTC),
         datetime(2024, 5, 6, 7, 8, 10),  # No zone: ZIP's own kind of time.
         datetime(2150, 1, 1, tzinfo=UTC),
+        # What the DOS field cannot hold of a time without a zone.
+        datetime(2024, 5, 6, 7, 8, 9),
+        datetime(1970, 5, 6, 7, 8, 9),
     ],
 )
 def test_times(when: datetime) -> None:
@@ -204,7 +207,59 @@ def test_times(when: datetime) -> None:
             lambda a: a.add_bytes("a", b"", modified=when)
         )
         when = when.replace(microsecond=0)
+    if when.tzinfo is None and read.modified is not None and read.modified.tzinfo:
+        when = when.astimezone()  # Stored as this machine's local time.
+        assert when.second % 2 or when.year < 1980
     assert read.modified == when
+
+
+def test_times_without_a_zone_are_all_kept() -> None:
+    times = {
+        "modified": datetime(2024, 5, 6, 7, 8, 9, 500_000),
+        "accessed": datetime(2024, 5, 7, 1, 2, 3),
+        "created": datetime(2020, 1, 1, 1, 1, 1),
+    }
+    member = ArchiveMember(type=MemberType.FILE, name="a", **times)
+    archive = create_archive(out := io.BytesIO(), "zip")
+    archive.add_member(member, b"")
+    archive.close()
+    assert not archive.diagnostics.counts
+    read = _one(out.getvalue())
+    assert read.accessed == times["accessed"].astimezone()
+    # The NTFS field holds this one, which archivey's reader does not read.
+    ticks = (int(times["created"].timestamp()) + 11_644_473_600) * 10**7
+    assert ticks.to_bytes(8, "little") in out.getvalue()
+
+
+def test_a_time_before_1601_is_reported() -> None:
+    old = datetime(1500, 6, 1, tzinfo=UTC)
+    member = ArchiveMember(type=MemberType.FILE, name="a", modified=old, created=old)
+    archive = create_archive(io.BytesIO(), "zip")
+    archive.add_member(member, b"")
+    archive.close()
+    (record,) = archive.diagnostics.retained
+    assert record.context.fields == ("modified", "created")  # ty: ignore[unresolved-attribute]
+
+
+@pytest.mark.parametrize("size", [5_000, 5_000_000], ids=["held", "streamed"])
+@pytest.mark.parametrize("failure", ["short", "raises"])
+def test_a_member_that_fails_on_a_stream_is_seen(size: int, failure: str) -> None:
+    class Failing(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if not data and failure == "raises":
+                raise OSError("stop")
+            return data
+
+    archive = create_archive(out := io.BytesIO(), "zip", compression="stored")
+    archive.add_bytes("good", b"g")
+    with pytest.raises((OSError, ArchiveyUsageError)):
+        archive.add_stream("bad", Failing(b"b" * size), size=size + 5)
+    data = out.getvalue()
+    # Either a header with a missing byte, or the member's own header and part of it.
+    unfinished = data.endswith(b"archivey-incomplete-archive")
+    assert unfinished is (size == 5_000)
+    assert (b"bad" in data) is not unfinished
 
 
 def test_metadata() -> None:
