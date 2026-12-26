@@ -2627,6 +2627,12 @@ class ExtractionResult:
     ``requested_path``. The member it collided with is the result whose ``path`` equals
     this, or whose ``requested_path`` does once that result is ``OVERWRITTEN``.
 
+    One case names an entry that was on disk before the run. A member that such an
+    entry kept out under ``SKIP`` or ``ERROR`` still holds its name for the rest of
+    the run, so a later member with the same key (``readme`` after ``README``) is kept
+    out too and records that entry here. The member it collided with is then the
+    result whose ``requested_path`` equals this and whose ``path`` is ``None``.
+
     A directory this run created on disk, from a ``DIRECTORY`` member or as the parent
     of an earlier member, holds its name too: a file landing on it records the
     directory's path. A directory that was only created as a parent has no result of its

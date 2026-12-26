@@ -246,13 +246,49 @@ class BombTracker:
         self.check_entry_room()
         self._entry_count += 1
 
-    def check_entry_room(self) -> None:
-        """Refuse one more entry past ``max_entries`` (always-stop)."""
-        if self._max_entries is not None and self._entry_count >= self._max_entries:
+    def count_folders(self, made: int) -> None:
+        """Count ``made`` folders that a member's path needs and no member has made:
+        each is an entry the extraction creates. Refused as a whole, before the first
+        is made, when they do not all fit under ``max_entries`` (always-stop)."""
+        if (
+            self._max_entries is not None
+            and self._entry_count + made > self._max_entries
+        ):
+            raise own_refusal(
+                AlwaysStopResourceLimitError(
+                    f"Entry-count limit reached: max_entries={self._max_entries} "
+                    f"(would write {made} parent folders after "
+                    f"{self._entry_count} entries)"
+                ),
+                self._owner,
+            )
+        self._entry_count += made
+
+    @property
+    def counts_entries(self) -> bool:
+        """Whether ``max_entries`` is set, so a count of entries can refuse."""
+        return self._max_entries is not None
+
+    def check_entry_room(self, entries: int = 1, folders: int = 0) -> None:
+        """Refuse past ``max_entries`` (always-stop), counting nothing: ``entries``
+        more members (one, or none for a member counted already) and the ``folders``
+        that its path needs made."""
+        if self._max_entries is None:
+            return
+        if entries and self._entry_count >= self._max_entries:
             raise own_refusal(
                 AlwaysStopResourceLimitError(
                     f"Entry-count limit reached: max_entries={self._max_entries} "
                     f"(would write entry {self._entry_count + 1})"
+                ),
+                self._owner,
+            )
+        if folders and self._entry_count + entries + folders > self._max_entries:
+            raise own_refusal(
+                AlwaysStopResourceLimitError(
+                    f"Entry-count limit reached: max_entries={self._max_entries} "
+                    f"(would write {folders} parent folders after "
+                    f"{self._entry_count + entries} entries)"
                 ),
                 self._owner,
             )
@@ -912,7 +948,9 @@ class ReadRatioTally:
     member's data count N times, as their output is N times those bytes. A member that
     gets no guard because its data is the archive stream's own bytes
     (``_hold_to_ratio``) counts at its recorded size instead, read or not, so the total
-    can pass what was decoded but never what reading each member once hands out.
+    can pass what was decoded but never what reading each member once hands out. The
+    last member of a listing that ended on damage can record more bytes than it has: it
+    is not counted, and loses what was counted for it (:meth:`forget`).
     Shared by every member stream of one reader, from any thread.
     """
 
@@ -935,6 +973,14 @@ class ReadRatioTally:
                 self._furthest[key] = position
                 self._total += position - before
             return self._total
+
+    def forget(self, key: int) -> None:
+        """Drop what member ``key`` counted at its recorded size, which turned out to
+        be more than the archive may hold (``BaseArchiveReader._end_walk``). The total
+        is then short by the bytes of it that a read returns: no more than the archive
+        stream holds, which that stream's own guard has judged."""
+        with self._lock:
+            self._total -= self._furthest.pop(key, 0)
 
     def move(self, count: int, old: int, new: int) -> None:
         """Make ``count`` bytes counted as ``old``'s the first bytes of ``new``, which

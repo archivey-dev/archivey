@@ -527,3 +527,80 @@ def test_a_case_variant_takeover_under_trusted_ends_the_placeholder(
     else:
         assert later.status is ExtractionStatus.EXTRACTED
         assert (dest / "f").stat().st_mtime == 2_000_000
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink to a directory")
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_result_follows_its_file_when_the_callers_link_it_went_through_is_replaced(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """The caller's ``l -> d`` is followed, so ``l/x`` and ``l/sub/`` are written
+    into ``d``. A directory member ``l`` then replaces the link, and ``l/x`` no longer
+    names anything. The entries are where they were, so each result's ``path`` says
+    that place; ``requested_path`` keeps the name the member asked for."""
+    archive = tmp_path / "a.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, "l/x", b"data")
+        sub = tarfile.TarInfo("l/sub")
+        sub.type = tarfile.DIRTYPE
+        tar.addfile(sub)
+        top = tarfile.TarInfo("l")
+        top.type = tarfile.DIRTYPE
+        tar.addfile(top)
+        _add_file(tar, "l/y", b"more")
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "l")
+
+    report = open_and_extract(archive, dest, overwrite="replace", dry_run=dry_run)
+
+    by_name = {r.member.name.rstrip("/"): r for r in report.results}
+    assert all(r.status is ExtractionStatus.EXTRACTED for r in report.results)
+    assert by_name["l/x"].path == dest / "d" / "x"
+    assert by_name["l/x"].requested_path == dest / "l" / "x"
+    assert by_name["l/sub"].path == dest / "d" / "sub"
+    assert by_name["l"].path == dest / "l"
+    assert by_name["l/y"].path == dest / "l" / "y"
+    if not dry_run:
+        assert not os.path.islink(dest / "l")
+        for result in report.results:
+            assert result.path is not None
+            assert os.path.lexists(result.path), result.member.name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink to a directory")
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("shape", ["link-to-link", "link-in-target"])
+def test_a_result_follows_its_file_when_a_link_its_path_leads_through_is_replaced(
+    tmp_path: Path, dry_run: bool, shape: str
+) -> None:
+    """A result can depend on a replaced link without spelling it. With the caller's
+    ``l -> d`` and ``m -> l``, ``m/x`` is written to ``d/x``, and a directory member
+    ``l`` leaves ``m/x`` naming nothing. With ``l -> d`` and ``d/k -> ../e``, ``l/k/x``
+    is written to ``e/x``, and a directory member ``d/k`` does the same. Each result's
+    ``path`` says where the file is."""
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "l")
+    if shape == "link-to-link":
+        os.symlink("l", dest / "m")
+        written, replaced, place = "m/x", "l", dest / "d" / "x"
+    else:
+        (dest / "e").mkdir()
+        os.symlink("../e", dest / "d" / "k")
+        written, replaced, place = "l/k/x", "d/k", dest / "e" / "x"
+    archive = tmp_path / "a.tar"
+    with tarfile.open(archive, "w") as tar:
+        _add_file(tar, written, b"data")
+        top = tarfile.TarInfo(replaced)
+        top.type = tarfile.DIRTYPE
+        tar.addfile(top)
+
+    report = open_and_extract(archive, dest, overwrite="replace", dry_run=dry_run)
+
+    by_name = {r.member.name.rstrip("/"): r for r in report.results}
+    assert all(r.status is ExtractionStatus.EXTRACTED for r in report.results)
+    assert by_name[written].path == place
+    assert by_name[written].requested_path == dest / written
+    if not dry_run:
+        assert place.read_bytes() == b"data"

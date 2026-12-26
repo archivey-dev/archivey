@@ -90,6 +90,11 @@ _MAX_VDS_DESCRIPTORS = 256
 # are followed for one entry before it is refused as a loop. Writers use strategy 4
 # (no indirect entries) and a few continuation blocks for a very fragmented file.
 _MAX_INDIRECT = 64
+
+# ICB strategy types (ECMA-167 4/14.6.2): 4 is one direct entry, 4096 a chain of
+# entries, each superseding the one before (write-once media).
+_STRATEGY_DIRECT = 4
+_STRATEGY_INDIRECT = 4096
 # How many partition maps a Logical Volume Descriptor may hold. Writers record one or
 # two (a physical partition, and a metadata partition over it).
 _MAX_PARTITION_MAPS = 64
@@ -110,12 +115,19 @@ _FT_CHAR = 7
 _FT_FIFO = 9
 _FT_SOCKET = 10
 _FT_SYMLINK = 12
+_FT_VAT = 248
+_FT_REAL_TIME = 249
 _FT_METADATA = (250, 251)
 
 _FILE_TYPE_MODE = {
     _FT_DIRECTORY: stat.S_IFDIR,
     _FT_FILE: stat.S_IFREG,
-    0: stat.S_IFREG,  # "not specified": Linux reads it as a regular file
+    # Linux reads these three as a regular file too: "not specified", the file of a
+    # virtual allocation table (UDF 2.00 and later), and a real-time file (UDF 2.01
+    # 2.3.5.2: a recorder's stream).
+    0: stat.S_IFREG,
+    _FT_VAT: stat.S_IFREG,
+    _FT_REAL_TIME: stat.S_IFREG,
     _FT_BLOCK: stat.S_IFBLK,
     _FT_CHAR: stat.S_IFCHR,
     _FT_FIFO: stat.S_IFIFO,
@@ -334,6 +346,8 @@ class UdfName:
     raw_path: bytes  # the stored identifiers, compression IDs dropped, joined by "/"
     entry: UdfEntry
     link_target: str | None = None  # a symbolic link's target
+    # What is wrong with a symbolic link's path components, when they give no target.
+    link_problem: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -770,11 +784,51 @@ class UdfVolume:
                     continue
                 if ident == _TAG_TE:
                     raise self._corrupt("a file identifier names a terminal entry")
+                strategy = struct.unpack_from("<H", data, 16 + 4)[0]
+                if strategy == _STRATEGY_INDIRECT:
+                    newer = self._newer_icb(partition, block)
+                    if newer is not None:
+                        chain.append(key)
+                        partition, block = newer
+                        continue
+                elif strategy != _STRATEGY_DIRECT:
+                    # Linux refuses it too. ECMA-167 defines 1 to 3 (4/14.6.2) and no
+                    # UDF writer may use them (UDF 2.01 2.3.5.1).
+                    raise UnsupportedFeatureError(
+                        f"UDF file entry uses ICB strategy {strategy}; archivey reads "
+                        "strategies 4 and 4096",
+                        source_format=ISO,
+                    )
                 entry = self._parse_entry(data, offset, partition=partition)
             for index, link in enumerate((*chain, key)):
                 self._entries[link] = (entry, len(chain) - index + hops)
             return entry
         raise self._corrupt("its indirect entries form a chain too long")
+
+    def _newer_icb(self, partition: int, block: int) -> tuple[int, int] | None:
+        """The ICB (partition, block) that supersedes the strategy-4096 File Entry at
+        ``block``, or ``None`` when that entry is the newest.
+
+        ECMA-167 4/A.5 and UDF 6.6: the ICB of such a file is a File Entry and, in
+        the next block, an Indirect Entry naming the ICB written when the file
+        changed. Linux (``udf_read_inode``) reads the next block and follows an
+        Indirect Entry with a length there; any other block ends the chain. An
+        Indirect Entry whose tag does not hold is damage here, where Linux reads
+        the older version."""
+        following = block + 1
+        if following >= self._partitions[partition].length:
+            return None
+        offset = self._block_offset(partition, following, "an indirect entry")
+        data = self._read(offset, self.block_size, "indirect entry")
+        if len(data) < 2 or struct.unpack_from("<H", data, 0)[0] != _TAG_IE:
+            return None
+        self._tagged(data, (_TAG_IE,), following, "an indirect entry")
+        if self._budget is not None:
+            self._budget.add_udf_bytes(16 + _crc_length(data))
+        length, newer_block, newer_partition = struct.unpack_from("<IIH", data, 36)
+        if not length:
+            return None
+        return newer_partition, newer_block
 
     def _parse_entry(
         self,
@@ -957,8 +1011,15 @@ class UdfVolume:
             if span.offset is not None
         )
 
-    def symlink_target(self, entry: UdfEntry) -> str:
-        """A symlink's target from its path components (ECMA-167 4/14.16)."""
+    def symlink_target(self, entry: UdfEntry) -> tuple[str | None, str | None]:
+        """A symlink's target from its path components (ECMA-167 4/14.16), or ``None``
+        and what is wrong with the components when they do not parse.
+
+        A root component after other components restarts the target at ``/``, and a
+        type-1 component that carries an identifier is stepped over, both as in Linux
+        (``udf_pc_to_char``). A component of an unknown type or one cut short
+        costs the link its target and nothing else: Linux skips the first and reads
+        past the second, which gives a target the writer did not record."""
         data = self.read_data(entry, _MAX_SYMLINK_BYTES, "symbolic link")
         parts: list[str] = []
         absolute = False
@@ -967,10 +1028,15 @@ class UdfVolume:
             kind, length = data[offset], data[offset + 1]
             ident = data[offset + 4 : offset + 4 + length]
             if len(ident) < length:
-                raise self._corrupt("a symbolic link's path component is cut short")
+                return None, "a path component is cut short"
             offset += 4 + length
-            if kind in (1, 2) and not parts:
-                absolute = True  # the root, or a root the implementation names
+            if kind == 1 and length:
+                # A root that the writer and its reader agreed on. Nothing here says
+                # where it is, so it is stepped over, as Linux does.
+                continue
+            if kind in (1, 2):
+                parts.clear()
+                absolute = True
             elif kind == 3:
                 parts.append("..")
             elif kind == 4:
@@ -978,9 +1044,9 @@ class UdfVolume:
             elif kind == 5:
                 parts.append(decode_dstring(ident))
             else:
-                raise self._corrupt(f"a symbolic link has path component type {kind}")
+                return None, f"path component type {kind}"
         target = "/".join(parts)
-        return "/" + target if absolute else target
+        return ("/" + target if absolute else target), None
 
     # --- the tree ---------------------------------------------------------------
 
@@ -1017,8 +1083,10 @@ class UdfVolume:
                         )
                     seen.add(entry.location)
                     children.append((path + "/", raw_path + b"/", entry))
-                target = self.symlink_target(entry) if entry.is_symlink else None
-                yield UdfName(path, raw_path, entry, target)
+                target, problem = (
+                    self.symlink_target(entry) if entry.is_symlink else (None, None)
+                )
+                yield UdfName(path, raw_path, entry, target, problem)
             stack.extend(reversed(children))
 
     def _children(self, directory: UdfEntry) -> Iterator[tuple[str, bytes, UdfEntry]]:

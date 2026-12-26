@@ -36,6 +36,7 @@ from archivey import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    DiagnosticPolicy,
     MemberType,
     ResourceLimitError,
     StreamFormat,
@@ -48,7 +49,9 @@ from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
+    Diagnostic,
     DiagnosticCode,
+    DigestContext,
     MemberTimestampContext,
     SymlinkTargetContext,
 )
@@ -1591,6 +1594,228 @@ def test_decompress_part_way_random_access(
             assert member_stream.verified is archivey.types.Verification.CHECKSUM
         assert reader.info.is_solid
         assert reader.info.cost.access_cost is AccessCost.SOLID
+
+
+def _rpmish_of(payload: bytes) -> bytes:
+    """One stored member, then a ``Z`` header and ``payload`` as the gzip stream."""
+    name = StreamFormat.GZIP.value.encode()
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    return build_toys(_ENTRIES[1:2], end=False) + switch + payload
+
+
+_LAYER_FILES = [
+    (name, MemberType.FILE, random.Random(i).randbytes(60_000))
+    for i, name in enumerate(("x.bin", "y.bin", "z.bin"))
+]
+
+
+def test_by_name_access_after_damage_in_a_decompress_layer_reports_its_check(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A stream the walk starts part-way with ``decompress()`` holds members too: when
+    the listing ends on damage before that stream's end, a member found by name is
+    returned and ``DIGEST_UNVERIFIABLE`` (``listing_ended_early``) names the stream,
+    as for a compressed TAR."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000])
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append
+    ) as reader:
+        assert isinstance(reader.members_report().error, TruncatedError)
+        assert reader.read("x.bin") == _LAYER_FILES[0][2]
+        assert reader.read("docs/a.txt") == _DATA["docs/a.txt"]
+    [unverified] = [d for d in seen if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE]
+    assert isinstance(unverified.context, DigestContext)
+    assert unverified.context.reason == "listing_ended_early"
+    assert unverified.context.algorithm == "gz stream checksum"
+
+
+def test_a_damaged_decompress_layer_reports_only_for_the_members_it_holds(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A member stored before the ``decompress()`` switch is not in the layer's stream:
+    its bytes never passed through it, so the layer's unreached check says nothing
+    about it. It reads with no report, under ``STRICT`` too, before and after a lookup
+    of a member inside the layer, which is refused."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000])
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+        assert r.get("docs/a.txt") is not None
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+        for _ in range(2):
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.read("x.bin")
+        assert r.read("docs/a.txt") == _DATA["docs/a.txt"]
+
+
+def test_a_link_through_a_damaged_decompress_layer_reports_its_check(
+    rpmish: ArchiveFormat,
+) -> None:
+    """A stored link whose chain passes through a link inside the layer reads the file
+    that link names: unchecked bytes chose it, so the layer's unreached check is
+    reported though the first link and the file it ends at are both stored outside
+    the layer. The stored file read by its own name depends on nothing in the layer."""
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            ("second", MemberType.FILE, b"two"),
+            ("alias", MemberType.SYMLINK, b"inner"),
+        ],
+        end=False,
+    )
+    layer = build_toys([("inner", MemberType.SYMLINK, b"second"), *_LAYER_FILES])
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(layer, mtime=0)[:-40_000]
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("second") == b"two"
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        assert r.read("alias") == b"two"
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("second") == b"two"
+        for _ in range(2):
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.read("alias")
+        assert r.read("second") == b"two"
+
+
+def test_a_link_chain_outside_a_damaged_decompress_layer_is_walked_once(
+    rpmish: ArchiveFormat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain of stored links that never enters the layer reports nothing, so no
+    report ends the question: the answer is kept for the chain, and many lookups do
+    not walk it again. A chain that ends inside the layer is kept the same way and
+    still reports once."""
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 200
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            *(
+                (f"l{at}", MemberType.SYMLINK, f"l{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"l{links - 1}", MemberType.SYMLINK, b"first"),
+            *(
+                (f"in{at}", MemberType.SYMLINK, f"in{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"in{links - 1}", MemberType.SYMLINK, b"x.bin"),
+        ],
+        end=False,
+    )
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            assert r.get("l0") is not None
+            assert r.get(f"l{links // 2}") is not None
+        assert followed <= 2 * links
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        for _ in range(40):
+            assert r.get(f"in{links // 2}") is not None
+            assert r.get("in0") is not None
+        assert followed <= 4 * links
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        for _ in range(3):
+            assert r.get("l0") is not None
+            with pytest.raises(archivey.exceptions.DiagnosticRaisedError):
+                r.get("in0")
+
+
+def test_a_chain_that_ends_at_a_link_with_no_target_is_walked_once(
+    rpmish: ArchiveFormat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chain outside the layer whose last link has no target is kept too: nothing
+    reports it, so nothing else ends the question. The kept answer names the link it
+    waits on, and a target that link gets later is followed from there: a chain it
+    leads into the damaged layer reports then."""
+    from archivey.internal.base_reader import BaseArchiveReader
+
+    links = 200
+    name = StreamFormat.GZIP.value.encode()
+    head = build_toys(
+        [
+            ("first", MemberType.FILE, b"one"),
+            *(
+                (f"l{at}", MemberType.SYMLINK, f"l{at + 1}".encode())
+                for at in range(links - 1)
+            ),
+            (f"l{links - 1}", MemberType.SYMLINK, b""),
+        ],
+        end=False,
+    )
+    switch = _HEADER.pack(_MAGIC, b"Z", len(name), 0, 0) + name
+    raw = head + switch + gzip.compress(build_toys(_LAYER_FILES), mtime=0)[:-40_000]
+    followed = 0
+    find = BaseArchiveReader._find_link_target
+
+    def counting(self, member, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal followed
+        followed += 1
+        return find(self, member, **kwargs)
+
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        monkeypatch.setattr(BaseArchiveReader, "_find_link_target", counting)
+        for _ in range(40):
+            assert r.get("l0") is not None
+            assert r.get(f"l{links // 2}") is not None
+        assert followed <= 2 * links
+        assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+        # The target arrives (as one stored in member data does on a later read).
+        last = r.get(f"l{links - 1}")
+        assert last is not None and not last.link_target
+        last.link_target = "x.bin"
+        followed = 0
+        for _ in range(40):
+            assert r.get(f"l{links // 2}") is not None
+            assert r.get("l0") is not None
+        assert followed <= 4
+        assert [d.code for d in seen].count(DiagnosticCode.DIGEST_UNVERIFIABLE) == 1
+
+
+def test_by_name_access_in_a_whole_decompress_layer_reports_nothing(
+    rpmish: ArchiveFormat,
+) -> None:
+    """The layer's stream is whole and what it holds is cut: the walk reached the
+    stream's end, where its check passed, so nothing is unverified."""
+    raw = _rpmish_of(gzip.compress(build_toys(_LAYER_FILES)[:-40_000], mtime=0))
+    seen: list[Diagnostic] = []
+    with open_archive(io.BytesIO(raw), format=rpmish, on_diagnostic=seen.append) as r:
+        assert isinstance(r.members_report().error, TruncatedError)
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
+    assert DiagnosticCode.DIGEST_UNVERIFIABLE not in {d.code for d in seen}
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), format=rpmish, config=strict) as r:
+        assert r.read("x.bin") == _LAYER_FILES[0][2]
 
 
 def test_decompress_part_way_cost_is_known_at_open(

@@ -2510,16 +2510,24 @@ class _Layer:
     only) gives member data views of it, at the offsets ``forward`` counts.
     ``drawn`` says a decode stage under ``stream`` draws every byte it decodes from
     the config's budget, skipped members' bytes too, so its members draw nothing more.
+    ``codecs`` holds the codec stream of each ``decompress()`` layer its bytes come
+    through, outermost first (none for the archive's own bytes).
     """
 
-    __slots__ = ("drawn", "forward", "shared", "stream")
+    __slots__ = ("codecs", "drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
+        self,
+        stream: ReadAheadStream,
+        shared: SharedSource | None,
+        *,
+        drawn: bool,
+        codecs: tuple[BinaryIO, ...] = (),
     ) -> None:
         self.stream = stream
         self.shared = shared
         self.drawn = drawn
+        self.codecs = codecs
         self.forward: ForwardStream
 
 
@@ -2959,6 +2967,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         # started over reads through the ones it opened before.
         self._layer_streams: list[BinaryIO] = []
         self._layer_sources: dict[tuple[int, int, StreamFormat], SharedSource] = {}
+        # Each one's codec stream, under the same key.
+        self._layer_codecs: dict[tuple[int, int, StreamFormat], BinaryIO] = {}
         # What the walk decodes on the reader's behalf, held to
         # ``decoder_limits.max_ratio`` while listing too (``_ratio_guarded``): the
         # layers' decoded bytes, each layer by its number, and the members' decoded
@@ -2984,6 +2994,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         self._segment_done: list[bool] = []
         self._segment_levels_lock = threading.Lock()
         self._compressed = self._format.stream is not StreamFormat.UNCOMPRESSED
+        # The ``ForwardStream.decompress`` layers the listing walk decodes members
+        # through (a plugin's compressed payload), in the order met, each with its
+        # codec stream (``_streams_members_sit_in``).
+        self._walk_layer_codecs: list[tuple[StreamFormat, BinaryIO]] = []
         # A streaming walk over a source that can seek and is not compressed: where
         # the walk's first byte is on the source (``_decompress_layer``).
         self._walk_start: int | None = None
@@ -3422,6 +3436,18 @@ class SequentialReaderAdapter(_PluginAdapter):
                 layer.forward._seek_fn = stream.seek
         return layer
 
+    @override
+    def _streams_members_sit_in(
+        self,
+    ) -> Iterable[tuple[StreamFormat, BinaryIO | None]]:
+        """The outer codec, then each ``decompress()`` layer of the listing walk, as a
+        compressed TAR names its one stream."""
+        streams: list[tuple[StreamFormat, BinaryIO | None]] = []
+        if self._compressed:
+            streams.append((self._format.stream, self._codec_stream))
+        streams.extend(self._walk_layer_codecs)
+        return streams
+
     def _decompress_layer(
         self,
         walk: _Walk,
@@ -3489,6 +3515,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                 collector=self._diagnostics_collector,
             )
             self._layer_streams.append(decoded)
+            self._note_walk_layer_codec(walk, stream_format, decoded)
+            layer_codec = decoded
             decoded = self._guarded_layer(self._budget_drawn(decoded, stage=True))
             assert self._source is not None
             buffered = ReadAheadStream(
@@ -3517,9 +3545,13 @@ class SequentialReaderAdapter(_PluginAdapter):
                     repeat_verdict=False,
                 )
                 self._layer_streams.append(decoded)
+                self._layer_codecs[key] = decoded
                 shared = self._layer_sources[key] = SharedSource(
                     self._guarded_layer(self._budget_drawn(decoded, stage=True))
                 )
+            # A walk started over meets the layer it opened the first time.
+            layer_codec = self._layer_codecs[key]
+            self._note_walk_layer_codec(walk, stream_format, layer_codec)
             layer = self._random_access_layer(
                 walk,
                 shared,
@@ -3527,8 +3559,33 @@ class SequentialReaderAdapter(_PluginAdapter):
                 stream_format=stream_format,
                 layer_name=stream_format.name.lower(),
             )
+        layer.codecs = (*parent.codecs, layer_codec)
         walk.layer = layer
         return layer.forward
+
+    @override
+    def _stream_holds_member(
+        self, codec: BinaryIO | None, member: ArchiveMember
+    ) -> bool:
+        """The outer codec holds every member. A ``decompress()`` layer's holds the
+        members the walk read from it or from a layer inside it: one stored before
+        the switch never passed through its stream."""
+        if codec is self._codec_stream:
+            return True
+        record = member._raw
+        return not isinstance(record, _Span) or any(
+            codec is held for held in record.layer.codecs
+        )
+
+    def _note_walk_layer_codec(
+        self, walk: _Walk, stream_format: StreamFormat, codec: BinaryIO
+    ) -> None:
+        """Keep the codec stream of a ``decompress()`` layer the listing walk reads
+        its members through (``_streams_members_sit_in``)."""
+        if walk is self._listing_walk and all(
+            codec is not known for _format, known in self._walk_layer_codecs
+        ):
+            self._walk_layer_codecs.append((stream_format, codec))
 
     def _guarded_layer(self, decoded: BinaryIO) -> BinaryIO:
         """A ``decompress()`` layer's decoded stream, held to the ratio with the
@@ -4556,6 +4613,8 @@ class SequentialReaderAdapter(_PluginAdapter):
                     # Innermost first: a layer reads the one it was opened over.
                     streams, self._layer_streams = self._layer_streams, []
                     self._layer_sources.clear()
+                    self._layer_codecs.clear()
+                    self._walk_layer_codecs.clear()
                     # Every stream is closed even when one close raises. The first
                     # error propagates and each later one is added to it as a note:
                     # ExitStack would keep only the last, with no __context__.
