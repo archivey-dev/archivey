@@ -246,6 +246,24 @@ class BombTracker:
         self.check_entry_room()
         self._entry_count += 1
 
+    def count_folders(self, made: int) -> None:
+        """Count ``made`` folders that a member's path needs and no member has made:
+        each is an entry the extraction creates. Refused as a whole, before the first
+        is made, when they do not all fit under ``max_entries`` (always-stop)."""
+        if (
+            self._max_entries is not None
+            and self._entry_count + made > self._max_entries
+        ):
+            raise own_refusal(
+                AlwaysStopResourceLimitError(
+                    f"Entry-count limit reached: max_entries={self._max_entries} "
+                    f"(would write {made} parent folders after "
+                    f"{self._entry_count} entries)"
+                ),
+                self._owner,
+            )
+        self._entry_count += made
+
     def check_entry_room(self) -> None:
         """Refuse one more entry past ``max_entries`` (always-stop)."""
         if self._max_entries is not None and self._entry_count >= self._max_entries:

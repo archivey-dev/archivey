@@ -82,7 +82,7 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
+| The run stops with `ResourceLimitError` once it writes more than `ExtractionLimits.max_extracted_bytes`, or more than `max_entries` files, folders and links. A folder that no member names, made for a member under it, counts once, and is refused before it is made. Copies that the disk forces for hard links count | A small archive can fill a disk, or use up its inodes |
 | A member over `DecoderLimits.max_ratio` fails alone, before any of it is written when the archive records its sizes. The ratio of the whole archive stops the run. The rules are [below](#6-what-the-ratio-is-measured-against) | One odd member should not cost the others. An archive that is a bomb as a whole should |
 
 **Dry run, progress, a ZIP from a pipe**

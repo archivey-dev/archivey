@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ntpath
 import os
+from collections.abc import Callable
 
 # A module attribute, not ``os.name`` at each use, so a test can take the Windows path
 # on POSIX.
@@ -93,7 +94,9 @@ def plain_os_error(exc: OSError) -> None:
             setattr(exc, attr, plain(value))
 
 
-def make_dirs(path: str | os.PathLike[str]) -> list[str]:
+def make_dirs(
+    path: str | os.PathLike[str], before: Callable[[int], None] | None = None
+) -> list[str]:
     """``os.makedirs(path, exist_ok=True)`` as a loop, each call through
     :func:`long_path`; returns the directories it made, nearest the root first, as
     spelled from ``path``.
@@ -103,6 +106,9 @@ def make_dirs(path: str | os.PathLike[str]) -> list[str]:
     ``RecursionError`` there, which is outside the library's error contract. Like
     ``os.makedirs``, an existing directory, or a symlink to one, is accepted at every
     level, and anything else in the way raises the ``OSError`` that ``os.mkdir`` gives.
+
+    ``before`` is called once, before the first directory is made, with the number of
+    missing ancestors of ``path``; what it raises stops the call with nothing made.
     """
     target = os.fspath(path)
     # The missing ancestors, nearest first; an existing one ends the chain.
@@ -114,6 +120,8 @@ def make_dirs(path: str | os.PathLike[str]) -> list[str]:
             break
         missing.append(head)
         probe = head
+    if before is not None:
+        before(len(missing))
     made = []
     for ancestor in reversed(missing):
         # As in os.makedirs, an ancestor that is there after all (made since the

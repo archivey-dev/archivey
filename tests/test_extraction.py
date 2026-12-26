@@ -2075,6 +2075,51 @@ def test_a_skipped_copy_taken_back_gives_no_entry_back(tmp_path: Path) -> None:
         (dest / "f1").unlink()
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_parent_folders_the_run_creates_count_toward_max_entries(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    """``max_entries`` counts what the run creates: files, folders and links. A
+    folder that no member names, made for a file under it, is one of them, or a small
+    archive of deep paths could use up the disk's inodes under any limit."""
+    deep = "/".join(f"d{i}" for i in range(40))
+    archive = _tar_bytes([("file", f"{deep}/f", b"1")])
+    dest = tmp_path / "out"
+    with pytest.raises(ResourceLimitError, match="max_entries=10"):
+        open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            dry_run=dry_run,
+            limits=ExtractionLimits(max_entries=10),
+        )
+    # Refused before the first of them is made.
+    made = sum(len(dirs) + len(files) for _, dirs, files in os.walk(dest))
+    assert made == 0
+
+
+def test_max_entries_counts_each_created_folder_once(tmp_path: Path) -> None:
+    """Two folders and four files are six entries, however the members are ordered:
+    a folder made as a parent is not counted again when its own member arrives, and a
+    folder that is already there is not counted for the files under it."""
+    specs = [
+        ("file", "a/b/f1", b"1"),
+        ("dir", "a/b", None),
+        ("dir", "a", None),
+        ("file", "a/b/f2", b"2"),
+        ("file", "a/f3", b"3"),
+        ("file", "f4", b"4"),
+    ]
+    for limit, fits in ((6, True), (5, False)):
+        dest = tmp_path / f"out{limit}"
+        limits = ExtractionLimits(max_entries=limit)
+        if fits:
+            open_and_extract(io.BytesIO(_tar_bytes(specs)), dest, limits=limits)
+            assert (dest / "f4").read_bytes() == b"4"
+        else:
+            with pytest.raises(ResourceLimitError, match="max_entries=5"):
+                open_and_extract(io.BytesIO(_tar_bytes(specs)), dest, limits=limits)
+
+
 def test_the_entry_limit_trips_before_replace_removes_anything(tmp_path: Path) -> None:
     """The member past the limit is not written, so what it would replace stays."""
     dest = tmp_path / "out"
@@ -5663,6 +5708,63 @@ def test_o2_casefold_collision_strict_error_is_deterministic(tmp_path: Path) -> 
     assert report.results[1].path is None
     assert report.results[1].error is not None
     assert not _overwritten(report)  # ERROR never clobbers, so nothing is OVERWRITTEN
+
+
+@pytest.mark.parametrize("overwrite", [OverwritePolicy.SKIP, OverwritePolicy.ERROR])
+@pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
+def test_o2_casefold_twin_of_a_member_kept_out_is_kept_out_too(
+    tmp_path: Path, overwrite: OverwritePolicy, policy: ExtractionPolicy
+) -> None:
+    """A second run into the same folder leaves the tree of the first. In the first,
+    ``readme`` collides with the ``README`` the run wrote. In the second, ``README`` is
+    kept out by the file on disk, and it still holds its name against ``readme``: the
+    two count as one file on every system, whichever run wrote it."""
+    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
+    dest = tmp_path / "out"
+
+    def run() -> Any:
+        return open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            policy=policy,
+            overwrite=overwrite,
+            on_problem="continue",
+        )
+
+    first = run()
+    assert sorted(p.name for p in dest.iterdir()) == ["README"]
+    second = run()
+    assert sorted(p.name for p in dest.iterdir()) == ["README"]
+    assert (dest / "README").read_bytes() == b"A"
+
+    kept_out = (
+        ExtractionStatus.NOT_OVERWRITTEN
+        if overwrite is OverwritePolicy.SKIP
+        else ExtractionStatus.FAILED
+    )
+    assert [r.status for r in first.results] == [ExtractionStatus.EXTRACTED, kept_out]
+    assert [r.status for r in second.results] == [kept_out, kept_out]
+    # The twin's result is the first run's: the same collision, with the same entry.
+    assert second.results[1].collided_with == first.results[1].collided_with
+    assert second.results[1].requested_path == dest / "readme"
+    assert second.results[1].path is None
+
+
+def test_o2_twin_of_a_member_kept_out_is_written_under_trusted(tmp_path: Path) -> None:
+    """TRUSTED keys on the exact name and leaves the rest to the disk, in a second
+    run too."""
+    if not case_sensitive(tmp_path):
+        pytest.skip("the disk folds case")
+    archive = _tar_bytes([("file", "README", b"A"), ("file", "readme", b"B")])
+    dest = tmp_path / "out"
+    for _ in range(2):
+        open_and_extract(
+            io.BytesIO(archive),
+            dest,
+            policy=ExtractionPolicy.TRUSTED,
+            overwrite=OverwritePolicy.SKIP,
+        )
+        assert sorted(p.name for p in dest.iterdir()) == ["README", "readme"]
 
 
 def test_o2_casefold_collision_strict_replace_no_silent_merge(tmp_path: Path) -> None:
