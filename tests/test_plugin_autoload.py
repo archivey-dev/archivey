@@ -1096,6 +1096,78 @@ def test_a_far_signature_is_found_in_a_short_file(site: Path) -> None:
         detect_format(io.BytesIO(bytes(5000) + ZOO_MAGIC[:-1]))
 
 
+def test_a_signature_that_ends_past_the_far_window_is_a_problem(site: Path) -> None:
+    """Detection reads 32 774 bytes for a signature further in, so one that ends later
+    never matches under the budgets archivey ships. The format stays: its extension and
+    its other signatures still find it."""
+    near = '{ offset = 0, hex = "5a4f4f500001" }'
+    past = '{ offset = 32769, hex = "5a4f4f500001" }'
+    install(site, "archivey-zoo", _zoo_with(near, f"{near}, {past}"), points=POINT)
+    _load()
+    info = _provider()
+    assert (info.status, info.formats) == (ProviderStatus.LOADED, (ZOO,))
+    assert len(info.problems) == 1
+    problem = info.problems[0]
+    assert "0x5a4f4f500001 at offset 32769" in problem
+    assert "32775" in problem and "32774" in problem
+    # A caller's budget with a wider window does find it, so the line must not say
+    # never.
+    assert "by default" in problem and "max_far_bytes" in problem
+    assert "does not find" not in problem
+    assert detect_format(io.BytesIO(DATA)).format == ZOO
+
+
+def test_a_signature_that_ends_at_the_far_window_s_end_is_no_problem(
+    site: Path,
+) -> None:
+    files = zoo_package(ZOO_MANIFEST.replace("offset = 0", "offset = 32768"))
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    info = _provider()
+    assert (info.status, info.problems) == (ProviderStatus.LOADED, ())
+    assert detect_format(io.BytesIO(bytes(32768) + DATA)).format == ZOO
+
+
+@pytest.mark.parametrize("extension", [".zoo/x", "./zoo", ".zo\\\\o", ".zoo\\\\"])
+def test_a_format_extension_with_a_path_separator_refuses_the_format(
+    site: Path, extension: str
+) -> None:
+    """As a codec's: no file name ends with one, and it is no name for a file."""
+    before = list_known_formats()
+    install(site, "archivey-zoo", _zoo_with('".zoo"', f'"{extension}"'), points=POINT)
+    _load()
+    info = _provider()
+    assert (info.status, info.formats) == (ProviderStatus.REFUSED, ())
+    assert "path separator" in info.problems[0]
+    assert list_known_formats() == before
+
+
+@pytest.mark.parametrize("extension", [".zoo.old", ".zoo x", ".z-o_o"])
+def test_a_format_extension_may_hold_a_dot_or_a_space(
+    site: Path, extension: str
+) -> None:
+    """A further dot is how ``.tar.gz`` is spelled, and a codec's extension may hold a
+    space too."""
+    install(site, "archivey-zoo", _zoo_with('".zoo"', f'"{extension}"'), points=POINT)
+    _load()
+    info = _provider()
+    assert (info.status, info.problems) == (ProviderStatus.LOADED, ())
+    assert get_registry().extension_map()[extension] == ZOO
+
+
+@pytest.mark.parametrize("extension", [".a/b", ".a\\b"])
+def test_register_format_refuses_an_extension_with_a_path_separator(
+    extension: str,
+) -> None:
+    class Handler(IndexedFormatHandler):
+        format = ArchiveFormat("sepfmt")
+        extensions = (extension,)
+
+    with pytest.raises(ArchiveyUsageError, match="path separator"):
+        register_format(Handler)
+    assert "sepfmt" not in {f.container.value for f in list_known_formats()}
+
+
 def test_a_refinement_is_asked_for_a_far_signature(site: Path) -> None:
     check = IS_ZPKG.replace("peek(10)[6:10]", "peek(5010)[5006:5010]")
     package = zoo_package(FAR_MANIFEST + ZPKG_TABLE, {"zoo_plugin/check.py": check})

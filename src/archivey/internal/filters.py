@@ -1063,7 +1063,11 @@ def _reject_unsafe_segments(
 # Each is a name another OS or reader takes differently: undecodable bytes, a newline
 # that splits a listing line, a separator on Windows and a character on POSIX.
 # STANDARD still writes their portable spelling (``_sanitize_portable_name``).
-_STRICT_REFUSED = re.compile("[\ud800-\udfff\x01-\x1f\\\\]")
+#
+# Also DEL and the C1 controls, U+007F-U+009F (maintainer ruling 2026-12-26). Every
+# file system takes them, so they have no portable spelling and STANDARD keeps them,
+# but none can be seen, and U+009B is a whole CSI to a terminal that reads C1.
+_STRICT_REFUSED = re.compile("[\ud800-\udfff\x01-\x1f\x7f-\x9f\\\\]")
 
 
 def _reject_unportable_name(name: str) -> None:
@@ -1080,9 +1084,10 @@ def _reject_unportable_name(name: str) -> None:
         what = "a lone surrogate"
     else:
         what = f"the control character U+{ord(char):04X}"
+    # DEL and the C1 controls are legal everywhere, so STANDARD has nothing to rewrite.
+    standard = "keeps it" if "\x7f" <= char <= "\x9f" else "writes a portable spelling"
     raise FilterRejectionError(
-        f"Name holds {what}. ExtractionPolicy.STRICT refuses it; STANDARD writes a "
-        "portable spelling.",
+        f"Name holds {what}. ExtractionPolicy.STRICT refuses it; STANDARD {standard}.",
         member_name=name,
     )
 
@@ -1096,9 +1101,10 @@ def apply_name_policy(member: ArchiveMember, policy: ExtractionPolicy) -> Archiv
     symlink's target, and a name segment of only dots and spaces, which Win32 would merge
     into its parent. ``STRICT`` also **rejects** a name holding a ``\\``, a control
     character 0x01-0x1F, bytes that are not UTF-8 or a lone surrogate: each reads as a
-    different name on another OS or in another reader. Both levels **rewrite** the
-    merely-non-portable rest: ``STRICT`` strips trailing dots/spaces (O3) from the
-    name and from a symlink's target, and both escape
+    different name on another OS or in another reader. It rejects DEL and the C1
+    controls (U+007F-U+009F) too, which ``STANDARD`` keeps as they are. Both levels
+    **rewrite** the merely-non-portable rest: ``STRICT`` strips trailing dots/spaces
+    (O3) from the name and from a symlink's target, and both escape
     the characters Windows refuses, ``<>"|?*`` (O7). ``STANDARD`` also writes a ``\\`` as
     ``/`` and escapes 0x01-0x1F, bytes that are not UTF-8 and a lone surrogate outside
     U+DC80-U+DCFF, as its UTF-8 bytes (``hi\\ud800`` → ``hi%ED%A0%80``), so the result is
