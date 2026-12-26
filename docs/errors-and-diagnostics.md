@@ -107,6 +107,11 @@ with archivey.open_archive("damaged.tar") as archive:
         print("The list stops early:", report.error)
 ```
 
+The members in the report can be opened, and after damage `get()`, `open()` and `read()` still
+find them by name. The exception is a failed checksum over the whole compressed archive, such as
+the gzip trailer of a `.tar.gz`: it covers the files that were listed, so those three calls raise
+it for every name. To take the bytes anyway, open a member from the report.
+
 `report.ok` is `True` when the list is complete, and `report.raise_for_failure()` raises the
 error that stopped it. Test `ok`, not the report itself: `if report:` always raises `TypeError`. As
 a sequence, its truth would only say whether it is empty, and a list of members cut short is not.

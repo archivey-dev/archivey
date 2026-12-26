@@ -912,7 +912,9 @@ class ReadRatioTally:
     member's data count N times, as their output is N times those bytes. A member that
     gets no guard because its data is the archive stream's own bytes
     (``_hold_to_ratio``) counts at its recorded size instead, read or not, so the total
-    can pass what was decoded but never what reading each member once hands out.
+    can pass what was decoded but never what reading each member once hands out. In a
+    listing that ends early such a member gets a guard after all: the member the
+    archive ends inside records more bytes than it has.
     Shared by every member stream of one reader, from any thread.
     """
 

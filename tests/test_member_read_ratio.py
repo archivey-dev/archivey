@@ -39,6 +39,7 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.types import MemberType
+from tests import tar_build
 from tests.conftest import requires
 from tests.streams_util import (
     FailsOnce,
@@ -157,6 +158,37 @@ def test_small_members_together_past_the_ratio_stop_the_reader(tmp_path: Path) -
         for _member, stream in reader.stream_members():
             assert stream is not None
             _drain(stream)
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gz"])
+def test_a_member_the_archive_ends_inside_counts_the_bytes_it_has(
+    compressed: bool,
+) -> None:
+    """A tar cut inside a member that declares 8 MiB holds 4 KiB of it. Opening that
+    member must not count 8 MiB as read: the next read of a hard link to a small file
+    would be refused as the archive expanding 1365:1."""
+    small = b"hello world\n"
+    data = (
+        tar_build.block(b"a.txt", size=len(small))
+        + tar_build.data(small)
+        + tar_build.block(b"link", typeflag=b"1", linkname=b"a.txt")
+        + tar_build.block(b"big.bin", size=8 * _MIB)
+        + bytes(4096)
+    )
+    if compressed:
+        data = gzip.compress(data)
+    with open_archive(
+        io.BytesIO(data), format="tar.gz" if compressed else "tar"
+    ) as reader:
+        report = reader.members_report()
+        assert isinstance(report.error, TruncatedError)
+        assert [m.name for m in report.members] == ["a.txt", "link", "big.bin"]
+        reader.open("big.bin").close()
+        assert reader.read("link") == small
+        with reader.open("big.bin") as stream, pytest.raises(TruncatedError):
+            _drain(stream)
+        # 4 KiB were read, so the links still read.
+        assert reader.read("link") == small
 
 
 # A ZIP, TAR or 7z read straight from a pipe has no size to divide by and no codec

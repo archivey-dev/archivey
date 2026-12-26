@@ -2198,7 +2198,14 @@ class BaseArchiveReader(ArchiveReader):
         tally = self._read_ratio_tally
         key = counted_as._member_id
         assert key is not None, counted_as.name
-        if member.size is not None and self._member_data_is_stream_bytes(member):
+        if (
+            member.size is not None
+            and self._member_data_is_stream_bytes(member)
+            # The archive ends early, so a recorded size can pass the bytes that are
+            # there (the member the cut falls in): such a listing's members count as
+            # the others do, by what their reads return.
+            and not isinstance(self._walk_error, TruncatedError)
+        ):
             # Its output is its own bytes of the archive stream, so neither rule can
             # refuse it here: its ratio is 1:1, and the archive stream's decode is held
             # by the outer ratio guard where it is compressed. It still counts toward
@@ -2244,7 +2251,8 @@ class BaseArchiveReader(ArchiveReader):
         Such a member's output never passes its size in the stream, so
         :meth:`_hold_to_ratio` builds no guard for it and counts its recorded ``size``
         toward the archive-wide total instead; a member with no recorded size is held
-        whatever this says. ``False`` here: a format whose members are each compressed
+        whatever this says, and so is every member of a listing that ended in
+        ``TruncatedError``. ``False`` here: a format whose members are each compressed
         (or expand, as a sparse member's holes do) is held. TAR answers ``True`` for a
         member with no holes, and a sequential plugin (CPIO, ar) for one whose span
         names stored bytes. ISO does not: two of its files can name the same extent,
@@ -3252,6 +3260,19 @@ class BaseArchiveReader(ArchiveReader):
             finally:
                 # This frame joins the error's traceback, so it must not hold it.
                 del error
+
+    def _raise_checksum_over_listing(self) -> None:
+        """Raise the listing's error when it is a failed checksum of the archive's
+        compressed stream, for a call that found its member by name.
+
+        Other damage ends the listing after the members it found, so a member found by
+        name is read as it is. A whole-stream checksum covers the members themselves,
+        and nothing says which (``_verify_all_failures``): a name lookup that returned one
+        would hand out bytes the check failed, with nothing said. ``members()`` raises
+        the same error; ``members_report()`` returns the members with it, and a
+        member from that report opens."""
+        if isinstance(self._walk_error, StreamChecksumError):
+            self._raise_listing_error()
 
     @overload
     def _report_to_return(self, report: MemberListReport) -> MemberListReport: ...
@@ -5552,6 +5573,7 @@ class BaseArchiveReader(ArchiveReader):
             self._materialize_members()
             found = self._last_by_exact_name(name)
             if found is not None:
+                self._raise_checksum_over_listing()
                 return found
             self._raise_listing_error()
             return default
@@ -5590,6 +5612,7 @@ class BaseArchiveReader(ArchiveReader):
                 if found is None:
                     self._raise_listing_error()
                     raise KeyError(f"Member {member!r} not found")
+                self._raise_checksum_over_listing()
                 member = found
             else:
                 # Checked before the identity comparison below, which reads a private

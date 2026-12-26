@@ -35,6 +35,7 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
+    StreamChecksumError,
     UnsupportedFeatureError,
 )
 from tests import moved_formats
@@ -788,6 +789,58 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
     else:
         assert _drained(bytes(compressed)) == ["trailing_scan_limit"]
         assert _drained(clean) == ["trailing_scan_limit"]
+
+
+@pytest.mark.parametrize(
+    "codec",
+    [
+        "gz",
+        pytest.param("zst", marks=requires_zstd()),
+        pytest.param("lz4", marks=requires("lz4")),
+    ],
+)
+def test_by_name_access_raises_a_failed_stream_checksum(codec: str) -> None:
+    """tar.md Guarantees: a failed checksum of the compressed stream is never passed
+    over in silence. The listing reads to the end of the stream, so it knows the check
+    failed, and the check covers every member: ``get``, ``open`` and ``read`` by name
+    raise it for a member that was found, as ``members()`` does. The member stays
+    reachable through ``members_report()``, whose ``error`` says the same."""
+    payload = random.Random(1).randbytes(20_000)
+    compressed = bytearray(_stored_codec(codec, _one_member_tar(payload)))
+    at = compressed.find(payload[1000:1100])
+    assert at >= 0, "fixture premise: the member body is stored verbatim"
+    compressed[at + 50] ^= 0x01
+    damaged = payload[:1050] + bytes([payload[1050] ^ 0x01]) + payload[1051:]
+
+    with open_archive(
+        io.BytesIO(bytes(compressed)), format=_CODEC_FORMATS[codec]
+    ) as ar:
+        for call in (ar.get, ar.read, ar.open):
+            with pytest.raises(StreamChecksumError):
+                call("a")
+        report = ar.members_report()
+        assert isinstance(report.error, StreamChecksumError)
+        [member] = report.members
+        # A caller who has seen the report can still take the bytes.
+        assert ar.read(member) == damaged
+
+
+@requires("archivey_package_formats")
+def test_by_name_access_raises_a_failed_stream_checksum_of_a_cpio() -> None:
+    """The rule is the shared reader's, so a compressed archive of another format
+    behaves the same."""
+    import gzip
+
+    from tests import cpio_samples
+
+    payload = random.Random(1).randbytes(20_000)
+    raw, _offsets = cpio_samples.cpio("newc", [("a", payload)])
+    compressed = bytearray(gzip.compress(raw, compresslevel=0))
+    compressed[compressed.find(payload[1000:1100]) + 50] ^= 0x01
+    with open_archive(io.BytesIO(bytes(compressed)), format="cpio.gz") as ar:
+        for call in (ar.get, ar.read, ar.open):
+            with pytest.raises(StreamChecksumError):
+                call("a")
 
 
 @pytest.mark.parametrize("streaming", [False, True])
