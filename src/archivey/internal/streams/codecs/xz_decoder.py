@@ -1241,7 +1241,12 @@ def _prune_block_ends(walker: _XzBlockWalker, out: int) -> None:
 
 
 def _failed_block(
-    walker: _XzBlockWalker, out: int, first: int, check: int
+    walker: _XzBlockWalker,
+    out: int,
+    first: int,
+    check: int,
+    *,
+    in_call: bool = False,
 ) -> FailedUnit | None:
     """The block that failed, in the walker's offsets, from the blocks ``walker``
     walked and ``out``, the decoded bytes liblzma handed out before it raised.
@@ -1259,7 +1264,14 @@ def _failed_block(
     although liblzma may have reached it. Decoding a pending block alone costs no
     more than the default decode did, or one header for an empty one. ``None`` when
     a pending entry is a run of empty blocks that share it (``_EMPTY_RUN``): they
-    cannot be decoded alone, so the failed unit is not known."""
+    cannot be decoded alone, so the failed unit is not known.
+
+    ``in_call``: liblzma raised inside a call, and the binding dropped the output of
+    that call. ``out`` then says nothing about the blocks of the call's input: liblzma
+    may have passed any number of them before the one that failed, so every walked
+    block after the last one known to have passed is pending. They are blocks of
+    input liblzma was given, so decoding them alone still costs no more than the
+    decode that failed."""
     start, decoded = first, 0
     pending: list[tuple[int, int, int, int]] = []
     for block_start, end, decoded_end, data_end in walker.block_ends:
@@ -1269,7 +1281,9 @@ def _failed_block(
         begins = pending[-1][3] if pending else decoded
         expected = pending[-1][2] if pending else start
         empty = decoded_end == begins
-        if block_start != expected or (begins > out and not (empty and pending)):
+        if block_start != expected or (
+            not in_call and begins > out and not (empty and pending)
+        ):
             break
         if data_end == _EMPTY_RUN:
             return None
@@ -1771,15 +1785,25 @@ class _XzState:
         """Name the stream header awaited as the unit that failed."""
         self.failed = FailedUnit(self._header_offset(), self._out_before_stream, None)
 
-    def _fail_in_stream(self) -> None:
-        """Name the block of the current stream that failed (:func:`_failed_block`)."""
+    def _fail_in_stream(self, raised_on: bytes | None = None) -> None:
+        """Name the block of the current stream that failed (:func:`_failed_block`).
+
+        ``raised_on``: the input of the liblzma call that raised. The walk has not
+        seen it yet, and the blocks liblzma passed inside it are in no output, so the
+        walk takes it first and every block it finds is one that may have passed."""
         walker = self._walker
+        if walker is not None and raised_on is not None:
+            walker.feed(raised_on)
         if walker is None or walker.gave_up:
             self.failed = None
             return
         base = self._stream_offset + self._padding_before_stream
         unit = _failed_block(
-            walker, self._stream_decomp_bytes, STREAM_HEADER_SIZE, walker.check
+            walker,
+            self._stream_decomp_bytes,
+            STREAM_HEADER_SIZE,
+            walker.check,
+            in_call=raised_on is not None,
         )
         self.failed = (
             None if unit is None else unit.moved(base, self._out_before_stream)
@@ -1911,7 +1935,7 @@ class _XzState:
                     remaining = max_length - len(output) if max_length >= 0 else -1
                     plain = self._dec.decompress(chunk, remaining)
                 except lzma.LZMAError as e:
-                    self._fail_in_stream()
+                    self._fail_in_stream(raised_on=chunk)
                     raise lzma_error_to_archivey(
                         e, "XZ decompression error", self._limits
                     ) from e
@@ -2092,7 +2116,9 @@ class _XzBlockResume:
         try:
             plain = self._dec.decompress(chunk, max_length)
         except lzma.LZMAError as e:
-            self._fail()
+            # As ``_XzState._fail_in_stream``: the walk takes the call's input first.
+            self._walker.feed(chunk)
+            self._fail(in_call=True)
             raise lzma_error_to_archivey(
                 e, "XZ block decompression error", self._limits
             ) from e
@@ -2125,13 +2151,15 @@ class _XzBlockResume:
             self.truncated = True
         return out, units
 
-    def _fail(self) -> None:
+    def _fail(self, *, in_call: bool = False) -> None:
         """Name the block that failed (:func:`_failed_block`), in source offsets."""
         walker = self._walker
         if walker.gave_up:
             self.failed = None
             return
-        unit = _failed_block(walker, self._out, STREAM_HEADER_SIZE, walker.check)
+        unit = _failed_block(
+            walker, self._out, STREAM_HEADER_SIZE, walker.check, in_call=in_call
+        )
         self.failed = (
             None if unit is None else unit.moved(self._start - STREAM_HEADER_SIZE, 0)
         )
@@ -2357,7 +2385,7 @@ class _XzSegmentResume:
         try:
             plain = self._dec.decompress(chunk, max_length)
         except lzma.LZMAError as e:
-            self._fail()
+            self._fail(in_call=True)
             raise lzma_error_to_archivey(
                 e, "XZ block decompression error", self._limits
             ) from e
@@ -2425,11 +2453,17 @@ class _XzSegmentResume:
             self.truncated = True
         return out, units
 
-    def _fail(self) -> None:
+    def _fail(self, *, in_call: bool = False) -> None:
         if self._index_error is not None:
             # Every block passed: the index is what failed (``_end_blocks``).
             return
-        unit = _failed_block(self._walker, self.output, STREAM_HEADER_SIZE, self._check)
+        unit = _failed_block(
+            self._walker,
+            self.output,
+            STREAM_HEADER_SIZE,
+            self._check,
+            in_call=in_call,
+        )
         self.failed = (
             None if unit is None else unit.moved(self._start - STREAM_HEADER_SIZE, 0)
         )

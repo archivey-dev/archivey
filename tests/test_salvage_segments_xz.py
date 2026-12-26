@@ -22,7 +22,13 @@ from typing import Any, cast
 
 import pytest
 
-from archivey import ArchiveFormat, DiagnosticCode, FormatPolicy, open_archive
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    DiagnosticCode,
+    FormatPolicy,
+    open_archive,
+)
 from archivey.config import ProcessIsolation, SalvageLimits
 from archivey.diagnostics import RegionSkippedContext
 from archivey.exceptions import (
@@ -1354,3 +1360,79 @@ def test_a_filter_the_policy_excludes_is_no_damage_in_a_later_segment() -> None:
         pytest.raises(UnsupportedFeatureError, match="BCJ"),
     ):
         archive.members_report()
+
+
+# ---------------------------------------------------------------------------
+# The listing and the pass name the same block
+# ---------------------------------------------------------------------------
+
+
+def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]:
+    """Each member's name with its decoded length or its error's type, and where
+    each lost range starts. ``listing_first`` lists every member before any read;
+    otherwise each is read as a pass yields it."""
+    found: list[Any] = []
+    members: list[Any] = []
+
+    def read(name: str, take: Any) -> None:
+        try:
+            members.append((name, len(take())))
+        except ArchiveyError as exc:
+            members.append((name, type(exc).__name__))
+
+    with open_archive(
+        io.BytesIO(blob),
+        format="xz",
+        config=ArchiveyConfig(salvage=SalvageLimits()),
+        on_diagnostic=found.append,
+    ) as archive:
+        if listing_first:
+            for member in archive.members_report().members:
+                read(member.name, lambda member=member: archive.read(member))
+        else:
+            pass_ = archive.stream_members()
+            while True:
+                try:
+                    member, stream = next(pass_)
+                except (StopIteration, ArchiveyError):
+                    # The pass ends in the first lost range's error.
+                    break
+                assert stream is not None
+                read(member.name, stream.read)
+    lost = [
+        d.context.offset
+        for d in found
+        if d.code is DiagnosticCode.ARCHIVE_REGION_SKIPPED
+    ]
+    return members, lost
+
+
+@pytest.mark.parametrize("change", ["deleted", "inserted", "flipped"])
+@pytest.mark.parametrize("blocks", [[2], [1, 3], [2, 7], [0, 4]])
+def test_the_listing_names_the_same_lost_blocks_as_a_pass(
+    change: str, blocks: list[int]
+) -> None:
+    """salvage-segments.md Guarantees: each lost range is one
+    ``ARCHIVE_REGION_SKIPPED`` that tells where; DR-5: the same whatever reads first.
+
+    The listing decodes in large calls, and liblzma hands out nothing of a call that
+    raises, so the intact blocks before the damaged one in that call's input are in
+    no output. The damaged block is still the one named, in the first engine and in
+    the one that resumes after a lost range."""
+    blob, starts = _stream(_text(80_000, 5), block=8000)
+    damaged = bytearray(blob)
+    for block in reversed(blocks):
+        at = starts[block][0] + 40
+        if change == "deleted":
+            del damaged[at : at + 7]
+        elif change == "inserted":
+            damaged[at:at] = b"\x5a" * 7
+        else:
+            damaged[at] ^= 0x10
+
+    shift = {"deleted": -7, "inserted": 7, "flipped": 0}[change]
+    want = [starts[block][0] + shift * i for i, block in enumerate(blocks)]
+    listed = _outcome(bytes(damaged), listing_first=True)
+    passed = _outcome(bytes(damaged), listing_first=False)
+    assert passed[1] == want
+    assert listed == passed
