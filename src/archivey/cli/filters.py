@@ -1,9 +1,9 @@
-"""Member include/exclude filters for CLI verbs (``archivey.paths.match_glob``)."""
+"""Member include/exclude filters for CLI verbs: ``archivey.paths.match_glob``
+patterns, or names with ``--exact``."""
 
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Sequence
 from typing import TextIO
 
@@ -16,15 +16,43 @@ from archivey.paths import match_glob
 from archivey.types import ArchiveMember
 
 
-def _literal(text: str) -> str:
-    """The ``match_glob`` pattern in which every character of ``text`` means itself."""
-    return re.sub(r"[*?\[]", r"[\g<0>]", text)
+class _ExactName:
+    """The ``--exact`` predicate for one name, spelled as the listing spells it.
+
+    A folder's listed name ends in ``/``, and that is what brings its contents, also
+    where the archive has no entry for the folder. Without the ``/`` the name is a
+    file's: an archive can hold a file ``d`` and a folder ``d/``, and a pass over a pipe
+    that meets the file cannot know whether the folder follows. The one folder listed
+    without a ``/`` is ``.``, the root that ``tar cf x.tar .`` stores: everything that
+    is not above it or absolute is in it.
+    """
+
+    def __init__(self, text: str) -> None:
+        if not text:
+            raise CliError("invalid member name: it is empty", code=EXIT_USAGE)
+        self.text = text
+        self.is_root = text in (".", "./")
+        self.matched = False
+        # A member of the folder that ``text`` would name with a "/" was offered.
+        self.names_folder = False
+
+    def __call__(self, member: ArchiveMember) -> bool:
+        name = member.name
+        if self.is_root:
+            hit = not name.startswith(("/", "../"))
+        else:
+            hit = name == self.text or (
+                self.text.endswith("/") and name.startswith(self.text)
+            )
+            if not hit and name.startswith(self.text + "/"):
+                self.names_folder = True
+        self.matched = self.matched or hit
+        return hit
 
 
 def _compile(
     texts: Sequence[str],
     *,
-    exact: bool = False,
     backslash_is_separator: bool | None = None,
 ) -> list[Callable[[ArchiveMember], bool]]:
     """Build one :func:`archivey.paths.match_glob` predicate per command-line pattern.
@@ -38,10 +66,6 @@ def _compile(
     On Windows a ``\\`` in the pattern is read as ``/``. Elsewhere it stays a literal
     character, because a TAR member name can contain one.
 
-    ``exact`` takes each text as a name: ``*``, ``?`` and ``[`` mean themselves, and a
-    ``\\`` stays one on Windows too, since a listed name that holds one holds it there
-    as well. A folder still brings its contents.
-
     A pattern ``match_glob`` refuses (an empty one, ``a//b``, a reversed range such as
     ``[z-a]``) is a usage error.
     """
@@ -49,10 +73,7 @@ def _compile(
         backslash_is_separator = os.sep == "\\"
     predicates: list[Callable[[ArchiveMember], bool]] = []
     for text in texts:
-        if exact:
-            pattern = _literal(text)
-        else:
-            pattern = text.replace("\\", "/") if backslash_is_separator else text
+        pattern = text.replace("\\", "/") if backslash_is_separator else text
         try:
             predicates.append(match_glob(pattern, with_contents=True))
         except ArchiveyUsageError as exc:
@@ -74,7 +95,8 @@ class MemberSelection:
     that finds unmatched patterns. Without an index, a second pass to find them would
     decompress the archive again. Calling it twice for one member records nothing new,
     so it can see a free index first and then the run's own pass.
-    ``exact`` (``--exact``) takes includes and excludes as names, not patterns.
+    ``exact`` (``--exact``) takes includes and excludes as names (:class:`_ExactName`),
+    not patterns, and a ``\\`` in one stays one on Windows too, as in the listing.
     ``backslash_is_separator`` defaults to whether this is Windows.
     """
 
@@ -88,16 +110,14 @@ class MemberSelection:
     ) -> None:
         # dict.fromkeys: a repeated include is matched, and reported, once.
         self._include_texts = list(dict.fromkeys(includes or ()))
-        self._includes = _compile(
-            self._include_texts,
-            exact=exact,
-            backslash_is_separator=backslash_is_separator,
-        )
-        self._excludes = _compile(
-            excludes or (),
-            exact=exact,
-            backslash_is_separator=backslash_is_separator,
-        )
+
+        def compiled(texts: Sequence[str]) -> list[Callable[[ArchiveMember], bool]]:
+            if exact:
+                return [_ExactName(text) for text in texts]
+            return _compile(texts, backslash_is_separator=backslash_is_separator)
+
+        self._includes = compiled(self._include_texts)
+        self._excludes = compiled(list(dict.fromkeys(excludes or ())))
         self._include_hit = [False] * len(self._includes)
         self._included_any = False
         self._selected_any = False
@@ -180,6 +200,15 @@ class MemberSelection:
         _warn_unmatched_includes(
             self.unmatched_includes(), err=err, dest_hint=dest_hint
         )
+        for name in (*self._includes, *self._excludes):
+            # An exclude that does nothing is said here too: "secret" for "secret/"
+            # would otherwise extract the folder in silence.
+            if isinstance(name, _ExactName) and name.names_folder and not name.matched:
+                print(
+                    f"warning: {name.text!r} is a folder here; with --exact its name is "
+                    f"{name.text + '/'!r}",
+                    file=err,
+                )
         if self._included_any and not self._selected_any:
             matched = " the patterns matched" if self._includes else ""
             print(

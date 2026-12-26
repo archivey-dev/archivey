@@ -216,6 +216,9 @@ def run_info(
                 )
             else:
                 _print_identity(archive, detected, out)
+        elif json_line and not identity_printed and pipe and exc.source_format:
+            # Read once, so detection can't run again: the error has the format.
+            write_json_line(archive_record(archive, exc.source_format, None, None), out)
         refusal = read_once_refusal(archive, exc, pipe=pipe)
         if refusal is not None:
             _field("open", escape_control_chars(refusal), err)

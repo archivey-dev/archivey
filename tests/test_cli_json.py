@@ -10,8 +10,10 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import sys
 import tarfile
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -256,11 +258,39 @@ def test_info_json_when_the_open_archive_refuses_its_info(
     assert "damaged index" in err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo is Unix-only")
+def test_info_json_of_a_format_that_a_pipe_cannot_open(
+    tmp_path: Path, named_fifo_with_writer: Callable[[Path, bytes], None]
+) -> None:
+    """The pipe can't be read again, so the format is all that is known."""
+    path = tmp_path / "pipe"
+    named_fifo_with_writer(path, b"7z\xbc\xaf\x27\x1c\x00\x04" + b"\0" * 4000)
+    code, out, err = _run(["info", "--json", str(path)])
+    assert code == EXIT_FAIL
+    record = json.loads(out)
+    assert (record.pop("path"), record.pop("format")) == (str(path), "7z")
+    assert (record.pop("container"), record.pop("stream")) == ("7z", "uncompressed")
+    assert set(record.values()) == {None}
+    assert "open:" in err
+
+
 def test_info_json_of_an_unknown_file_prints_nothing(tmp_path: Path) -> None:
     path = tmp_path / "x.bin"
     path.write_bytes(b"nothing here")
     code, out, _ = _run(["info", "--json", str(path)])
     assert (code, out) == (EXIT_FAIL, "")
+
+
+def test_json_keys_that_become_the_same_all_stay() -> None:
+    """Two extended attributes whose names differ in a byte that is not text."""
+    keys = ["k\udcfe", "k\udcff", "k\ufffd", "k\ufffd (2)", "a"]
+    assert json_value({key: ascii(key) for key in keys}) == {
+        "a": "'a'",
+        "k\ufffd": ascii("k\ufffd"),
+        "k\ufffd (2)": ascii("k\ufffd (2)"),
+        "k\ufffd (3)": ascii("k\udcfe"),
+        "k\ufffd (4)": ascii("k\udcff"),
+    }
 
 
 # --- --exact ---------------------------------------------------------------------------
@@ -298,9 +328,47 @@ def test_exact_takes_the_names_that_list_json_prints(tmp_path: Path) -> None:
     assert _list(path, "--exact", listed[-1]) == []
 
 
-def test_exact_still_brings_a_folders_contents() -> None:
-    names = ["d[1]/", "d[1]/x", "d1/", "d1/x"]
-    assert _selected(names, ["d[1]"], windows=False) == ["d[1]/", "d[1]/x"]
+def test_exact_brings_a_folders_contents() -> None:
+    names = ["d[1]/", "d[1]/x", "d1/", "d1/x", "/abs/x"]
+    assert _selected(names, ["d[1]/"], windows=False) == ["d[1]/", "d[1]/x"]
+    # An archive need not have an entry for the folder.
+    assert _selected(names, ["/abs/"], windows=False) == ["/abs/x"]
+
+
+def test_exact_tells_a_file_from_a_folder_of_the_same_name(tmp_path: Path) -> None:
+    path = tmp_path / "same.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        for name in ("d", "d/", "d/child"):
+            zf.writestr(name, "" if name == "d/" else f"in {name}")
+    names = lambda *argv: [r["name"] for r in _list(path, "--exact", *argv)]  # noqa: E731
+    assert names("d") == ["d"]
+    assert names("d/") == ["d/", "d/child"]
+    assert names("--exclude", "d") == ["d/", "d/child"]
+    assert names("--exclude", "d/") == ["d"]
+
+
+@pytest.mark.parametrize("root", [".", "./"])
+def test_exact_root_brings_what_is_in_it(root: str, tmp_path: Path) -> None:
+    infos = [_info(n) for n in ("./a", "./s/b", "../up", "/abs")]
+    dot = tarfile.TarInfo(".")
+    dot.type = tarfile.DIRTYPE
+    path = _tar(tmp_path / "root.tar", [dot, *infos])
+    assert [r["name"] for r in _list(path, "--exact", root)] == [".", "a", "s/b"]
+
+
+def test_exact_says_that_a_name_is_a_folder(tmp_path: Path) -> None:
+    """Also for an exclude, which would otherwise do nothing in silence."""
+    path = _tar(tmp_path / "t.tar", [_info("d/x"), _info("y")])
+    hint = "warning: 'd' is a folder here; with --exact its name is 'd/'\n"
+    code, _, err = _run(["test", str(path), "--exact", "d"])
+    assert (code, hint in err) == (EXIT_FAIL, True)
+    code, _, err = _run(["test", str(path), "--exact", "--exclude", "d"])
+    assert (code, hint in err) == (EXIT_OK, True)
+    assert "folder" not in _run(["test", str(path), "--exact", "d/"])[2]
+
+
+def test_exact_refuses_an_empty_name(sample_zip: Path) -> None:
+    assert _run(["list", str(sample_zip), "--exact", ""])[0] == EXIT_USAGE
 
 
 def test_exact_applies_to_exclude_and_to_every_verb(

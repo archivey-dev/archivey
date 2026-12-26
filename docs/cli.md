@@ -168,10 +168,14 @@ expand them first.
 
 With `--exact`, patterns and `--exclude` are names instead: `*`, `?` and `[` mean themselves.
 `archivey cat a.zip 'a[1].txt'` prints `a1.txt`, and `archivey cat a.zip --exact 'a[1].txt'` prints
-`a[1].txt`. A folder still brings its contents. Use it in a script that passes on names, and take
-them from the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing
-escapes some characters. A name that isn't valid text can't be selected this way: its `name` has
-`�`, and selects a different file if one really has `�` there.
+`a[1].txt`. A folder's name ends in `/` and brings its contents: `docs/` is the folder, and `docs`
+is only a file with that name. Use `--exact` in a script that passes on names, and take them from
+the `name` that [`list --json`](#json-for-scripts) prints, because the plain listing escapes some
+characters.
+
+Two kinds of name can't be selected this way. One that isn't valid text has `�` in its `name`, which
+selects a different file if one really has `�` there. And no command can be given a name that holds
+a NUL character (`\u0000` in the JSON).
 
 If a pattern matches nothing, archivey says so. When nothing at all is selected, because no pattern
 matches or `--exclude` leaves nothing, `test`, `extract` and `cat` exit with `1`; `list` exits with
@@ -216,7 +220,7 @@ the format.
   without its time zone, and that has no `Z`. `jq`'s `fromdate` needs whole seconds and a `Z`, so
   use `.modified[:19] + "Z" | fromdate`, which reads a local time as if it were UTC.
 - **`name`** is always valid text. A byte that isn't becomes `�`, and `raw_name` has the bytes as
-  stored.
+  stored. Keys in `extra` that become the same this way get a number, such as `user.a� (2)`.
 - **`diagnostics`** lists the warnings about the member, each with a `code` and a `message`.
 - **`found_by_salvage`** says how [`--salvage`](#reading-a-damaged-archive) found the member.
 
