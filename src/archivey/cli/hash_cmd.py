@@ -324,7 +324,8 @@ class _HashRun:
         elif member.type is MemberType.SYMLINK:
             self._symlinks.add(member.name)
         else:
-            self._symlinks.discard(member.name)
+            # A directory's name ends in "/", and a hard link to "s" can mean "s/".
+            self._symlinks.discard(member.name.removesuffix("/"))
         return selection(member)
 
     def read(self, selection: MemberSelection) -> None:
@@ -424,12 +425,15 @@ class _HashRun:
         for row in self._links:
             if self._take_result(row):
                 continue
-            if can_reopen:
+            linked = _file_of(row.member)
+            if not linked.is_file and linked.type is not MemberType.HARDLINK:
+                kind = "a directory" if linked.is_dir else "not a file"
+                # format_error_detail() escapes the name.
+                detail = f"the hard link points to {linked.name}, {kind}"
+                self._fail(row, _failure(CliError(detail)))
+            elif can_reopen:
                 self._reopen(row)
-            elif (
-                not self.ended_early
-                and _file_of(row.member).type is MemberType.HARDLINK
-            ):
+            elif not self.ended_early and linked.type is MemberType.HARDLINK:
                 # What open() raises, but it can say which link of a chain is the broken
                 # one: a pass leaves the target of every link in such a chain unset.
                 self._fail(

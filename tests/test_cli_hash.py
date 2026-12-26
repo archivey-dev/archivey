@@ -258,6 +258,24 @@ def test_a_hard_link_to_a_symlink_is_a_symlink(tmp_path: Path) -> None:
     assert (run.code, run.out) == (EXIT_OK, b"")
 
 
+def test_a_directory_can_replace_a_symlink_a_hard_link_names(tmp_path: Path) -> None:
+    """The link is then to the directory, which extraction refuses, not a symlink."""
+    path = tmp_path / "t.tar"
+    with tarfile.open(path, "w") as tar:
+        for name, kind, target in (
+            ("a", tarfile.REGTYPE, ""),
+            ("s", tarfile.SYMTYPE, "a"),
+            ("s", tarfile.DIRTYPE, ""),
+            ("h", tarfile.LNKTYPE, "s"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, target
+            tar.addfile(info)
+    for run in (_Run(path, "h"), _Run("-", "h", stdin=path.read_bytes())):
+        assert (run.code, run.out) == (EXIT_FAIL, b"")
+        assert "FAIL h: the hard link points to s/, a directory\n" in run.err
+
+
 def test_a_redirect_from_a_file_reads_again_for_a_hard_link(tmp_path: Path) -> None:
     path = _tar(tmp_path / "t.tar", [("a", b"data"), ("b", "=a")])
     with open(path, "rb") as stdin:
