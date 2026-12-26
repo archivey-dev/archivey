@@ -628,7 +628,11 @@ class CabReader(IndexedReader[_Location]):
             length = min(length, stop - start)
         if not length:
             return None
-        return self._source.first_nonzero(start, length, archive_end=end)
+        found = self._source.first_nonzero(start, length, archive_end=end)
+        # Past the program, the position can lie past ``stop`` too.
+        if found is not None and stop is not None and found >= stop:
+            return None
+        return found
 
     def _read_folders(
         self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int

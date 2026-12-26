@@ -2,8 +2,10 @@
 
 They left the ``archivey`` distribution for packages under ``packages/``, and each is
 written as a format from outside archivey has to be: its modules import nothing from
-``archivey.internal`` and read no private attribute of an archivey object. A new
-module in a package is held to it with no edit here.
+``archivey.internal`` and read no private attribute of an archivey object. The exception
+is the salvage search, for the three modules ``OUR_PACKAGES_USE`` in
+``tests/public_names.py`` lists. A new module in a package is held to it with no edit
+here.
 
 An import check alone is not enough. A reader can import only public names and still
 reach into ``ReaderContext`` through ``context._nest``, which no outside package can
@@ -31,7 +33,7 @@ PACKAGE_MODULES = {
 def test_a_format_packages_modules_use_public_names_only() -> None:
     assert PACKAGE_MODULES
     for path, together in PACKAGE_MODULES.values():
-        assert_only_public_archivey(str(path))
+        assert_only_public_archivey(str(path), in_core=False)
         siblings = [each for each in together if each != path]
         assert foreign_private_reads(path, siblings=siblings) == []
 

@@ -25,7 +25,9 @@ file: the walk holds it (it is part of the control tar, so it arrives first) and
 each data file its digest in ``ArchiveMember.hashes``, which a read then checks. A line
 that is not an MD5 and a name is skipped, as ``dpkg --verify`` skips it.
 
-The reader uses archivey's public names alone. With
+The reader uses archivey's public names, apart from the salvage search
+(``archivey.internal.salvage``), which is not public (``tests/public_names.py``
+lists what it may use). With
 ``ArchiveyConfig(salvage=...)``, damage to an ar header after ``debian-binary`` starts a
 search for the next one (``_search``), with the ar reader's header search and
 confirmation.
@@ -53,11 +55,11 @@ from archivey.formats import (
     MemberSpan,
     ReaderArchiveInfo,
     ReaderContext,
-    SalvageWalk,
     SequentialFormatHandler,
     SequentialReader,
     is_callback_error,
 )
+from archivey.internal.salvage import WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -198,7 +200,7 @@ class DebReader(SequentialReader):
         # debian-binary is damaged, the walk searches on for the next ar header, as
         # the ar reader does, and lists the tar it finds; the pass ends in the first
         # damage. The tars themselves are read as they are.
-        salvage = self._context.salvage(stream)
+        salvage = walk_salvage(self._context, stream)
         damage: CorruptionError | None = None
         search_from: int | None = None
         control = False
@@ -342,7 +344,7 @@ class DebReader(SequentialReader):
 
     @staticmethod
     def _found(
-        salvage: SalvageWalk | None,
+        salvage: WalkSalvage | None,
         spans: Iterator[MemberSpan],
         offset: int,
         confirmed: bool,
@@ -374,7 +376,7 @@ class DebReader(SequentialReader):
         return True
 
     def _search(
-        self, salvage: SalvageWalk, stream: ForwardStream, start: int
+        self, salvage: WalkSalvage, stream: ForwardStream, start: int
     ) -> tuple[int, bytes, int] | None:
         """The next ar header the salvage search finds from ``start`` whose data
         the package holds, with its offset, name and size; the stream is moved to
@@ -619,7 +621,6 @@ class DebHandler(SequentialFormatHandler):
     extensions = (".deb", ".udeb", ".ddeb")
     magic = tuple(Magic(0, m) for m in MAGIC)
     uses_encoding = True
-    supports_salvage = True
 
     @override
     def open_sequential(self, context: ReaderContext) -> DebReader:

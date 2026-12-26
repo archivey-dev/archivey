@@ -2504,7 +2504,7 @@ class _Walk:
     def __init__(self) -> None:
         self.layer: _Layer | None = None
         self.views: list[BinaryIO] = []
-        # The salvage search of each layer (``ReaderContext.salvage``).
+        # The salvage search of each layer (``salvage.walk_salvage``).
         self.salvages: list[WalkSalvage] = []
         # The password that won each request this walk resolved, by request key:
         # the walk's data so far was unlocked with these.
@@ -3825,9 +3825,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         """Keep ``member``'s data range, so its segment's block checks can raise it.
 
         The walk lists a segment's files in data order, and a later segment's after
-        an earlier one's (a retry from a segment's first byte, ``WalkSalvage._rejected``,
-        comes before any file of that segment is listed), so each range goes at the
-        end, as the TAR reader's do.
+        an earlier one's (a retry from a segment's first byte,
+        ``WalkSalvage._rejected``, comes before any file of that segment is listed), so
+        each range goes at the end, as the TAR reader's do.
         """
         segments = self._salvage_segments
         assert segments is not None
@@ -5176,7 +5176,6 @@ def _unsaid(entry: HandlerEntry, said: HandlerEntry) -> list[str]:
                 entry.supports_password,
             ),
             ("uses_encoding", "encoding", said.uses_encoding, entry.uses_encoding),
-            ("supports_salvage", "salvage", said.salvage, entry.salvage),
             ("requires", "requires", said.requires, entry.requires),
             ("install_hint", "install_hint", said.install_hint, entry.install_hint),
             (
@@ -5230,6 +5229,13 @@ def register_found(
                 f"{who}: its signature 0x{data.hex()} at offset {offset} is "
                 f"{owner.display_name}'s"
             )
+    if entry.salvage:
+        # After the checks of its name and signatures, which no change to this key
+        # would pass. The search is not public, so the claim would be false.
+        raise ArchiveyUsageError(
+            f"{who}: 'salvage' is for archivey's own packages, since the search it "
+            f"promises is not public"
+        )
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
         # ``.zoo``, or a pair made from it (``.zoo.gz``).
@@ -5359,17 +5365,21 @@ def _spelled(entry: HandlerEntry) -> tuple[ArchiveFormat, ...]:
     return (entry.format, *pairs)
 
 
-def takes_keyword(function: Callable[..., object], name: str) -> bool:
+def takes_keyword(
+    function: Callable[..., object], name: str, *, only: bool = False
+) -> bool:
     """Whether ``function`` names a parameter ``name`` that can be passed by keyword,
-    which is how a plugin's function opts into an argument it need not take."""
+    which is how a plugin's function opts into an argument it need not take. With
+    ``only``, one that can be passed no other way."""
     try:
         signature = inspect.signature(function)
     except (TypeError, ValueError):
         return False
     parameter = signature.parameters.get(name)
-    return parameter is not None and parameter.kind in (
-        inspect.Parameter.KEYWORD_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    if parameter is None:
+        return False
+    return parameter.kind is inspect.Parameter.KEYWORD_ONLY or (
+        not only and parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
     )
 
 
@@ -5568,17 +5578,20 @@ def _refinement_check(
     kept for a package (``HandlerEntry.refines``)."""
     if not path:
         return None
-    loaded: list[Callable[..., object]] = []
+    # The function, and whether it takes ``inflate``: read once, at the first call.
+    loaded: list[tuple[Callable[..., object], bool]] = []
 
     def check(
         peek: Callable[[int], bytes], name: str | None, *, inflate: Callable[..., Any]
     ) -> bool:
         """The check, imported at its first call, given ``inflate`` if it takes it."""
         if not loaded:
-            loaded.append(cast("Callable[..., object]", load(path)))
-        if takes_keyword(loaded[0], "inflate"):
-            return bool(loaded[0](peek, name, inflate=inflate))
-        return bool(loaded[0](peek, name))
+            function = cast("Callable[..., object]", load(path))
+            loaded.append((function, takes_keyword(function, "inflate", only=True)))
+        function, takes_inflate = loaded[0]
+        if takes_inflate:
+            return bool(function(peek, name, inflate=inflate))
+        return bool(function(peek, name))
 
     if provider in (None, CORE_PROVIDER):
         return check
@@ -5619,7 +5632,6 @@ def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
         magic=tuple((m.offset, m.data) for m in handler.magic),
         probe=handler.probe,
         supports_password=bool(handler.supports_password),
-        salvage=sequential and bool(cast(Any, handler).supports_salvage),
         requires=tuple(handler.requires),
         install_hint=handler.install_hint,
         sequential=sequential,

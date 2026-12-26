@@ -13,7 +13,7 @@ from __future__ import annotations
 import zlib
 
 from archivey.config import ProcessIsolation
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, PluginError
 from archivey.internal.streams.codecs.isolated import natives_for
 from archivey.internal.streams.decompressor_stream import release_decoder
 
@@ -30,10 +30,13 @@ def inflate_block(
     """The first ``max_size`` bytes (1 or more) that ``data`` inflates to, and whether
     the deflate stream ended there. Bytes after its end are ignored.
 
-    Raises ``CorruptionError`` on damaged data, and
+    Raises ``PluginError`` for a ``max_size`` that is not an ``int`` of 1 or more
+    (zlib takes 0 as no limit), ``CorruptionError`` on damaged data, and
     ``ResourceUnavailableError`` when ``isolation`` asks for a child and none can run.
     ``stream`` stands for the one stream the blocks belong to
     (``StreamConfig.child_stream``): a bare ``object()``, as for :func:`natives_for`."""
+    if type(max_size) is not int or max_size < 1:
+        raise PluginError(f"inflate() takes a max_size of 1 or more, not {max_size!r}")
     decoder = natives_for(isolation, stream).zlib_decompressobj(wbits, dictionary)
     try:
         return decoder.decompress(data, max_size), decoder.eof

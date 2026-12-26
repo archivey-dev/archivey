@@ -386,9 +386,9 @@ def test_an_installed_package_that_was_not_loaded_says_so(
     ("change", "reason"),
     [
         ({}, "keeps the name 'zoo' for the package archivey-zoo"),
-        ({'"zoo"': '"zoo"\nsequential = true\nsalvage = true'}, "keeps the name 'zoo'"),
+        ({'"zoo"': '"zoo"\nsalvage = true'}, "keeps the name 'zoo'"),
         ({'"zoo"': '"menagerie"'}, "signature"),
-        ({'"zoo"': '"menagerie"\nsequential = true\nsalvage = true'}, "signature"),
+        ({'"zoo"': '"menagerie"\nsalvage = true'}, "signature"),
     ],
 )
 @pytest.mark.usefixtures("hint")

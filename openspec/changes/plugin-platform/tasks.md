@@ -415,9 +415,9 @@
   reader also follows (`internal.watched_take`, makeself's digests), for a codec to say
   that damage in it shifts the bytes after (`salvage_segments._INEXACT_COUNTS`), and for
   a decoder to say it checks every byte it returns (bzip3's `checks_output`, which core
-  reads by `getattr`), then archivey's own packages use public names only, and the list
-  of 5.1 goes (maintainer ruling, 2026-12-23). They are `ReaderContext.salvage` with
-  `HeaderSearch` and `SalvageWalk`, `ReaderContext.inflate`, `ReaderSource.file_offset`,
+  reads by `getattr`) (maintainer ruling, 2026-12-23). The salvage search stays private,
+  and cpio, ar and deb stay on the list of 5.1 for it (maintainer ruling, 2026-12-26).
+  The others are `ReaderContext.inflate`, `ReaderSource.file_offset`,
   `first_nonzero(archive_end=)`, `ForwardStream.take_watched` and
   `CodecHandler.checks_before_output`, in plugin API 1.1
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and

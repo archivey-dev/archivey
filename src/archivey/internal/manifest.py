@@ -329,8 +329,6 @@ def _format(
         raise fields.error(
             "non_seekable_reason", "is for a format that is not sequential"
         )
-    if entry.salvage and not sequential:
-        raise fields.error("salvage", "is for a sequential format")
     return entry
 
 

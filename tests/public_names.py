@@ -35,13 +35,28 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
             yield from ((node.module, alias.name) for alias in node.names)
 
 
+# What archivey's own packages import that is not public, by module file: the salvage
+# search alone. It stays private in 0.8 (maintainer ruling, 2026-12-26), so within one
+# minor version these names have to stay as they are for a package installed beside a
+# later archivey; ``scripts/ci/check_format_packages.py`` tries the oldest one.
+_SALVAGE = "archivey.internal.salvage"
+_WALK = ((_SALVAGE, "WalkSalvage"), (_SALVAGE, "walk_salvage"))
+OUR_PACKAGES_USE = {
+    "ar.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
+    "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
+    "deb.py": _WALK,
+}
+
+
 def assert_only_public_archivey(
-    module_file: str | None, *, siblings: Iterable[str] = ()
+    module_file: str | None, *, siblings: Iterable[str] = (), in_core: bool = True
 ) -> None:
     """Every archivey name the module imports is public, or comes from one of
     ``siblings``, the modules that leave core in the same package. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
-    carries its own ``override`` shim, as a format from outside would."""
+    carries its own ``override`` shim, as a format from outside would. A module of a
+    separate package (``in_core`` false) gets the exceptions :data:`OUR_PACKAGES_USE`
+    lists for it, and no other."""
     assert module_file is not None
     public = _public_all()
     allowed = frozenset(siblings)
@@ -50,6 +65,10 @@ def assert_only_public_archivey(
             continue
         if f"{module}.{name}" in allowed:
             # ``from archivey.internal.backends import apfs``: a sibling module.
+            continue
+        if not in_core and (module, name) in OUR_PACKAGES_USE.get(
+            Path(module_file).name, ()
+        ):
             continue
         assert module in public, module
         assert name in public[module], (module, name)

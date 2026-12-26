@@ -1414,13 +1414,6 @@ class archivey.formats.Hasher(Protocol)
 init archivey.formats.Hasher(*args, **kwargs)
 method archivey.formats.Hasher.digest(self) -> bytes
 method archivey.formats.Hasher.update(self, data: bytes, /) -> None
-class archivey.formats.HeaderSearch()
-init archivey.formats.HeaderSearch(find_header: Callable[[bytes, int, int], int | None], step: int, max_header_size: int, unaligned: HeaderSearch | None = None, next_header: Callable[[bytes], int | None] | None = None) -> None
-field archivey.formats.HeaderSearch.find_header: Callable[[bytes, int, int], int | None]
-field archivey.formats.HeaderSearch.max_header_size: int
-field archivey.formats.HeaderSearch.next_header: Callable[[bytes], int | None] | None = None
-field archivey.formats.HeaderSearch.step: int
-field archivey.formats.HeaderSearch.unaligned: HeaderSearch | None = None
 class archivey.formats.IndexedFormatHandler(FormatHandler)
 attribute archivey.formats.IndexedFormatHandler.extensions = ()
 attribute archivey.formats.IndexedFormatHandler.extra_keys = ()
@@ -1537,7 +1530,6 @@ method archivey.formats.ReaderContext.read_tail(self, n: int) -> bytes | None
 method archivey.formats.ReaderContext.register_spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
 method archivey.formats.ReaderContext.require_library(self, name: str, *, purpose: str) -> None
-method archivey.formats.ReaderContext.salvage(self, stream: ForwardStream) -> SalvageWalk | None
 method archivey.formats.ReaderContext.set_dos_time(self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str) -> None
 method archivey.formats.ReaderContext.set_unix_time(self, member: ArchiveMember, field: TimeField, seconds: int, *, nanoseconds: int = 0, source: str) -> None
 method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], bytes], n: int) -> int
@@ -1563,15 +1555,6 @@ method archivey.formats.RestartableDecompressor.decompress(self, data: bytes, ma
 property archivey.formats.RestartableDecompressor.eof: bool
 property archivey.formats.RestartableDecompressor.needs_input: bool
 property archivey.formats.RestartableDecompressor.unused_data: bytes
-class archivey.formats.SalvageWalk(Protocol)
-init archivey.formats.SalvageWalk(*args, **kwargs)
-method archivey.formats.SalvageWalk.alignment_of(self, offset: int) -> int | None
-method archivey.formats.SalvageWalk.found(self, member: ArchiveMember, *, offset: int, confirmed: bool, unchecked: tuple[str, ...] = ('position',), searched: bool = True, held: bool = False) -> None
-method archivey.formats.SalvageWalk.holds(self, end: int) -> bool
-property archivey.formats.SalvageWalk.lost_start: bool
-method archivey.formats.SalvageWalk.read_at(self, offset: int, n: int) -> bytes
-method archivey.formats.SalvageWalk.search(self, search: HeaderSearch, *, start: int, base: int = 0) -> int | None
-method archivey.formats.SalvageWalk.seek(self, offset: int) -> None
 class archivey.formats.SequentialFormatHandler(FormatHandler)
 attribute archivey.formats.SequentialFormatHandler.extensions = ()
 attribute archivey.formats.SequentialFormatHandler.extra_keys = ()
@@ -1581,7 +1564,6 @@ method archivey.formats.SequentialFormatHandler.open_sequential(self, context: R
 attribute archivey.formats.SequentialFormatHandler.probe = None
 attribute archivey.formats.SequentialFormatHandler.requires = ()
 attribute archivey.formats.SequentialFormatHandler.supports_password = False
-attribute archivey.formats.SequentialFormatHandler.supports_salvage = False
 method archivey.formats.SequentialFormatHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 attribute archivey.formats.SequentialFormatHandler.uses_encoding = False
 class archivey.formats.SequentialReader(FormatReader)

@@ -38,7 +38,6 @@ from archivey import (
 )
 from archivey.cli import version_report
 from archivey.cli.main import main
-from archivey.config import SalvageLimits
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.detection_cost import BALANCED_BUDGET
 from archivey.formats import (
@@ -364,6 +363,7 @@ def _zoo_with(old: str, new: str) -> dict[str, str]:
         ('"zoo"', '"tar.gz"', "already names"),
         ('"5a4f4f500001"', '"504b0304"', "ZIP's"),
         ('"5a4f4f500001"', '"1f8b"', "GZ's"),
+        ('"zoo"', '"zoo"\nsalvage = true', "archivey's own packages"),
     ],
 )
 def test_what_a_plugin_cannot_have_refuses_the_format(
@@ -1009,48 +1009,6 @@ def test_the_guide_s_one_pass_reader_works_as_written() -> None:
         check_sample(FormatSample(data, "toys", content))
 
 
-SALVAGING = """
-from archivey import ArchiveFormat, ArchiveMember, MemberType
-from archivey.formats import MemberSpan, SequentialFormatHandler, SequentialReader
-
-
-class ZooReader(SequentialReader):
-    def __init__(self, context):
-        self._context = context
-
-    def walk(self, stream):
-        found = self._context.salvage(stream) is not None
-        stream.skip(6)
-        yield MemberSpan(ArchiveMember(type=MemberType.FILE, name=f"search={found}"), 5)
-
-
-class ZooHandler(SequentialFormatHandler):
-    format = ArchiveFormat("zoo")
-    supports_salvage = True
-
-    def open_sequential(self, context):
-        return ZooReader(context)
-"""
-
-
-@pytest.mark.parametrize("said", [True, False])
-def test_a_package_s_reader_salvages_where_its_manifest_says_so(
-    site: Path, said: bool
-) -> None:
-    manifest = ZOO_MANIFEST.replace("1.0", "1.1") + "sequential = true\n"
-    manifest += "salvage = true\n" if said else ""
-    files = zoo_package(manifest, {"zoo_plugin/reader.py": SALVAGING})
-    install(site, "archivey-zoo", files, points=POINT)
-    _load()
-    config = ArchiveyConfig(salvage=SalvageLimits())
-    if not said:
-        with pytest.raises(PackageNotInstalledError, match="salvage in the manifest"):
-            open_archive(io.BytesIO(DATA), config=config)
-        return
-    with open_archive(io.BytesIO(DATA), config=config) as archive:
-        assert archive.read("search=True") == b"hello"
-
-
 ZPKG = ArchiveFormat("zpkg")
 ZPKG_TABLE = """
 [[format]]
@@ -1120,6 +1078,33 @@ def is_zpkg(peek, name, *, inflate):
     assert detect_format(io.BytesIO(DATA)).format == ZOO
     found = detect_format(io.BytesIO(gzip.compress(data)))
     assert found.format == ArchiveFormat("zpkg", "gz")
+
+
+@pytest.mark.parametrize("size", [0, -1, None])
+def test_a_refinement_s_inflate_refuses_a_size_that_bounds_nothing(
+    site: Path, size: int | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """zlib takes 0 as no limit. The check fails, so it says no."""
+    check = f"""
+def is_zpkg(peek, name, *, inflate):
+    inflate(peek(100)[6:], {size})
+    return True
+"""
+    files = zoo_package(ZOO_MANIFEST + ZPKG_TABLE, {"zoo_plugin/check.py": check})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    data = ZOO_MAGIC + zlib.compress(b"ZPKGhello")
+    assert detect_format(io.BytesIO(data)).format == ZOO
+    assert "max_size of 1 or more" in caplog.text
+
+
+def test_a_refinement_whose_second_parameter_is_named_inflate(site: Path) -> None:
+    """Only a keyword-only ``inflate`` asks for it: this one is the file's name."""
+    check = IS_ZPKG.replace("name", "inflate")
+    files = zoo_package(ZOO_MANIFEST + ZPKG_TABLE, {"zoo_plugin/check.py": check})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    assert detect_format(io.BytesIO(ZPKG_DATA)).format == ZPKG
 
 
 def test_a_refinement_is_asked_inside_a_compression_stream(site: Path) -> None:

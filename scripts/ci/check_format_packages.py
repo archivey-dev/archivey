@@ -13,7 +13,8 @@ each form:
 - ``zip``: nothing installed, the wheels on ``PYTHONPATH`` as zip files;
 - ``absent``: archivey's wheel alone;
 - ``oldest``: archivey's wheel with the first packages of the same minor from PyPI,
-  which may be installed beside any later archivey of that minor.
+  which may be installed beside any later archivey of that minor and use the salvage
+  search, which is not public (``OUR_PACKAGES_USE`` in ``tests/public_names.py``).
   There is nothing to try before that minor's first release.
 
 In each it runs this file again with ``--probe``, which imports nothing but archivey and

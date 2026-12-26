@@ -39,7 +39,9 @@ whose inode numbers are its own, and the magic of a compressor the kernel knows 
 compressed one, read to the end of the file through :meth:`ReaderContext.open_nested`
 (``_next_archive``). Anything else is reported as trailing data.
 
-The reader is written against ``archivey.formats`` and archivey's public names alone. The binary
+The reader is written against ``archivey.formats`` and archivey's public names, apart
+from the salvage search (``archivey.internal.salvage``), which is not public
+(``tests/public_names.py`` lists what it may use). The binary
 variant's check for detection is archivey's own (``internal/hint_checks.py``), so that a
 binary CPIO is recognised without this package too. With
 ``ArchiveyConfig(salvage=...)`` the walk searches past damage for the next header
@@ -73,18 +75,17 @@ from archivey.exceptions import (
 from archivey.formats import (
     DEFAULT_TRAILING_SCAN,
     ForwardStream,
-    HeaderSearch,
     Magic,
     MemberDigest,
     MemberSpan,
     ReaderArchiveInfo,
     ReaderContext,
-    SalvageWalk,
     SequentialFormatHandler,
     SequentialReader,
     is_callback_error,
     unix_member_type,
 )
+from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
@@ -349,7 +350,7 @@ class _Scan:
     searched: bool
     held: bool = False
 
-    def report(self, salvage: SalvageWalk | None, member: ArchiveMember) -> None:
+    def report(self, salvage: WalkSalvage | None, member: ArchiveMember) -> None:
         assert salvage is not None
         salvage.found(
             member,
@@ -374,13 +375,13 @@ class _Held:
         """Not for a header that the salvage search found and nothing confirms."""
         return self.scan is None or self.scan.confirmed or self.scan.held
 
-    def as_file(self, salvage: SalvageWalk | None, past_damage: bool) -> MemberSpan:
+    def as_file(self, salvage: WalkSalvage | None, past_damage: bool) -> MemberSpan:
         self.link.size = 0
         self._report(salvage, past_damage)
         return MemberSpan(self.link, 0, self.digests)
 
     def as_link(
-        self, target: str, salvage: SalvageWalk | None, past_damage: bool
+        self, target: str, salvage: WalkSalvage | None, past_damage: bool
     ) -> MemberSpan:
         self.link.type = MemberType.HARDLINK
         self.link.link_target = target
@@ -388,7 +389,7 @@ class _Held:
         self._report(salvage, past_damage)
         return MemberSpan(self.link, 0)
 
-    def _report(self, salvage: SalvageWalk | None, past_damage: bool) -> None:
+    def _report(self, salvage: WalkSalvage | None, past_damage: bool) -> None:
         """Record the link as found when salvage lists it and the default does not,
         which is when it is released past the damage."""
         if self.scan is not None and (past_damage or not self.scan.held):
@@ -460,7 +461,7 @@ class CpioReader(SequentialReader):
         # Salvage (``ArchiveyConfig(salvage=...)``): the layer's search, the first
         # damage the walk met, where the next search starts, and the origin of the
         # candidate positions (0, or a header found after a lost start).
-        salvage = self._context.salvage(stream)
+        salvage = walk_salvage(self._context, stream)
         damage: CorruptionError | None = None
         search_from: int | None = None
         # What the walk carries from one header to the next: the variant and the
@@ -571,7 +572,7 @@ class CpioReader(SequentialReader):
             unconfirmed = scan is not None and not scan.confirmed
             if variant is None and not unconfirmed:
                 variant = self._variant = header.variant
-                # In the decoded stream's offsets (``SalvageWalk.alignment_of``).
+                # In the decoded stream's offsets (``WalkSalvage.alignment_of``).
                 aligned = (
                     header.offset
                     if salvage is None
@@ -667,7 +668,7 @@ class CpioReader(SequentialReader):
 
     @staticmethod
     def _search_magics(
-        salvage: SalvageWalk, variant: Variant | None
+        salvage: WalkSalvage, variant: Variant | None
     ) -> frozenset[bytes] | None:
         """The magics the salvage search looks for: ``variant``, the one the archive
         showed, any of the three ASCII ones after a lost start, or ``None`` for a
@@ -684,7 +685,7 @@ class CpioReader(SequentialReader):
 
     def _search(
         self,
-        salvage: SalvageWalk,
+        salvage: WalkSalvage,
         stream: ForwardStream,
         start: int,
         base: int,
@@ -716,7 +717,7 @@ class CpioReader(SequentialReader):
                 continue
             return header, raw
 
-    def _confirmed(self, salvage: SalvageWalk, header: Header, data_at: int) -> bool:
+    def _confirmed(self, salvage: WalkSalvage, header: Header, data_at: int) -> bool:
         """Whether the header after a found member's data, which starts at
         ``data_at``, passes the search's check (the trailer included)."""
         after = data_at + header.file_size + self._data_pad(header)
@@ -732,7 +733,7 @@ class CpioReader(SequentialReader):
     @staticmethod
     def _flush(
         groups: dict[tuple[object, ...], _LinkGroup],
-        salvage: SalvageWalk | None,
+        salvage: WalkSalvage | None,
         *,
         past_damage: bool,
     ) -> Iterator[MemberSpan]:
@@ -1096,7 +1097,6 @@ class CpioHandler(SequentialFormatHandler):
         Magic(0, _AFIO_LARGE),
     )
     uses_encoding = True
-    supports_salvage = True
 
     @override
     def open_sequential(self, context: ReaderContext) -> CpioReader:

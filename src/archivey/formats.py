@@ -117,6 +117,7 @@ from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.plugin_errors import codec_plugin_error
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
@@ -158,7 +159,6 @@ __all__ = [
     "ForwardStream",
     "FrameCheck",
     "Hasher",
-    "HeaderSearch",
     "IndexedFormatHandler",
     "IndexedReader",
     "Magic",
@@ -177,7 +177,6 @@ __all__ = [
     "ReaderContext",
     "ReaderSource",
     "RestartableDecompressor",
-    "SalvageWalk",
     "SequentialFormatHandler",
     "SequentialReader",
     "SpanningCheck",
@@ -749,8 +748,9 @@ class ReaderSource:
         ``archive_end`` is where the archive ends, for a format that a Windows
         self-extractor holds as one of its resources (CAB): more of the program then
         follows the archive, and its bytes are not trailing data. With it, a byte that
-        belongs to the program is passed over. It changes nothing for an archive that
-        is not inside such a program.
+        belongs to the program is passed over, and the search goes on after the
+        program, so the position returned can lie more than ``length`` bytes past
+        ``start``. It changes nothing for an archive that is not inside such a program.
         """
         from archivey.internal.trailing_scan import first_nonzero_offset
 
@@ -764,8 +764,6 @@ class ReaderSource:
                 self._origin + archive_end, self._origin + found, in_section=True
             )
             found = None if after is None else after - self._origin
-            if found is not None and found >= start + length:
-                return None
         return found
 
     @property
@@ -1450,9 +1448,10 @@ class ReaderContext:
     # ``None``. Internal, set by the adapter.
     _listing_draw: Callable[[int], None] | None = None
     # ``_salvage(stream)`` gives the salvage search of the layer ``stream`` reads
-    # (:meth:`salvage`), or ``None`` when the reader does not salvage or reads that
-    # layer forward only. Internal, set by the adapter.
-    _salvage: Callable[[ForwardStream], SalvageWalk | None] | None = None
+    # (``internal.salvage.WalkSalvage``), or ``None`` when the reader does not
+    # salvage or reads that layer forward only. Internal, set by the adapter; not
+    # for plugins.
+    _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
     # What :meth:`read_tail` calls. Internal, set by the adapter of a sequential reader.
     _read_tail: Callable[[int], bytes | None] | None = None
     # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
@@ -2425,11 +2424,8 @@ class ReaderContext:
         ``CorruptionError`` on damaged data. The result is held in memory, so
         ``max_size`` is the caller's to bound; it counts against no limit until the
         bytes are returned to a caller or given to :meth:`charge_listing_decoded`.
+        One that is not an ``int`` of 1 or more raises ``PluginError``.
         """
-        if type(max_size) is not int or max_size < 1:
-            raise PluginError(
-                f"inflate() takes a max_size of 1 or more, not {max_size!r}"
-            )
         from archivey.internal.block_inflate import inflate_block
 
         return inflate_block(
@@ -2440,20 +2436,6 @@ class ReaderContext:
             dictionary=dictionary,
             stream=self._inflate_key,
         )
-
-    @_while_open
-    def salvage(self, stream: ForwardStream) -> SalvageWalk | None:
-        """The search past damage in what ``stream`` reads, for a walk that can go on
-        after it, or ``None``.
-
-        Call it from :meth:`SequentialReader.walk`, once for each stream the walk reads,
-        before its first header. ``None`` means to read as if there were no such search:
-        the caller did not set ``ArchiveyConfig.salvage``, the handler does not say
-        :attr:`SequentialFormatHandler.supports_salvage`, or ``stream`` reads forward
-        only.
-        """
-        search = self._salvage
-        return search(stream) if search is not None else None
 
 
 class FormatReader(ABC):
@@ -2727,11 +2709,6 @@ class SequentialFormatHandler(FormatHandler):
         raises from the first step of :meth:`SequentialReader.walk`, which archivey
         takes when it opens the archive."""
 
-    supports_salvage: ClassVar[bool] = False
-    """Whether the reader's walk goes on past damage when the caller sets
-    ``ArchiveyConfig.salvage`` (:meth:`ReaderContext.salvage`). When ``False``, an open
-    with that setting reads as without it and reports ``SALVAGE_UNAVAILABLE``."""
-
 
 def register_format(
     handler: type[IndexedFormatHandler | SequentialFormatHandler],
@@ -2942,122 +2919,6 @@ class RestartableDecompressor(Decompressor, Protocol):
         such blocks at once, and a block reported while 64 are held is not kept on
         that pass. A block whose ``output_offset`` is past the output its stream ends
         with raises ``PluginError`` when the stream ends."""
-        ...
-
-
-@dataclass(frozen=True)
-class HeaderSearch:
-    """How :meth:`SalvageWalk.search` recognises a header of the format."""
-
-    find_header: Callable[[bytes, int, int], int | None]
-    """``find_header(window, start, stop)`` returns the index in ``window`` of the first
-    header at or after ``start`` and before ``stop`` that passes the format's own
-    checks, or ``None``. The headers it may return start at ``start``, ``start + step``,
-    ``start + 2 * step`` and so on; another index raises ``PluginError``. It looks at
-    the bytes it is given and nothing else. ``window`` holds ``max_header_size - 1``
-    bytes after ``stop`` where the archive has them, so a header that does not fit in it
-    is cut
-    off and does not pass."""
-
-    step: int
-    """The distance between the places a header can start: 4 for a CPIO archive, 2 for
-    ar, 1 when it can start anywhere."""
-
-    max_header_size: int
-    """The most bytes :attr:`find_header` looks at from a header's start; at least
-    :attr:`step`."""
-
-    unaligned: HeaderSearch | None = None
-    """With a :attr:`step` above 1, the same search at every byte. archivey uses it after
-    damage in a compressed archive, where the lost bytes have no known size, so the
-    next header can start anywhere. ``None``: such data is searched at the step."""
-
-    next_header: Callable[[bytes], int | None] | None = None
-    """Given a header the search accepts, how far after its start the next one starts, or
-    ``None`` when its sizes do not say. Two headers in a row confirm where archivey may
-    start decoding again after damage in a compressed archive."""
-
-    def __post_init__(self) -> None:
-        if not 1 <= self.step <= self.max_header_size:
-            raise PluginError(
-                f"HeaderSearch needs 1 <= step <= max_header_size, got step={self.step} "
-                f"and max_header_size={self.max_header_size}"
-            )
-
-
-class SalvageWalk(Protocol):
-    """The search past damage in the data one :class:`ForwardStream` reads, as
-    :meth:`ReaderContext.salvage` gives it. archivey makes it.
-
-    A walk that meets a ``CorruptionError`` keeps the first one, searches for the next
-    header from where the damaged one started, lists what it finds, and in the end
-    raises the error it kept. Every member listed after the damage goes through
-    :meth:`found` first. An error for which :func:`~archivey.formats.is_callback_error`
-    is true is not damage: raise it unchanged.
-
-    archivey keeps the limits of ``SalvageLimits`` and reports what the search skipped.
-    Offsets are those of the stream (:attr:`ForwardStream.offset`).
-    """
-
-    @property
-    def lost_start(self) -> bool:
-        """Whether the format came from ``format=`` or the file's name, not from its
-        first bytes. A walk that finds no magic at offset 0 then searches from there,
-        rather than refusing the file."""
-        ...
-
-    def search(self, search: HeaderSearch, *, start: int, base: int = 0) -> int | None:
-        """The offset of the next header at or after ``start``, or ``None`` when there is
-        none or the caller's limit stopped the search. The stream does not move:
-        :meth:`seek` to the header.
-
-        Headers are looked for at ``base``, ``base + search.step`` and so on: ``base``
-        is 0, or the offset of a header known to be right (:meth:`alignment_of`). When
-        the walk cannot use the header found, it searches again from the same offset,
-        which is not found twice. After a header that nothing confirms, it searches from
-        the
-        header's offset plus 1."""
-        ...
-
-    def seek(self, offset: int) -> None:
-        """Move the stream to ``offset``, back or forward."""
-        ...
-
-    def read_at(self, offset: int, n: int) -> bytes:
-        """Up to ``n`` bytes from ``offset``, without moving the stream: to see whether
-        the header after a member's data confirms the member. Empty past the end, and
-        where damage or a limit stops the decoding."""
-        ...
-
-    def holds(self, end: int) -> bool:
-        """Whether the data reaches ``end``. A header found after damage whose member would
-        end later is not listed: reading it would end the pass."""
-        ...
-
-    def alignment_of(self, offset: int) -> int | None:
-        """The ``base`` for later searches, from a header at ``offset`` that the walk
-        trusts. ``None`` when the bytes lost before it have no known size: keep the
-        ``base`` there was."""
-        ...
-
-    def found(
-        self,
-        member: ArchiveMember,
-        *,
-        offset: int,
-        confirmed: bool,
-        unchecked: tuple[str, ...] = ("position",),
-        searched: bool = True,
-        held: bool = False,
-    ) -> None:
-        """Report ``member`` as ``MEMBER_FOUND_BY_SCAN``, just before the walk yields it.
-
-        ``offset`` is its header's. ``confirmed`` says that something after its data
-        agrees with its size, such as another header; the walk goes on inside the
-        data of a member that is not confirmed. ``unchecked`` names what nothing
-        checked, as ``SalvageScanContext.unchecked`` lists it. ``searched`` is ``False``
-        for a member the walk reached by going on from one that a search found.
-        ``held`` is for a member read before the damage and kept back until now."""
         ...
 
 

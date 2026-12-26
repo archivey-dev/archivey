@@ -210,7 +210,7 @@ are covered with `proves_data=False`, since the key is only `INCONCLUSIVE`. The 
 (`_Cksum`).
 
 With random access the TAR reader may read the stored bytes in any order, or not all of
-them. `internal/watched_take.py` gives the digests each byte once, in order, as reads
+them. `ForwardStream.take_watched` gives the digests each byte once, in order, as reads
 reach it, and reads what is left once the TAR is listed. Each byte reaches the digests
 once, but the source can be read more than once:
 

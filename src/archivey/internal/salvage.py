@@ -51,7 +51,7 @@ from archivey.internal.streams.callers_source import from_source_callback
 
 if TYPE_CHECKING:
     from archivey.config import SalvageLimits
-    from archivey.formats import HeaderSearch as PublicHeaderSearch
+    from archivey.formats import ForwardStream, ReaderContext
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.salvage_segments import SalvageSegments
     from archivey.types import ArchiveMember
@@ -1025,35 +1025,11 @@ class QuietSalvageState(SalvageState):
 _PROBE_STEP = 1 << 20
 
 
-def _checked(search: PublicHeaderSearch) -> HeaderSearch:
-    """A plugin's ``search`` as the search core runs, which refuses an offset its
-    ``find_header`` may not return."""
-    find, step = search.find_header, search.step
-
-    def find_header(window: bytes, start: int, stop: int) -> int | None:
-        at = find(window, start, stop)
-        if at is not None and not (start <= at < stop and (at - start) % step == 0):
-            raise PluginError(
-                f"HeaderSearch.find_header() returned {at!r}, which is not a place it "
-                f"was asked about: every {step} from {start}, before {stop}"
-            )
-        return at
-
-    return HeaderSearch(
-        find_header,
-        step,
-        search.max_header_size,
-        unaligned=None if search.unaligned is None else _checked(search.unaligned),
-        next_header=search.next_header,
-    )
-
-
 class WalkSalvage:
     """What a sequential reader's walk uses to search past damage in the layer it
     reads: built by archivey for each layer a random-access walk reads, and handed
-    out by ``ReaderContext.salvage(stream)`` (``None`` when the reader does not salvage,
-    or reads the layer forward only). A walk sees the part of it
-    :class:`~archivey.formats.SalvageWalk` names.
+    out by :func:`walk_salvage` (``None`` when the reader does not salvage, or reads the
+    layer forward only).
 
     ``read_at`` and :meth:`search` read the layer through views of their own and do
     not move the walk's stream; :meth:`seek` moves it, back as well as forward, to a
@@ -1115,9 +1091,7 @@ class WalkSalvage:
         """Move the walk's stream to ``offset``, back as well as forward."""
         self._seek(offset)
 
-    def search(
-        self, search: PublicHeaderSearch, *, start: int, base: int = 0
-    ) -> int | None:
+    def search(self, search: HeaderSearch, *, start: int, base: int = 0) -> int | None:
         """:func:`search_forward` over this layer from ``start``. A start past the
         layer's end (a header's sizes that point past it) has nothing left to
         search: the search starts at the end. A start at the header the walk went on at
@@ -1140,10 +1114,10 @@ class WalkSalvage:
         fails (``counts_exactly``), every search runs at every byte."""
         if not 0 <= base <= start:
             raise PluginError(
-                f"SalvageWalk.search() needs 0 <= base <= start, got base={base} and "
+                f"WalkSalvage.search() needs 0 <= base <= start, got base={base} and "
                 f"start={start}"
             )
-        return self._search(_checked(search), self._rejected(start), base).found
+        return self._search(search, self._rejected(start), base).found
 
     def _search(self, search: HeaderSearch, start: int, base: int) -> SearchResult:
         self._moves_back = False
@@ -1507,3 +1481,14 @@ class WalkSalvage:
         self._went_on_at = None
         stream = segments.stream
         return stream.origin(stream.segment_at(at))
+
+
+def walk_salvage(context: ReaderContext, stream: ForwardStream) -> WalkSalvage | None:
+    """The salvage search of the layer ``stream`` reads, or ``None`` when the caller did
+    not ask for salvage. A reader's walk calls this once, before its first header.
+
+    It is the one place a reader reaches the context's salvage hook, so that the readers
+    of archivey's own packages read no private attribute of ``ReaderContext``. It is not
+    public: a format from outside has no salvage search."""
+    search = context._salvage
+    return search(stream) if search is not None else None

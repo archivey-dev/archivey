@@ -13,14 +13,10 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
-- An installed format package can now do what archivey's own do. A format read in one
-  pass can go on past damage when the caller turns salvage on
-  (`ReaderContext.salvage()`, `HeaderSearch`, `SalvageWalk`,
-  `SequentialFormatHandler.supports_salvage`, and `salvage = true` in the manifest).
-  Also new for formats: `ReaderContext.inflate()`, `ReaderSource.file_offset()`,
-  `first_nonzero(archive_end=)`, `ForwardStream.take_watched()`,
-  `CodecHandler.checks_before_output`, and an `inflate` argument for a `refines` check.
-  `archivey.formats.API_VERSION` is now `(1, 1)`.
+- New for formats that a package or a program adds: `ReaderContext.inflate()`,
+  `ReaderSource.file_offset()`, `first_nonzero(archive_end=)`,
+  `ForwardStream.take_watched()`, `CodecHandler.checks_before_output`, and an `inflate`
+  argument for a `refines` check. `archivey.formats.API_VERSION` is now `(1, 1)`.
 
 A minor release: installed packages can now add formats, and most formats beyond the
 common ones have moved to five packages of archivey's own. `archivey[recommended]` and
