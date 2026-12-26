@@ -558,8 +558,9 @@ class _PluginAdapter(BaseArchiveReader):
         owner = f"{type(self._reader if self._reader_open else self._plugin).__name__}"
         if not self._supports_password:
             raise self._plugin_error(
-                f"{owner}.{method} handed over a NeedsPassword, but "
-                f"{type(self._plugin).__name__}.supports_password is False"
+                f"{owner}.{method} handed over a NeedsPassword, but its format does "
+                "not take passwords (`password` in the manifest, `supports_password` "
+                "on a registered handler)"
             )
         if (
             not isinstance(request.what, str)

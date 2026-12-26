@@ -450,8 +450,7 @@ def outer_stream_format(fmt: ArchiveFormat) -> StreamFormat | None:
 def _pairs_with_streams(container: ContainerFormat) -> bool:
     """Whether ``container``, one archivey has no constant for, can be inside a
     compression stream: a registered one when its format is read in one pass, an
-    unusable
-    package's unless its manifest says it is not."""
+    unusable package's unless its manifest says it is not."""
     if not is_plugin_name(container):
         return False
     from archivey.internal.autoload import unusable_format_sequential

@@ -701,8 +701,11 @@ class PrefixWorkspace:
         self.record_skip(tier, TierSkipReason.CAPABILITY_UNAVAILABLE)
         return None
 
-    def charge_far(self, nbytes: int) -> None:
-        self._receipt.far_bytes += nbytes
+    def charge_far(self, end: int) -> None:
+        """Charge the far window from the source's start up to ``end``. The built-in
+        far signatures and the plugins' are matched against one window at two steps:
+        what an earlier step charged is not charged again."""
+        self._receipt.far_bytes = max(self._receipt.far_bytes, end)
 
     def charge_scanned(self, nbytes: int) -> None:
         self._receipt.scanned_bytes += nbytes

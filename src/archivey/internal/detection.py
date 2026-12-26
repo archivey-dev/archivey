@@ -38,15 +38,15 @@ today OLE compound files), and the error then names that evidence. A non-archive
 also stops the SFX scan.
 
 The steps run strongest-signal-first: near magic → SFX scan → **far magic** → trailer
-magic → a plugin's near magic → self-checking header → content probes → leading-bytes
-scan → extension. ``_detect_format_body`` runs them in that order, and each longer step
-is a helper of its own. A plugin's magic waits for every built-in signature, so registering a
-plugin never changes the answer for a file a built-in format reads. The cost is that a
-plugin format is decided only after the far window (about 32 KiB, which the receipt's
-``far_bytes`` reports) and the trailer are read, where a built-in near magic stops at the
-4 KiB window. The
-signals ahead of the probes are there for the same reason — a probe is the weakest
-evidence archivey has, and one asked to judge arbitrary bytes will sometimes say yes:
+magic → a plugin's near and far magic → self-checking header → content probes →
+leading-bytes scan → extension. ``_detect_format_body`` runs them in that order, and
+each longer step is a helper of its own. A plugin's magic waits for every built-in
+signature, so registering a plugin never changes the answer for a file a built-in format
+reads. The cost is that a plugin format is decided only after the far window (about 32
+KiB, which the receipt's ``far_bytes`` reports) and the trailer are read, where a
+built-in near magic stops at the 4 KiB window. The signals ahead of the probes are there
+for the same reason — a probe is the weakest evidence archivey has, and one asked to
+judge arbitrary bytes will sometimes say yes:
 
 - A **self-extracting** archive has no archive magic at offset 0 at all: a prefix
   (executable stub or ``#!`` launcher) comes first. When the leading bytes look
@@ -2392,6 +2392,39 @@ class _DetectionPass:
         return _attach_receipt(info, self.workspace)
 
 
+def _refined_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> ArchiveFormat:
+    """``magic_fmt``, or a narrower format that shares its magic and claims this source
+    (a macOS installer package's XAR). Every exact magic hit at the source's start, near
+    or far, passes here.
+
+    On a source that can seek, the check may read past the near window, up to the
+    budget's read ceiling. A forward-only source gives it what has arrived: waiting on a
+    pipe could hold detection, and a PKG cannot be opened from one anyway.
+    """
+    workspace = detection.workspace
+    refinements = _allowed_refinements(
+        detection.registry,
+        workspace.excluded_libraries,
+        detection.formats._allows_provider,
+    )
+    if magic_fmt not in refinements:
+        return magic_fmt
+    peek = RefinementPeek(
+        workspace.candidate_view(
+            0, limit=workspace.read_ceiling, arrived=workspace.forward_only
+        ),
+        workspace.isolation,
+    )
+    named = detection.ext_match
+    return _refined(
+        magic_fmt,
+        refinements,
+        peek,
+        name=detection.name,
+        named=None if named is None else named[0],
+    )
+
+
 def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInfo:
     """The answer for an exact magic in the near window (step 1 or 4a)."""
     workspace = detection.workspace
@@ -2402,30 +2435,7 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
         trailer_fmt = _match_trailer(workspace, trailers)
         if trailer_fmt is not None:
             magic_fmt = trailer_fmt
-    # A narrower format that shares the magic (a macOS installer package's XAR). On a
-    # source that can seek, the check may read past the near window, up to the
-    # budget's read ceiling. A forward-only source gives it what has arrived: waiting
-    # on a pipe could hold detection, and a PKG cannot be opened from one anyway.
-    refinements = _allowed_refinements(
-        detection.registry,
-        workspace.excluded_libraries,
-        detection.formats._allows_provider,
-    )
-    if magic_fmt in refinements:
-        peek = RefinementPeek(
-            workspace.candidate_view(
-                0, limit=workspace.read_ceiling, arrived=workspace.forward_only
-            ),
-            workspace.isolation,
-        )
-        named = detection.ext_match
-        magic_fmt = _refined(
-            magic_fmt,
-            refinements,
-            peek,
-            name=detection.name,
-            named=None if named is None else named[0],
-        )
+    magic_fmt = _refined_hit(detection, magic_fmt)
     # On a forward-only source the inner-container probe reads what has arrived
     # too: a short ``.gz`` on a held-open pipe decodes its first TAR header
     # without waiting for the writer to close the pipe. A random-access
@@ -2573,6 +2583,7 @@ def _far_magic(
     far_fmt = _match_magic(far_data, reachable_far)
     if far_fmt is None:
         return None
+    far_fmt = _refined_hit(detection, far_fmt)
     return detection.conclude(
         FormatInfo(far_fmt, DetectionConfidence.CERTAIN, "magic"),
         _ConflictEvidence.MAGIC,

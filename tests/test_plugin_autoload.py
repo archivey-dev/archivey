@@ -39,6 +39,7 @@ from archivey import (
 from archivey.cli import version_report
 from archivey.cli.main import main
 from archivey.core import list_known_formats, list_supported_formats
+from archivey.detection_cost import BALANCED_BUDGET
 from archivey.formats import (
     IndexedFormatHandler,
     Magic,
@@ -1093,6 +1094,29 @@ def test_a_far_signature_is_found_in_a_short_file(site: Path) -> None:
     assert detect_format(io.BytesIO(data)).format == ZOO
     with pytest.raises(FormatDetectionError):
         detect_format(io.BytesIO(bytes(5000) + ZOO_MAGIC[:-1]))
+
+
+def test_a_refinement_is_asked_for_a_far_signature(site: Path) -> None:
+    check = IS_ZPKG.replace("peek(10)[6:10]", "peek(5010)[5006:5010]")
+    package = zoo_package(FAR_MANIFEST + ZPKG_TABLE, {"zoo_plugin/check.py": check})
+    install(site, "archivey-zoo", package, points=POINT)
+    autoload.load_one(get_registry(), "archivey-zoo")
+    start = bytes(5000) + ZOO_MAGIC
+    zpkg = start + b"ZPKGhello"
+    assert detect_format(io.BytesIO(zpkg)).format == ZPKG
+    assert detect_format(NonSeekableBytesIO(zpkg)).format == ZPKG
+    assert detect_format(io.BytesIO(start + b"hello")).format == ZOO
+
+
+def test_a_plugin_far_signature_keeps_the_far_cost_in_its_budget(site: Path) -> None:
+    """The built-in far signatures and the plugins' are two tiers over one window, so
+    its bytes are charged once."""
+    install(site, "archivey-zoo", zoo_package(FAR_MANIFEST), points=POINT)
+    autoload.load_one(get_registry(), "archivey-zoo")
+    info = detect_format(io.BytesIO(bytes(5000) + DATA + bytes(40_000)))
+    assert info.format == ZOO
+    assert info.cost_receipt is not None
+    assert info.cost_receipt.far_bytes == BALANCED_BUDGET.max_far_bytes
 
 
 def test_a_far_signature_leaves_a_built_in_trailer_its_file(site: Path) -> None:
