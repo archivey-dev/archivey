@@ -390,12 +390,13 @@ class _HashRun:
                 not self.ended_early
                 and _file_of(row.member).type is MemberType.HARDLINK
             ):
-                # What open() raises: the whole archive was read, and has no such file.
+                # What open() raises, but it can say which link of a chain is the broken
+                # one: a pass leaves the target of every link in such a chain unset.
                 self._fail(
                     row,
                     _failure(
                         LinkTargetNotFoundError(
-                            "Link target not found in archive",
+                            "The hard link leads to no file in the archive",
                             reason=LinkTargetNotFoundReason.UNRESOLVED,
                             member_name=row.member.name,
                             link_target=row.member.link_target,

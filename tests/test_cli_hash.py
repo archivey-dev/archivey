@@ -235,7 +235,8 @@ def test_a_hard_link_to_no_file_fails_alike_from_a_pipe(tmp_path: Path) -> None:
         assert errors["a"] is None
         for name in "bc":
             assert errors[name]["type"] == "LinkTargetNotFoundError"
-            assert "Link target not found" in errors[name]["message"]
+    # The target of "c" is there, so its line must not say that it is missing.
+    assert "FAIL c: The hard link leads to no file in the archive" in runs[1].err
 
 
 def test_a_failed_file_keeps_no_exception(
