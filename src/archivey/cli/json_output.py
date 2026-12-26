@@ -95,7 +95,7 @@ def _json_object(value: Mapping[object, object]) -> dict[str, object]:
             numbers[text] = numbers.get(text, 1) + 1
             name = f"{text} ({numbers[text]})"
         result[name] = json_value(value[key])
-    return result
+    return dict(sorted(result.items()))
 
 
 def _json_time(value: datetime) -> str:
