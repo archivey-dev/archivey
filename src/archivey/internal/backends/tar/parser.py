@@ -1751,22 +1751,34 @@ class TarWalker:
             )
             got = len(data)
             self._stream_pos = before + got
+            return data
         except BaseException as exc:
             if is_interrupt(exc):
                 self._recount_after_interrupt(before, got)
+                if got > 0 and not self._seekable:
+                    # Counted, and stopped before the caller had them: a
+                    # forward-only walk cannot read them again.
+                    self._position_lost = True
             raise
-        return data
 
     def _recount_after_interrupt(self, before: int, got: int) -> None:
         """Keep ``_stream_pos`` true after an interrupt (Ctrl-C) stopped a read.
 
         It can land after the stream gave bytes and before the line that counts
-        them, here (``got`` is then known) or in a layer below. A stream that can
-        say where it stands is asked. One that cannot (a pipe) may be past the count
-        by bytes nobody received, so the walk refuses to read on.
+        them, here (``got`` is then known) or in any layer below: a decoder, a
+        read-ahead buffer, a count, a limit.
+
+        A walk that seeks asks the stream where it stands, and its next step seeks
+        from there. A forward-only walk cannot ask for bytes again, and no answer
+        from below makes up for that: a layer that lost bytes between its own read
+        and its count answers with a position that looks right. So such a walk
+        refuses to read on after any interrupt whose count it does not have.
         """
         if got >= 0:
             self._stream_pos = before + got
+            return
+        if not self._seekable:
+            self._position_lost = True
             return
         try:
             self._stream_pos = self._stream.tell()
@@ -4309,6 +4321,9 @@ class _ForwardSlice(ReadOnlyIOStream):
                 # Else the raise's traceback holds this frame and the frame the error.
                 del error
         walker = self._walker
+        # Before the place check: a walk that lost its position is not in place, and
+        # the caller did not move it.
+        walker._raise_lost_position()
         if not self.in_place():
             raise ValueError(
                 "TAR member data is no longer readable: the walk has moved on"
@@ -4342,12 +4357,16 @@ class _ForwardSlice(ReadOnlyIOStream):
             # returned, which the caller may drop before the next read.
             del held
             return data
-        except BaseException:
+        except BaseException as exc:
             if data is not None:
                 # An interrupt after the read returned: its bytes are kept behind
                 # those already kept, and the next read returns them all.
                 self._done = done + len(data)
                 kept.data = held + data
+            elif is_interrupt(exc) and not self.in_place():
+                # The walk counted bytes that never reached this stream: they are
+                # gone, and the walk says so from its next read on.
+                walker._position_lost = True
             raise
         if held:
             data = held + data
@@ -4365,8 +4384,10 @@ class _ForwardSlice(ReadOnlyIOStream):
             # When that read raises, they are kept for the retry.
             try:
                 rest = walker._read(want - len(data), DATA_READ_STEP, self._give_back)
-            except BaseException:
+            except BaseException as exc:
                 kept.data = data + kept.data
+                if is_interrupt(exc) and not self.in_place():
+                    walker._position_lost = True
                 raise
             self._done += len(rest)
             data = b""

@@ -13,6 +13,7 @@ import gzip
 import io
 import linecache
 import lzma
+import os
 import random
 import sys
 import tarfile
@@ -26,6 +27,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
+import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal import bomb_tracker
@@ -49,6 +51,7 @@ from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
 from archivey.internal.streams.streamtools import binaryio
+from tests.conftest import requires
 from tests.streams_util import (
     FailsAfter,
     NonSeekableBytesIO,
@@ -1009,6 +1012,149 @@ def test_a_zip_pipe_member_reads_on_after_an_interrupt_in_its_own_reader(
             assert rest == _LAYER_DATA[at:], f"line {line}: wrong bytes from {at}"
             read_on += 1
     assert read_on > 4 * refused > 0, (read_on, refused)
+
+
+def _layer_cpio() -> bytes:
+    """``_LAYER_MEMBERS`` as a ``newc`` CPIO archive."""
+
+    def entry(name: str, data: bytes, inode: int) -> bytes:
+        path = name.encode() + b"\0"
+        fields = (inode, 0o100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(path), 0)
+        head = b"070701" + b"".join(b"%08X" % field for field in fields) + path
+        head += b"\0" * (-len(head) % 4)
+        return head + data + b"\0" * (-len(data) % 4)
+
+    members = [
+        entry(name, data, at + 1)
+        for at, (name, data) in enumerate(_LAYER_MEMBERS.items())
+    ]
+    return b"".join(members) + entry("TRAILER!!!", b"", 0)
+
+
+def _layer_ar() -> bytes:
+    """``_LAYER_MEMBERS`` as an ``ar`` archive."""
+    out = b"!<arch>\n"
+    for name, data in _LAYER_MEMBERS.items():
+        head = b"%-16s%-12d%-6d%-6d%-8s%-10d`\n"
+        out += head % ((name + "/").encode(), 0, 0, 0, b"100644", len(data))
+        out += data + b"\n" * (len(data) % 2)
+    return out
+
+
+_PACKAGE_FORMATS = requires("archivey_package_formats")
+_PASS_ARCHIVES: dict[str, Any] = {
+    "zip": _layer_zip,
+    "zip-deflated": lambda: _layer_zip(zipfile.ZIP_DEFLATED),
+    "tar": lambda: _layer_tar("w"),
+    "tar.gz": lambda: _layer_tar("w:gz"),
+    "tar.xz": lambda: _layer_tar("w:xz"),
+    "tar.bz2": lambda: _layer_tar("w:bz2"),
+    "cpio": _layer_cpio,
+    "ar": _layer_ar,
+    "cpio.gz": lambda: gzip.compress(_layer_cpio()),
+}
+_ARCHIVEY_ROOT = os.path.dirname(os.path.abspath(archivey.__file__))
+
+
+@contextmanager
+def _interrupt_anywhere(line: int) -> Iterator[tuple[list[int], list[str]]]:
+    """:func:`_interrupt_in` for every module of archivey at once: raise before the
+    ``line``-th line of archivey's own code that runs inside this block. Gives how
+    many lines ran, and where the interrupt landed."""
+    ran, where = [0], [""]
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        path = frame.f_code.co_filename
+        if not path.startswith(_ARCHIVEY_ROOT):
+            return None
+        if event == "line":
+            text = linecache.getline(path, frame.f_lineno).strip()
+            if text.startswith("with ") or "lock" in text.lower():
+                return each_line
+            ran[0] += 1
+            if ran[0] == line:
+                where[0] = f"{os.path.relpath(path, _ARCHIVEY_ROOT)}:{frame.f_lineno}"
+                raise _Interrupt
+        return each_line
+
+    before = sys.gettrace()
+    sys.settrace(each_line)
+    try:
+        yield ran, where
+    finally:
+        sys.settrace(before)
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("pipe", [True, False], ids=["pipe", "file"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param(kind, marks=_PACKAGE_FORMATS)
+        if kind.startswith(("cpio", "ar"))
+        else kind
+        for kind in _PASS_ARCHIVES
+    ],
+)
+def test_an_interrupt_on_any_line_under_a_pass_member_never_gives_a_wrong_answer(
+    kind: str, pipe: bool
+) -> None:
+    """member-streams.md, section 3, for a ``stream_members()`` pass, whichever layer
+    the interrupt lands in: the walk, its read-ahead, a decoder under it, a count or a
+    limit. The table above takes one module at a time, and a layer nobody listed is
+    how each of these faults was left. Here every line of archivey that runs under
+    two reads of a member is interrupted in turn. The next read then returns the
+    bytes at ``tell()``, or raises ``ArchiveyUsageError``: no other bytes, no verdict
+    on sound data, and no other error type. A read that went on is followed by the
+    rest of the walk, which yields the last member or refuses the same way."""
+    raw = _PASS_ARCHIVES[kind]()
+    wrong: list[str] = []
+    read_on = refused = 0
+    for line in range(1, 100_000):
+        source: Any = _LayerPipe(raw) if pipe else io.BytesIO(raw)
+        with open_archive(
+            source, streaming=True, pipe=pipe, config=_NO_ACCELERATOR
+        ) as reader:
+            walk = reader.stream_members()
+            stream = next(s for member, s in walk if member.name == "b.bin")
+            assert stream is not None
+            interrupted = False
+            with _interrupt_anywhere(line) as (ran, where):
+                try:
+                    stream.read(9_000)
+                    stream.read(20)
+                except _Interrupt:
+                    interrupted = True
+            if ran[0] < line:
+                break
+            if not interrupted:
+                continue
+            try:
+                at = stream.tell()
+                rest = stream.read()
+            except ArchiveyUsageError:
+                refused += 1
+                continue
+            except Exception as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where[0]}: {type(e).__name__}: {e}")
+                continue
+            if rest != _LAYER_DATA[at:]:
+                wrong.append(f"{where[0]}: tell()={at}, then {len(rest)} wrong bytes")
+                continue
+            read_on += 1
+            try:
+                left = [member.name for member, _ in walk]
+            except ArchiveyUsageError:
+                continue
+            except Exception as e:  # noqa: BLE001 - every other type is the fault
+                wrong.append(f"{where[0]}: the walk after: {type(e).__name__}: {e}")
+                continue
+            if left != ["c.bin"]:
+                wrong.append(f"{where[0]}: the walk after yields {left}")
+    assert not wrong, wrong
+    # Lines above the walk's own read lose nothing, and must not start to refuse.
+    assert read_on > 100, (read_on, refused)
+    assert refused > 20, (read_on, refused)
 
 
 class _Reads:

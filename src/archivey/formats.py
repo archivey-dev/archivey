@@ -106,6 +106,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.arg_checks import check_bool
+from archivey.internal.caller_stop import is_interrupt
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.manifest import API_VERSION
@@ -789,6 +790,9 @@ class ForwardStream:
         self._skip_fn = skip
         self._decompress_fn = decompress
         self._offset = 0
+        # Set when an interrupt (Ctrl-C) stopped a read or a skip: every later call
+        # that moves the stream raises (``_lost_on_interrupt``).
+        self._position_lost = False
         # Set once decompress() has handed the rest of the bytes to a decoded stream.
         self._handed_off = False
         # The stream take() returned last, until the walk moves past its bytes.
@@ -830,9 +834,13 @@ class ForwardStream:
             return b""
         self._end_take()
         self._pay_owed()
-        data = self._read_fn(n)
-        self._offset += len(data)
-        return data
+        try:
+            data = self._read_fn(n)
+            self._offset += len(data)
+            return data
+        except BaseException as exc:
+            self._lost_on_interrupt(exc)
+            raise
 
     def read1(self, n: int) -> bytes:
         """Up to ``n`` bytes, as they have arrived: it waits only while there are none,
@@ -851,9 +859,13 @@ class ForwardStream:
             return b""
         self._end_take()
         self._pay_owed()
-        data = (self._read1_fn or self._read_fn)(n)
-        self._offset += len(data)
-        return data
+        try:
+            data = (self._read1_fn or self._read_fn)(n)
+            self._offset += len(data)
+            return data
+        except BaseException as exc:
+            self._lost_on_interrupt(exc)
+            raise
 
     def read_exact(self, n: int) -> bytes:
         """``n`` bytes, or ``TruncatedError`` when the archive ends first."""
@@ -883,8 +895,12 @@ class ForwardStream:
             return
         self._end_take()
         self._pay_owed()
-        self._skip_fn(self._offset, n)
-        self._offset += n
+        try:
+            self._skip_fn(self._offset, n)
+            self._offset += n
+        except BaseException as exc:
+            self._lost_on_interrupt(exc)
+            raise
 
     def take(self, n: int) -> BinaryIO:
         """The next ``n`` bytes as a stream of their own, read forward: a member that
@@ -921,12 +937,20 @@ class ForwardStream:
             # reader stopped before its own close.
             taken.close()
             if self._pass_view_fn is not None:
-                self._pass_view_fn(taken.end)
-                self._offset = taken.end
+                try:
+                    self._pass_view_fn(taken.end)
+                    self._offset = taken.end
+                except BaseException as exc:
+                    self._lost_on_interrupt(exc)
+                    raise
                 return
         if left:
-            self._skip_fn(self._offset, left)
-            self._offset += left
+            try:
+                self._skip_fn(self._offset, left)
+                self._offset += left
+            except BaseException as exc:
+                self._lost_on_interrupt(exc)
+                raise
 
     def decompress(self, stream_format: StreamFormat) -> ForwardStream:
         """The rest of the archive, from :attr:`offset` on, decoded as a
@@ -980,8 +1004,12 @@ class ForwardStream:
         self._end_take()
         # A skip not paid yet is dropped: the stream is moved from where it is.
         self._owed = 0
-        seek(offset)
-        self._offset = offset
+        try:
+            seek(offset)
+            self._offset = offset
+        except BaseException as exc:
+            self._lost_on_interrupt(exc)
+            raise
 
     def _take_watched(
         self, n: int, update: Callable[[bytes], object], *, unread: int
@@ -1043,9 +1071,30 @@ class ForwardStream:
         owed = self._owed
         if owed:
             self._owed = 0
-            self._skip_fn(self._offset - owed, owed)
+            try:
+                self._skip_fn(self._offset - owed, owed)
+            except BaseException as exc:
+                self._lost_on_interrupt(exc)
+                raise
+
+    def _lost_on_interrupt(self, exc: BaseException) -> None:
+        """After ``exc`` stopped a read or a skip of the stream: an interrupt (Ctrl-C)
+        may have landed after bytes left the stream below and before the line that
+        counts them, here or in any layer under this one (a read-ahead buffer, a
+        decoder, a count). A forward read cannot ask for them again, and a layer
+        that lost them answers with a position that looks right. So the stream is
+        not asked: every later call that moves it raises ``ArchiveyUsageError``,
+        as a read of a pipe does after one that failed (member-streams.md, §3)."""
+        if is_interrupt(exc):
+            self._position_lost = True
 
     def _check_not_handed_off(self) -> None:
+        if self._position_lost:
+            raise ArchiveyUsageError(
+                "Cannot read on in this archive: an interrupt stopped a read part "
+                "way, and nobody knows how many bytes that read took. Open the "
+                "archive again."
+            )
         if self._handed_off:
             raise PluginError(
                 "the rest of this stream was handed to decompress(): read the stream "
@@ -1133,6 +1182,7 @@ class _TakenBytes(io.BufferedIOBase):
                 "the stream ForwardStream.take() returned was read after the walk "
                 "moved past its bytes"
             )
+        self._forward._check_not_handed_off()
         return self.end - self._forward._offset
 
     def _step(
@@ -1141,18 +1191,22 @@ class _TakenBytes(io.BufferedIOBase):
         """One read of the walk's stream. At its end the bytes read before (``started``)
         come first, and the next read raises."""
         forward = self._forward
-        data = read(n)
-        if not data:
-            if started:
-                return b""
-            raise TruncatedError(
-                f"the archive ends at offset {forward._offset}, inside the "
-                f"{self.end - forward._offset} bytes up to offset {self.end}"
-            )
-        if self.watch is not None:
-            self.watch.saw(forward._offset, data)
-        forward._offset += len(data)
-        return data
+        try:
+            data = read(n)
+            if data:
+                if self.watch is not None:
+                    self.watch.saw(forward._offset, data)
+                forward._offset += len(data)
+                return data
+        except BaseException as exc:
+            forward._lost_on_interrupt(exc)
+            raise
+        if started:
+            return b""
+        raise TruncatedError(
+            f"the archive ends at offset {forward._offset}, inside the "
+            f"{self.end - forward._offset} bytes up to offset {self.end}"
+        )
 
 
 class _TakenView(io.BufferedIOBase):
