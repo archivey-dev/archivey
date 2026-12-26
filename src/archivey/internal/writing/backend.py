@@ -69,7 +69,8 @@ class WriteBackend:
     def microseconds(self, moment: datetime | None) -> int | None:
         """``moment`` as microseconds since 1970. Exact: no float is involved.
 
-        A time without a zone, such as one read from a ZIP, is this machine's local time, as
+        A time without a zone, such as one read from a ZIP, is this machine's local
+        time, as
         extraction reads it, or UTC in reproducible output."""
         if moment is None:
             return None

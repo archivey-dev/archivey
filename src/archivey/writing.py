@@ -13,7 +13,9 @@ everything was written, so a failed write leaves an older file there untouched. 
 is left with output that readers refuse.
 
 The same calls give the same bytes. Nothing written holds the current time, the user or
-the machine. Compressed bytes do depend on the version of the compression library.
+the machine, with one exception: a time without a zone is read as this machine's local
+time. Give a time with a zone, or ``reproducible=True``, where that matters. Compressed
+bytes do depend on the version of the compression library.
 """
 
 from __future__ import annotations
@@ -78,10 +80,7 @@ from archivey.types import (
 
 __all__ = ["ArchiveWriter", "create_archive", "create_stream"]
 
-_Level = int | Literal["fast", "default", "max"]
-_Compression = CompressionAlgorithm | str
 _FormatT = TypeVar("_FormatT", ArchiveFormat, StreamFormat)
-_Data = bytes | bytearray | memoryview
 
 _ARCHIVE_SUFFIXES: Final[Mapping[str, ArchiveFormat]] = {
     ".tar": ArchiveFormat.TAR,
@@ -140,8 +139,8 @@ def create_archive(
     dest: str | PathLike[str] | BinaryIO,
     format: ArchiveFormat | str | None = None,
     *,
-    compression: _Compression | None = None,
-    level: _Level = "default",
+    compression: CompressionAlgorithm | str | None = None,
+    level: int | Literal["fast", "default", "max"] = "default",
     overwrite: Literal["error", "replace"] = "error",
     reproducible: bool = False,
     config: ArchiveyConfig | None = None,
@@ -296,12 +295,12 @@ class ArchiveWriter:
     def add_bytes(
         self,
         name: str,
-        data: _Data,
+        data: bytes | bytearray | memoryview,
         *,
         modified: datetime | None = None,
         mode: int | None = None,
-        compression: _Compression | None = None,
-        level: _Level | None = None,
+        compression: CompressionAlgorithm | str | None = None,
+        level: int | Literal["fast", "default", "max"] | None = None,
     ) -> None:
         """Add a file that holds ``data``.
 
@@ -323,8 +322,8 @@ class ArchiveWriter:
         size: int | None = None,
         modified: datetime | None = None,
         mode: int | None = None,
-        compression: _Compression | None = None,
-        level: _Level | None = None,
+        compression: CompressionAlgorithm | str | None = None,
+        level: int | Literal["fast", "default", "max"] | None = None,
     ) -> None:
         """Add a file from ``stream``, read to its end and left open.
 
@@ -349,8 +348,8 @@ class ArchiveWriter:
         size: int | None,
         modified: datetime | None,
         mode: int | None,
-        compression: _Compression | None,
-        level: _Level | None,
+        compression: CompressionAlgorithm | str | None,
+        level: int | Literal["fast", "default", "max"] | None,
         call: str,
     ) -> None:
         if modified is not None:
@@ -369,8 +368,8 @@ class ArchiveWriter:
         member: ArchiveMember,
         chunks: Iterator[bytes],
         size: int | None,
-        compression: _Compression | None,
-        level: _Level | None,
+        compression: CompressionAlgorithm | str | None,
+        level: int | Literal["fast", "default", "max"] | None,
         call: str,
     ) -> None:
         if compression is not None or level is not None:
@@ -385,18 +384,19 @@ class ArchiveWriter:
     def add_member(
         self,
         member: ArchiveMember,
-        data: _Data | BinaryIO | None = None,
+        data: bytes | bytearray | memoryview | BinaryIO | None = None,
         *,
-        compression: _Compression | None = None,
-        level: _Level | None = None,
+        compression: CompressionAlgorithm | str | None = None,
+        level: int | Literal["fast", "default", "max"] | None = None,
     ) -> None:
         """Add ``member`` with everything the format can hold of it.
 
         This is how folders, links and special files are added, and files with an owner
-        or more than one time. A file needs ``data``: bytes, or a stream that gives
-        ``member.size`` bytes. Nothing else takes data. A hard link's ``link_target`` is
-        the name of a file already in the archive. The name follows the rules of
-        :meth:`add_bytes`, and so do ``compression`` and ``level``.
+        or more than one time. A file needs ``data``, bytes or a stream, of
+        ``member.size`` bytes. The size can be ``None`` for bytes. Nothing else takes
+        data. A hard link's ``link_target`` is the name of a file already in the
+        archive. The name follows the rules of :meth:`add_bytes`, and so do
+        ``compression`` and ``level``.
 
         A member the format has no entry for, such as a socket in a TAR, raises
         :class:`~archivey.UnsupportedFeatureError` and leaves the writer usable. A field
@@ -420,6 +420,11 @@ class ArchiveWriter:
                 size = member.size
             else:
                 size, chunks = bytes_chunks(data, call=call)
+                if member.size not in (None, size):
+                    raise _UsageValueError(
+                        f"{call} got {size} bytes for {quoted(name)}, whose size is "
+                        f"{member.size}."
+                    )
             self._add(member, chunks, size, compression, level, call)
             return
         if data is not None:
@@ -501,7 +506,7 @@ def create_stream(
     dest: str | PathLike[str] | BinaryIO,
     format: ArchiveFormat | StreamFormat | str | None = None,
     *,
-    level: _Level = "default",
+    level: int | Literal["fast", "default", "max"] = "default",
     overwrite: Literal["error", "replace"] = "error",
 ) -> BinaryIO:
     """Start a compressed file at ``dest`` and return a stream to write the data to.
