@@ -1,7 +1,7 @@
 """Compressed output in independent blocks, so that a reader can start in the middle.
 
-Every form is an ordinary file of its format: a run of gzip members, bzip2 or xz
-streams, or zstd frames, which any tool decompresses as one. What a reader needs to jump
+Every form is an ordinary file of its format: a run of gzip members, xz streams or
+zstd frames, which any tool decompresses as one. What a reader needs to jump
 is what archivey's own reader looks for: the member size in a gzip extra field (BGZF for
 blocks of up to 64 KiB, as ``bgzip`` writes, or mgzip's larger ones), the xz indexes,
 and the Seekable Zstandard table.
@@ -17,7 +17,6 @@ from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.internal.arg_checks import describe_value
 from archivey.internal.overrides import override
 from archivey.internal.writing.encoders import (
-    Bzip2Encoder,
     DeflateEncoder,
     XzEncoder,
     ZstdEncoder,
@@ -135,19 +134,21 @@ class _SizedGzipEncoder:
         )
 
     def finish(self) -> bytes:
-        body = b"".join(self._held)
         if self._bgzf:
-            raw = body
+            raw = b"".join(self._held)
             body = self._deflate.compress(raw) + self._deflate.finish()
-            if len(body) > 0x10000 - 26:  # Data that grew: stored blocks fit.
+            # zlib-ng's level 1 makes 68,867 bytes of 65,280 random ones. Stored, they
+            # fit.
+            if len(body) > 0x10000 - 26:
                 stored = DeflateEncoder(0)
                 body = stored.compress(raw) + stored.finish()
             subfield = struct.pack("<2sHH", b"BC", 2, len(body) + 25)
+            pieces = [body]
         else:
-            body += self._deflate.finish()
-            subfield = struct.pack("<2sHI", b"MZ", 4, len(body))
+            pieces = [*self._held, self._deflate.finish()]
+            subfield = struct.pack("<2sHI", b"MZ", 4, sum(map(len, pieces)))
         trailer = struct.pack("<II", self._crc, self._size)
-        return self._head(subfield) + body + trailer
+        return b"".join([self._head(subfield), *pieces, trailer])
 
     def abandon(self) -> bytes:
         return self._head(b"BC\x02\x00" if self._bgzf else b"MZ\x04\x00")
@@ -181,8 +182,10 @@ def block_encoder(
         kind = _BgzfEncoder if bgzf else BlockEncoder
         return kind(lambda: _SizedGzipEncoder(number, bgzf=bgzf), block_size)
     if stream == StreamFormat.BZIP2:
-        number = resolve_level(CompressionAlgorithm.BZIP2, level, call=call)
-        return BlockEncoder(lambda: Bzip2Encoder(number), block_size)
+        raise _UsageValueError(
+            f"{call} takes no block_size= for bzip2, which always compresses in "
+            f"independent blocks, of up to 900 kB each."
+        )
     if stream == StreamFormat.XZ:
         number = resolve_level(CompressionAlgorithm.XZ, level, call=call)
         return BlockEncoder(lambda: XzEncoder(number), block_size)

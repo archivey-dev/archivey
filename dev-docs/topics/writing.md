@@ -92,8 +92,11 @@ never sought.
 `block_size=` ends the compressor every so many bytes and starts a new one. Each form is
 an ordinary file of its format, with what archivey's own reader looks for in order to
 jump: the BGZF or mgzip size in a gzip header, the xz index, and the seek table of the
-Seekable Zstandard format. bzip2 needs nothing, since its blocks are found by their
-magic. See [seeking](seeking.md).
+Seekable Zstandard format. bzip2 is refused: it always compresses in blocks, so the
+option would add nothing. See [seeking](seeking.md).
+
+A TAR has no index, so the blocks help only once the members' places are known. Listing
+it still decompresses everything before the last header.
 
 ## 5. Members from disk and from archives
 
