@@ -38,6 +38,9 @@ with archivey.open_archive("download.zip") as archive:
     archive.extract_all("out/", members=lambda member: member.name.endswith(".txt"))
 ```
 
+archivey can call the function for every member before it extracts the first one, so decide only
+from the member it gets.
+
 `archivey.paths` builds such functions from wildcard patterns, with either of two sets of rules:
 
 ```python

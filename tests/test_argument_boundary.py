@@ -605,6 +605,15 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 lambda b=bad: _with_config(archive, out(), max_read_through=b),
             )
         )
+    for bad in ("4", 0, -1, None, True, 2.0):
+        rows.append(
+            _case(
+                "ArchiveyConfig",
+                "decode_threads",
+                bad,
+                lambda b=bad: _with_config(archive, out(), decode_threads=b),
+            )
+        )
     for bad in ("x", -1, True, 1.5):
         for function in (open_archive, open_stream):
             rows.append(

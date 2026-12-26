@@ -1227,6 +1227,13 @@ def is_plain_lzma2(folder: SevenZipFolder) -> bool:
     )
 
 
+def plain_lzma2_filters(folder: SevenZipFolder) -> list[dict]:
+    """liblzma's filter chain for an :func:`is_plain_lzma2` folder: LZMA2 alone."""
+    (stage,) = plan_folder(folder).stages
+    assert isinstance(stage, _LzmaChainStage)
+    return stage.filters
+
+
 def _declared_decoder_memory(chain: _Chain, sources: Sequence[BinaryIO]) -> list[int]:
     """The decoder memory each decoder of a chain declares, over every BCJ2 branch.
 

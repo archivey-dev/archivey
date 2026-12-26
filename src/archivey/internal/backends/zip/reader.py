@@ -71,7 +71,7 @@ import unicodedata
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import pairwise
 from typing import (
     TYPE_CHECKING,
@@ -84,7 +84,11 @@ from typing import (
     cast,
 )
 
-from archivey.config import AcceleratorMode, ArchiveyConfig
+from archivey.config import (
+    RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE,
+    AcceleratorMode,
+    ArchiveyConfig,
+)
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -252,6 +256,7 @@ from archivey.internal.backends.zip.zipcrypto import (
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
+    pass_has_data,
 )
 from archivey.internal.config import (
     StreamConfig,
@@ -259,6 +264,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.logs import backends as logger, integrity as integrity_logger
@@ -304,7 +310,17 @@ from archivey.internal.streams.codecs import (
     open_codec_raw,
     open_codec_stream,
 )
+from archivey.internal.streams.codecs.rapidgzip_select import (
+    _deflate_family_uses_accelerator,
+)
 from archivey.internal.streams.crypto import note_crypto_use
+from archivey.internal.streams.decode_ahead import (
+    MIN_UNIT_SIZE,
+    AheadStream,
+    AheadUnit,
+    DecodeAhead,
+    InflateAhead,
+)
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     SharedView,
@@ -935,6 +951,7 @@ class ZipReader(BaseArchiveReader):
 
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
+    _DECODES_AHEAD = True
     # Where the archive starts in the source, set at open: nonzero behind a stub
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
@@ -1027,6 +1044,8 @@ class ZipReader(BaseArchiveReader):
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
+        # The members decoded ahead of the pass that runs, if any (``_iter_with_data``).
+        self._ahead: DecodeAhead | None = None
         self._refuse_lone_split_segment()
         self._open_index(source, start_offset, end_offset)
 
@@ -3991,13 +4010,15 @@ class ZipReader(BaseArchiveReader):
 
     def _raw_member_stream(self, loc: _ZipLocator, member: ArchiveMember) -> BinaryIO:
         """Locked :class:`SharedView` over the member's raw compressed payload."""
-        data_start, length = self._local_data_region(loc, member)
+        return self._payload_view(*self._local_data_region(loc, member))
+
+    def _payload_view(self, start: int, length: int) -> BinaryIO:
         fp = self._fp
         if fp is None:
             raise _closed_archive_error()
         return SharedView(
             fp,
-            start=data_start,
+            start=start,
             length=length,
             lock=self._lock,
             check_open=self._check_open,
@@ -4382,6 +4403,8 @@ class ZipReader(BaseArchiveReader):
         # demand, would have answered: seekable only with that demand set and a
         # decoder that can seek, and with a rewind warning only under that demand.
         seek_demand = self._seek_declared()
+        if self._ahead is not None and self._decodes_ahead(loc, member):
+            decoded = AheadStream(self._ahead, [(loc.index, loc.data_start)], decoded)
         return self._verified_member_parts(
             decoded,
             member,
@@ -4389,6 +4412,88 @@ class ZipReader(BaseArchiveReader):
             rewind_warning=opened.rewind_warning if seek_demand else None,
             seekable=(self._seek_declared() and seek_demand and is_seekable(decoded)),
         )
+
+    @override
+    def _iter_with_data(
+        self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
+    ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
+        """The base pass, with large deflated members decoded ahead of it on threads
+        when ``config.decode_threads`` allows it."""
+        threads = self._decode_ahead_threads()
+        if not threads:
+            yield from super()._iter_with_data(copies)
+            return
+        self._ahead = ahead = DecodeAhead(self._ahead_units(copies), threads)
+        try:
+            yield from super()._iter_with_data(copies)
+        finally:
+            self._ahead = None
+            ahead.close()
+
+    @override
+    def _decode_ahead_threads(self) -> int:
+        if (
+            self._seek_declared()
+            # Asked for by name, it gets every member or raises (DR-11).
+            or self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
+        ):
+            return 0
+        return super()._decode_ahead_threads()
+
+    def _decodes_ahead(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
+        """Whether a pass may decode the member ahead: deflated, not encrypted, of a
+        known size, large enough to gain from it, and not one rapidgzip takes, which
+        reads it on every core by itself."""
+        return (
+            loc.method == _METHOD_DEFLATE
+            and loc.file_size >= MIN_UNIT_SIZE
+            and loc.compressed_size > 0
+            and loc.size_unknown is None
+            and not loc.strong_encryption
+            and not _is_encrypted_entry(loc.flags, loc.method)
+            and not loc.flags & _ZIP_MASK_COMPRESSED_PATCHED_DATA
+            and pass_has_data(member)
+            and not self._rapidgzip_takes(loc)
+        )
+
+    def _rapidgzip_takes(self, loc: _ZipLocator) -> bool:
+        """Whether the codec layer decodes a deflated member through rapidgzip."""
+        # AUTO's threshold first: most members end here, before the config copy.
+        if loc.compressed_size < RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE:
+            return False
+        return _deflate_family_uses_accelerator(
+            copy_with(
+                self._member_decoder_config,
+                expected_decompressed_size=loc.file_size,
+                compressed_input_size=loc.compressed_size,
+                source_seekable=True,  # Or nothing is decoded ahead.
+            )
+        )
+
+    def _ahead_units(self, copies: FileCopyPass) -> Iterator[AheadUnit]:
+        """The members to decode ahead, in listing order, which is the pass's. First
+        asked for at a read of the pass, whose listing walk has ended by then."""
+        for member in self._listed:
+            loc = member._raw
+            assert isinstance(loc, _ZipLocator)
+            if not (copies.yields(member) and self._decodes_ahead(loc, member)):
+                continue
+            try:
+                self._check_member_method(member)
+                # Read here only to find the data. The open checks and reports it, and
+                # does not find the unit if its data is somewhere else.
+                start = read_local_header(self._read_at, loc.header_offset).data_start
+            except (*_LOCAL_HEADER_ERRORS, OSError) as exc:
+                if from_source_callback(exc):
+                    raise
+                continue
+            yield AheadUnit(
+                key=(loc.index, start),
+                open_packed=partial(self._payload_view, start, loc.compressed_size),
+                packed_size=loc.compressed_size,
+                size=loc.file_size,
+                new_decompressor=InflateAhead,
+            )
 
     def _payload_is_complete(self, loc: _ZipLocator, member: ArchiveMember) -> bool:
         """Whether the file holds every byte of ``loc``'s declared payload."""

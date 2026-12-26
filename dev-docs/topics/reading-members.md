@@ -52,6 +52,7 @@ this page describes how it works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | It takes a function, or any iterable of names and members. A name selects every member that has it, and a member selects itself only | Two copies of a name can both matter to an audit |
+| A function is asked about the members in archive order, and can be asked before the pass reaches them: `extract_all()` does it when it has the listing, and `stream_members()` when it [decodes ahead](decode-ahead.md) | Only a choice known up front lets a pass prepare just the members it needs. A caller that must decide at each member can skip it in the loop |
 | An entry that matched nothing is reported once as `MEMBER_SELECTOR_UNMATCHED`. It is not reported by a pass that the caller left early or that ended on damage | A misspelt name would look like an empty archive. A member further on might have matched |
 | A member that was not selected is not opened, not decoded and asks for no password. Two exceptions: in a solid block it is decoded on the way to a later one, and link targets that are stored as data are read by default ([below](#1-link-targets-stored-as-data)) | The caller pays for what they chose |
 

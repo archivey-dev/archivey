@@ -1,0 +1,99 @@
+# Decoding ahead of a pass on threads
+
+**In one minute.** With `ArchiveyConfig(decode_threads=4)`, a pass (`stream_members()`,
+`extract_all()`, `verify_all()`) decodes the next independent parts of the archive on
+worker threads while the caller handles the current one. `zlib` and `lzma` release the
+GIL, so this uses more cores: about three times faster on four of them for large ZIP
+members and default 7z archives. The threads only turn bytes into bytes, so the order,
+the bytes, the errors and the limits are those of a pass without them. It is off by
+default.
+
+The code is `streams/decode_ahead.py`. Each format says what it can decode ahead: the
+ZIP reader in `ZipReader._ahead_units`, the 7z reader in
+`SevenZipReader._ahead_segments`. The measurements and the shapes that were not chosen
+are in the parallel extraction investigation of December 2026.
+
+## 1. Rules
+
+Each numbered rule is a promise.
+
+1. A pass gives the same members, bytes, errors and diagnostics with any
+   `decode_threads`. How many bytes a read returns before it meets damage can differ, by
+   less than one decoder call's output.
+2. The source, `on_source_read`, `on_diagnostic`, the password provider and
+   `on_progress` run on the thread that reads the pass, never on a worker.
+3. At most 128 MiB of decoded data is held, plus one step (1 MiB) for each thread and
+   two for the part being read.
+4. The LZMA dictionaries of all decoders of a pass, taken as one size each, stay within
+   `max_decoder_memory` together. A pass uses fewer threads if the largest dictionary
+   needs it. A 7z folder that two threads would take past the limit is decoded without
+   them, and does not lower the count for the others.
+5. Closing a pass or the reader never waits for a worker. A worker ends after its
+   current step, which touches no file.
+6. `open()` and `read()` start no thread.
+7. A `members=` predicate is asked once for each member, in archive order. It can be
+   asked before the pass reaches the member.
+8. `decode_threads="auto"` is one thread for each CPU the process may run on. A
+   container's CPU quota is not seen.
+
+## 2. How it works
+
+A **unit** is a run of packed bytes that decodes on its own to a known size.
+
+| Format | Unit |
+| --- | --- |
+| ZIP | A deflated member of 1 MiB or more, not encrypted, whose size is known, and that rapidgzip does not take |
+| 7z | A folder that is one LZMA2 stream, or each part of it between two dictionary resets ([restart rules](../formats/7z.md#restart-rules)) |
+
+`DecodeAhead` keeps a window of units, one more than it has threads. Each `read()` of
+the pass gives the units in the window packed bytes, up to 2 MiB each and the current
+one first. A worker takes the earliest unit that has input and room for output, runs one
+decoder call of at most 1 MiB of output, and looks again. So no worker waits inside a
+unit, and a full buffer stops the units further ahead first.
+
+**rapidgzip.** It splits one deflate stream over every core, which the threads cannot.
+So a member that `use_rapidgzip` gives it stays with it: under `AUTO`, 16 MiB of packed
+data or more that compresses 3:1 or less. The threads take the smaller members, where
+starting its child process does not pay, and LZMA2, which it does not decode. In a ZIP
+with both sizes, each member goes to the one that suits it.
+
+**Errors.** A unit must decode to exactly its declared size with exactly its input. If
+it does not, or a read of the source fails, the bytes decoded so far are given and
+`AheadStream` goes on with the ordinary decoder from there. That one was opened with the
+member or folder, so its checks (`max_decoder_memory`, the format policy) ran there too,
+and it raises what it always raised. No error is worded here.
+
+**Selected members.** `members=` says up front which members a pass yields, so the
+others are not units, and a 7z folder ends at the last one it needs. A collection of
+names is asked as it is. `stream_members()` asks a predicate about every member at its
+first step (`BaseArchiveReader._ask_ahead`), as `extract_all()` already does with or
+without threads when the reader has a listing. In a streaming reader the members are not
+final yet, so the predicate is asked as each one comes, and nothing is known up front.
+
+**Skipped members.** A pass cannot know which members its caller will skip in the loop.
+When a unit in the window is skipped, only the current one is decoded until one is read
+to its end. The window then doubles with each.
+
+**When it is off.** Reading ahead reads several places in turn, so not on a source whose
+seeks cost (a remote file, a member of another archive). Not on a source of unknown size
+either: the bytes read so far are the ratio guard's denominator there. Not under
+`NATIVE_DECODERS`, whose decoders run in a child process, and not for a ZIP opened with
+`seekable_members=True` or `use_rapidgzip` on.
+
+## 3. Verify
+
+| Rule | Test |
+| --- | --- |
+| 1 | `test_a_pass_gives_the_same_bytes`, `test_damage_gives_the_same_errors` and `test_a_pass_that_skips_members_gives_the_same_bytes` in `tests/test_decode_ahead.py` |
+| 2 | `test_the_source_is_read_on_the_callers_thread` |
+| 3 | `test_decoded_bytes_held_stay_within_the_limit` |
+| 4 | `test_dictionaries_past_the_memory_limit_together_use_no_threads`, `test_the_memory_limit_lowers_the_thread_count` |
+| 5 | `test_leaving_a_pass_early_stops_the_threads` |
+| 7 | `test_a_function_selector_is_asked_once_for_each_member_in_order` |
+| 8 | `test_auto_is_one_thread_for_each_cpu` |
+
+## 4. Open questions
+
+- Members under 1 MiB gain nothing. Several could share one unit, which decodes them in
+  one step.
+- BCJ-filtered 7z folders, bzip2 members and compressed TARs have independent parts too.

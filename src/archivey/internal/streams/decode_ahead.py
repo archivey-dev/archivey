@@ -1,0 +1,462 @@
+"""Decode the next independent units of a pass on worker threads, ahead of the pass.
+
+A *unit* is a run of compressed bytes that decodes on its own to a known size: a ZIP
+member, or an LZMA2 segment of a 7z folder. :class:`DecodeAhead` decodes the next few
+into a bounded buffer, and the pass reads each one when it gets there.
+
+The threads only turn bytes into bytes. Everything else stays on the thread that reads
+the pass:
+
+- **The source.** Only :meth:`DecodeAhead.read` reads it, for every unit in the window,
+  so no lock is needed, ``on_source_read`` fires where it does without threads, and a
+  worker never holds a file that ``close()`` wants to close.
+- **Limits, checksums, diagnostics, passwords.** They act on the bytes a pass reads.
+- **Errors.** A unit that does not decode to exactly its declared size, using exactly
+  its input, gives no error of its own: :class:`AheadStream` decodes from there without
+  threads, which raises what it always did.
+"""
+
+from __future__ import annotations
+
+import threading
+import zlib
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+from typing import BinaryIO, Protocol
+
+from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
+
+# The most decoded bytes held for units the pass has not read. The unit it reads now can
+# go past it by two steps, so a full buffer never stops the pass.
+MAX_AHEAD_BYTES = 128 << 20
+# Units smaller than this gain nothing: the threads then compete for the GIL.
+MIN_UNIT_SIZE = 1 << 20
+_STEP = 1 << 20  # One decoder call's output, at most.
+_FEED = 1 << 18  # One read of the source.
+_FEED_AHEAD = 1 << 21  # The compressed bytes held for one unit, about.
+
+
+class AheadFailed(Exception):
+    """This unit cannot be read ahead: decode it without threads. Never reaches a
+    caller of archivey."""
+
+
+class AheadDecompressor(Protocol):
+    """What ``lzma.LZMADecompressor`` offers."""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes: ...
+
+    @property
+    def needs_input(self) -> bool: ...
+
+    @property
+    def eof(self) -> bool: ...
+
+    @property
+    def unused_data(self) -> bytes: ...
+
+
+class InflateAhead:
+    """A raw DEFLATE stream as an :class:`AheadDecompressor`."""
+
+    def __init__(self) -> None:
+        self._inflate = zlib.decompressobj(-zlib.MAX_WBITS)
+        self.needs_input = True
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        tail = self._inflate.unconsumed_tail
+        out = self._inflate.decompress(tail + data if tail else data, max_length)
+        # zlib can hold output with all its input taken: a full call may have more.
+        self.needs_input = len(out) < max_length
+        return out
+
+    @property
+    def eof(self) -> bool:
+        return self._inflate.eof
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._inflate.unused_data
+
+
+@dataclass(frozen=True)
+class AheadUnit:
+    """One unit: ``packed_size`` bytes of ``open_packed()``, then ``tail``, decode to
+    exactly ``size`` bytes. ``key`` names it to :meth:`DecodeAhead.read`.
+    ``read_whole`` is false for one that the pass is known to leave part-way."""
+
+    key: object
+    open_packed: Callable[[], BinaryIO]
+    packed_size: int
+    size: int
+    new_decompressor: Callable[[], AheadDecompressor]
+    tail: bytes = b""
+    read_whole: bool = True
+
+
+@dataclass(eq=False)
+class _Active:
+    """A unit in the window. ``source`` and ``left`` belong to the pass's thread, and
+    ``decompressor`` to the worker that set ``busy``; the lock covers the rest."""
+
+    unit: AheadUnit
+    source: BinaryIO | None = None
+    left: int = 0
+    packed: deque[bytes] = field(default_factory=deque)
+    packed_held: int = 0
+    fed: bool = False
+    decompressor: AheadDecompressor | None = None
+    busy: bool = False
+    out: deque[bytes] = field(default_factory=deque)
+    out_taken: int = 0  # Of ``out[0]``.
+    out_held: int = 0
+    produced: int = 0
+    done: bool = False
+    failed: bool = False
+    dropped: bool = False
+    read: bool = False
+
+
+class DecodeAhead:
+    """Decodes ``units``, given in the order the pass meets them, on ``threads`` threads.
+
+    Nothing starts before the first :meth:`read`. A pass can skip units. When it skips
+    one that was started, only the unit being read is decoded until units are read to
+    their end again: the window then doubles with each, so a pass that reads few members
+    wastes little work.
+    """
+
+    def __init__(
+        self,
+        units: Iterable[AheadUnit],
+        threads: int,
+        max_bytes: int = MAX_AHEAD_BYTES,
+    ) -> None:
+        self._units: Iterator[AheadUnit] = iter(units)
+        self._threads = threads
+        self._max_bytes = max_bytes
+        self._ready = threading.Condition()
+        self._window: deque[_Active] = deque()
+        self._full_window = self._size = threads + 1
+        self._held = 0  # Decoded bytes held, and the steps under way.
+        self._closed = False
+        self._started = 0
+
+    # The pass's thread ------------------------------------------------------------
+
+    def read(self, key: object, n: int) -> bytes:
+        """At most ``n`` bytes of the unit ``key``, or ``b""`` at its end.
+
+        Units before it are dropped. Raises :class:`AheadFailed` once every byte decoded
+        before the failure has been returned, and for a ``key`` that is not ahead.
+        """
+        head = self._reach(key)
+        head.read = True
+        self._open_more()
+        while True:
+            self._feed()
+            with self._ready:
+                if head.out:
+                    return self._take(head, n)
+                if head.done:
+                    return b""
+                if head.failed:
+                    raise AheadFailed
+                if not any(self._hungry(active) for active in self._window):
+                    self._ready.wait()
+
+    def close(self) -> None:
+        """Stop the threads, without waiting: each ends after its current step, which
+        touches no file."""
+        with self._ready:
+            self._closed = True
+            for active in self._window:
+                self._drop(active)
+            self._ready.notify_all()
+        while self._window:
+            self._release(self._window.popleft())
+
+    def _reach(self, key: object) -> _Active:
+        window = self._window
+        while window and window[0].unit.key != key:
+            passed = window.popleft()
+            with self._ready:
+                finished = (passed.done and not passed.out) or (
+                    passed.read and not passed.unit.read_whole
+                )
+                self._drop(passed)
+            self._release(passed)
+            if finished:
+                self._size = min(self._full_window, self._size * 2)
+            else:
+                self._size = 1
+        if window:
+            return window[0]
+        for unit in self._units:
+            if unit.key == key:
+                return self._activate(unit)
+        raise AheadFailed
+
+    def _activate(self, unit: AheadUnit) -> _Active:
+        active = _Active(unit, left=unit.packed_size)
+        with self._ready:
+            self._window.append(active)
+        while self._started < self._threads:
+            thread = threading.Thread(
+                target=self._work, name="archivey-decode", daemon=True
+            )
+            try:
+                thread.start()
+            except RuntimeError:  # No more threads, or a platform without them.
+                if not self._started:
+                    raise AheadFailed from None
+                self._threads = self._started
+                break
+            self._started += 1
+        return active
+
+    def _open_more(self) -> None:
+        while len(self._window) < self._size:
+            unit = next(self._units, None)
+            if unit is None:
+                return
+            self._activate(unit)
+
+    def _hungry(self, active: _Active) -> bool:
+        return not active.fed and not active.failed and active.packed_held < _FEED_AHEAD
+
+    def _feed(self) -> None:
+        """Give each unit in the window compressed bytes, the one being read first."""
+        for active in tuple(self._window):
+            while self._hungry(active):
+                try:
+                    if active.source is None:
+                        active.source = active.unit.open_packed()
+                    data = active.source.read(min(_FEED, active.left))
+                except BaseException as exc:
+                    if isinstance(exc, Exception) and not from_source_callback(exc):
+                        # The decode without threads meets it again, and raises it.
+                        data = b""
+                    else:
+                        # The caller's own stop. The source may have moved.
+                        with self._ready:
+                            active.failed = True
+                        raise
+                active.left -= len(data)
+                with self._ready:
+                    if data or not active.left:
+                        if not active.left:
+                            active.fed = True
+                            data += active.unit.tail
+                        active.packed.append(data)
+                        active.packed_held += len(data)
+                    else:
+                        active.failed = True
+                    self._ready.notify_all()
+                if active is self._window[0] and (active.out or active.failed):
+                    return  # The caller has bytes to take first.
+
+    def _take(self, active: _Active, n: int) -> bytes:
+        data = active.out[0]
+        start = active.out_taken
+        if start + n < len(data):
+            active.out_taken += n
+        else:
+            active.out.popleft()
+            active.out_taken = 0
+        if start or n < len(data):
+            data = data[start : start + n]
+        active.out_held -= len(data)
+        self._held -= len(data)
+        self._ready.notify_all()
+        return data
+
+    def _drop(self, active: _Active) -> None:
+        active.dropped = True
+        self._held -= active.out_held
+        active.out_held = 0
+        active.out.clear()
+        active.packed.clear()
+        self._ready.notify_all()
+
+    @staticmethod
+    def _release(active: _Active) -> None:
+        if active.source is not None:
+            active.source.close()
+
+    # The workers ------------------------------------------------------------------
+
+    def _next_step(self) -> _Active | None:
+        """The first unit in pass order that can take a step now."""
+        # One decoder for each thread, and one for the unit being read if they are all
+        # started: it cannot wait for the others, which may wait for it.
+        started = sum(
+            active.busy or active.decompressor is not None for active in self._window
+        )
+        for index, active in enumerate(self._window):
+            if active.busy or active.done or active.failed:
+                continue
+            if index and active.decompressor is None and started >= self._threads:
+                continue
+            if not active.packed and not active.fed:
+                decompressor = active.decompressor
+                if decompressor is None or decompressor.needs_input:
+                    continue
+            if self._held + _STEP <= self._max_bytes or (
+                index == 0 and active.out_held < 2 * _STEP
+            ):
+                return active
+        return None
+
+    def _work(self) -> None:
+        ready = self._ready
+        while True:
+            with ready:
+                while (active := None if self._closed else self._next_step()) is None:
+                    if self._closed:
+                        return
+                    ready.wait()
+                active.busy = True
+                self._held += _STEP
+                data = b""
+                decompressor = active.decompressor
+                if (decompressor is None or decompressor.needs_input) and active.packed:
+                    data = active.packed.popleft()
+                    active.packed_held -= len(data)
+            failed = False
+            out = b""
+            try:
+                if decompressor is None:
+                    decompressor = active.unit.new_decompressor()
+                if data or not decompressor.needs_input:
+                    out = decompressor.decompress(data, _STEP)
+                else:
+                    failed = True  # All its input is used, and it wants more.
+            except Exception:  # noqa: BLE001 - raised by the decode without threads
+                failed = True
+            with ready:
+                active.decompressor = decompressor
+                active.busy = False
+                self._held -= _STEP
+                if not active.dropped:
+                    self._account(active, out, failed)
+                ready.notify_all()
+            # Not held while this thread waits: a unit's bytes, its decoder's window.
+            del active, decompressor, data, out
+
+    def _account(self, active: _Active, out: bytes, failed: bool) -> None:
+        """Record one step's result."""
+        size = active.unit.size
+        active.produced += len(out)
+        assert active.decompressor is not None or failed
+        if active.produced > size:
+            # Bytes past the declared size are the caller's error to raise, at the size.
+            out = out[: len(out) - (active.produced - size)]
+            failed = True
+        elif active.decompressor is not None and active.decompressor.eof:
+            active.done = (
+                active.produced == size
+                and active.fed
+                and not active.packed
+                and not active.decompressor.unused_data
+            )
+            failed = failed or not active.done
+        if out:
+            active.out.append(out)
+            active.out_held += len(out)
+            self._held += len(out)
+        active.failed = failed
+        if failed or active.done:
+            active.decompressor = None
+
+
+class AheadStream(ReadOnlyIOStream):
+    """The bytes of consecutive units, named by ``keys``, as one forward stream.
+
+    ``serial`` decodes the same bytes without threads. It is opened with the stream, so
+    that everything an open checks or raises is done there, and it is read only once a
+    unit fails: from the position reached, to the end. Owned, and closed here.
+
+    ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream. A read
+    that raises keeps the bytes it had, for a retry with a smaller ``n``.
+    """
+
+    def __init__(
+        self, ahead: DecodeAhead, keys: Iterable[object], serial: BinaryIO
+    ) -> None:
+        super().__init__()
+        self._serial = serial
+        self._ahead = ahead
+        self._keys = deque(keys)
+        self._on_serial = False
+        self._position = 0  # Of the next byte not read from a unit or ``serial``.
+        self._skipped = 0  # Bytes read from ``serial`` to reach ``_position``.
+        self._kept = b""
+
+    @override
+    def read(self, n: int = -1, /) -> bytes:
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+        parts: list[bytes] = []
+        left = n
+        if self._kept:
+            data = self._kept if n < 0 else self._kept[:n]
+            self._kept = self._kept[len(data) :]
+            parts.append(data)
+            left -= len(data) if n > 0 else 0
+        try:
+            while left:
+                data = self._read_some(left)
+                if not data:
+                    break
+                parts.append(data)
+                self._position += len(data)
+                left -= len(data) if n > 0 else 0
+        except BaseException:
+            self._kept = b"".join(parts) + self._kept
+            raise
+        return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    def _read_some(self, n: int) -> bytes:
+        """At most ``n`` bytes, all there are for -1 on the serial stream; ``b""`` at
+        the end."""
+        while not self._on_serial and self._keys:
+            try:
+                data = self._ahead.read(self._keys[0], n if n > 0 else _STEP)
+            except AheadFailed:
+                self._go_serial()
+                break
+            if data:
+                return data
+            self._keys.popleft()
+        return self._serial.read(n) if self._on_serial else b""
+
+    def _go_serial(self) -> None:
+        serial = self._serial
+        if serial.seekable():
+            serial.seek(self._position)
+        else:
+            left = self._position - self._skipped
+            while left:
+                skipped = len(serial.read(min(left, _STEP)))
+                if not skipped:
+                    break
+                self._skipped += skipped
+                left -= skipped
+        self._on_serial = True
+
+    def decoder_layers_below(self) -> tuple[BinaryIO]:
+        """``serial``, for ``retire_decoder_children``."""
+        return (self._serial,)
+
+    @override
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            self._serial.close()
+        finally:
+            super().close()

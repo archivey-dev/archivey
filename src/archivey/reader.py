@@ -691,11 +691,14 @@ class ForwardArchiveReader(ABC):
         stay provisional for good. ``extract_all`` already waits.
 
         ``members`` is an optional selector: a predicate, any iterable of names or
-        members (read once, so a generator works), or ``None`` for all. The yielded
-        stream is valid only until the iterator advances: a call on it after that
-        raises :class:`~archivey.ArchiveyUsageError`. Advancing the iterator while
-        another thread is in a call of that stream raises ``ArchiveyUsageError`` too,
-        and ends the pass; a ``close()`` of it on another thread is waited for.
+        members (read once, so a generator works), or ``None`` for all. A predicate is
+        asked once for each member, in archive order, and may be asked about members
+        long before the pass reaches them; to decide at each member instead, skip it in
+        your loop. The yielded stream is valid only until the iterator advances: a call
+        on it after that raises :class:`~archivey.ArchiveyUsageError`. Advancing the
+        iterator while another thread is in a call of that stream raises
+        ``ArchiveyUsageError`` too, and ends the pass; a ``close()`` of it on another
+        thread is waited for.
 
         The stream is ``None`` for every member that has no data of its own: links,
         special entries, tombstones and most directories. A directory that declares

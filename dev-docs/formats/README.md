@@ -103,6 +103,8 @@ Topics, on the inside of the library:
 - [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
+- [`decode-ahead.md`](../topics/decode-ahead.md) — the threads a pass can decode ahead
+  on (`decode_threads`): what they may touch, and how errors stay the same.
 - [`codec-kernels.md`](../topics/codec-kernels.md) — the archivey-speedups Rust kernels,
   their Python twins with the same API, and the one switch that picks between them.
 - [`logging.md`](../topics/logging.md) — the `archivey` loggers, and how a diagnostic
