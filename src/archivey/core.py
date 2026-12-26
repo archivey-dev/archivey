@@ -34,6 +34,7 @@ archive container.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import io
 import os
@@ -1795,7 +1796,14 @@ def _open_stream_from_source(
         seekable=seekable and source_is_seekable,
         on_close=codec_input.close,
     )
-    _hold_stream_to_ratio(stream, codec_input, effective_config.decoder_limits)
+    try:
+        _hold_stream_to_ratio(stream, codec_input, effective_config.decoder_limits)
+    except BaseException:
+        # The source can fail its look at the end. The decoder is open already, and the
+        # error's traceback would keep it.
+        with contextlib.suppress(Exception):
+            stream.close()
+        raise
     return stream
 
 

@@ -242,9 +242,14 @@ def put_back(source: BinaryIO, position: int) -> None:
     moved = source.tell() != position
     try:
         source.seek(position)
-    except Exception as exc:
+    except _LOOK_ERRORS as exc:
         if moved or from_source_callback(exc):
             raise
+
+
+# What a look elsewhere in a source answers "unknown" to: a seek it refuses or fails.
+# Never a ``MemoryError``.
+_LOOK_ERRORS = (OSError, ValueError, TypeError, TruncatedError)
 
 
 @contextmanager
@@ -279,45 +284,47 @@ def _source_tail(
 
     ``(length, None)`` when the source is shorter than ``min_length``, and
     ``(None, None)`` when it cannot be read: a stream without ``seek``, ``tell`` or
-    ``read``, one that says it cannot seek, or a read that fails. A seek back that fails
-    raises: the next read would start at the end and take an intact file for a cut one.
+    ``read``, one that says it cannot seek, or one whose seek to the end fails. A read
+    that fails raises, as any read of the source does. So does a seek back that fails:
+    the next read would start at the end and take an intact file for a cut one.
     """
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            opened = open(os.fspath(source), "rb")  # noqa: SIM115 - closed below
+        except OSError:
+            return None, None
+        with opened as f:
+            return _read_tail(f, size=size, min_length=min_length)
+    if any(getattr(source, name, None) is None for name in ("seek", "tell", "read")):
+        return None, None
     try:
-        if not isinstance(source, (str, os.PathLike)):
-            seekable = getattr(source, "seekable", None)
-            if any(
-                getattr(source, name, None) is None for name in ("seek", "tell", "read")
-            ):
-                return None, None
-            if seekable is not None and not seekable():
-                return None, None
-            start = source.tell()
-        else:
-            with open(os.fspath(source), "rb") as f:
-                return _read_tail(f, size=size, min_length=min_length)
-    except _TAIL_ERRORS as exc:
+        seekable = getattr(source, "seekable", None)
+        if seekable is not None and not seekable():
+            return None, None
+        start = source.tell()
+    except _LOOK_ERRORS as exc:
         if from_source_callback(exc):
             raise
         return None, None
     try:
         return _read_tail(source, size=size, min_length=min_length)
-    except _TAIL_ERRORS as exc:
+    finally:
+        put_back(source, start)
+
+
+def _read_tail(
+    f: BinaryIO, *, size: int, min_length: int
+) -> tuple[int | None, bytes | None]:
+    """:func:`_source_tail` of an open stream, which this leaves moved."""
+    try:
+        length = f.seek(0, io.SEEK_END)
+        if length < min_length:
+            return length, None
+        f.seek(-size, io.SEEK_END)
+    except _LOOK_ERRORS as exc:
         if from_source_callback(exc):
             raise
         return None, None
-    finally:
-        put_back(source, start)  # outside the handlers above, which would swallow it
-
-
-# What ``_source_tail`` answers "unknown" to.
-_TAIL_ERRORS = (OSError, ValueError, TypeError, TruncatedError)
-
-
-def _read_tail(f: BinaryIO, *, size: int, min_length: int) -> tuple[int, bytes | None]:
-    length = f.seek(0, io.SEEK_END)
-    if length < min_length:
-        return length, None
-    f.seek(-size, io.SEEK_END)
     return length, f.read(size)
 
 

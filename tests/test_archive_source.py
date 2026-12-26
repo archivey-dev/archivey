@@ -34,7 +34,9 @@ import pytest
 import archivey
 from archivey import (
     ArchiveyConfig,
+    StreamFormat,
     TruncatedError,
+    core as core_module,
     detect_format,
     open_archive,
     open_stream,
@@ -2206,3 +2208,69 @@ def test_one_failed_seek_does_not_make_an_intact_file_read_as_cut_short(
     for at in range(1, seeks + 1):
         result, _ = read(at)
         assert result is error or result == payload, f"seek {at} of {seeks}"
+
+
+@pytest.mark.parametrize("error", [OSError("s"), ValueError("s"), TypeError("s")])
+def test_a_failed_read_of_a_gzip_files_last_bytes_is_raised(error: Exception) -> None:
+    """Only a failed seek leaves the stored size unknown."""
+
+    class FailsAtTheEnd(_RaisesFrom):
+        failed = False
+
+        def readinto(self, buffer: Any, /) -> int:
+            if not self.failed and self.tell() == len(data) - 4:
+                self.failed = True
+                raise error
+            return super().readinto(buffer)
+
+    data = gzip.compress(random.Random(0).randbytes(300_000))
+    source = FailsAtTheEnd(data, 0, error, pipe=False)
+    with (
+        pytest.raises(type(error)) as info,
+        open_stream(cast("BinaryIO", source), format=StreamFormat.GZIP) as stream,
+    ):
+        stream.read()
+    assert info.value is error
+
+
+class _FailsTheLookAtTheEnd(_RaisesFrom):
+    """The next seek to the end raises ``end``, if set; the seek after it ``back``."""
+
+    end: Exception | None = None
+    back: Exception | None = None
+    looked = False
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if whence == io.SEEK_END:
+            self.looked = True
+            if self.end is not None:
+                raise self.end
+        elif self.looked and self.back is not None:
+            back, self.back = self.back, None
+            raise back
+        return super().seek(offset, whence)
+
+
+def test_a_memory_error_of_the_seek_back_is_raised_after_a_refused_look() -> None:
+    source = _FailsTheLookAtTheEnd(bz2.compress(DATA), 0, OSError(), pipe=False)
+    source.end, source.back = io.UnsupportedOperation("end"), MemoryError("s")
+    with pytest.raises(MemoryError):
+        open_stream(cast("BinaryIO", source), format=StreamFormat.BZIP2)
+
+
+def test_a_failed_look_at_the_end_closes_the_opened_decoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[Any] = []
+    real = core_module.open_codec_stream
+
+    def keep(*args: Any, **kwargs: Any) -> Any:
+        opened.append(real(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(core_module, "open_codec_stream", keep)
+    source = _FailsTheLookAtTheEnd(bz2.compress(DATA), 0, OSError(), pipe=False)
+    source.back = OSError("the seek back")
+    with pytest.raises(OSError, match="the seek back"):
+        open_stream(cast("BinaryIO", source), format=StreamFormat.BZIP2)
+    assert [stream.closed for stream in opened] == [True]
