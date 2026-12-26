@@ -335,9 +335,10 @@ class DiagnosticCode(StrEnum):
 
     Experimental, as ``archivey.writing`` is: any release may change or remove it."""
     MEMBER_SOURCE_GREW = "member_source_grew"
-    """A file grew while :meth:`~archivey.writing.ArchiveWriter.add_path` read it, as a
+    """A file grew after :meth:`~archivey.writing.ArchiveWriter.add_path` listed it, as a
     log does. The archive holds the first ``MemberSourceGrewContext.stored_size`` bytes,
-    the size the file had when it was listed.
+    the size the file had then. A policy that raises on this code ends the archive,
+    because the growth is seen when the file is already written.
 
     Experimental, as ``archivey.writing`` is: any release may change or remove it."""
     MEMBER_NAME_UNSAFE = "member_name_unsafe"
@@ -512,8 +513,10 @@ DiagnosticCodeStr = Literal[
     "member_not_written",
     "member-not-written",
     "member_source_grew",
-    "member_metadata_dropped",
     "member-source-grew",
+    "member_name_unsafe",
+    "member-name-unsafe",
+    "member_metadata_dropped",
     "member-metadata-dropped",
     "member_found_by_scan",
     "member-found-by-scan",
@@ -1472,7 +1475,7 @@ class MemberNotWrittenContext(_JsonSafeContext):
 
 @dataclass(frozen=True)
 class MemberSourceGrewContext(_JsonSafeContext):
-    """Which file grew while a writer read it, and how many of its bytes, from the
+    """Which file grew after a writer listed it, and how many of its bytes, from the
     start, the archive holds. Experimental, as its code is."""
 
     kind: Literal["member_source_grew"] = "member_source_grew"

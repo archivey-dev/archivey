@@ -66,15 +66,9 @@ class WriteBackend:
         """Write what ends the archive."""
         raise NotImplementedError
 
-    @property
-    def member_unseen(self) -> bool:
-        """Whether nothing of a member that was begun is in the output yet, so that the
-        output does not show that it was cut off there."""
-        return False
-
     def poison(self) -> None:
-        """Called in place of ``finish``, between members or while ``member_unseen``, for
-        output that cannot be taken back: write what makes every reader see that the
+        """Called in place of ``finish``, while no byte of an unfinished member went out,
+        for output that cannot be taken back: write what makes every reader see that the
         archive is cut short."""
 
     def microseconds(self, moment: datetime | None) -> int | None:

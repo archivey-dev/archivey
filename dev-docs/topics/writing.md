@@ -106,16 +106,17 @@ hard link is the case that needs care, because its data belongs to another name:
 
 | | TAR | ZIP |
 | --- | --- | --- |
-| The first name was written | a hard link | a copy, reported and counted |
+| The first name was written, source on disk or opened for random access | a hard link | a copy, reported and counted |
+| The first name was written, source with `streaming=True` | a hard link | a problem of that member |
 | The first name was left out, source on disk or opened for random access | a file with the data | a file with the data |
 | The first name was left out, source with `streaming=True` | a problem of that member | a problem of that member |
 
 `on_problem="continue"` passes over a member only while none of it is in the output.
 Limits always stop.
 
-- A file that grows while it is read is cut at the size it was listed with, and reported
-  with `MEMBER_SOURCE_GREW`. One that shrinks ends the archive. GNU tar pads that one
-  with zeros, which makes damage look like data.
+- A file that grows after it was listed is cut at the size it was listed with, and
+  reported with `MEMBER_SOURCE_GREW`. One that shrinks ends the archive. GNU tar pads
+  that one with zeros, which makes damage look like data.
 - A ZIP read from a pipe is refused as a source. It says only at its end which members
   are links or folders.
 - An indexed source is listed before the pass, because 7z keeps a link's target in the

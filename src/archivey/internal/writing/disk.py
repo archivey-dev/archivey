@@ -13,7 +13,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from archivey.config import ListingLimits
-from archivey.internal.backends.directory_reader import DirectoryReader, _Identity
+from archivey.internal.backends.directory_reader import (
+    DirectoryReader,
+    _changed_since_listing,
+    _Identity,
+)
 from archivey.internal.overrides import override
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import FILE_ATTRIBUTE_REPARSE_POINT
@@ -112,14 +116,20 @@ class DiskReader(DirectoryReader):
     ) -> tuple[int | None, _Pieces]:
         """Open a file, or a hard link's own name, and give its size and its pieces.
 
-        A file that grows while it is read, as a log does, is cut at the size it had
-        when it was listed, and ``on_grown`` gets that size."""
+        A file that grows after it was listed, as a log does, is cut at the size it had
+        then, and ``on_grown`` gets that size. One that shrank is refused."""
         identity = member._raw if isinstance(member._raw, _Identity) else None
-        fd = self._open_listed_file(member.name, member.size, identity)
+        # With no listed size, which would refuse a file that grew.
+        fd = self._open_listed_file(member.name, None, identity)
         file = os.fdopen(fd, "rb", buffering=0)
-        size = member.size
+        size, now = member.size, os.fstat(fd).st_size
         if member.type is MemberType.HARDLINK:
-            size = os.fstat(fd).st_size
+            size = now  # The listing gives a hard link none.
+        elif size is not None and now < size:
+            file.close()
+            raise _changed_since_listing(
+                member.name, f"changed size ({size} to {now} bytes)"
+            )
         return size, _Pieces(file, size, on_grown)
 
 
