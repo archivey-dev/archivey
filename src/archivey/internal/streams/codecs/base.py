@@ -228,6 +228,11 @@ class CodecParams:
 
 _DEFAULT_PARAMS = CodecParams()
 
+# The packages archivey-speedups decodes in place of. ``[recommended]`` brings that
+# package and not these, wherever it has a wheel (pyproject.toml). The requirement still
+# names these: a policy's reason (``excluded_by``) is about that name.
+_REPLACED_BY_SPEEDUPS = (OptionalLibrary.PYPPMD, OptionalLibrary.BROTLI)
+
 
 @contextmanager
 def _restoring_position(source: CodecSource) -> Generator[None, None, None]:
@@ -278,7 +283,13 @@ def _source_tail(
                 return length, None
             f.seek(-size, io.SEEK_END)
             return length, f.read(size)
-    except (OSError, io.UnsupportedOperation, ValueError, TypeError) as exc:
+    except (
+        OSError,
+        io.UnsupportedOperation,
+        ValueError,
+        TypeError,
+        TruncatedError,
+    ) as exc:
         if from_source_callback(exc):
             raise
         return None, None
@@ -895,7 +906,18 @@ class StreamCodec:
         its ``reason``, and the package in use as its name, when ``excluded`` turns the
         package off."""
         requirement = self.requirement
-        if requirement is None or not self.excluded_by(excluded):
+        if requirement is None:
+            return None
+        if not self.excluded_by(excluded):
+            if (
+                requirement.name in _REPLACED_BY_SPEEDUPS
+                and OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded
+            ):
+                # ``[recommended]`` would bring archivey-speedups, which this call
+                # turns off, in place of the package.
+                return replace(
+                    requirement, install_hint=f"pip install {requirement.name}"
+                )
             return requirement
         library = self._excludable()
         assert library is not None

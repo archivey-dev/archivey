@@ -287,7 +287,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         self.hit_limit = False
         # The error the source raised for a peek. A decoder may let it out, translate it
         # or drop it; it says nothing of the bytes, so the probe raises it.
-        self.source_error: OSError | None = None
+        self.source_error: OSError | TruncatedError | None = None
 
     @override
     def readable(self) -> bool:
@@ -348,7 +348,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
     def _peek(self, end: int) -> bytes:
         try:
             return self._peek_more(end, len(self._buf))
-        except OSError as exc:
+        except (OSError, TruncatedError) as exc:
             self.source_error = exc
             raise
 

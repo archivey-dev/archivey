@@ -22,10 +22,9 @@ site: everything under `docs/` is for users, and everything here is not.
 | [`archivey-dev` reference repo](archivey-dev.md) | The v1 codebase v2 ported from: how to clone it and which paths are worth reading |
 | [Maintenance runbook](maintenance.md) | What to do when a scheduled job goes red, a dependency breaks, a new CPython ships, a security report or an issue arrives; which jobs use AI quota |
 | [Release checklist](release-checklist.md) | Every-release loop: CHANGELOG, perf vs prior tag, docs, tag/publish |
-| [Release-repo cutover](release-repo-cutover.md) | One-time move of this repository to the `archivey` name: done except for the last clean-up steps |
 | [Decision log](decisions/index.md) | Rare repo-wide ADRs; prefer light notes on format/topic handbook pages for new decisions |
 | [Investigations](investigations/README.md) | Finished evidence, listed by topic: measurements, library comparisons, crash hunts, upstream reports, and the designs kept for later |
-| [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (decided: the specs are being retired) |
+| [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (decided, and done in December 2026) |
 | [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. Committed work is the open OpenSpec changes under `openspec/changes/` |
 | [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN) |
 
