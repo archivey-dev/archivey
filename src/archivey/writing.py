@@ -479,20 +479,20 @@ def _tar_compression_error(call: str) -> ArchiveyUsageError:
 
 
 _FIELD_TYPES: dict[type, tuple[str, ...]] = {
-    datetime: ("modified", "accessed", "created", "ctime"),
-    int: ("size", "uid", "gid", "windows_attrs"),
-    str: ("uname", "gname", "comment", "link_target"),
+    datetime: ("a datetime", "modified", "accessed", "created", "ctime"),
+    int: ("an int", "size", "uid", "gid", "windows_attrs"),
+    str: ("a str", "uname", "gname", "comment", "link_target"),
 }
 
 
 def _check_fields(member: ArchiveMember, call: str) -> None:
     """Refuse a field of a wrong type here, by its name."""
-    for kind, fields in _FIELD_TYPES.items():
+    for kind, (article, *fields) in _FIELD_TYPES.items():
         for field in fields:
             value = getattr(member, field)
             if value is not None and not isinstance(value, kind):
                 raise _UsageTypeError(
-                    f"{call} takes a {kind.__name__} or None as the member's {field}, "
+                    f"{call} takes {article} or None as the member's {field}, "
                     f"but got {describe_value(value)}."
                 )
 
