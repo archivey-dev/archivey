@@ -108,8 +108,7 @@ propagates.
 Members are live objects, not snapshots (ADR
 [0007](../decisions/0007-mutable-archive-member.md)). A ZIP symlink's target is in its
 data, so the member is listed with no target and the target is filled in when it is read.
-Because every method returns the *same* object, the caller's member is updated too. This
-is also why `member_state_final` exists: it says whether more updates can come.
+Because every method returns the *same* object, the caller's member is updated too.
 
 ## Walks and passes
 

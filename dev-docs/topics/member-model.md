@@ -2,10 +2,10 @@
 
 **In one minute.** Every reader hands out the same `ArchiveMember` whatever the format,
 with `None` where the archive does not say. A member is a live object: archivey fills in
-what it learns later, and `member_state_final` says when nothing more will change. This
-page has what callers may rely on in these records, and the rules a backend follows to
-fill them. Each field is described in its docstring in `src/archivey/types.py`, which is
-the [API reference](../../docs/api.md#members-and-archive-details). What a format puts
+what it learns later. This page has what callers may rely on in these records, and the
+rules a backend follows to fill them. Each field is described in its docstring in
+`src/archivey/types.py`, which is the [API
+reference](../../docs/api.md#members-and-archive-details). What a format puts
 in each field is on its page in [`formats/`](../formats/README.md), and `verified` is in
 [`verification.md`](verification.md).
 
@@ -41,9 +41,9 @@ in each field is on its page in [`formats/`](../formats/README.md), and `verifie
 | Guarantee | Why |
 | --- | --- |
 | Archivey completes a member in place: the object from a loop is the one that gets its size, link target and checks | A program can keep members and look again |
-| `member_state_final` turns `True` only when nothing of the metadata can change, and then stays so | "Safe to store" must be a fact |
-| It never turns `True` because something stopped: a loop that was left, a failed read, a limit, damage, a closed reader | The part that was not read could have changed the member. It can stay `False` for good |
-| It says nothing about the member's data, nor about `verified` and `diagnostics`, which can still grow | Those are answers about reading, not about the listing |
+| Only `is_current`, `size`, and a link's fields (`link_target`, `link_target_member`, and the `type` of a Windows reparse point) change after a member is handed out, apart from `verified`, `verifiable` and `diagnostics` | A program must know what to wait for |
+| `is_current` is right once the listing or the pass reaches the end of the archive. A loop that was left or failed does not update it, and damage can hide a later copy: `members_report().error` says so | The part that was not read could have changed the member |
+| A `size` or `link_target` that archivey does not know is `None`, and only a read that finds it fills it in | A guess would look like a fact |
 | `replace()` returns a copy and leaves the original as it is. The copy does not follow later changes, except that a link target read through it is filled in | It is an edit, not a second view |
 | Members compare by their metadata. `hashes`, `extra`, `diagnostics`, `link_target_member` and the verification fields do not count. A size or link target that a read fills in later does. They cannot be hashed | Checking a member should not make it a different one. A record that changes is no safe key |
 
@@ -135,9 +135,10 @@ A member waits for one of three things:
   from start to end without a skip sets it, and for that ZIP member only when the length
   and the CRC-32 agree.
 
-A listing that ended on damage settles nothing, since the lost part could hold a later
-entry of the same name. The public description is in
-[Members that aren't final](../../docs/reading.md#members-that-arent-final).
+A listing that ended on damage cannot say that `is_current` is right, since the lost
+part could hold a later entry of the same name. `members_report().error` says so. The
+public description is in [Members that change
+later](../../docs/reading.md#members-that-change-later).
 
 ## 5. For who writes a backend
 
@@ -168,6 +169,6 @@ entry of the same name. The public description is in
 ## 7. Where the tests are
 
 `test_data_model.py`, `test_naming.py`, `test_open_names.py`,
-`test_duplicates_is_current.py`, `test_member_state_final.py`,
+`test_duplicates_is_current.py`, `test_late_member_fields.py`,
 `test_single_file_size_fill.py`, `test_windows_reparse.py`,
 `test_extra_key_inventory.py` and `test_corpus_sweep.py`.

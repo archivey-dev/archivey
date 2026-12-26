@@ -144,8 +144,6 @@ members directly.
 - `ArchiveMember._verified`, `_verifiable` and `_frame_unchecked` are private fields,
   excluded from equality like `hashes`, `diagnostics` and `extra`. So a member read later
   still equals a copy taken before.
-- `member_state_final` does not cover them, as it does not cover `diagnostics`: they can
-  rise after it turns `True`.
 - **Copies.** A stream opened from a `replace()` copy raises the reader's own member,
   because the level describes the archive's bytes and not the record passed in. The copy
   keeps the values it was copied with.

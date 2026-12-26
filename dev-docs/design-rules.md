@@ -702,17 +702,14 @@ yielded; only pipe mode (`open_pipe()`, ruled 2026-11-21) walks local headers an
 completes members at the end of the pass (davi, 2026-10-10, native ZIP reader design).
 The reasons given with the question: the tail read costs one seek, and a member that is
 complete when yielded needs no fixing later. Reopen if a seekable source where the tail
-read is expensive (a remote object) turns out to matter more than complete members. A
-member that archivey will still update in place says so on the member itself, with a
-field (working name `member_state_final`), not on the cost receipt, which describes
-cost; it covers data-stored link targets not yet read, `is_current` in any forward-only
-pass, and, until 0.8.0, a ZIP read from a pipe (davi, 2026-10-10). The field turns true
-only when the resolution it waits on completes; an event that only stops resolution (the
-reader closing, a pass left early or failed, a listing that ends on damage) leaves it
-false for good, since callers act on it as "this metadata is trustworthy" (davi,
-2026-12-12, OpenSpec change `member-state-final-requires-resolution`). Reopen if callers
-need to know which fields are still provisional rather than only that some are, or if a
-format turns up where the field would be false for most members of an ordinary read.
+read is expensive (a remote object) turns out to matter more than complete members.
+Until 0.8.0 a field, `member_state_final`, said on the member that archivey could still
+update it (davi, 2026-10-10 and 2026-12-12). It was removed with the ZIP pipe reader
+(davi, 2026-12-26): only that reader changed a member's name or type after yielding it.
+What is left is visible without it: `is_current` settles when a pass ends, an unread
+`size` or `link_target` is `None`, and a listing cut by damage has
+`members_report().error`. Reopen if a format turns up whose members change in another
+way after they are yielded.
 
 **Do not** recommend "lazy by default, complete on request".
 

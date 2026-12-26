@@ -49,17 +49,13 @@ costs, but it never allows or refuses one: the options below do that.
 
 ## Reading once
 
-!!! warning "A member from a pass may not be final yet"
+!!! warning "A member can change until the loop ends"
     A `stream_members` loop gives you each member as soon as archivey reaches it, before it has
-    read the rest of the archive, and archivey updates that same object when it learns more. A
-    member whose name a later member reuses can have
-    `is_current` set to `True` until the loop ends. Check `member.member_state_final` before you do
-    something with a member that you can't take back, such as uploading it or recording it in a
-    database. The end of the loop settles the listing, but a link target or size that nothing has
-    read yet can still be pending then, so check the flag after the loop too. Leaving the loop
-    early, an error inside it, or closing the archive settles nothing: a member can stay `False`
-    for good. `extract_all` already waits. [Members that aren't final](#members-that-arent-final)
-    has an example.
+    read the rest of the archive. If a later member has the same name, `is_current` can stay `True`
+    on the old one until the loop ends, and archivey then updates the object you hold. So wait for
+    the end of the loop before you use `is_current` for something you can't take back, such as
+    recording the member in a database. `extract_all` already waits.
+    [Members that change later](#members-that-change-later) has an example.
 
 ```python
 import sys
@@ -89,13 +85,17 @@ of the block, and `with iter(archive) as members:` does the same for a loop over
 member stream that nothing refers to any more never blocks the next call, on any Python: when a call
 finds the archive held, archivey runs a garbage collection and tries once more before it raises.
 
-### Members that aren't final
+### Members that change later
 
-`member.member_state_final` is `True` once archivey has finished working out the member's
-metadata: no field of it will change, and you can store it as it is. Only archivey finishing that
-work makes it `True`. A member can stay provisional for good if the work it waited on never
-finished: you left the loop before the end, the loop raised, the pass failed or hit a limit, or
-you closed the archive. Closing the archive doesn't fill in what it never read.
+Archivey updates the members it gave you when it learns more. Three fields can change after you
+get a member:
+
+- `is_current` becomes `False` on an old copy of a name when the loop reaches the end.
+- `link_target` is `None` for a symlink whose target nothing has read yet, as with
+  `ArchiveyConfig(read_link_targets=False)`. `archive.open(member)` reads it. An entry marked as a
+  Windows link whose data turns out not to be one becomes a `FILE` then.
+- `size` is `None` for a member whose size the archive doesn't record, such as a `.bz2` file's. A
+  read from the start to the end fills it in.
 
 ```python
 with archivey.open_pipe(sys.stdin.buffer) as archive:
@@ -103,26 +103,21 @@ with archivey.open_pipe(sys.stdin.buffer) as archive:
     for member, stream in archive.stream_members():
         data = stream.read() if stream is not None else None
         pending.append((member, data))
-    # After the loop, most members are final. Check each one anyway.
+    # The loop reached the end, so is_current is right on every member.
     for member, data in pending:
-        if member.member_state_final:
+        if member.is_current:
             save_to_database(member, data)
-        else:
-            set_aside(member, data)  # metadata may be incomplete or wrong
 ```
 
-Three things are worth telling apart:
+If you leave the loop early, or it raises, the members you kept aren't updated. A listing that
+stopped on damage can't know about a later copy in the part it lost:
+`archive.members_report().error` says whether that happened, and it's `None` when the listing is
+complete.
 
-- **Is this member's metadata final?** `member.member_state_final`.
-- **Did the listing reach the end of the archive?** `archive.members_report().error` is `None`,
-  or a pass ended without raising. A listing that stopped on damage leaves every member it
-  listed provisional, because the part it lost could hold a later copy of the same name.
-- **Is the member's data intact?** `member.verified`, or `archive.verify_all()`.
-  `member_state_final` says nothing about the data: an ordinary ZIP member is final from the
-  listing, before anything reads it.
+None of this is about the member's data. `member.verified` and `archive.verify_all()` say whether
+that is intact.
 
-A copy made with `member.replace(...)` keeps the value its member had when you copied it, and
-nothing settles the copy later. Copy a member after it is final if you want a final copy.
+A copy made with `member.replace(...)` isn't updated later, so copy a member after the loop.
 
 ### Reading from a pipe
 

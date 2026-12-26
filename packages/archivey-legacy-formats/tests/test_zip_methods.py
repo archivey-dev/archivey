@@ -887,17 +887,9 @@ def test_the_call_carries_the_zip_method_and_flags(
         (6, 0x4),
     ]
     assert [c.size for c in seen] == [len(data)] * 4
-    assert not any(c.input_runs_on for c in seen)
 
 
 @pytest.mark.parametrize("method", [None, 1, 6])
 def test_reduce_needs_its_method_number(method: int | None) -> None:
     with pytest.raises(UnsupportedFeatureError, match="method number"):
         zip_methods.ReduceHandler().decompressor(CodecCall(size=10, method_id=method))
-
-
-def test_shrink_without_a_size_needs_an_input_that_ends() -> None:
-    handler = zip_methods.ShrinkHandler()
-    assert handler.decompressor(CodecCall(method_id=1)) is not None
-    with pytest.raises(UnsupportedFeatureError, match="no end marker"):
-        handler.decompressor(CodecCall(method_id=1, input_runs_on=True))

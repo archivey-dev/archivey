@@ -675,17 +675,16 @@ class ForwardArchiveReader(ABC):
     ) -> MemberPass[tuple[ArchiveMember, ArchiveStream | None]]:
         """Yield ``(member, stream)`` pairs in archive order with bounded memory.
 
-        **A yielded member may not be final.** The pass hands it over before archivey
+        **A yielded member can still change.** The pass hands it over before archivey
         has read the rest of the archive, and it is updated in place when archivey
-        learns more: in a pass that lists as it goes (every streaming reader, and TAR),
+        learns more. In a pass that lists as it goes (every streaming reader, and TAR),
         a member whose name a later member reuses is yielded with ``is_current`` set to
-        ``True``. While :attr:`~archivey.ArchiveMember.member_state_final` is ``False``,
-        do not act on ``is_current`` in a way you cannot take back (an upload, a
-        database row, an event sent on): check it first. The end of the pass settles the
-        listing, but a link target or size that nothing has read yet can still be
-        pending then, so the flag stays the check after the loop too. A pass left early,
-        or one that fails, settles nothing, and neither does closing the reader: its
-        members can stay provisional for good. ``extract_all`` already waits.
+        ``True``, and gets ``False`` when the pass reaches the archive's end. So act on
+        ``is_current`` after the pass, not inside it, when you cannot take the action
+        back (an upload, a database row, an event sent on). A pass left early, or one
+        that fails, does not update it. ``extract_all`` already waits. A ``size`` or
+        ``link_target`` of ``None`` means that archivey does not know it, and a later
+        read can still fill it in.
 
         ``members`` is an optional selector: a predicate, any iterable of names or
         members (read once, so a generator works), or ``None`` for all. The yielded

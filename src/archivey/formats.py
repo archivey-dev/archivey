@@ -2868,12 +2868,6 @@ class CodecCall:
     some methods (Implode's window and trees). ``0`` where :attr:`method_id` is
     ``None``."""
 
-    input_runs_on: bool = False
-    """Whether the input goes on after the codec's data. No reader of archivey sets it:
-    until 0.8.0 a ZIP member read from a pipe did. A codec whose data has no end marker
-    cannot find its end there without :attr:`size`, and refuses it with
-    ``UnsupportedFeatureError``."""
-
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,

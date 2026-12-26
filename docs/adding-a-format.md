@@ -1516,10 +1516,6 @@ archivey raises `TruncatedError`.
 - `method_id` and `method_flags`: for a ZIP member, its method number and its
   general-purpose flags, for a codec whose settings are in them. `None` and `0`
   everywhere else.
-- `input_runs_on`: true when the input goes on after the codec's data. None of
-  archivey's own readers sets it. A codec whose data has no end
-  mark cannot find its end there without `size`, and refuses it with
-  `UnsupportedFeatureError`.
 
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per

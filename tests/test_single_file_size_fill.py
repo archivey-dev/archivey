@@ -2,9 +2,8 @@
 
 Most single-file formats record no size. The member's ``size`` is ``None`` until a
 read from the start to the end that skips no byte, which the decoder finishes cleanly;
-that read sets it to the bytes it returned. ``member_state_final`` reads ``False``
-until then (``dev-docs/formats/single-file.md``, Size rules;
-``dev-docs/topics/member-model.md`` §4).
+that read sets it to the bytes it returned (``dev-docs/formats/single-file.md``, Size
+rules; ``dev-docs/topics/member-model.md`` §4).
 """
 
 from __future__ import annotations
@@ -59,11 +58,9 @@ def test_full_read_fills_size(
     with open_archive(path) as reader:
         member = reader.members()[0]
         assert member.size is None
-        assert not member.member_state_final
         with reader.open(member) as stream:
             assert stream.read() == PAYLOAD
         assert member.size == len(PAYLOAD)
-        assert member.member_state_final
         # get() returns the same member object: the listing shows the size too.
         assert reader.get(member.name).size == len(PAYLOAD)
 
@@ -97,7 +94,6 @@ def test_partial_read_leaves_size_unknown(tmp_path: Path) -> None:
             # Exactly the payload's length, but no read has seen the end yet.
             assert len(stream.read(len(PAYLOAD))) == len(PAYLOAD)
         assert member.size is None
-        assert not member.member_state_final
 
 
 @requires_for("archivey_legacy_formats", "Z")
@@ -115,7 +111,6 @@ def test_read_after_a_forward_seek_fills(
             stream.seek(5000)
             assert stream.read() == PAYLOAD[5000:]
         assert member.size == len(PAYLOAD)
-        assert member.member_state_final
 
 
 def test_seek_to_the_end_then_back_to_the_frontier_fills(tmp_path: Path) -> None:
@@ -179,26 +174,13 @@ def test_truncated_read_leaves_size_unknown(tmp_path: Path) -> None:
         with reader.open(member) as stream, pytest.raises(TruncatedError):
             stream.read()
         assert member.size is None
-        assert not member.member_state_final
 
 
-def test_reader_close_leaves_the_member_provisional(tmp_path: Path) -> None:
-    """Closing the reader stops any read that would count the size; it counts
-    nothing. (Was: final once the reader closed.)"""
-    path = _write(tmp_path, "bz2", bz2.compress)
-    with open_archive(path) as reader:
-        member = reader.members()[0]
-        assert not member.member_state_final
-    assert member.size is None
-    assert not member.member_state_final
-
-
-def test_recorded_size_is_final_from_the_listing(tmp_path: Path) -> None:
+def test_recorded_size_is_in_the_listing(tmp_path: Path) -> None:
     path = _write(tmp_path, "xz", lzma.compress)
     with open_archive(path) as reader:
         member = reader.members()[0]
         assert member.size == len(PAYLOAD)
-        assert member.member_state_final
 
 
 def test_a_copy_is_not_filled(tmp_path: Path) -> None:
@@ -206,14 +188,10 @@ def test_a_copy_is_not_filled(tmp_path: Path) -> None:
     with open_archive(path) as reader:
         member = reader.members()[0]
         copy = member.replace(name="renamed")
-        # A copy keeps what its member waits on (was: final).
-        assert not copy.member_state_final
         with reader.open(copy) as stream:
             stream.read()
         assert copy.size is None
-        assert not copy.member_state_final
         assert member.size == len(PAYLOAD)
-        assert member.member_state_final
 
 
 def test_streaming_pass_from_a_pipe_fills_size() -> None:
@@ -224,19 +202,6 @@ def test_streaming_pass_from_a_pipe_fills_size() -> None:
             assert stream is not None
             assert stream.read() == PAYLOAD
             assert member.size == len(PAYLOAD)
-        assert member.member_state_final
-
-
-def test_a_finished_streaming_pass_leaves_an_unread_member_provisional(
-    tmp_path: Path,
-) -> None:
-    """A ``streaming=True`` pass cannot read the member again once it ends, so its
-    size stays unknown, and the member provisional. (Was: final.)"""
-    path = _write(tmp_path, "gz", gzip.compress)
-    with open_archive(path, streaming=True) as reader:
-        members = [member for member, _ in reader.stream_members()]
-        assert [m.size for m in members] == [None]
-        assert not members[0].member_state_final
 
 
 def test_extract_all_fills_size(tmp_path: Path) -> None:

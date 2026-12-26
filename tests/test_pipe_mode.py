@@ -71,7 +71,7 @@ def _first_pass(reader: archivey.ForwardArchiveReader) -> list[tuple]:
                 member.name,
                 member.type,
                 member.mode,
-                member.member_state_final,
+                member.is_current,
                 stream.read() if stream is not None else None,
             )
         )

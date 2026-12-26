@@ -627,15 +627,14 @@ link's, so it loses a member that follows a symlink header at once.
 `_directory_has_data` and `LinkData.FRAMED` are the cases with a PAX `size` (§6).
 
 A pass that is the listing (a streaming pass, or a random-access pass with no listing
-call before it) yields every member with `member_state_final=False`, since TAR has no
-index and the walk runs as the pass goes; it reads `True` when the pass reaches the end
-of the archive and resolves links. A pass left early, one that fails, and one that ends
-on damage (a truncated archive, salvage mode) leave it `False`, after the reader closes
-too; a later `members()` on a random-access reader settles the same objects. Until then
-a later copy of the name can still make the member `is_current=False`, and
-`link_target_member` is set then. A pass after `members()` yields members that already
-read `True`. A TAR link target is in the header, so nothing else is late: no TAR
-member changes type, name or mode after it is yielded.
+call before it) yields each member before the walk has seen the rest, since TAR has no
+index. A later copy of the name makes the member `is_current=False`, and a link gets its
+`link_target_member`, when the pass reaches the end of the archive. A pass left early,
+or one that fails, updates nothing; a later `members()` on a random-access reader
+updates the same objects. After damage (a truncated archive, salvage mode) a later copy
+may be in the lost part. A pass after `members()` yields members already updated. A TAR
+link target is in the header, so nothing else is late: no TAR member changes type, name
+or mode after it is yielded.
 
 **How names are decoded** ([Name rules](#name-rules)). Names keep their bytes until
 `_to_member` decodes them, once, knowing where each came from. UTF-8 comes first for an

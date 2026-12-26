@@ -44,8 +44,7 @@ them ([DR-2](../design-rules.md#dr-2-deliver-everything-recoverable-then-raise))
 **Why are `ArchiveMember` objects mutable?**
 Some facts arrive after the member is yielded: whether a later copy of its name replaces
 it, a symlink target stored as data, and a size that only a full read finds. A streaming
-pass cannot hand back a new object, so the member is updated in place, and
-`member_state_final` says whether more can change (ADR
+pass cannot hand back a new object, so the member is updated in place (ADR
 [0007](../decisions/0007-mutable-archive-member.md), [page
 4](04-readers-and-members.md#mutable-members-filled-in-place)).
 

@@ -427,19 +427,6 @@ def _apply_last_entry_wins_is_current(members: list[ArchiveMember]) -> None:
             seen.add(member.name)
 
 
-def _settle_listing(members: list[ArchiveMember]) -> None:
-    """The listing that holds ``members`` is complete: the walk will not update them
-    again (``member_state_final``).
-
-    Only for a listing that completed. A walk that stopped (a pass left early, a
-    failure, the reader closing) leaves the flag set: what it would have learned is
-    still unknown. The member's other reasons to wait (an unread link target, an
-    unread size) are cleared only by the read that resolves them.
-    """
-    for member in members:
-        member._listing_pending = False
-
-
 def _raise_first_problem(report: ExtractionReport, archive_name: str | None) -> None:
     """Raise once an ``OnProblem.FINISH`` extraction ended with a problem.
 
@@ -1119,7 +1106,7 @@ class BaseArchiveReader(ArchiveReader):
     # directory)? Drives members_report_if_available(); does not gate the streaming methods.
     _MEMBER_LIST_UPFRONT: bool = True
     # Can a symlink's target be stored as member data, read by ``_ensure_link_target``
-    # (ZIP, 7z, RAR 4)? Such a link reads ``member_state_final=False`` until that read.
+    # (ZIP, 7z, RAR 4)? Such a link is ``_link_target_unread`` until that read.
     # Elsewhere the target is set while the member is typed, so nothing is left to read.
     _LINK_TARGETS_IN_DATA: bool = False
     # How deep inside other archives this reader reads (``ReaderContext.open_nested``):
@@ -1790,8 +1777,6 @@ class BaseArchiveReader(ArchiveReader):
                     # A walk stopped part-way: close it before the backend, so its
                     # ``finally`` blocks run now, on an open archive, and not when a
                     # collector gets to the generator (on PyPy, not on one collect).
-                    # Its members keep ``member_state_final`` false: closing stops the
-                    # listing, it does not complete it.
                     self._close_walk()
                 finally:
                     self._close_archive()
@@ -2873,21 +2858,12 @@ class BaseArchiveReader(ArchiveReader):
             return self._publish_materialized(error=error)
 
     def _publish_materialized(self, *, error: ArchiveyError | None) -> _Materialized:
-        """Settle the walk's members and publish them as the reader's listing.
+        """Publish the walk's members as the reader's listing.
 
         ``error`` is the damage the walk ended on, kept on the report. Runs under the
         walk lock, after the links are resolved (:meth:`_finalize_and_publish`).
         """
         members = self._listed
-        # Links are resolved to members now, and is_current was stamped when the walk
-        # ended, so nothing changes these members from here. Not when the walk ends: a
-        # peek can end it long before a pass resolves its links. A walk that ended on
-        # damage did not reach the archive's end: what it lost (a later member of the
-        # same name) could have changed them, so they stay
-        # provisional. A size a streaming pass left unread stays unknown, and so does
-        # its member: the end of the pass stops the read, it does not count the bytes.
-        if error is None:
-            _settle_listing(members)
         if error is not None:
             self._stamp_error_context(error)
         elif not members:
@@ -3603,8 +3579,6 @@ class BaseArchiveReader(ArchiveReader):
             # The pass has already yielded the prefix, so it cannot be walked again
             # without handing the caller a second object for the same member.
             self._walk_failure = exc
-            # The prefix keeps ``member_state_final`` false: the walk that would have
-            # completed its listing failed, which settles nothing.
             return
         # A later call starts over, and ``_iter_members`` yields the same order;
         # ``_pull_member`` replays the positions the failed walk reached onto the same
@@ -3899,8 +3873,6 @@ class BaseArchiveReader(ArchiveReader):
             self._emit_empty_link_target(member)
             member.link_target = None
             member._link_target_resolved = True
-        # Settled when its listing resolves links.
-        member._listing_pending = True
         if (
             is_symlink
             and member.link_target is None
@@ -4357,7 +4329,7 @@ class BaseArchiveReader(ArchiveReader):
             return
         # A read that raises (damaged data, a method this install cannot decode)
         # established neither a target nor that there is none, so
-        # ``_link_target_unread`` stays set and the member provisional.
+        # ``_link_target_unread`` stays set.
         self._ensure_link_target(member)
         if member.type is MemberType.SYMLINK and member.link_target == "":
             # A target stored as member data (ZIP, 7z) of zero bytes. Cleared
@@ -4389,11 +4361,11 @@ class BaseArchiveReader(ArchiveReader):
         # A backend that catches EncryptionError returns normally, so the repeated-read
         # case this memo exists for is still covered.
         member._link_target_resolved = True
-        # Final only when the read found a target or learned the archive records none.
+        # Read only when the read found a target or learned the archive records none.
         # A backend that reports a target it cannot reach (encrypted with no usable
         # password, PKWARE strong encryption, too long) returns normally, through
         # `_emit_link_target_unavailable` with ``target_in_archive`` true: like a
-        # read that raises, that established nothing, so the member stays provisional.
+        # read that raises, that established nothing, so the target stays unread.
         # The memo above still keeps the read from running twice.
         if (
             member.link_target is not None

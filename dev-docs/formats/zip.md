@@ -38,7 +38,7 @@ rules](#salvage-rules). Rows also promised in the public docs (`docs/opening.md`
 reference; `docs/formats.md`, ZIP; `docs/errors-and-diagnostics.md` on encrypted
 members) change only together with them. Anything else on this page describes how the
 reader behaves today and may change. Behaviour every reader shares (duplicate-name
-reports, `member_state_final`, the listing limits, how passwords and providers are
+reports, the listing limits, how passwords and providers are
 asked, how a weak check is confirmed) is not repeated here. "Every read" means a
 random-access read and a `streaming=True` read.
 
@@ -699,8 +699,7 @@ rule is a promise.
    the read fails on it.
 4. A read to the end of a member of unknown size fills `size` in, once the length fits
    rule 3 and the CRC-32 matches. Otherwise it raises `CorruptionError`, and `size`
-   stays `None`. `member_state_final` is false until `size` is known. The key
-   `size_mod_2_32` stays after `size` is filled in.
+   stays `None`. The key `size_mod_2_32` stays after `size` is filled in.
 5. Only a corrected size is reported as proof that the archive is over 4 GiB. An
    unknown one is not: a small member can have this shape too.
 
@@ -723,7 +722,7 @@ A pass (`stream_members()`) under `read_link_targets` reads each symlink's data 
 reaches the member, before yielding it, so a reparse point whose data is not a link
 buffer is yielded as a file with its content; a streaming pass used to decide only when
 it ended, after yielding the member as a link with no stream. Under
-`read_link_targets=False` such a link reads `member_state_final=False` until its data
+`read_link_targets=False` such a link has no `link_target` until its data
 is read.
 
 Two things follow, both measured against archives built on a Windows runner
@@ -1433,10 +1432,9 @@ info, extended attributes, resource fork; no data length).
     1032 times the compressed size, then the CRC-32 must match, and only then does
     `member.size` take the length (`MemberVerifier`'s `end_check` / `fill_size`;
     `ArchiveMember` is mutable for late-bound fields, as digests are). Until then
-    `member_state_final` reads `False`, also after a `streaming=True` pass ends or the
-    reader closes without such a read: they stop the read, they do not count the size.
-    `extra["size_mod_2_32"]` stays after the fill-in, so the member still says the
-    archive stored only the low bits. davi chose this (option A,
+    `size` stays `None`, also after a `streaming=True` pass ends or the reader closes
+    without such a read. `extra["size_mod_2_32"]` stays after the fill-in, so the member
+    still says the archive stored only the low bits. davi chose this (option A,
     2026-10-15) over decoding such members while listing, which would read a whole
     archive of videos to list it. An entry with no CRC-32 (a directory carrying data)
     has nothing to check a read against, so it keeps the stored size instead of
