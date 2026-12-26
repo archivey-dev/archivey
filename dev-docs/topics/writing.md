@@ -47,6 +47,8 @@ back:
 - **ZIP.** Most readers look for the directory, which is written last. Java's
   `ZipInputStream` walks the members instead and takes the end of its input for the end
   of the archive, so `ZipWriteBackend.poison` also leaves a header that promises 1 byte.
+  It does so for a member that is still held (§3) too, since nothing shows that it was
+  begun.
 
 `MemberWriter` always holds one piece of data back. A source that checks itself, such as
 a member of another archive with a checksum, reports damage only at its end. The piece
@@ -76,6 +78,9 @@ never sought.
 - Times are written as the DOS time, the Extended Timestamp, and an NTFS field for a
   fraction of a second, for another time than `modified`, or for a year past 2038. The
   reader takes the Extended Timestamp first, so archivey itself lists whole seconds.
+- A `modified` without a zone that the DOS time holds in full stays there alone, so that
+  a ZIP converted to a ZIP keeps it as it is. Any other time without a zone is stored as
+  this machine's local time. A time before 1601 fits nowhere and is reported.
 - Owner ids need 32 bits. Larger ones are left out and reported, since readers drop
   them.
 - Two losses are not reported: the owner's names when the numbers are stored, and

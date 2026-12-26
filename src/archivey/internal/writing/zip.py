@@ -142,8 +142,11 @@ class ZipWriteBackend(WriteBackend):
         if not self._owner_fits(member):
             owner = ("uid", "gid", "uname", "gname")
             fields = [f for f in owner if getattr(member, f) is not None]
-        if self._dos_time(member.modified)[1]:
-            fields.append("modified")
+        # Before 1601, where the widest field starts.
+        for field in ("modified", "accessed", "created"):
+            micros = self.microseconds(getattr(member, field))
+            if micros is not None and micros <= -_FILETIME_EPOCH_MICROS:
+                fields.append(field)
         if len((member.comment or "").encode("utf-8", "replace")) > _U16:
             fields.append("comment")
         if any(
@@ -159,10 +162,10 @@ class ZipWriteBackend(WriteBackend):
         return all(i is not None and 0 <= i <= _U32 for i in (member.uid, member.gid))
 
     def _dos_time(self, moment: datetime | None) -> tuple[tuple[int, int], bool]:
-        """The DOS date and time, and whether the moment is lost: out of the DOS range,
-        with no zone that would put it in a 64-bit field too."""
+        """The DOS date and time, and whether they say all that ``moment`` does: it has
+        no zone, is in their range and is a whole number of 2 seconds."""
         if moment is None:
-            return ((1 << 5) | 1, 0), False
+            return ((1 << 5) | 1, 0), True
         local = moment
         if moment.tzinfo is not None:
             # DOS times are local, which is what a tool that knows no better shows. In
@@ -175,15 +178,19 @@ class ZipWriteBackend(WriteBackend):
         clamped = min(max(local, _DOS_MIN), _DOS_MAX)
         date = (clamped.year - 1980) << 9 | clamped.month << 5 | clamped.day
         time = clamped.hour << 11 | clamped.minute << 5 | clamped.second // 2
-        return (date, time), moment.tzinfo is None and clamped != local
+        exact = clamped == local and not (local.second % 2 or local.microsecond)
+        return (date, time), moment.tzinfo is None and exact
 
     def _time_extras(self, member: ArchiveMember) -> bytes:
-        """The exact times. One without a zone stays in the DOS field alone: giving it
-        a zone here would be a guess."""
+        """The exact times. A ``modified`` that the DOS field holds in full stays there
+        alone, without a zone, as most ZIPs have it. The other fields need one, and a
+        time that has none is this machine's local time."""
         times = [
-            self.microseconds(t) if t is not None and t.tzinfo is not None else None
+            self.microseconds(t)
             for t in (member.modified, member.accessed, member.created)
         ]
+        if times[1:] == [None, None] and self._dos_time(member.modified)[1]:
+            return b""
         modified = times[0]
         extra = b""
         if modified is not None and -(2**31) <= modified // 1_000_000 < 2**31:
@@ -414,6 +421,11 @@ class ZipWriteBackend(WriteBackend):
                 0,
             )
         )
+
+    @property
+    @override
+    def member_unseen(self) -> bool:
+        return self._held is not None
 
     @override
     def poison(self) -> None:
