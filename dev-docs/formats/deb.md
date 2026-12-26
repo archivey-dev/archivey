@@ -67,6 +67,7 @@ row's cases.
 
 | Guarantee | Why |
 | --- | --- |
+| A `debian-binary` whose first line does not end, or is not digits, a dot and digits with nothing around them, raises `CorruptionError` | `dpkg-deb` refuses such a package ("archive has invalid format version", "archive has no newlines in header"), so a package archivey reads is one `dpkg-deb` reads (DR-6) |
 | A format version whose major number is not 2 raises `UnsupportedFeatureError` | `dpkg-deb` reads 2.x and refuses the rest. A later format is something archivey does not read, which is not damage (DR-4) |
 | A package raises `CorruptionError` when the control tar does not follow `debian-binary`, or when a member whose name does not start with `_` sits before the data tar. With `format="deb"`, a file whose first member is not `debian-binary` raises `CorruptionError` too. Without it, such a file is not detected as a package and reads as ar (§2.1) | This is the order `dpkg-deb` requires, so a package archivey reads is one `dpkg-deb` reads (DR-6) |
 | After `debian-binary`, ar members whose names start with `_` are skipped while the reader looks for the control and data tars, and ar members after the data tar are ignored. This is about which members are read as the package, not about where a pipe is left | `dpkg-deb` does the same: signing tools add `_` members (§1), and a listing must not show bytes as installed files that the installer never looks at |
@@ -111,8 +112,11 @@ still reads the ar layer.
 
 `DebReader.walk` checks the ar magic, reads `debian-binary` (its size counted against
 `max_metadata_bytes` before the read, since `dpkg-deb` allocates whatever the header
-gives; the major version must be 2: `dpkg-deb` reads 2.x and refuses others, and the
-digits are compared as bytes, since `int()` refuses more than 4300 of them), skips `_`
+gives; its first line must end and be digits, a dot and digits with nothing else, or the
+open raises `CorruptionError`, as `dpkg-deb` refuses `2.zz`, `2.0 junk` and a version
+with no line end; the major version must be 2: `dpkg-deb` reads 2.x and refuses others,
+and the digits are compared as bytes, since `int()` refuses more than 4300 of them),
+skips `_`
 members, and hands each tar to `open_nested` through `stream.take(size)`:
 
 - **Control tar.** Each member is renamed under `DEBIAN/`; the tar's `./` root becomes
