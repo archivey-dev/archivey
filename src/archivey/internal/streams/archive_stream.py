@@ -2332,7 +2332,7 @@ class ArchiveStreamImpl(ArchiveStream):
             # Only what this call pushed: an interrupt before the push must not take
             # an outer call's entry for the same scope.
             if len(stack) > depth:
-                leave_scope(stack, scope)
+                leave_scope(stack, scope, depth)
 
     def _close_scoped(self) -> None:
         # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
@@ -2347,7 +2347,7 @@ class ArchiveStreamImpl(ArchiveStream):
             self._close()
         finally:
             if len(stack) > depth:
-                leave_scope(stack, scope)
+                leave_scope(stack, scope, depth)
 
     def _close(self) -> None:
         try:

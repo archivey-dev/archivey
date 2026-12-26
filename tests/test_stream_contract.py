@@ -2012,7 +2012,7 @@ def test_an_interrupted_leave_takes_one_entry_of_a_scope_entered_twice() -> None
     sys.settrace(trace)
     try:
         with pytest.raises(KeyboardInterrupt):
-            module.leave_scope(stack, scope)  # type: ignore[arg-type]
+            module.leave_scope(stack, scope, 2)  # type: ignore[arg-type]
     finally:
         sys.settrace(None)
     assert stack == [other, scope]

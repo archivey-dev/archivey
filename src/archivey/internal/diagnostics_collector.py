@@ -177,16 +177,17 @@ def joined_summaries(
 class _ScopeBlock:
     """The context manager :meth:`DiagnosticCollector.inside` returns."""
 
-    __slots__ = ("_scope", "_stack")
+    __slots__ = ("_depth", "_scope", "_stack")
 
     def __init__(self, scope: DiagnosticScope) -> None:
         self._scope = scope
         self._stack: list[DiagnosticScope] = []
+        self._depth: int | None = None
 
     def __enter__(self) -> DiagnosticScope:
         scope = self._scope
         self._stack = stack = scope._collector.scope_stack()
-        depth = len(stack)
+        self._depth = depth = len(stack)
         try:
             stack.append(scope)
             return scope
@@ -194,26 +195,28 @@ class _ScopeBlock:
             # An interrupt before ``with`` took over: ``__exit__`` will not run. Only
             # what this call pushed goes: the scope may be on the stack already.
             if len(stack) > depth:
-                leave_scope(stack, scope)
+                leave_scope(stack, scope, depth)
             raise
 
     def __exit__(self, *exc_info: object) -> None:
-        leave_scope(self._stack, self._scope)
+        leave_scope(self._stack, self._scope, self._depth)
 
 
-def leave_scope(stack: list[DiagnosticScope], scope: DiagnosticScope) -> None:
+def leave_scope(
+    stack: list[DiagnosticScope], scope: DiagnosticScope, depth: int | None = None
+) -> None:
     """Take ``scope`` off this thread's ``stack``, the last time it was entered.
 
     An interrupt (Ctrl-C) that lands in here is answered by one more try: a scope
     left on the stack makes every later ``close()`` of its stream look like one made
-    from a callback. The retry runs only when the first try removed nothing (the
-    removal is one C call, so the length tells): a scope can be on the stack twice,
-    and the second entry is an outer call's."""
-    depth = len(stack)
+    from a callback. With ``depth``, the stack's length before the caller pushed, the
+    retry runs only while the stack is still longer than that (the removal is one C
+    call, so the length tells): a scope can be on the stack twice, and the second
+    entry is an outer call's."""
     try:
         _leave_scope(stack, scope)
     except BaseException:
-        if len(stack) == depth:
+        if depth is None or len(stack) > depth:
             _leave_scope(stack, scope)
         raise
 
