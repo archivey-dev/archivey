@@ -172,7 +172,8 @@ def test_sha256sum_checks_the_extracted_files(
     assert run.code == EXIT_OK, run.err
     assert run.out.count(b"\n") == 5 + len(escaped) + len(not_utf8)
     check = subprocess.run(
-        ["sha256sum", "--strict", "-c"],
+        # Apple's sha256sum has no long options.
+        ["sha256sum", *(["--strict"] if sys.platform != "darwin" else []), "-c"],
         cwd=dest,
         input=run.out,
         capture_output=True,
