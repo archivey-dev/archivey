@@ -3760,13 +3760,26 @@ class RarReader(BaseArchiveReader):
 
         def _next_rest_run(raw: RarMemberInfo) -> bool:
             """Start the next output when ``raw`` is past the end of the one the
-            pass reads after a failure: that output read to its end, so its packed
-            bytes count as sound for the size of the next."""
+            pass reads after a failure.
+
+            The output starts at the stream that holds ``raw``, which need not be
+            the next one: the pass plans no member of a stream that holds only a
+            member ``unrar p`` writes nothing for though it has packed data (a RAR
+            1.5-4 symlink, a redirect of an unknown type), and such a stream is
+            stepped over. The output before it read to its end, so its packed
+            bytes count as sound for the size of this one, unless a member of it
+            failed (``output_in_doubt``, which this start settles)."""
+            nonlocal output_in_doubt
             if rest is None or rest.run is None:
                 return False
-            if rest.index_of[id(raw)] < rest.stop:
+            index = rest.index_of[id(raw)]
+            if index < rest.stop:
                 return False
-            _start_rest_run(rest, rest.after, rest.sound + rest.run.packed)
+            # ``index >= rest.stop``, the start of ``groups[rest.after]``.
+            position = bisect.bisect_right(rest.starts, index) - 1
+            sound = 0 if output_in_doubt else rest.sound + rest.run.packed
+            output_in_doubt = False
+            _start_rest_run(rest, position, sound)
             return True
 
         def _from_rest(member: ArchiveMember, offset: int, size: int) -> _OtherOutput:

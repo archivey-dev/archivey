@@ -2386,7 +2386,11 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   runs since that failure together, up to `_pass_run_bytes` (`_rest_run`). A failure
   therefore makes the pass copy again less than it read soundly since the one before,
   and all these outputs together copy at most twice the packed bytes of their streams.
-  The streams are listed once, at the first failure, so a move scans no member. Measured
+  The streams are listed once, at the first failure, so a move scans no member. A run
+  starts at the stream of the member the pass reads next, found by that member's own
+  archive index: a stream that holds only a member `unrar p` writes nothing for though
+  it has packed data (a redirect of an unknown type, a RAR 1.5-4 symlink) is stepped
+  over, and choosing the run after the last one there raised `KeyError`. Measured
   on 2,000 one-member streams (489 KiB): every stream damaged copied 473 KiB in 14 s
   (2,000 `unrar` starts, one for each damaged stream); with one output over all the
   streams left at each move it copied 477 MiB in 82 s, and 1,000 streams took 119 MiB,

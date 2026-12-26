@@ -262,9 +262,8 @@ def _read_pass(
     got: dict[str, bytes | None] = {}
     with open_archive(source) as reader:
         for member, stream in reader.stream_members():
-            if member.name in skip:
+            if member.name in skip or stream is None:
                 continue
-            assert stream is not None
             try:
                 got[member.name] = stream.read()
             except CorruptionError:
@@ -364,8 +363,11 @@ def test_a_rar_pass_decodes_each_stream_after_damage_once(
     assert len(runs) <= 4
 
 
-def _many_stream_archive(tmp_path: Path, count: int) -> tuple[Path, list[str]]:
-    """``rar -s1``: ``count`` members of 3000 bytes, each its own solid stream."""
+def _many_stream_archive(
+    tmp_path: Path, count: int, *, per_stream: int = 1
+) -> tuple[Path, list[str]]:
+    """``rar -s<per_stream>``: ``count`` members of 3000 bytes, ``per_stream`` to a
+    solid stream, in name order."""
     import subprocess
 
     rng = random.Random(86)
@@ -375,7 +377,8 @@ def _many_stream_archive(tmp_path: Path, count: int) -> tuple[Path, list[str]]:
         (tmp_path / name).write_text(text)
     archive = tmp_path / "streams.rar"
     subprocess.run(
-        ["rar", "a", "-s1", "-m3", "-ma5", "-inul", archive.name, *names],
+        ["rar", "a", f"-s{per_stream}", "-ds", "-m3", "-ma5", "-inul"]
+        + [archive.name, *names],
         cwd=tmp_path,
         check=True,
     )
@@ -401,21 +404,56 @@ def _count_copied_bytes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def _damage_streams(
-    tmp_path: Path, count: int, damaged: Callable[[list[str]], set[str]]
+    tmp_path: Path,
+    count: int,
+    damaged: Callable[[list[str]], set[str]],
+    *,
+    per_stream: int = 1,
+    unread: Callable[[list[str]], set[str]] = lambda names: set(),
 ) -> tuple[Path, dict[str, bytes | None]]:
     """A :func:`_many_stream_archive` with the members ``damaged`` picks failing
-    their check, and what a pass must read for each member."""
-    archive, names = _many_stream_archive(tmp_path, count)
+    their check, and what a pass must read for each member: ``None`` for a
+    damaged member and for those after it in its solid stream.
+
+    The members ``unread`` picks get a redirect record of type 6, which no RAR
+    writes. They keep their packed data, and ``unrar`` writes nothing for them, so
+    a pass yields no stream for them and they are not in the answer."""
+    from tests.test_audit_rar_iso_dir import (
+        _rar5_build,
+        _rar5_file_blocks,
+        _rar5_parse,
+        _vint,
+    )
+
+    archive, names = _many_stream_archive(tmp_path, count, per_stream=per_stream)
     with open_archive(archive) as reader:
-        members = reader.members()
-        want = {m.name: reader.read(m) for m in members}
-        offsets = {m.name: m._raw.data_offset for m in members}  # type: ignore[union-attr]
-    data = bytearray(archive.read_bytes())
+        want = {m.name: reader.read(m) for m in reader.members()}
+    skipped = unread(names)
+    blocks = _rar5_parse(archive.read_bytes())
+    for block in _rar5_file_blocks(blocks):
+        if block["name"].decode() in skipped:
+            # REDIR extra record: size, type 5 (REDIR), redirect type, flags,
+            # name length, name.
+            record = b"\x05\x06\x00\x05m.txt"
+            block["extra"] += _vint(len(record)) + record
+    data = bytearray(_rar5_build(blocks))
+    archive.write_bytes(data)
+    with open_archive(archive) as reader:
+        offsets = {m.name: m._raw.data_offset for m in reader.members()}  # type: ignore[union-attr]
     bad = damaged(names)
     for name in bad:
         data[offsets[name] + 6] ^= 0x10
     archive.write_bytes(data)
-    return archive, {name: None if name in bad else want[name] for name in names}
+    lost = {
+        name
+        for index, name in enumerate(names)
+        if bad & set(names[index - index % per_stream : index + 1])
+    }
+    return archive, {
+        name: None if name in lost else want[name]
+        for name in names
+        if name not in skipped
+    }
 
 
 def _random_names(seed: int) -> Callable[[list[str]], set[str]]:
@@ -472,3 +510,78 @@ def test_a_rar_pass_reads_the_sound_streams_after_damage_in_growing_runs(
     # About 1 + log2(39): the sizes differ by a few bytes, so a run can end one
     # stream short of double.
     assert 4 <= len(runs) <= 14
+
+
+@requires_binary("rar")
+@requires_binary("unrar")
+@pytest.mark.parametrize(
+    ("damaged", "unread"),
+    [
+        # The stream after the first sound one holds only a member the pass does
+        # not read: the member after it is past the output started for it.
+        pytest.param(lambda n: {n[0]}, lambda n: {n[2]}, id="one-stream"),
+        pytest.param(lambda n: {n[0]}, lambda n: set(n[2:6]), id="four-streams"),
+        pytest.param(lambda n: {n[0]}, lambda n: set(n[2:]), id="every-later-stream"),
+        # The last stream of an output of several fails, before such a stream.
+        pytest.param(lambda n: {n[0], n[7]}, lambda n: {n[8]}, id="after-a-failure"),
+        pytest.param(lambda n: set(n[::3]), lambda n: set(n[1::3]), id="every-3rd"),
+        *(
+            pytest.param(
+                _random_names(seed), _random_names(seed + 100), id=f"random-{seed}"
+            )
+            for seed in range(4)
+        ),
+    ],
+)
+@pytest.mark.parametrize("source", ["path", "stream"])
+def test_a_rar_pass_after_damage_steps_over_streams_it_reads_no_member_of(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damaged: Callable[[list[str]], set[str]],
+    unread: Callable[[list[str]], set[str]],
+    source: str,
+) -> None:
+    """After a failed check a pass reads each member from the output that holds
+    the member's own solid stream. Here some of 24 one-member streams hold a
+    member with packed data that the pass does not read, so the next member it
+    reads can lie more than one output further on. It raised ``KeyError``."""
+    archive, want = _damage_streams(
+        tmp_path, 24, lambda n: damaged(n) - unread(n), unread=unread
+    )
+    data = archive.read_bytes()
+
+    copied = _count_copied_bytes(monkeypatch)
+    got = _read_pass(archive if source == "path" else io.BytesIO(data))
+    assert got == want
+    assert sum(copied) <= (2 if source == "path" else 3) * len(data)
+
+
+@requires_binary("rar")
+@requires_binary("unrar")
+@pytest.mark.parametrize("source", ["path", "stream"])
+def test_a_rar_pass_after_damage_reads_what_unrar_reads_past_an_unread_stream_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Twelve streams of two members. The first member of the fourth and of the
+    sixth is one the pass does not read, and ``unrar`` then fails the second: it
+    decodes nothing for the first, so the second's dictionary is not there (``unrar
+    t``: "checksum error"). The streams around them read, damaged ones excepted."""
+    archive, want = _damage_streams(
+        tmp_path,
+        24,
+        lambda n: {n[0], n[5], n[12]},
+        per_stream=2,
+        unread=lambda n: {n[6], n[10]},
+    )
+    names = sorted(want)
+    want = dict.fromkeys(names) | {
+        name: data
+        for name, data in want.items()
+        if name not in ("m007.txt", "m011.txt")
+    }
+    data = archive.read_bytes()
+
+    copied = _count_copied_bytes(monkeypatch)
+    got = _read_pass(archive if source == "path" else io.BytesIO(data))
+    assert got == want
+    assert sum(copied) <= (2 if source == "path" else 3) * len(data)
